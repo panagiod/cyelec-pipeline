@@ -366,13 +366,13 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         )
         assert "Type 1+2" in page.locator("#stage5EngSummary").inner_text()
         page.click("button.tab:has-text('Μονογραμμικό')")
-        assert "SPD TYPE 1+2" in (page.locator("#sldSvg").inner_html() or "")
+        assert "SPD ΤΥΠΟΥ 1+2" in (page.locator("#sldSvg").inner_html() or "")
 
         # 4. Anchor selector updates #btnDbMode even while relocate mode is active
         page.click("button.tab:has-text('Σχέδια Κάτοψης')")
         page.click("#btnDbMode")
         page.select_option("#anchorTargetSel", "meter")
-        assert "Μετρητής" in (page.locator("#btnDbMode").text_content() or "")
+        assert "Ερμάριο Μετρητή" in (page.locator("#btnDbMode").text_content() or "")
         page.click("#btnDbMode")
 
         # 5. Workspace empty #projectSel shows Greek placeholder
