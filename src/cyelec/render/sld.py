@@ -15,22 +15,22 @@ from cyelec.models.electrical import (
     PhaseAssignment,
     SolvedCircuit,
 )
-from cyelec.render.i18n import format_branding_line, t
+from cyelec.render.i18n import format_branding_line, t, t_pair
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.text_fit import fit_text_lines, wrap_text_chars
+from cyelec.solver.eac_compliance import eac_main_feeder_spec, iec_din_incomer_rating_a
 from cyelec.solver.residential_engineering import is_spd_type12_required
 
 
 def _meter_tail_spec(result: ElectricalDesignResult) -> str:
     """Return Cyprus EAC compliant meter-tail & main earth conductor spec from supply tier."""
     eac = result.eac_compliance
-    cores = 4 if eac.supply_phases == 3 else 2
-    main_a = eac.recommended_main_breaker_a
-    if eac.ct_metering_required or main_a > 100:
-        return f"{cores}x50mm2 XLPE/SWA + 25mm2 Cu E (CT)"
-    if main_a > 63:
-        return f"{cores}x25mm2 XLPE/PVC + 16mm2 Cu E"
-    return f"{cores}x16mm2 XLPE/PVC + 16mm2 Cu E"
+    _, spec = eac_main_feeder_spec(
+        eac.recommended_main_breaker_a,
+        eac.supply_phases,
+        ct_metering=eac.ct_metering_required,
+    )
+    return spec
 
 
 SLD_DXF_LAYERS: dict[str, int] = {
@@ -62,6 +62,7 @@ def _render_sld_incomer(
 ) -> None:
     """Render SLD Section 1: EAC incomer, meter, isolator, TT Type-S RCD, SPD, earthing & PV."""
     eac = result.eac_compliance
+    lang = result.report_language
     # ------------------------------------------------------------------
     # 1. EAC Supply Incomer -> Meter -> Tails -> Isolator -> [100mA Type-S] -> Busbar
     # ------------------------------------------------------------------
@@ -69,6 +70,12 @@ def _render_sld_incomer(
     iso_y = 190
     rcd_s_y = 260
     poles_label = "4P" if eac.supply_phases == 3 else "2P"
+    incomer_a = iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
+    incomer_lbl = (
+        t("sld_main_mccb", lang)
+        if (eac.ct_metering_required or incomer_a > 100)
+        else t("sld_main_isolator", lang)
+    )
     supply_wire_label = (
         "3P+N+PE 400/230V 50Hz" if eac.supply_phases == 3 else "1P+N+PE 230V 50Hz"
     )
@@ -77,14 +84,16 @@ def _render_sld_incomer(
         result.earthing_system == EarthingSystem.TT and result.include_tt_main_rcd_s
     )
     has_pv = result.building.pv_capacity_kva > 0.0
-    meter_hdr = "EAC BIDIRECTIONAL METER" if has_pv else "EAC kWh METER"
-    meter_w = 196 if has_pv else 156
+    meter_hdr = t("sld_meter_bi", lang) if has_pv else t("sld_meter_kwh", lang)
+    meter_w = 216 if has_pv else 168
     ct_note = " [CT METERING >100A/ph]" if eac.ct_metering_required else ""
     sub_note = (
         " [SUBSTATION CONSULTATION REQ]"
         if eac.substation_consultation_required
         else (" [SUBSTATION WARNING >=100kVA]" if eac.substation_warning else "")
     )
+    tails_pfx = t_pair("MAIN FEEDER", "ΚΕΝΤΡΙΚΗ ΠΑΡΟΧΗ", lang)
+    cutout_hdr = t("sld_service_cutout", lang)
 
     parts.extend(
         [
@@ -95,7 +104,7 @@ def _render_sld_incomer(
             ),
             (
                 f'  <text x="{cx_incomer + 12}" y="79" class="lbl">'
-                f"EAC SERVICE CUT-OUT ({_esc(supply_wire_label)})</text>"
+                f"{_esc(cutout_hdr)} ({_esc(supply_wire_label)})</text>"
             ),
             # kWh / Bidirectional Smart Meter box
             (
@@ -104,7 +113,7 @@ def _render_sld_incomer(
             ),
             (
                 f'  <text x="{cx_incomer}" y="{meter_y - 3}" text-anchor="middle" '
-                f'class="hdr">{meter_hdr}</text>'
+                f'class="hdr">{_esc(meter_hdr)}</text>'
             ),
             (
                 f'  <text x="{cx_incomer}" y="{meter_y + 13}" text-anchor="middle" class="sm">'
@@ -122,7 +131,7 @@ def _render_sld_incomer(
             ),
             (
                 f'  <text x="{cx_incomer + 10}" y="{(meter_y + iso_y) // 2 + 3}" class="xs">'
-                f"METER TAILS: {_esc(tail_spec)}</text>"
+                f"{_esc(tails_pfx)}: {_esc(tail_spec)}</text>"
             ),
             # Main Switch-Disconnector (IEC 60617 isolator symbol)
             (
@@ -135,12 +144,13 @@ def _render_sld_incomer(
             ),
             (
                 f'  <text x="{cx_incomer + 96}" y="{iso_y - 2}" class="lbl">'
-                f"MAIN ISOLATOR {eac.recommended_main_breaker_a}A {poles_label}</text>"
+                f"{_esc(incomer_lbl)} {incomer_a}A {poles_label}</text>"
             ),
             (
                 f'  <text x="{cx_incomer + 96}" y="{iso_y + 12}" class="xs">'
                 f"DB: {_esc(result.building.db_anchor.id)} | "
-                f"Div. Demand: {eac.total_diversified_kva:.2f} kVA | "
+                f"{_esc(t_pair('Div. Demand', 'Ταυτόχρονη Ισχύς', lang))}: "
+                f"{eac.total_diversified_kva:.2f} kVA | "
                 f"Ipf: {result.prospective_fault_current_ka:.1f} kA</text>"
             ),
             # Main Isolator -> Busbar (passing through optional 100mA Type-S RCD)
@@ -160,12 +170,12 @@ def _render_sld_incomer(
                 ),
                 (
                     f'  <text x="{cx_incomer}" y="{rcd_s_y - 2}" text-anchor="middle" '
-                    'class="lbl">MAIN RCD 100mA TYPE-S</text>'
+                    f'class="lbl">{_esc(t("sld_main_rcd_s", lang))}</text>'
                 ),
                 (
                     f'  <text x="{cx_incomer}" y="{rcd_s_y + 12}" text-anchor="middle" '
-                    f'class="xs">{eac.recommended_main_breaker_a}A {poles_label} '
-                    "TIME-DELAYED (TT)</text>"
+                    f'class="xs">{incomer_a}A {poles_label} '
+                    f"{_esc(t('sld_time_delayed', lang))}</text>"
                 ),
             ]
         )
@@ -180,9 +190,13 @@ def _render_sld_incomer(
     # Tap between isolator (bottom iso_y+20) & Type-S RCD (top rcd_s_y-19) so the dashed
     # SPD connection never strikes through the RCD label text.
     spd_y = iso_y + 36
-    spd_title = "SPD TYPE 1+2 (12.5kA)" if lps_req else "SPD TYPE 2 (40kA)"
+    spd_title = (
+        t_pair("SPD TYPE 1+2 (12.5kA)", "SPD ΤΥΠΟΥ 1+2 (12.5kA)", lang)
+        if lps_req
+        else t_pair("SPD TYPE 2 (40kA)", "SPD ΤΥΠΟΥ 2 (40kA)", lang)
+    )
     spd_sub1 = "Iimp 10/350µs · Up≤1.5kV · Uc=275V" if lps_req else "In 20kA · Up≤1.5kV · Uc=275V"
-    spd_sub2 = "IEC 62305-2 + HMY 58.18-1" if lps_req else "BS 7671 Reg 443.4 + HMY 58.18-1"
+    spd_sub2 = "IEC 62305-2 + Η.Μ.Υ. 58.18-1" if lps_req else "BS 7671 Reg 443.4 + Η.Μ.Υ. 58.18-1"
     parts.extend(
         [
             (
@@ -195,7 +209,7 @@ def _render_sld_incomer(
             ),
             (
                 f'  <text x="{spd_x}" y="{spd_y - 5}" text-anchor="middle" '
-                f'class="lbl">{spd_title}</text>'
+                f'class="lbl">{_esc(spd_title)}</text>'
             ),
             (
                 f'  <text x="{spd_x}" y="{spd_y + 8}" text-anchor="middle" '
@@ -211,20 +225,25 @@ def _render_sld_incomer(
     # Complete Earthing & Equipotential Bonding Block (MET + 16mm² MEC + 10mm² Bonding)
     earth_x = margin_x + 135
     earth_y = 185
+    earth_hdr = t_pair("EARTHING & BONDING (MET)", "ΓΕΙΩΣΗ & ΓΕΦΥΡΩΣΗ (MET)", lang)
     earth_desc = (
-        f"TT EARTH ROD Ø16×1200mm (Ra≤{result.ze_or_ra_ohm:.0f} Ω)"
+        t_pair(
+            f"TT EARTH ROD Ø16×1200mm (Ra≤{result.ze_or_ra_ohm:.0f} Ω)",
+            f"ΡΑΒΔΟΣ TT Ø16×1200mm (Ra≤{result.ze_or_ra_ohm:.0f} Ω)",
+            lang,
+        )
         if result.earthing_system == EarthingSystem.TT
         else f"{result.earthing_system.value} EARTH (Ze={result.ze_or_ra_ohm:.2f} Ω)"
     )
     parts.extend(
         [
             (
-                f'  <rect x="{earth_x - 112}" y="{earth_y - 58}" width="224" height="118" '
+                f'  <rect x="{earth_x - 116}" y="{earth_y - 58}" width="232" height="118" '
                 'rx="4" fill="#f0fff4" stroke="#2f855a" stroke-width="1.6" />'
             ),
             (
                 f'  <text x="{earth_x}" y="{earth_y - 40}" text-anchor="middle" '
-                'class="hdr">EARTHING &amp; BONDING (MET)</text>'
+                f'class="hdr">{_esc(earth_hdr)}</text>'
             ),
             (
                 f'  <text x="{earth_x}" y="{earth_y - 24}" text-anchor="middle" class="sm">'
@@ -232,11 +251,11 @@ def _render_sld_incomer(
             ),
             (
                 f'  <text x="{earth_x}" y="{earth_y - 10}" text-anchor="middle" class="xs">'
-                "16mm² Cu Main Earth Conductor (MEC)</text>"
+                f"{_esc(t('sld_mec', lang))}</text>"
             ),
             (
                 f'  <text x="{earth_x}" y="{earth_y + 4}" text-anchor="middle" class="xs">'
-                "10mm² Main Bonding (≤0.5Ω): Water/Gas/Steel</text>"
+                f"{_esc(t('sld_main_bonding', lang))}</text>"
             ),
             # Classic IEC 60617 earth symbol
             (
@@ -258,7 +277,7 @@ def _render_sld_incomer(
         ]
     )
 
-    # Official March 2026 EAC DRG. PVS-S-1.2 Hybrid PV + Storage + R1/R2 Ripple-Control Branch
+    # Official 2026 EAC Annex 1 (PV) & Annex 2 (Storage) Hybrid PV + R1/R2 Ripple-Control Branch
     if has_pv:
         pv_x = bus_x1 - 175
         pv_kva = result.building.pv_capacity_kva
@@ -274,16 +293,16 @@ def _render_sld_incomer(
                 eps_tag = " + EPS ATS" if pvs.eps_backup_enabled else ""
                 pv_batt_line = (
                     f"BESS {pvs.battery_nominal_kwh:g}kWh LFP ({pvs.battery_bus_voltage_v}V DC, "
-                    f"{pvs.battery_max_power_kw:g}kW){eps_tag} · PVS-S-1.2"
+                    f"{pvs.battery_max_power_kw:g}kW){eps_tag} · EAC 2026 Annex 2"
                 )
             else:
                 pv_batt_line = (
                     f"DC SPD {pvs.inverter_max_dc_v}V + DC Load-Break · "
-                    "Storage Ready (EAC PVS-S-1.2)"
+                    "Storage Ready (EAC 2026 Annex 1/2)"
                 )
         else:
             pv_dc_line = "EN 50549-1 NS Prot. · DC SPD &amp; DC Load-Break"
-            pv_batt_line = "Battery Storage Ready (EAC PVS-S-1.2 / 2026)"
+            pv_batt_line = "RES Own Consumption Ready (EAC 2026 Annex 1/2)"
         parts.extend(
             [
                 (
@@ -292,7 +311,8 @@ def _render_sld_incomer(
                 ),
                 (
                     f'  <text x="{pv_x}" y="89" text-anchor="middle" class="hdr">'
-                    f"HYBRID PV INVERTER {pv_kva:g} kVA ({pv_ph})</text>"
+                    f"{_esc(t_pair('HYBRID PV INVERTER', 'ΥΒΡΙΔΙΚΟΣ ΜΕΤΑΤΡΟΠΕΑΣ Φ/Β', lang))} "
+                    f"{pv_kva:g} kVA ({pv_ph})</text>"
                 ),
                 (
                     f'  <text x="{pv_x}" y="103" text-anchor="middle" class="xs">'
@@ -539,14 +559,19 @@ def _render_sld_final_feeders(
                     f'  <line x1="{cx}" y1="{bus_tap_y}" x2="{cx}" y2="{dev_y - 26}" '
                     f'stroke="{p_color}" stroke-width="2" />'
                 ),
-                # Circuit ID + Phase pill
+                # Circuit Way Ref + ID pill (HMY 58.18-1 Αρ./Φάση)
                 (
-                    f'  <rect x="{cx - 34}" y="{pill_y}" width="68" height="20" '
+                    f'  <rect x="{cx - 40}" y="{pill_y}" width="80" height="20" '
                     f'rx="3" fill="{p_color}" />'
                 ),
                 (
                     f'  <text x="{cx}" y="{pill_y + 13}" text-anchor="middle" class="pill">'
-                    f"{_esc(s.circuit_id)} ({_esc(circ.phase.value)})</text>"
+                    + _esc(
+                        f"{circ.board_way_ref}·{s.circuit_id}"
+                        if circ.board_way_ref
+                        else s.circuit_id
+                    )
+                    + "</text>"
                 ),
                 # IEC 60617 MCB/RCBO symbol box
                 (
@@ -985,8 +1010,14 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
         close=True,
         dxfattribs={"layer": "E-SLD-DEV"},
     )
+    dxf_incomer_a = iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
+    dxf_inc_lbl = (
+        f"MAIN MCCB {dxf_incomer_a}A"
+        if (eac.ct_metering_required or dxf_incomer_a > 100)
+        else f"MAIN ISOLATOR {dxf_incomer_a}A"
+    )
     msp.add_text(
-        f"MAIN ISOLATOR {eac.recommended_main_breaker_a}A",
+        dxf_inc_lbl,
         dxfattribs={"layer": "E-SLD-TEXT", "height": 210.0},
     ).set_placement((cx_inc - 1450.0, bus_y + 1900.0))
     msp.add_line((cx_inc, bus_y + 1550.0), (cx_inc, bus_y), dxfattribs={"layer": "E-SLD-WIRE"})
@@ -1004,7 +1035,7 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
             dxfattribs={"layer": "E-SLD-DEV"},
         )
         msp.add_text(
-            f"MAIN RCD 100mA TYPE-S ({eac.recommended_main_breaker_a}A)",
+            f"MAIN RCD 100mA TYPE-S ({dxf_incomer_a}A)",
             dxfattribs={"layer": "E-SLD-TEXT", "height": 190.0},
         ).set_placement((cx_inc - 1650.0, bus_y + 700.0))
 
@@ -1051,7 +1082,7 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
         dxfattribs={"layer": "E-SLD-EARTH", "height": 165.0},
     ).set_placement((ex - 1200.0, ey + 600.0))
 
-    # Official 2026 EAC PVS-S-1.2 Hybrid PV + Storage + R1/R2 Curtailment Branch on right
+    # Official 2026 EAC Annex 1 (PV) & Annex 2 (Storage) Hybrid PV + R1/R2 Curtailment Branch
     if result.building.pv_capacity_kva > 0.0:
         pv_x = bus_x1 - 2400.0
         pv_kva = result.building.pv_capacity_kva
@@ -1067,8 +1098,8 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
             dxfattribs={"layer": "E-SLD-EARTH"},
         )
         msp.add_text(
-            f"HYBRID PV {pv_kva:g} kVA (EN 50549-1 / PVS-S-1.2)",
-            dxfattribs={"layer": "E-SLD-TEXT", "height": 150.0},
+            f"HYBRID PV {pv_kva:g} kVA (EN 50549-1 / EAC 2026 ANNEX 1-2)",
+            dxfattribs={"layer": "E-SLD-TEXT", "height": 145.0},
         ).set_placement((pv_x - 1780.0, bus_y + 3920.0))
         if pvs_dxf is not None:
             msp.add_text(

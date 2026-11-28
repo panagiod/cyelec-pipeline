@@ -13,8 +13,15 @@ from cyelec.ingest.dxf_ingest import ingest_dxf
 from cyelec.ingest.ifc_ingest import ingest_ifc
 from cyelec.ingest.pdf_vector_ingest import ingest_vector_pdf
 from cyelec.ingest.room_classifier import RoomClassifierFallback
-from cyelec.models.building import BuildingModel, BuildingType, DxfLayerMapping, RoomType
+from cyelec.models.building import (
+    BuildingModel,
+    BuildingType,
+    DxfLayerMapping,
+    RoomType,
+    SubBoardSpec,
+)
 from cyelec.models.electrical import (
+    CircuitCategory,
     CircuitSpec,
     DesignOverrides,
     EacProfile,
@@ -95,6 +102,112 @@ def _requires_three_phase_supply(
     if total_div_kva > sr.single_phase_max_kva:
         return True
     return any(s.is_three_phase for s in specs)
+
+
+_COMMERCIAL_BUILDING_TYPES: frozenset[BuildingType] = frozenset(
+    {
+        BuildingType.OFFICE,
+        BuildingType.SHOP,
+        BuildingType.WORKSHOP,
+        BuildingType.INDUSTRIAL,
+    }
+)
+
+
+def _is_commercial_hvac_circuit(spec: CircuitSpec) -> bool:
+    """Return True when a commercial circuit belongs on the 3P mechanical board (SDB-HVAC)."""
+    return spec.category == CircuitCategory.HVAC_3P or (
+        spec.is_three_phase
+        and (spec.design_current_ib_a >= 25.0 or (spec.min_breaker_in_a or 0) >= 32)
+    )
+
+
+def _resolve_commercial_functional_subboards(
+    building: BuildingModel,
+    raw_specs: list[CircuitSpec],
+    effective_specs: list[CircuitSpec],
+    phase_balance: PhaseBalanceResult | None,
+    overrides: DesignOverrides | None,
+) -> tuple[list[SubBoardSpec], list[CircuitSpec], list[CircuitSpec]]:
+    """Promote >100A single-floor commercial circuits onto real SDB-LP & SDB-HVAC sub-boards."""
+    if building.sub_boards or building.building_type not in _COMMERCIAL_BUILDING_TYPES:
+        return list(building.sub_boards), raw_specs, effective_specs
+    peak_a = phase_balance.max_phase_current_a if phase_balance is not None else 0.0
+    min_bkr = (
+        overrides.min_main_breaker_a
+        if (overrides is not None and overrides.min_main_breaker_a is not None)
+        else 0
+    )
+    if peak_a <= 100.0 and min_bkr <= 100:
+        return list(building.sub_boards), raw_specs, effective_specs
+
+    mdb_id = building.db_anchor.id
+    loc = building.db_anchor.location_mm
+    has_hvac = any(_is_commercial_hvac_circuit(s) for s in effective_specs)
+
+    def _reboard(specs: list[CircuitSpec]) -> list[CircuitSpec]:
+        return [
+            s.model_copy(
+                update={
+                    "board_id": "SDB-HVAC"
+                    if (has_hvac and _is_commercial_hvac_circuit(s))
+                    else "SDB-LP"
+                }
+            )
+            for s in specs
+        ]
+
+    sub_specs: list[SubBoardSpec] = [
+        SubBoardSpec(
+            board_id="SDB-LP",
+            floor="GF / LIGHTING & POWER",
+            parent_board_id=mdb_id,
+            location_mm=loc,
+            submain_length_m=8.0,
+            is_three_phase=True,
+        )
+    ]
+    if has_hvac:
+        sub_specs.append(
+            SubBoardSpec(
+                board_id="SDB-HVAC",
+                floor="PLANT / 3P HVAC",
+                parent_board_id=mdb_id,
+                location_mm=loc,
+                submain_length_m=12.0,
+                is_three_phase=True,
+            )
+        )
+    return sub_specs, _reboard(raw_specs), _reboard(effective_specs)
+
+
+def _assign_board_way_refs(
+    circuits: list[SolvedCircuit],
+    *,
+    is_three_phase_supply: bool,
+    sub_mains_by_board: dict[str, SolvedSubMain],
+) -> list[SolvedCircuit]:
+    """Assign official Cyprus HMY 58.18-1 per-board circuit way references (1L1, 1L2, ..., TP1)."""
+    ph_counts: dict[tuple[str, str], int] = {}
+    tp_counts: dict[str, int] = {}
+    sp_counts: dict[str, int] = {}
+    out: list[SolvedCircuit] = []
+    for c in circuits:
+        bid = c.spec.board_id
+        sm = sub_mains_by_board.get(bid)
+        board_is_3p = sm.is_three_phase if sm is not None else is_three_phase_supply
+        if c.spec.is_three_phase or c.phase == PhaseAssignment.THREE_PHASE:
+            tp_counts[bid] = tp_counts.get(bid, 0) + 1
+            way_ref = f"TP{tp_counts[bid]}"
+        elif board_is_3p:
+            key = (bid, c.phase.value)
+            ph_counts[key] = ph_counts.get(key, 0) + 1
+            way_ref = f"{ph_counts[key]}{c.phase.value}"
+        else:
+            sp_counts[bid] = sp_counts.get(bid, 0) + 1
+            way_ref = f"{sp_counts[bid]}/L1"
+        out.append(c.model_copy(update={"board_way_ref": way_ref}))
+    return out
 
 
 def run_phase1_pipeline(
@@ -179,21 +292,19 @@ def run_phase1_pipeline(
             imbalance_target_pct=eac_rules.supply_rules.phase_imbalance_target_pct,
         )
 
-    # 2b. Solve sub-mains (if multi-floor sub-distribution boards are defined)
+    # 2b. Solve sub-mains (multi-floor sub-boards OR >100A commercial functional SDB-LP / SDB-HVAC)
+    active_sub_boards, raw_specs, effective_specs = _resolve_commercial_functional_subboards(
+        effective_building, raw_specs, effective_specs, phase_balance, overrides
+    )
     prelim_sub_mains: dict[str, SolvedSubMain] = {}
-    if effective_building.sub_boards:
-        is_comm_ipf = effective_building.building_type in (
-            BuildingType.OFFICE,
-            BuildingType.SHOP,
-            BuildingType.WORKSHOP,
-            BuildingType.INDUSTRIAL,
-        )
+    if active_sub_boards:
+        is_comm_ipf = effective_building.building_type in _COMMERCIAL_BUILDING_TYPES
         origin_ipf_ka = (
             overrides.prospective_fault_current_ka
             if (overrides is not None and overrides.prospective_fault_current_ka is not None)
             else (10.0 if is_comm_ipf else 6.0)
         )
-        for sb in effective_building.sub_boards:
+        for sb in active_sub_boards:
             b_specs = [s for s in effective_specs if s.board_id == sb.board_id]
             if not b_specs:
                 continue
@@ -239,12 +350,19 @@ def run_phase1_pipeline(
 
     # Finalize cumulative ΔV check per sub-board
     solved_sub_mains: list[SolvedSubMain] = []
-    for sb in effective_building.sub_boards:
+    for sb in active_sub_boards:
         prelim = prelim_sub_mains.get(sb.board_id)
         if prelim is None:
             continue
         board_solved = [c for c in solved_circuits if c.spec.board_id == sb.board_id]
         solved_sub_mains.append(finalize_submain_cumulative_vd(prelim, board_solved, standards))
+
+    # Assign official per-board HMY 58.18-1 circuit way references (1L1, 1L2, ..., TP1)
+    solved_circuits = _assign_board_way_refs(
+        solved_circuits,
+        is_three_phase_supply=is_three_phase_supply,
+        sub_mains_by_board={sm.board_id: sm for sm in solved_sub_mains},
+    )
 
     # 4. Cyprus EAC supply & escalation checks
     eac_compliance = evaluate_eac_compliance(
@@ -261,6 +379,7 @@ def run_phase1_pipeline(
             overrides.min_supply_headroom_pct if overrides is not None else 0.0
         ),
         min_main_breaker_a=(overrides.min_main_breaker_a if overrides is not None else None),
+        earthing_system=earthing_system,
     )
 
     # 5. Aggregate statutory ETEK Human Review Flags Register

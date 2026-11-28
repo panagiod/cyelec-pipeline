@@ -12,7 +12,14 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from cyelec.models.electrical import BreakerCurve, ElectricalDesignResult
+from cyelec.models.electrical import (
+    BreakerCurve,
+    ElectricalDesignResult,
+    ReportLanguage,
+    SelectivityAnalysisResult,
+    SolvedCircuit,
+    SolvedSubMain,
+)
 from cyelec.models.spatial import Phase2DesignResult
 from cyelec.render.pdf_export import export_svg_sheet_to_pdf
 from cyelec.render.svg_utils import esc as _esc
@@ -113,8 +120,11 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
     def poly_line(pts: list[tuple[float, float]]) -> str:
         return " ".join(f"{map_x(i):.1f},{map_y(t):.1f}" for i, t in pts)
 
+    from cyelec.render.i18n import t, t_pair
+
     sel = result.selectivity_analysis
     eac = result.eac_compliance
+    lang = result.report_language
     fuse_a = sel.eac_main_fuse_a if sel is not None else max(63, eac.recommended_main_breaker_a)
     ik3_ka = sel.origin_ik3_max_ka if sel is not None else result.prospective_fault_current_ka
     ik1_ka = sel.origin_ik1_min_ka if sel is not None else round(ik3_ka * 0.72, 2)
@@ -128,19 +138,21 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
 
     # Full-length (wrapped) title band - grows instead of running off the sheet edge.
     title_lines = wrap_text_to_width(
-        "E-203 TIME-CURRENT (I-t) SELECTIVITY & IEC 60909 FAULT COORDINATION — "
-        f"{result.building.project_name}",
+        f"{t('sheet_e203', lang)} — {result.building.project_name}",
         w - 52.0,
         15.0,
         bold=True,
     )
-    sub_lines = wrap_text_to_width(
-        f"Supply: {eac.recommended_supply_tier} | EAC Main Fuse: {fuse_a}A BS 88 gG | "
+    sub_str = t_pair(
+        f"Supply: {eac.recommended_supply_tier} | EAC Main Fuse: {fuse_a}A BS 88-2 gG | "
         f"Origin Ik3_max: {ik3_ka:.2f} kA | Ik1_min: {ik1_ka:.2f} kA | "
         f"Earthing: {result.earthing_system.value}",
-        w - 52.0,
-        10.5,
+        f"Παροχή: {eac.recommended_supply_tier} | Ασφάλεια ΑΗΚ: {fuse_a}A BS 88-2 gG | "
+        f"Προσδ. Ik3_max: {ik3_ka:.2f} kA | Ik1_min: {ik1_ka:.2f} kA | "
+        f"Γείωση: {result.earthing_system.value}",
+        lang,
     )
+    sub_lines = wrap_text_to_width(sub_str, w - 52.0, 10.5)
     hdr_extra = (len(title_lines) - 1) * 18.0 + (len(sub_lines) - 1) * 13.0
 
     parts: list[str] = [
@@ -222,12 +234,12 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
     # Axis titles
     parts.append(
         f'  <text x="{(px0 + px1) / 2:.1f}" y="{py1 + 34:.1f}" text-anchor="middle" '
-        'class="t-ax">Prospective / Overload Current I (Amperes, Log Scale)</text>'
+        f'class="t-ax">{_esc(t("e203_x_axis", lang))}</text>'
     )
     parts.append(
         f'  <text x="32" y="{(py0 + py1) / 2:.1f}" text-anchor="middle" class="t-ax" '
         f'transform="rotate(-90 32 {(py0 + py1) / 2:.1f})">'
-        "Operating Time t (Seconds, Log Scale)</text>"
+        f"{_esc(t('e203_y_axis', lang))}</text>"
     )
 
     # 1. EAC BS 88 gG Main Fuse Curve Band (Crimson)
@@ -265,9 +277,7 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
             'stroke="#047857" stroke-width="1.5" />'
         )
 
-    # 5. Fault Current Vertical Markers (Ik1_min and Ik3_max). Both marker lines are drawn
-    # first; the labels follow on opaque background masks so neither marker line, the grid
-    # nor a curve band can strike through them.
+    # 5. Fault Current Vertical Markers (Ik1_min and Ik3_max).
     markers = (
         (ik1_ka, "#d97706", f"Ik1_min = {ik1_ka:.2f} kA", False),
         (ik3_ka, "#b91c1c", f"Ik3_max = {ik3_ka:.2f} kA", True),
@@ -295,23 +305,101 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
         )
 
     # Right Legend & RCD Coordination Panel (every line wrapped to the panel width)
-    lx0 = px1 + 22.0
-    ly = py0
-    lw = w - lx0 - 24.0
+    panel_bottom = _render_selectivity_right_panel(
+        parts,
+        lx0=px1 + 22.0,
+        ly=py0,
+        lw=w - (px1 + 22.0) - 24.0,
+        fuse_a=fuse_a,
+        rep_sm=rep_sm,
+        rep_b=rep_b,
+        rep_c=rep_c,
+        sel=sel,
+        lang=lang,
+    )
+
+    # Bottom Board-by-Board IEC 60909 Fault & Discrimination Schedule
+    row_y = _render_selectivity_board_table(
+        parts,
+        ty=max(py1 + 52.0, panel_bottom + 30.0),
+        w=w,
+        sel=sel,
+        lang=lang,
+    )
+
+    # Keep helper poly_line referenced for future overlay annotations
+    _ = poly_line
+    if hdr_extra:
+        parts.append("  </g>")
+    parts.append("</svg>")
+    body_h = max(float(h), row_y + 24.0)
+    svg_h = math.ceil(body_h + hdr_extra)
+    return (
+        "\n".join(parts)
+        .replace("__SVG_H__", str(svg_h))
+        .replace("__FRAME_W__", str(w - 20))
+        .replace("__FRAME_H__", str(svg_h - 20))
+    )
+
+
+def _render_selectivity_right_panel(
+    parts: list[str],
+    *,
+    lx0: float,
+    ly: float,
+    lw: float,
+    fuse_a: int,
+    rep_sm: SolvedSubMain | None,
+    rep_b: SolvedCircuit | None,
+    rep_c: SolvedCircuit | None,
+    sel: SelectivityAnalysisResult | None,
+    lang: ReportLanguage,
+) -> float:
+    """Append E-203 protective curve legend and RCD/IEC 60909 verdict box; return bottom y."""
+    from cyelec.render.i18n import t, t_pair
+
     leg_items: list[tuple[str, str]] = [
-        ("#dc2626", f"EAC Main Fuse: {fuse_a}A BS 88-2 gG"),
+        (
+            "#dc2626",
+            t_pair(
+                f"EAC Main Fuse: {fuse_a}A BS 88-2 gG",
+                f"Ασφάλεια Παροχής ΑΗΚ: {fuse_a}A BS 88-2 gG",
+                lang,
+            ),
+        ),
     ]
     if rep_sm is not None:
         leg_items.append(
-            ("#7c3aed", f"Sub-Main: {rep_sm.breaker_in_a}A {rep_sm.breaker_curve.value}")
+            (
+                "#7c3aed",
+                t_pair(
+                    f"Sub-Main: {rep_sm.breaker_in_a}A {rep_sm.breaker_curve.value}",
+                    f"Υποπαροχή: {rep_sm.breaker_in_a}A {rep_sm.breaker_curve.value}",
+                    lang,
+                ),
+            )
         )
     if rep_b is not None:
         leg_items.append(
-            ("#2563eb", f"Max Final Type B: {rep_b.breaker_in_a}A RCBO ({rep_b.spec.circuit_id})")
+            (
+                "#2563eb",
+                t_pair(
+                    f"Max Final Type B: {rep_b.breaker_in_a}A RCBO ({rep_b.spec.circuit_id})",
+                    f"Μέγ. Τελικός Type B: {rep_b.breaker_in_a}A RCBO ({rep_b.spec.circuit_id})",
+                    lang,
+                ),
+            )
         )
     if rep_c is not None:
         leg_items.append(
-            ("#059669", f"Max Final Type C: {rep_c.breaker_in_a}A RCBO ({rep_c.spec.circuit_id})")
+            (
+                "#059669",
+                t_pair(
+                    f"Max Final Type C: {rep_c.breaker_in_a}A RCBO ({rep_c.spec.circuit_id})",
+                    f"Μέγ. Τελικός Type C: {rep_c.breaker_in_a}A RCBO ({rep_c.spec.circuit_id})",
+                    lang,
+                ),
+            )
         )
     leg_wrapped = [(col, wrap_text_to_width(txt, lw - 46.0, 8.5)) for col, txt in leg_items]
     leg_h = max(216.0, 40.0 + sum(len(wl) * 11.0 + 11.0 for _c, wl in leg_wrapped) + 8.0)
@@ -320,7 +408,7 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
             f'  <rect x="{lx0:.1f}" y="{ly:.1f}" width="{lw:.1f}" height="{leg_h:.1f}" '
             'rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1" />',
             f'  <text x="{lx0 + 12:.1f}" y="{ly + 20:.1f}" class="t-lbl">'
-            "PROTECTIVE CURVE LEGEND</text>",
+            f"{_esc(t('e203_legend', lang))}</text>",
         ]
     )
     cur_ly = ly + 40.0
@@ -336,29 +424,56 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
             )
         cur_ly += len(wl) * 11.0 + 11.0
 
-    # RCD Time-Delay Coordination Box (100mA Type-S vs 30mA Type-A)
     rcd_y = ly + leg_h + 14.0
     verdict = (
-        ("t-xs", "Upstream (TT): 100 mA Type-S (Delay 130–500 ms)", 18.0),
-        ("t-xs", "Downstream Final: 30 mA Type-A RCBO (≤40 ms @ 5×)", 16.0),
-        ("t-ok", "Ratio IΔn_up / IΔn_dn = 3.33× (>=3×) · NON-OVERLAPPING", 18.0),
-        ("t-lbl", "BS 7671 / IEC 60909 VERDICT", 24.0),
+        (
+            "t-xs",
+            t_pair(
+                "Upstream (TT): 100 mA Type-S (Delay 130–500 ms)",
+                "Ανάντη (TT): 100 mA Type-S (Καθυστέρηση 130–500 ms)",
+                lang,
+            ),
+            18.0,
+        ),
+        (
+            "t-xs",
+            t_pair(
+                "Downstream Final: 30 mA Type-A RCBO (≤40 ms @ 5×)",
+                "Κατάντη Τελικοί: 30 mA Type-A RCBO (≤40 ms @ 5×)",
+                lang,
+            ),
+            16.0,
+        ),
         (
             "t-ok",
-            "Breaking Capacity (Icu ≥ Ik3): "
-            f"{'PASS' if (sel is None or sel.all_breaking_capacity_pass) else 'CHECK'}",
+            t_pair(
+                "Ratio IΔn_up / IΔn_dn = 3.33× (>=3×) · NON-OVERLAPPING",
+                "Λόγος IΔn_αν / IΔn_κατ = 3.33× (>=3×) · ΕΠΙΛΕΚΤΙΚΟ",
+                lang,
+            ),
+            18.0,
+        ),
+        (
+            "t-lbl",
+            t_pair("BS 7671 / IEC 60909 VERDICT", "ΑΠΟΤΕΛΕΣΜΑ BS 7671 / IEC 60909", lang),
+            24.0,
+        ),
+        (
+            "t-ok",
+            t_pair("Breaking Capacity (Icu ≥ Ik3): ", "Ικανότητα Διακοπής (Icu ≥ Ik3): ", lang)
+            + f"{'PASS' if (sel is None or sel.all_breaking_capacity_pass) else 'CHECK'}",
             18.0,
         ),
         (
             "t-ok",
-            "Instantaneous Trip (Ik1 ≥ Imag): "
-            f"{'PASS' if (sel is None or sel.all_instantaneous_trip_pass) else 'CHECK'}",
+            t_pair("Instantaneous Trip (Ik1 ≥ Imag): ", "Μαγνητική Απόζευξη (Ik1 ≥ Imag): ", lang)
+            + f"{'PASS' if (sel is None or sel.all_instantaneous_trip_pass) else 'CHECK'}",
             18.0,
         ),
         (
             "t-ok",
-            "Upstream-Downstream Selectivity: "
-            f"{'PASS' if (sel is None or sel.all_selectivity_pass) else 'PARTIAL / CHECK'}",
+            t_pair("Upstream-Downstream Selectivity: ", "Επιλεκτικότητα Ανάντη-Κατάντη: ", lang)
+            + f"{'PASS' if (sel is None or sel.all_selectivity_pass) else 'PARTIAL / CHECK'}",
             18.0,
         ),
         ("t-xs", "Ref: IEC 60898-1 · IEC 60909 · BS 7671 Reg 536.4", 18.0),
@@ -373,24 +488,33 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
                 vy += fs * 1.25
             rcd_rows.append((cls, ln, vy))
     rcd_h = max(180.0, vy - rcd_y + 12.0)
+    rcd_hdr_txt = t_pair("RCD TIME-CURRENT SELECTIVITY", "ΕΠΙΛΕΚΤΙΚΟΤΗΤΑ ΔΔΕ (RCD)", lang)
     parts.extend(
         [
             f'  <rect x="{lx0:.1f}" y="{rcd_y:.1f}" width="{lw:.1f}" height="{rcd_h:.1f}" '
             'rx="4" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.2" />',
             f'  <text x="{lx0 + 12:.1f}" y="{rcd_y + 20:.1f}" class="t-lbl">'
-            "RCD TIME-CURRENT SELECTIVITY</text>",
+            f"{_esc(rcd_hdr_txt)}</text>",
             *[
                 f'  <text x="{lx0 + 12:.1f}" y="{yy:.1f}" class="{cls}">{_esc(ln)}</text>'
                 for cls, ln, yy in rcd_rows
             ],
         ]
     )
-    panel_bottom = rcd_y + rcd_h
+    return rcd_y + rcd_h
 
-    # Bottom Board-by-Board IEC 60909 Fault & Discrimination Schedule
-    ty = max(py1 + 52.0, panel_bottom + 30.0)
-    # Size the Status column from its widest entry so long verdicts such as
-    # "CHECK_REQUIRED" stay inside the table/frame instead of running off the sheet.
+
+def _render_selectivity_board_table(
+    parts: list[str],
+    *,
+    ty: float,
+    w: int,
+    sel: SelectivityAnalysisResult | None,
+    lang: ReportLanguage,
+) -> float:
+    """Append E-203 board-by-board IEC 60909 fault & discrimination schedule; return next row y."""
+    from cyelec.render.i18n import t, t_pair
+
     status_texts = ["Status"] + (
         [b.selectivity_type.upper() for b in sel.boards] if sel is not None else []
     )
@@ -399,13 +523,12 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
     ref_w = status_x - 606.0 - 14.0
     parts.extend(
         [
-            f'  <text x="26" y="{ty:.1f}" class="t-lbl">'
-            "IEC 60909 BOARD FAULT PROFILE, DISCRIMINATION LIMIT (Is) &amp; "
-            "VENDOR SWITCHGEAR EQUIVALENTS</text>",
+            f'  <text x="26" y="{ty:.1f}" class="t-lbl">{_esc(t("e203_table_hdr", lang))}</text>',
             f'  <rect x="24" y="{ty + 8:.1f}" width="{w - 48}" height="22" fill="#e2e8f0" />',
-            f'  <text x="32" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">Board</text>',
+            f'  <text x="32" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
+            f"{_esc(t_pair('Board', 'Πίνακας', lang))}</text>",
             f'  <text x="102" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
-            "Upstream Device</text>",
+            f"{_esc(t_pair('Upstream Device', 'Ανάντη Συσκευή', lang))}</text>",
             f'  <text x="372" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
             "Ik3 / Ik1 (kA)</text>",
             f'  <text x="468" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
@@ -455,20 +578,7 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
                 'stroke="#e2e8f0" stroke-width="0.8" />'
             )
             row_y = sep_y + 16.0
-
-    # Keep helper poly_line referenced for future overlay annotations
-    _ = poly_line
-    if hdr_extra:
-        parts.append("  </g>")
-    parts.append("</svg>")
-    body_h = max(float(h), row_y + 24.0)
-    svg_h = math.ceil(body_h + hdr_extra)
-    return (
-        "\n".join(parts)
-        .replace("__SVG_H__", str(svg_h))
-        .replace("__FRAME_W__", str(w - 20))
-        .replace("__FRAME_H__", str(svg_h - 20))
-    )
+    return row_y
 
 
 def export_selectivity_deliverables(

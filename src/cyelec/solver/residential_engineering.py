@@ -509,12 +509,14 @@ def _build_door_legend(
         for sl in row.slots:
             if sl.kind == "spare":
                 continue
+            way_ref = ""
             if sl.circuit_id and sl.circuit_id in circuits_by_id:
                 c = circuits_by_id[sl.circuit_id]
                 rcd_tag = f" / {c.spec.rcd_idn_ma}mA" if c.spec.rcd_protected else ""
                 dev_spec = f"{c.breaker_in_a}A {c.breaker_curve.value} RCBO{rcd_tag}"
                 cable_spec = f"{c.cable_mm2:g}/{c.cpc_mm2:g} mm² Cu"
                 desc = c.spec.description
+                way_ref = c.board_way_ref
             elif sl.code in extra_entries:
                 dev_spec, cable_spec, desc = extra_entries[sl.code]
             else:
@@ -526,6 +528,7 @@ def _build_door_legend(
                     way_no=way,
                     rail_no=row.row_no,
                     circuit_id=sl.circuit_id or sl.code,
+                    way_ref=way_ref,
                     phase=sl.phase,
                     device_spec=dev_spec,
                     cable_spec=cable_spec,
@@ -537,13 +540,14 @@ def _build_door_legend(
 
 
 def _meter_tails_spec(main_in_a: int, is_3p: bool) -> str:
-    if main_in_a >= 160:
-        return f"4x95mm² XLPE/SWA + 50mm² Cu PE (EAC CT Metering {main_in_a}A 3P)"
-    if main_in_a >= 100:
-        return f"4x35mm² XLPE/PVC Meter Tails + 16mm² Cu PE ({main_in_a}A 3P)"
-    if main_in_a >= 80:
-        return f"{'4x25mm²' if is_3p else '2x25mm²'} XLPE/PVC Meter Tails + 16mm² Cu PE"
-    return f"{'4x16mm²' if is_3p else '2x16mm²'} XLPE/PVC Meter Tails + 16mm² Cu PE"
+    from cyelec.solver.eac_compliance import eac_main_feeder_spec
+
+    _, spec = eac_main_feeder_spec(
+        main_in_a,
+        3 if is_3p else 1,
+        ct_metering=main_in_a > 100,
+    )
+    return spec
 
 
 def _finalize_board(
@@ -656,6 +660,7 @@ class _DinBoardContext:
     ipf_origin: float
     min_icu: float
     is_commercial: bool
+    supply_in: int
     main_in: int
     spd_txt: str
     spd_lbl: str
@@ -672,6 +677,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
     ipf_origin = ctx.ipf_origin
     min_icu = ctx.min_icu
     is_commercial = ctx.is_commercial
+    supply_in = ctx.supply_in
     main_in = ctx.main_in
     spd_txt = ctx.spd_txt
     spd_lbl = ctx.spd_lbl
@@ -680,7 +686,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
     w_main = ctx.w_main
     layouts: list[DinRailBoardLayout] = []
     # 1. Main Distribution Board (MDB) feeding all floor sub-mains
-    is_pb = is_commercial and main_in > 100
+    is_pb = is_commercial and supply_in > 100
     mdb_slots: list[tuple[str, BoardModuleSlot]] = []
     mdb_extra: dict[str, tuple[str, str, str]] = {}
     inc_w = 8 if is_pb else w_main
@@ -701,9 +707,9 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
         )
     )
     mdb_extra["Q0"] = (
-        f"{main_in}A {poles_lbl} {'MCCB' if is_pb else 'Main Isolator'}",
-        _meter_tails_spec(main_in, is_3p),
-        "Main Incoming Supply Isolator from EAC Meter",
+        f"{main_in}A {poles_lbl} {'MCCB' if is_pb else 'Main Isolator (IEC 60947-3)'}",
+        _meter_tails_spec(supply_in, is_3p),
+        "Main Incoming Supply Isolator from EAC Meter Cabinet",
     )
     if is_pb:
         mdb_slots.append(
@@ -742,7 +748,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             )
         )
         mdb_extra["F0"] = (
-            f"{main_in}A {poles_lbl} 100mA Type-S RCCB",
+            f"{main_in}A {poles_lbl} 100mA Type-S RCCB (IEC 61008-1)",
             "Internal Busbar",
             "Upstream Time-Delayed Selective RCD (TT Earthing)",
         )
@@ -785,7 +791,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             f"Lockable AC Isolator + Bidirectional RCBO "
             f"({design.building.pv_capacity_kva:g} kVA)",
             "6/6 mm² Cu",
-            "Grid-Tie PV Inverter Bidirectional Feeder (EAC 2026)",
+            "RES Own Consumption PV Bidirectional Feeder (EAC 2026 Annex 1)",
         )
     for sm in design.sub_mains:
         fcode = f"Q-{sm.board_id}"
@@ -833,7 +839,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             raw_slots=mdb_slots,
             circuits=design.circuits,
             extra_legend=mdb_extra,
-            incoming_supply_spec=_meter_tails_spec(main_in, is_3p),
+            incoming_supply_spec=_meter_tails_spec(supply_in, is_3p),
             incoming_ipf_ka=ipf_origin,
             min_device_icu_ka=min_icu,
             selectivity_pass=sel_pass,
@@ -953,23 +959,39 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
     design = ctx.design
     ipf_origin = ctx.ipf_origin
     min_icu = ctx.min_icu
+    supply_in = ctx.supply_in
     main_in = ctx.main_in
     layouts: list[DinRailBoardLayout] = []
-    # High-Current Commercial (>100A CT-Metered): IEC 61439-2 Form 2b MCCB Panelboard
-    # feeding functional Secondary Boards (SDB-LP Lighting/Power & SDB-HVAC 3P Mechanical)
-    hvac_circs = [
-        c
-        for c in design.circuits
-        if c.spec.category == CircuitCategory.HVAC_3P
-        or (c.spec.is_three_phase and c.breaker_in_a >= 32)
-    ]
-    hvac_ids = {c.spec.circuit_id for c in hvac_circs}
-    lp_circs = [c for c in design.circuits if c.spec.circuit_id not in hvac_ids]
+    sm_by_id = {sm.board_id: sm for sm in design.sub_mains}
 
+    # Prefer actual circuit board_ids when promoted in Phase 1; fall back to functional split
+    if any(c.spec.board_id in ("SDB-LP", "SDB-HVAC") for c in design.circuits):
+        lp_circs = [c for c in design.circuits if c.spec.board_id == "SDB-LP"]
+        hvac_circs = [c for c in design.circuits if c.spec.board_id == "SDB-HVAC"]
+    else:
+        hvac_circs = [
+            c
+            for c in design.circuits
+            if c.spec.category == CircuitCategory.HVAC_3P
+            or (c.spec.is_three_phase and c.breaker_in_a >= 32)
+        ]
+        hvac_ids = {c.spec.circuit_id for c in hvac_circs}
+        lp_circs = [c for c in design.circuits if c.spec.circuit_id not in hvac_ids]
+
+    lp_sm = sm_by_id.get("SDB-LP")
+    hv_sm = sm_by_id.get("SDB-HVAC")
     lp_ib = max(_board_phase_loads_a(lp_circs).values(), default=40.0)
-    lp_feeder_a = next((r for r in (63, 80, 100, 125, 160) if r >= lp_ib * 1.15), 160)
+    lp_feeder_a = (
+        lp_sm.breaker_in_a
+        if lp_sm is not None
+        else next((r for r in (63, 80, 100, 125, 160) if r >= lp_ib * 1.15), 160)
+    )
     hv_ib = max(_board_phase_loads_a(hvac_circs).values(), default=0.0)
-    hv_feeder_a = next((r for r in (63, 80, 100, 125, 160, 200) if r >= hv_ib * 1.15), 200)
+    hv_feeder_a = (
+        hv_sm.breaker_in_a
+        if hv_sm is not None
+        else next((r for r in (63, 80, 100, 125, 160, 200) if r >= hv_ib * 1.15), 200)
+    )
 
     mdb_slots = [
         (
@@ -1013,7 +1035,7 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
     mdb_extra = {
         "Q0": (
             f"{main_in}A 4P MCCB (Icu 25kA)",
-            _meter_tails_spec(main_in, True),
+            _meter_tails_spec(supply_in, True),
             "Main Incoming MCCB (IEC 61439-2 Form 2b Panelboard)",
         ),
         "M1": (
@@ -1024,7 +1046,7 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
         "SPD": (
             "SPD Type 1+2 50kA (3P+N)",
             "16mm² Cu PE (<0.5m)",
-            "Main Switchboard Surge Arrester (IEC 61643-11)",
+            "Main Switchboard Surge Protection Device (IEC 61643-11)",
         ),
     }
     if design.building.pv_capacity_kva > 0:
@@ -1047,7 +1069,7 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
             "40A 4P Lockable Isolator + Bidirectional RCBO "
             f"({design.building.pv_capacity_kva:g} kVA)",
             "10/10 mm² XLPE/SWA",
-            "Commercial Rooftop PV Bidirectional Inverter Feeder",
+            "Commercial Rooftop PV Own-Consumption Feeder (EAC 2026 Annex 1)",
         )
     mdb_slots.append(
         (
@@ -1064,9 +1086,13 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
             ),
         )
     )
-    lp_cable = "35/16 mm²" if lp_feeder_a >= 100 else "25/16 mm²"
+    lp_cable = (
+        f"{lp_sm.cable_mm2:g}/{lp_sm.cpc_mm2:g} mm²"
+        if lp_sm is not None
+        else ("35/16 mm²" if lp_feeder_a >= 100 else "25/16 mm²")
+    )
     mdb_extra["Q-LP"] = (
-        f"{lp_feeder_a}A 4P MCCB + 100mA Type-S",
+        lp_sm.device_label if lp_sm is not None else f"{lp_feeder_a}A 4P MCCB + 100mA Type-S",
         f"{lp_cable} XLPE/SWA",
         "Sub-Main Feeder to Secondary Lighting, Small Power & IT Board (SDB-LP)",
     )
@@ -1086,9 +1112,15 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
                 ),
             )
         )
-        hv_cable = "70/35 mm²" if hv_feeder_a >= 160 else "50/25 mm²"
+        hv_cable = (
+            f"{hv_sm.cable_mm2:g}/{hv_sm.cpc_mm2:g} mm²"
+            if hv_sm is not None
+            else ("70/35 mm²" if hv_feeder_a >= 160 else "50/25 mm²")
+        )
         mdb_extra["Q-HVAC"] = (
-            f"{hv_feeder_a}A 4P MCCB (Thermal-Magnetic)",
+            hv_sm.device_label
+            if hv_sm is not None
+            else f"{hv_feeder_a}A 4P MCCB (Thermal-Magnetic)",
             f"{hv_cable} XLPE/SWA",
             "Sub-Main Feeder to Secondary 3-Phase HVAC/VRF Board (SDB-HVAC)",
         )
@@ -1101,7 +1133,7 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
             raw_slots=mdb_slots,
             circuits=design.circuits,
             extra_legend=mdb_extra,
-            incoming_supply_spec=_meter_tails_spec(main_in, True),
+            incoming_supply_spec=_meter_tails_spec(supply_in, True),
             incoming_ipf_ka=ipf_origin,
             min_device_icu_ka=max(10.0, min_icu),
             selectivity_pass=True,
@@ -1146,7 +1178,11 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
     }
     for c in lp_circs:
         lp_slots.append(_circuit_slot(c))
-    lp_ipf = round(max(2.0, ipf_origin * 0.80), 2)
+    lp_ipf = (
+        round(lp_sm.downstream_ipf_ka, 2)
+        if (lp_sm is not None and lp_sm.downstream_ipf_ka is not None)
+        else round(max(2.0, ipf_origin * 0.80), 2)
+    )
     lp_icu = 10.0 if lp_ipf > 6.0 else 6.0
     layouts.append(
         _finalize_board(
@@ -1200,7 +1236,11 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
         }
         for c in hvac_circs:
             hv_slots.append(_circuit_slot(c))
-        hv_ipf = round(max(2.5, ipf_origin * 0.85), 2)
+        hv_ipf = (
+            round(hv_sm.downstream_ipf_ka, 2)
+            if (hv_sm is not None and hv_sm.downstream_ipf_ka is not None)
+            else round(max(2.5, ipf_origin * 0.85), 2)
+        )
         hv_icu = 10.0 if hv_ipf > 6.0 else 6.0
         layouts.append(
             _finalize_board(
@@ -1235,6 +1275,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     ipf_origin = ctx.ipf_origin
     min_icu = ctx.min_icu
     is_commercial = ctx.is_commercial
+    supply_in = ctx.supply_in
     main_in = ctx.main_in
     spd_txt = ctx.spd_txt
     spd_lbl = ctx.spd_lbl
@@ -1260,9 +1301,9 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     ]
     db_extra: dict[str, tuple[str, str, str]] = {
         "Q0": (
-            f"{main_in}A {poles_lbl} Main Isolator",
-            _meter_tails_spec(main_in, is_3p),
-            "Main Incoming Supply Isolator from EAC Meter",
+            f"{main_in}A {poles_lbl} Main Isolator (IEC 60947-3)",
+            _meter_tails_spec(supply_in, is_3p),
+            "Main Incoming Supply Isolator from EAC Meter Cabinet",
         )
     }
     if design.include_tt_main_rcd_s:
@@ -1282,7 +1323,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             )
         )
         db_extra["F0"] = (
-            f"{main_in}A {poles_lbl} 100mA Type-S RCCB",
+            f"{main_in}A {poles_lbl} 100mA Type-S RCCB (IEC 61008-1)",
             "Internal Busbar",
             "Upstream Time-Delayed Selective RCD (TT Earthing)",
         )
@@ -1325,7 +1366,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             "Lockable AC Isolator + Bidirectional RCBO "
             f"({design.building.pv_capacity_kva:g} kVA)",
             "6/6 mm² Cu",
-            "Grid-Tie PV Inverter Bidirectional Feeder (EAC 2026)",
+            "RES Own Consumption PV Bidirectional Feeder (EAC 2026 Annex 1)",
         )
     for c in design.circuits:
         db_slots.append(_circuit_slot(c))
@@ -1372,7 +1413,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             raw_slots=db_slots,
             circuits=design.circuits,
             extra_legend=db_extra,
-            incoming_supply_spec=_meter_tails_spec(main_in, is_3p),
+            incoming_supply_spec=_meter_tails_spec(supply_in, is_3p),
             incoming_ipf_ka=ipf_origin,
             min_device_icu_ka=min_icu,
             selectivity_pass=sel_ok,
@@ -1645,10 +1686,14 @@ def compute_din_rail_layouts(
     design: ElectricalDesignResult,
 ) -> list[DinRailBoardLayout]:
     """Build complete IEC 61439 Main & Secondary Distribution Board designs + door schedules."""
+    from cyelec.solver.eac_compliance import iec_din_incomer_rating_a
+
     eac = design.eac_compliance
     is_3p = eac.supply_phases == 3
     spd_t12 = is_spd_type12_required(design)
     ipf_origin = design.prospective_fault_current_ka
+    supply_in = eac.recommended_main_breaker_a
+    din_main_in = iec_din_incomer_rating_a(supply_in)
     ctx = _DinBoardContext(
         design=design,
         is_3p=is_3p,
@@ -1656,7 +1701,8 @@ def compute_din_rail_layouts(
         ipf_origin=ipf_origin,
         min_icu=10.0 if ipf_origin > 6.0 else 6.0,
         is_commercial=design.building.building_type in _COMMERCIAL_BUILDING_TYPES,
-        main_in=eac.recommended_main_breaker_a,
+        supply_in=supply_in,
+        main_in=din_main_in,
         spd_txt="SPD TYPE 1+2 50kA" if spd_t12 else "SPD TYPE 2 40kA",
         spd_lbl="T1+2 50kA" if spd_t12 else "T2 40kA",
         incomer_ph="3P" if is_3p else "L1",
@@ -1666,7 +1712,7 @@ def compute_din_rail_layouts(
 
     if design.building.sub_boards:
         layouts = _build_multifloor_din_boards(ctx)
-    elif ctx.is_commercial and ctx.main_in > 100:
+    elif ctx.is_commercial and ctx.supply_in > 100:
         layouts = _build_commercial_panelboards(ctx)
     else:
         layouts = _build_single_main_db(ctx)
@@ -1776,7 +1822,7 @@ def compute_pv_and_storage_engineering(
     summer rooftop MPPT tracking window (T_cell = 70°C), EN 50618 H1Z2Z2-K DC solar
     cable voltage drop (<=1.5%), DC Type 1+2 SPD & DC load-break isolator ratings,
     and optional LiFePO4 battery storage DC protection & EPS backup changeover per
-    March 2026 EAC Technical Guide DRG. No PVS-S-1.2.
+    2026 EAC Technical Guides Annex 1 (PV 2026) & Annex 2 (Storage 2026.3).
     """
     if pv_capacity_kva <= 0.0:
         return None, []
@@ -1860,7 +1906,7 @@ def compute_pv_and_storage_engineering(
     mppt_window_pass = float(mppt_min_v) <= string_vmp_hot_70c_v <= float(mppt_max_v)
     dc_vd_pass = dc_vd_pct <= 1.5
 
-    # Optional Battery Energy Storage System (BESS) per March 2026 EAC DRG. No PVS-S-1.2
+    # Optional Battery Energy Storage System (BESS) per 2026 EAC Annex 2 (Storage Guide 2026.3)
     batt_kwh = round(brief.battery_storage_kwh, 2)
     battery_enabled = batt_kwh > 0.0
     battery_usable_kwh = 0.0
@@ -1907,7 +1953,7 @@ def compute_pv_and_storage_engineering(
             eps_spec = (
                 f"{poles} Motorized Automatic Transfer Switch (ATS / Break-Before-Make) + "
                 "Critical-Load Sub-Busbar + Dedicated Islanding TT Earth Reference "
-                "(BS 7671 Sec. 551 / EAC PVS-S-1.2 Annex VI)"
+                "(BS 7671 Sec. 551 / EAC 2026 Annex 2 Storage Guide)"
             )
 
     res = PvStorageEngineeringResult(
@@ -1984,7 +2030,7 @@ def compute_pv_and_storage_engineering(
                 severity=ReviewSeverity.INFO,
                 category="eac",
                 regulation_ref=(
-                    "EAC Technical Guide for Storage System Connections 2026 (DRG. PVS-S-1.2)"
+                    "EAC 2026 Annex 2 — Technical Guide for Storage Systems (Ed. 2026.3)"
                 ),
                 message=(
                     f"Battery storage {batt_kwh:g} kWh LiFePO4 ({battery_bus_v}V DC, "

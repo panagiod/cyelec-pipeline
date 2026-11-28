@@ -29,13 +29,21 @@ _SECTIONS: tuple[tuple[str, str, str], ...] = (
     ("01", "Switchgear & Distribution Boards", "Πίνακες Διανομής & Υλικό Προστασίας"),
     ("02", "Cables & Containment", "Καλώδια, Σωληνώσεις & Εσχάρες"),
     ("03", "Lighting & Switching", "Φωτισμός & Διακόπτες"),
-    ("04", "Power Outlets & Fixed Accessories", "Πρίζες Ισχύος & Σταθερές Συσκευές"),
+    ("04", "Power Outlets & Fixed Accessories", "Ρευματοδότες Ισχύος & Σταθερές Συσκευές"),
     ("05", "Mechanical, HVAC, Shutters & Plant", "Η/Μ Εγκαταστάσεις, Κλιματισμός, Ρολά & Αντλίες"),
     ("06", "ELV, Security, Intercom & Life Safety", "Ασθενή Ρεύματα, Ασφάλεια & Πυρανίχνευση"),
-    ("07", "Earthing, Bonding & Lightning Protection", "Γείωση, Ισοδυναμική & Αντικεραυνική"),
+    (
+        "07",
+        "Earthing, Bonding & Lightning Protection",
+        "Γείωση, Ισοδυναμική Γεφύρωση & Αντικεραυνική",
+    ),
     ("08", "External Site Works & Trenching", "Εξωτερικά Έργα & Υπόγειες Εκσκαφές"),
     ("09", "Smart Home / KNX Automation", "Έξυπνο Σπίτι / Αυτοματισμός KNX"),
-    ("10", "Testing, Commissioning & As-Builts (HMY 58)", "Δοκιμές, Πιστοποίηση ΗΜΥ 58 & As-Built"),
+    (
+        "10",
+        "Testing, Commissioning & As-Builts (HMY 58)",
+        "Δοκιμές, Πιστοποίηση Η.Μ.Υ. 58 & As-Built",
+    ),
 )
 
 

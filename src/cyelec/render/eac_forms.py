@@ -1,4 +1,4 @@
-"""Official Cyprus EAC (ΑΗΚ) & HMY 58 (ΗΜΥ 58) Bilingual Plan Approval & Test Pack Generator."""
+"""Official Cyprus EAC (ΑΗΚ) & HMY 58.18-1 Bilingual Plan Approval & Test Pack Generator."""
 
 from __future__ import annotations
 
@@ -7,13 +7,23 @@ from pathlib import Path
 
 from cyelec.models.building import BuildingType
 from cyelec.models.electrical import (
+    BreakerCurve,
     CircuitCategory,
+    DinRailBoardLayout,
+    EacProfile,
     EacProjectMetadata,
     ElectricalDesignResult,
     ReviewSeverity,
+    SolvedCircuit,
 )
 from cyelec.models.spatial import Phase2DesignResult
 from cyelec.render.templates import load_indented_css, render_template
+from cyelec.solver.eac_compliance import (
+    eac_main_feeder_spec,
+    hmy_circuit_wiring_code,
+    iec_din_incomer_rating_a,
+    suggested_eac_tariff,
+)
 
 EAC_DISTRICT_EMAILS: dict[str, str] = {
     "Nicosia / Λευκωσία": "amc-lefkosia@eac.com.cy",
@@ -23,10 +33,23 @@ EAC_DISTRICT_EMAILS: dict[str, str] = {
 }
 
 
-def _suggested_eac_tariff(btype: BuildingType) -> str:
-    if btype in (BuildingType.OFFICE, BuildingType.SHOP, BuildingType.WORKSHOP):
-        return "Code 10 — Commercial / Εμπορική Διατίμηση (verify with EAC)"
-    return "Code 01 — Domestic / Οικιακή Διατίμηση"
+def _profile_display_label(profile: EacProfile) -> str:
+    if profile == EacProfile.EAC_17TH_A3:
+        return "BS 7671:2008+A3:2015 (17η Έκδοση · Κ.Δ.Π. 168/2017 · cyprus_eac_17th_a3)"
+    return "BS 7671:2018+A2:2022 (18η Έκδοση Opt-in · cyprus_eac_18th_a2 — Verify Κ.Δ.Π. 168/2017)"
+
+
+def _statutory_badge(profile: EacProfile) -> str:
+    if profile == EacProfile.EAC_17TH_A3:
+        return "BS 7671:2008+A3:2015 · 17η Έκδοση · Κ.Δ.Π. 168/2017"
+    return "BS 7671:2018+A2:2022 · 18η Έκδοση Opt-in (Verify Κ.Δ.Π. 168/2017 3.0m Wet-Zone)"
+
+
+def _format_licence_scope(name: str, reg: str, kva_limit: str, fallback: str) -> str:
+    parts = [p for p in (name.strip(), reg.strip()) if p]
+    if kva_limit.strip():
+        parts.append(f"Όρια: {kva_limit.strip()}")
+    return " — ".join(parts) if parts else fallback
 
 
 def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, str, str, str]]:
@@ -36,6 +59,7 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
     eac = d.eac_compliance
     pb = d.phase_balance
     br = d.branding
+    meta = d.eac_metadata
 
     has_emg = any(c.spec.category == CircuitCategory.EMERGENCY_LIGHTING for c in d.circuits)
     has_fa = any(c.spec.category == CircuitCategory.FIRE_ALARM for c in d.circuits)
@@ -45,6 +69,31 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
     blockers = sum(1 for f in d.review_flags if f.severity == ReviewSeverity.BLOCKER)
     warnings = sum(1 for f in d.review_flags if f.severity == ReviewSeverity.WARNING)
     all_pass = all(c.overall_pass and c.live_adiabatic_pass for c in d.circuits)
+
+    tariff_val = (
+        meta.eac_tariff.strip()
+        if meta and meta.eac_tariff.strip()
+        else suggested_eac_tariff(
+            b.building_type,
+            ct_metering=eac.ct_metering_required,
+            diversified_kva=eac.total_diversified_kva,
+            main_breaker_a=eac.recommended_main_breaker_a,
+            supply_phases=eac.supply_phases,
+        )
+    )
+    designer_reg_val = _format_licence_scope(
+        br.etek_reg_no if br else "",
+        meta.designer_hmy_reg if meta else "",
+        meta.designer_kva_limit if meta else "",
+        "[ETEK Reg. No., Αρ. Μητρώου Η.Μ.Υ. & Όρια Ευθύνης kVA]",
+    )
+    installer_val = _format_licence_scope(
+        meta.contractor_name if meta else "",
+        meta.contractor_hmy_reg if meta else "",
+        meta.contractor_kva_limit if meta else "",
+        "[Installer Name, Αρ. Μητρώου Η.Μ.Υ. & Όρια Ευθύνης kVA — Form Ε-ΔΔ-514]",
+    )
+    incomer_a = iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
 
     return [
         ("A. Premises / Υποστατικό", "Project / Premises Title", "Τίτλος Έργου", b.project_name),
@@ -68,13 +117,12 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
                 " / ".join(
                     p
                     for p in (
-                        d.eac_metadata.district.strip(),
-                        d.eac_metadata.municipality.strip(),
+                        meta.district.strip(),
+                        meta.municipality.strip(),
                     )
                     if p
                 )
-                if d.eac_metadata
-                and (d.eac_metadata.district.strip() or d.eac_metadata.municipality.strip())
+                if meta and (meta.district.strip() or meta.municipality.strip())
                 else "[Nicosia / Limassol / Larnaca / Paphos — Complete before filing]"
             ),
         ),
@@ -83,18 +131,18 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
             "Cadastral Sheet / Plan / Plot No.",
             "Φύλλο / Σχέδιο / Αρ. Τεμαχίου",
             (
-                f"Sheet/Plan: {d.eac_metadata.sheet_plan.strip() or '___'} | "
-                f"Plot: {d.eac_metadata.plot_no.strip() or '___'}"
+                f"Sheet/Plan: {meta.sheet_plan.strip() or '___'} | "
+                f"Plot: {meta.plot_no.strip() or '___'}"
                 + (
-                    f" | Permit: {d.eac_metadata.building_permit_no.strip()}"
-                    if d.eac_metadata.building_permit_no.strip()
+                    f" | Permit: {meta.building_permit_no.strip()}"
+                    if meta.building_permit_no.strip()
                     else ""
                 )
-                if d.eac_metadata
+                if meta
                 and (
-                    d.eac_metadata.sheet_plan.strip()
-                    or d.eac_metadata.plot_no.strip()
-                    or d.eac_metadata.building_permit_no.strip()
+                    meta.sheet_plan.strip()
+                    or meta.plot_no.strip()
+                    or meta.building_permit_no.strip()
                 )
                 else "[Sheet ___ / Plan ___ / Plot ___ — Attach Title Deed & Site Plan]"
             ),
@@ -104,8 +152,8 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
             "Property Owner / Applicant",
             "Ιδιοκτήτης / Αιτητής",
             (
-                d.eac_metadata.owner_name.strip()
-                if d.eac_metadata and d.eac_metadata.owner_name.strip()
+                meta.owner_name.strip()
+                if meta and meta.owner_name.strip()
                 else "[Owner Full Name & ID / Company Reg. No.]"
             ),
         ),
@@ -114,68 +162,49 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
             "EAC Premises / Account No.",
             "Αρ. Υποστατικού / Λογαριασμού ΑΗΚ",
             (
-                d.eac_metadata.eac_premises_no.strip()
-                if d.eac_metadata and d.eac_metadata.eac_premises_no.strip()
+                meta.eac_premises_no.strip()
+                if meta and meta.eac_premises_no.strip()
                 else "[Complete from EAC Application / Existing Bill]"
             ),
         ),
         (
             "A. Premises / Υποστατικό",
-            "EAC Tariff Code",
+            "EAC Tariff Code (March 2026 Schedule)",
             "Διατίμηση ΑΗΚ",
-            (
-                d.eac_metadata.eac_tariff.strip()
-                if d.eac_metadata and d.eac_metadata.eac_tariff.strip()
-                else _suggested_eac_tariff(b.building_type)
-            ),
+            tariff_val,
         ),
         (
-            "B. ETEK Designer & Contractor / Ε-ΔΔ-516",
+            "B. ETEK Designer (Part E) & HMY Installer (Part Z) / Ε-ΔΔ-516",
             "Consulting Practice",
             "Μελετητικό Γραφείο ΕΤΕΚ",
             (br.firm_name if br and br.firm_name else "[ETEK Licensed Practice]"),
         ),
         (
-            "B. ETEK Designer & Contractor / Ε-ΔΔ-516",
-            "Lead Electrical Engineer",
-            "Υπεύθυνος Μελετητής ΕΤΕΚ",
+            "B. ETEK Designer (Part E) & HMY Installer (Part Z) / Ε-ΔΔ-516",
+            "Lead Electrical Designer (Part E)",
+            "Υπεύθυνος Μελετητής ΕΤΕΚ (Μέρος Ε)",
             (br.engineer_name if br and br.engineer_name else "[Name & Signature]"),
         ),
         (
-            "B. ETEK Designer & Contractor / Ε-ΔΔ-516",
-            "ETEK Registration No.",
-            "Αρ. Μητρώου ΕΤΕΚ",
-            (br.etek_reg_no if br and br.etek_reg_no else "[ETEK-E-XXXX]"),
+            "B. ETEK Designer (Part E) & HMY Installer (Part Z) / Ε-ΔΔ-516",
+            "Designer ETEK & HMY Reg. / kVA Scope (Part E)",
+            "Αρ. Μητρώου ΕΤΕΚ & Η.Μ.Υ. / Όρια Ευθύνης (kVA)",
+            designer_reg_val,
         ),
         (
-            "B. ETEK Designer & Contractor / Ε-ΔΔ-516",
-            "Licensed Installer (Class A/B/C)",
-            "Αδειούχος Εγκαταστάτης (Ε-ΔΔ-514)",
-            (
-                " — ".join(
-                    p
-                    for p in (
-                        d.eac_metadata.contractor_name.strip(),
-                        d.eac_metadata.contractor_hmy_reg.strip(),
-                    )
-                    if p
-                )
-                if d.eac_metadata
-                and (
-                    d.eac_metadata.contractor_name.strip()
-                    or d.eac_metadata.contractor_hmy_reg.strip()
-                )
-                else "[Contractor Name & HMY Licence No. — Complete at inspection]"
-            ),
+            "B. ETEK Designer (Part E) & HMY Installer (Part Z) / Ε-ΔΔ-516",
+            "Licensed HMY Installer — Reg. No. & kVA Scope (Part Z)",
+            "Αδειούχος Εγκαταστάτης Η.Μ.Υ. — Αρ. Μητρώου & Όρια (kVA)",
+            installer_val,
         ),
         (
-            "B. ETEK Designer & Contractor / Ε-ΔΔ-516",
+            "B. ETEK Designer (Part E) & HMY Installer (Part Z) / Ε-ΔΔ-516",
             "Applicable BS 7671 / EAC Profile",
-            "Εφαρμοστέοι Κανονισμοί ΑΗΚ",
-            eac.eac_profile.value,
+            "Εφαρμοστέοι Κανονισμοί ΑΗΚ / Η.Μ.Υ.",
+            _profile_display_label(eac.eac_profile),
         ),
         (
-            "B. ETEK Designer & Contractor / Ε-ΔΔ-516",
+            "B. ETEK Designer (Part E) & HMY Installer (Part Z) / Ε-ΔΔ-516",
             "Deterministic Input SHA-256",
             "Ψηφιακό Αποτύπωμα Μελέτης",
             d.provenance.input_sha256[:24],
@@ -197,9 +226,10 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
         ),
         (
             "C. EAC Supply & Metering / Παροχή ΑΗΚ",
-            "Supply Phases & Main Breaker",
-            "Φάσεις & Κύριος Διακόπτης",
-            f"{eac.supply_phases}-Phase / {eac.recommended_main_breaker_a} A",
+            "Supply Phases & Consumer Main Isolator",
+            "Φάσεις & Κύριος Διακόπτης Απομόνωσης",
+            f"{eac.supply_phases}-Phase / EAC {eac.recommended_main_breaker_a} A "
+            f"(DB Incomer: {incomer_a} A IEC)",
         ),
         (
             "C. EAC Supply & Metering / Παροχή ΑΗΚ",
@@ -224,7 +254,7 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
         (
             "C. EAC Supply & Metering / Παροχή ΑΗΚ",
             "CT Metering Cabinet (>100 A/phase)",
-            "Θάλαμος Μετρητών CT",
+            "Ερμάριο / Θάλαμος Μετρητών CT",
             "REQUIRED (EAC CT Chamber)" if eac.ct_metering_required else "Not Required (Direct)",
         ),
         (
@@ -241,30 +271,37 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
             "C. EAC Supply & Metering / Παροχή ΑΗΚ",
             "Earthing System & Design Ze / Ra",
             "Σύστημα Γείωσης & Αντίσταση",
-            f"{d.earthing_system.value} ({d.ze_or_ra_ohm:.2f} Ω)",
+            (
+                f"{d.earthing_system.value} ({d.ze_or_ra_ohm:.2f} Ω)"
+                + (
+                    " — Private MV/LV Substation Only"
+                    if d.earthing_system.value == "TN-S"
+                    else ""
+                )
+            ),
         ),
         (
             "C. EAC Supply & Metering / Παροχή ΑΗΚ",
             "Prospective Fault Current (Ipf)",
-            "Αναμενόμενο Ρεύμα Βραχυκύκλωσης",
+            "Προσδοκώμενο Ρεύμα Σφάλματος",
             f"{d.prospective_fault_current_ka:.1f} kA at Origin",
         ),
         (
             "D. Special Systems & Renewables / Ειδικές Εγκαταστάσεις",
-            "Photovoltaic (PV) Net-Metering / Billing",
-            "Φωτοβολταϊκό Σύστημα (Φ/Β)",
+            "RES System for Own Consumption (EAC 2026)",
+            "Σύστημα ΑΠΕ για Ιδία Κατανάλωση (Ε-ΔΔ-806/807/744)",
             (
-                f"{b.pv_capacity_kva:g} kVA (Attach EAC RES Sheet)"
+                f"{b.pv_capacity_kva:g} kVA (Attach EAC 2026 Annex 1 / 2 & Forms Ε-ΔΔ-806/807)"
                 if b.pv_capacity_kva > 0
                 else "Not installed (0 kVA)"
             ),
         ),
         (
             "D. Special Systems & Renewables / Ειδικές Εγκαταστάσεις",
-            "EV Charging Point (BS 7671 Sec 722)",
-            "Σημείο Φόρτισης EV",
+            "EV Charging Point (BS 7671 Sec 722 / EAC Annex 3-4)",
+            "Σταθμός Επαναφόρτισης EV (Παρ. 3 & 4)",
             (
-                f"{b.ev_charger_kw:g} kW (Type A+6mA DC / Type B)"
+                f"{b.ev_charger_kw:g} kW (Type A+6mA DC / Type B — Attach EAC Annex 3 & 4)"
                 if has_ev
                 else "Not installed (0 kW)"
             ),
@@ -301,15 +338,6 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
     ]
 
 
-def _hmy_wiring_code(category: CircuitCategory, cable_mm2: float, is_outdoor_or_site: bool) -> str:
-    """Return official Cyprus HMY 58.18-1 Table A Wiring Type Code (A–O)."""
-    if is_outdoor_or_site or category in (CircuitCategory.GATE_GARAGE, CircuitCategory.EV_CHARGER):
-        return "G" if cable_mm2 >= 4.0 else "F"
-    if cable_mm2 >= 16.0:
-        return "G"
-    return "C"  # Official HMY 58.18-1 Code C: PVC insulated cables in non-metallic conduit
-
-
 def _count_circuit_points(result: Phase2DesignResult) -> dict[str, int]:
     """Count placed electrical points supplied per final circuit for HMY 58.18-1 Table A."""
     counts: dict[str, int] = {}
@@ -329,8 +357,18 @@ def _is_commercial_type(btype: BuildingType) -> bool:
     )
 
 
+def _device_kind_and_type(c: SolvedCircuit) -> tuple[str, str]:
+    """Split protective device into official HMY 58.18-1 columns (Είδος Συσκευής, Τύπος)."""
+    if c.breaker_curve == BreakerCurve.BS88:
+        return "BS 88-2 Fuse", "gG"
+    if c.breaker_curve == BreakerCurve.MCCB or c.breaker_in_a > 63:
+        return "MCCB", "TM"
+    kind = "RCBO" if c.spec.rcd_protected else "MCB"
+    return kind, c.breaker_curve.value
+
+
 def _render_pv_storage_html(d: ElectricalDesignResult) -> str:
-    """Render official 2026 EAC Annex VII PV DC Array & Battery Storage HTML section."""
+    """Render official 2026 EAC Annex 1 (PV) & Annex 2 (Storage) HTML technical schedule."""
     pvs = d.pv_storage_design
     if pvs is None:
         return ""
@@ -349,18 +387,18 @@ def _render_pv_storage_html(d: ElectricalDesignResult) -> str:
         )
         if pvs.eps_backup_enabled:
             bess_rows += (
-                "<tr><td><strong>EPS Critical-Load Backup (Annex VI)</strong></td>"
+                "<tr><td><strong>EPS Critical-Load Backup (Annex 2)</strong></td>"
                 f"<td>{esc(pvs.eps_changeover_spec)}</td></tr>"
             )
     else:
         bess_rows = (
             "<tr><td><strong>Battery Storage (BESS) / Αποθήκευση</strong></td>"
             "<td>Hybrid Inverter Storage-Ready (0 kWh installed — "
-            "upgradeable under EAC PVS-S-1.2)</td></tr>"
+            "upgradeable under EAC 2026 Annex 2 Storage Guide 2026.3)</td></tr>"
         )
     return (
-        "<h2>G. Official 2026 EAC Annex VII — PV DC Array &amp; "
-        "Battery Storage (DRG. PVS-S-1.2)</h2>"
+        "<h2>G. Official 2026 EAC RES Own Consumption — PV Array &amp; Battery Storage "
+        "(Παράρτημα 1 &amp; Παράρτημα 2 · Έκδοση 2026)</h2>"
         "<table><thead><tr>"
         "<th style='width:38%'>PV / Storage Parameter (BS 7671 Sec. 712 / EAC 2026)</th>"
         "<th>Engineered Value / Υπολογισμένη Τιμή</th>"
@@ -494,10 +532,147 @@ def _render_grouped_application_tables(rows: list[tuple[str, str, str, str]]) ->
     return "".join(grouped_html)
 
 
+def _render_per_board_table_a_html(
+    result: Phase2DesignResult,
+    points_by_cid: dict[str, int],
+) -> str:
+    """Render official HMY 58.18-1 Table A per distribution board (Main + Πρόσθετος Πίνακας)."""
+    d = result.design
+    eac = d.eac_compliance
+    by_board: dict[str, list[SolvedCircuit]] = {}
+    for c in d.circuits:
+        by_board.setdefault(c.spec.board_id, []).append(c)
+
+    board_layouts: dict[str, DinRailBoardLayout] = {
+        bd.board_id: bd for bd in d.din_rail_boards
+    }
+    sub_by_id = {sm.board_id: sm for sm in d.sub_mains}
+    ordered_bids: list[str] = []
+    for bd in d.din_rail_boards:
+        if bd.board_id in by_board and bd.board_id not in ordered_bids:
+            ordered_bids.append(bd.board_id)
+    for bid in by_board:
+        if bid not in ordered_bids:
+            ordered_bids.append(bid)
+
+    blocks: list[str] = []
+    for idx, bid in enumerate(ordered_bids):
+        b_ckts = by_board[bid]
+        layout = board_layouts.get(bid)
+        sm = sub_by_id.get(bid)
+        is_primary = idx == 0 and sm is None
+        board_heading = (
+            f"ΠΙΝΑΚΑΣ ΔΙΑΝΟΜΗΣ (Αρ. Αναφοράς: {bid}) — Κύριος Πίνακας / Main DB"
+            if is_primary
+            else f"ΠΡΟΣΘΕΤΟΣ ΠΙΝΑΚΑΣ ΤΗΣ ΕΓΚΑΤΑΣΤΑΣΗΣ (Αρ. Αναφοράς: {bid}) — Secondary DB"
+        )
+        is_3p_brd = sm.is_three_phase if sm is not None else (eac.supply_phases == 3)
+        phase_volt = "3Φ + N (400 / 230 V)" if is_3p_brd else "1Φ + N (230 V)"
+        fed_from = (
+            f"{sm.parent_board_id} ({sm.device_label})"
+            if sm is not None
+            else "Ερμάριο Μετρητή ΑΗΚ"
+        )
+        incomer_slot = (
+            next(
+                (sl for r in layout.rows for sl in r.slots if sl.kind == "incomer"),
+                None,
+            )
+            if layout is not None
+            else None
+        )
+        incomer_desc = (
+            f"{incomer_slot.label} (In={incomer_slot.rating_a} A)"
+            if incomer_slot is not None and incomer_slot.rating_a
+            else f"{iec_din_incomer_rating_a(eac.recommended_main_breaker_a)} A "
+            f"{'4P' if is_3p_brd else '2P'} Isolator"
+        )
+        ipf_ka = (
+            layout.incoming_ipf_ka
+            if layout is not None
+            else (
+                sm.downstream_ipf_ka
+                if (sm is not None and sm.downstream_ipf_ka is not None)
+                else d.prospective_fault_current_ka
+            )
+        )
+        icu_ka = layout.min_device_icu_ka if layout is not None else (10.0 if ipf_ka > 6.0 else 6.0)
+
+        rows_html: list[str] = []
+        for c in b_ckts:
+            wcode = hmy_circuit_wiring_code(c.spec.category, c.spec.description, c.cable_mm2)
+            pts_n = points_by_cid.get(c.spec.circuit_id, max(1, len(c.spec.room_ids)))
+            is_ring = c.spec.topology.value == "ring_final"
+            ring_cell = "&#9744;" if is_ring else "&mdash;"
+            dev_kind, dev_type = _device_kind_and_type(c)
+            rcd_cell = f"{c.spec.rcd_idn_ma}" if c.spec.rcd_idn_ma else "&mdash;"
+            way_txt = (
+                f"<strong>{esc(c.board_way_ref)}</strong> ({esc(c.spec.circuit_id)})"
+                if c.board_way_ref
+                else f"<strong>{esc(c.spec.circuit_id)}</strong>/{esc(c.phase.value)}"
+            )
+            remarks = "Ring Final" if is_ring else ("3P" if c.spec.is_three_phase else "")
+            rows_html.append(
+                "<tr>"
+                f"<td>{way_txt}</td>"
+                f"<td>{esc(c.spec.description)}</td>"
+                f"<td style='text-align:center'><strong>{wcode}</strong></td>"
+                f"<td style='text-align:center'>{pts_n}</td>"
+                f"<td>{c.cable_mm2:g}/{c.cpc_mm2:g}</td>"
+                f"<td>{esc(dev_kind)}</td>"
+                f"<td style='text-align:center'>{esc(dev_type)}</td>"
+                f"<td style='text-align:center'>{c.breaker_in_a}</td>"
+                f"<td style='text-align:center'>{rcd_cell}</td>"
+                f"<td>{c.zs_max_ohm:.2f}</td>"
+                f"<td></td>"
+                f"<td style='text-align:center'>{ring_cell}</td>"
+                f"<td></td><td></td><td></td>"
+                f"<td>{c.voltage_drop_pct:.2f}%</td>"
+                f"<td></td>"
+                f"<td>{esc(remarks)}</td>"
+                "</tr>"
+            )
+
+        blocks.append(
+            f"<table class='test-tbl' style='margin-bottom:8px;'>"
+            f"<thead>"
+            f"<tr><th colspan='18' style='text-align:left;'>{esc(board_heading)}</th></tr>"
+            f"<tr>"
+            f"<td colspan='4'><strong>Φάσεις / Τάση:</strong> {esc(phase_volt)}</td>"
+            f"<td colspan='5'><strong>Τροφοδότηση από:</strong> {esc(fed_from)}</td>"
+            f"<td colspan='4'><strong>Κεντρική Συσκευή:</strong> {esc(incomer_desc)}</td>"
+            f"<td colspan='3'><strong>Προσδ. Ipf:</strong> {ipf_ka:.2f} kA</td>"
+            f"<td colspan='2'><strong>Icn / Icu:</strong> ≥{icu_ka:g} kA</td>"
+            f"</tr>"
+            f"<tr>"
+            f"<th>Αρ./Φάση</th>"
+            f"<th>Περιγραφή Κυκλώματος</th>"
+            f"<th>Κωδ. Συρμ.</th>"
+            f"<th>Αρ. Σημείων</th>"
+            f"<th>L/N / CPC (mm²)</th>"
+            f"<th>Είδος</th>"
+            f"<th>Τύπος</th>"
+            f"<th>In (A)</th>"
+            f"<th>IΔn (mA)</th>"
+            f"<th>Max Zs (Ω)</th>"
+            f"<th>R1+R2 (Ω)</th>"
+            f"<th>Δακτ. (✓)</th>"
+            f"<th>IR (MΩ)</th>"
+            f"<th>Zs (Ω)</th>"
+            f"<th>Πολ. (✓)</th>"
+            f"<th>ΔV (%)</th>"
+            f"<th>Λειτ. (✓)</th>"
+            f"<th>Σχόλια</th>"
+            f"</tr></thead>"
+            f"<tbody>{''.join(rows_html)}</tbody></table>"
+        )
+    return "".join(blocks)
+
+
 def _render_hmy_table_a_and_b_rows(
     result: Phase2DesignResult,
 ) -> tuple[str, str, str, str]:
-    """Build sub-main section, HMY Table A circuit rows, Table B inspection rows & checklist."""
+    """Build sub-main section, per-board HMY Table A HTML, checklist & Table B rows."""
     d = result.design
     eac = d.eac_compliance
     points_by_cid = _count_circuit_points(result)
@@ -520,41 +695,12 @@ def _render_hmy_table_a_and_b_rows(
         submain_section = (
             "<h2>F. Sub-Distribution Boards &amp; Sub-Mains / Υποπίνακες</h2>"
             "<table><thead><tr>"
-            "<th>Board</th><th>Parent</th><th>Floor</th><th>Upstream Protection</th>"
+            "<th>Board</th><th>Parent</th><th>Floor / Role</th><th>Upstream Protection</th>"
             "<th>Sub-Main Cable</th><th>Cumul. L / P ΔV</th><th>Downstream Ipf</th>"
             f"</tr></thead><tbody>{sm_rows}</tbody></table>"
         )
 
-    hmy_rows_parts: list[str] = []
-    for c in d.circuits:
-        is_site_cct = any(
-            tok in c.spec.description.lower()
-            for tok in ("external", "garden", "gate", "ev charger", "pool")
-        )
-        wcode = _hmy_wiring_code(c.spec.category, c.cable_mm2, is_site_cct)
-        pts_n = points_by_cid.get(c.spec.circuit_id, max(1, len(c.spec.room_ids)))
-        is_ring = c.spec.topology.value == "ring_final"
-        ring_cell = "&#9744;" if is_ring else "&mdash;"
-        rcd_cell = f"{c.spec.rcd_idn_ma}mA" if c.spec.rcd_idn_ma else "&mdash;"
-        hmy_rows_parts.append(
-            "<tr>"
-            f"<td>{esc(c.spec.board_id)}</td>"
-            f"<td><strong>{esc(c.spec.circuit_id)}</strong>/{esc(c.phase.value)}</td>"
-            f"<td>{esc(c.spec.description)}</td>"
-            f"<td style='text-align:center'><strong>{wcode}</strong></td>"
-            f"<td style='text-align:center'>{pts_n}</td>"
-            f"<td>{c.cable_mm2:g}/{c.cpc_mm2:g}</td>"
-            f"<td>{esc(c.device_label)}</td>"
-            f"<td style='text-align:center'>{rcd_cell}</td>"
-            f"<td>{c.zs_max_ohm:.2f}</td>"
-            f"<td></td>"
-            f"<td style='text-align:center'>{ring_cell}</td>"
-            f"<td></td><td></td><td></td>"
-            f"<td>{c.voltage_drop_pct:.2f}%</td>"
-            f"<td></td>"
-            "</tr>"
-        )
-    hmy_rows = "".join(hmy_rows_parts)
+    hmy_table_a_boards = _render_per_board_table_a_html(result, points_by_cid)
 
     checklist_items: list[tuple[str, bool]] = [
         (
@@ -562,34 +708,38 @@ def _render_hmy_table_a_and_b_rows(
             False,
         ),
         (
-            "2. Υπεύθυνη Δήλωση Αδειούχου Μελετητή ΕΤΕΚ & Εγκαταστάτη (Έντυπο Ε-ΔΔ-516)",
+            "2. Συμπληρωματικά Στοιχεία Μελετητή για Νέα Παροχή (Έντυπο Ε-ΔΔ-740)",
+            False,
+        ),
+        (
+            "3. Υπεύθυνη Δήλωση Αδειούχου Μελετητή ΕΤΕΚ & Εγκαταστάτη (Έντυπο Ε-ΔΔ-516)",
             True,
         ),
         (
-            "3. Πιστοποιητικό Καταλληλότητας Ηλεκτρικής Εγκατάστασης "
+            "4. Πιστοποιητικό Καταλληλότητας Ηλεκτρικής Εγκατάστασης "
             "(Έντυπο Η.Μ.Υ. 58.18-1 — Πίνακες Α & Β)",
             True,
         ),
         (
-            "4. Δήλωση Ηλεκτρολόγου ότι η Εγκατάσταση είναι Έτοιμη για Έλεγχο (Έντυπο Ε-ΔΔ-514)",
+            "5. Δήλωση Ηλεκτρολόγου ότι η Εγκατάσταση είναι Έτοιμη για Έλεγχο (Έντυπο Ε-ΔΔ-514)",
             True,
         ),
-        ("5. Μονογραμμικά Ηλεκτρολογικά Διαγράμματα (SLD — E-201 with Earthing & SPD)", True),
-        ("6. Ηλεκτρολογικές Κατόψεις ISO A3/A1 @ 1:50–1:100 (E-101, E-102, E-103, E-104)", True),
-        ("7. Αντίγραφο Άδειας Μελετητή ΕΤΕΚ & Εγκαταστάτη ΗΜΥ + Κτηματολογικό Σχέδιο", False),
-        ("8. BS 7671 Load Schedule, Voltage Drop, Zs & Adiabatic Calculation Pack", True),
+        ("6. Μονογραμμικά Ηλεκτρολογικά Διαγράμματα (SLD — E-201 with Earthing & SPD)", True),
+        ("7. Ηλεκτρολογικές Κατόψεις ISO A3/A1 @ 1:50–1:100 (E-101, E-102, E-103, E-104)", True),
+        ("8. Αντίγραφο Άδειας Μελετητή ΕΤΕΚ & Εγκαταστάτη Η.Μ.Υ. + Κτηματολογικό Σχέδιο", False),
+        ("9. BS 7671 Load Schedule, Voltage Drop, Zs & Adiabatic Calculation Pack", True),
     ]
     if d.building.pv_capacity_kva > 0:
         checklist_items.extend(
             [
                 (
-                    "9. Δήλωση Εγκαταστάτη Φ/Β ≤30 kW (Ε-ΔΔ-709) & "
-                    "Υπεύθυνη Δήλωση Μελετητή (Ε-ΔΔ-744 / Παράρτημα VI)",
+                    "10. Αίτηση Συστήματος ΑΠΕ για Ιδία Κατανάλωση (Ε-ΔΔ-806 / Ε-ΔΔ-807) & "
+                    "Δηλώσεις Εγκαταστάτη / Μελετητή (Ε-ΔΔ-709 / Ε-ΔΔ-744)",
                     False,
                 ),
                 (
-                    "10. Πίνακας Παραμέτρων Φ/Β & Αποθήκευσης (Παράρτημα VII) + "
-                    "Βεβαίωση ≤20 kW (Παράρτημα IV) + Δέκτες R1/R2",
+                    "11. Παράρτημα 1 (Τεχνικός Οδηγός Σύνδεσης Συστημάτων ΑΠΕ — Έκδοση 2026) & "
+                    "Παράρτημα 2 (Συστήματα Αποθήκευσης — Έκδοση 2026.3) + Δέκτες R1/R2",
                     False,
                 ),
             ]
@@ -597,8 +747,8 @@ def _render_hmy_table_a_and_b_rows(
     if d.building.ev_charger_kw > 0:
         checklist_items.append(
             (
-                "EV. Αίτηση-Ενημέρωση & Πίνακας Παραμέτρων Φόρτισης EV "
-                "(BS 7671 Sec. 722 / EAC EV Guide 2026)",
+                "EV. Παράρτημα 3 (Έντυπο Αίτησης-Ενημέρωσης) & Παράρτημα 4 (Πίνακας "
+                "Κατασκευαστικών & Λειτουργικών Παραμέτρων Σταθμών Επαναφόρτισης EV)",
                 False,
             )
         )
@@ -650,7 +800,7 @@ def _render_hmy_table_a_and_b_rows(
         ),
         (
             "8. Ορθή σύνδεση & σύσφιξη αγωγών",
-            "18. Παρουσία προστασίας έναντι Υπέρτασης (SPD)",
+            "18. Παρουσία Συσκευής Προστασίας από Υπέρταση (SPD)",
         ),
         (
             "9. Διατομή αγωγών (Iz ≥ In) & πτώση τάσης (≤3%/5%)",
@@ -658,17 +808,19 @@ def _render_hmy_table_a_and_b_rows(
         ),
         (
             "10. Χωροθέτηση εξοπλισμού απομόνωσης & διακοπής",
-            "Β. Μετρήσεις: Ra/Ze, Ipf, RCD (≤200ms/≤40ms), IR≥1MΩ",
+            "Β. Μετρήσεις Επιθεωρητή: Ra/Ze, Ipf, RCD (≤200ms/≤40ms), IR≥1MΩ",
         ),
     ]
+    mark_box = "&#9744;✓ &nbsp;&#9744;X &nbsp;&#9744;Δ/Ε"
     table_b_rows = "".join(
-        f"<tr><td style='width:44%'>{esc(left)}</td>"
-        f"<td style='width:6%;text-align:center'>&#9744;</td>"
-        f"<td style='width:44%'>{esc(right)}</td>"
-        f"<td style='width:6%;text-align:center'>&#9744;</td></tr>"
+        f"<tr><td style='width:39%'>{esc(left)}</td>"
+        f"<td style='width:11%;text-align:center;white-space:nowrap;font-size:7pt'>{mark_box}</td>"
+        f"<td style='width:39%'>{esc(right)}</td>"
+        f"<td style='width:11%;text-align:center;white-space:nowrap;font-size:7pt'>{mark_box}</td>"
+        f"</tr>"
         for left, right in table_b_items
     )
-    return submain_section, hmy_rows, chk_rows, table_b_rows
+    return submain_section, hmy_table_a_boards, chk_rows, table_b_rows
 
 
 def render_eac_application_form_html(result: Phase2DesignResult) -> str:
@@ -690,14 +842,12 @@ def render_eac_application_form_html(result: Phase2DesignResult) -> str:
     rem_lighting_vd_pct = max(0.50, round(3.0 - upstream_vd_pct, 2))
     rem_power_vd_pct = max(1.00, round(5.0 - upstream_vd_pct, 2))
 
-    main_a = eac.recommended_main_breaker_a
-    cores = 4 if eac.supply_phases == 3 else 2
-    if eac.ct_metering_required or main_a > 100:
-        main_cable_spec = f"Code G (XLPE/SWA) · {cores}×50 mm² Cu / 25 mm² PE"
-    elif main_a > 63:
-        main_cable_spec = f"Code C (XLPE/PVC) · {cores}×25 mm² Cu / 16 mm² PE"
-    else:
-        main_cable_spec = f"Code C (XLPE/PVC) · {cores}×16 mm² Cu / 16 mm² PE"
+    main_wcode, main_feeder_desc = eac_main_feeder_spec(
+        eac.recommended_main_breaker_a,
+        eac.supply_phases,
+        ct_metering=eac.ct_metering_required,
+    )
+    main_cable_spec = f"Code {main_wcode} · {main_feeder_desc}"
 
     meta = d.eac_metadata
     is_overhead = bool(meta is not None and meta.supply_connection_type == "overhead")
@@ -715,37 +865,51 @@ def render_eac_application_form_html(result: Phase2DesignResult) -> str:
     )
     mb_box, sb_box, comm_summary_row = _render_commissioning_boxes(meta)
     grouped_html = _render_grouped_application_tables(rows)
-    submain_section, hmy_rows, chk_rows, table_b_rows = _render_hmy_table_a_and_b_rows(result)
+    submain_section, hmy_table_a_boards, chk_rows, table_b_rows = _render_hmy_table_a_and_b_rows(
+        result
+    )
     pv_storage_section = _render_pv_storage_html(d)
     district_rows = "".join(
         f"<tr><td>{esc(dist)}</td><td><code>{esc(email)}</code></td></tr>"
         for dist, email in EAC_DISTRICT_EMAILS.items()
     )
     poles_lbl = "4P" if eac.supply_phases == 3 else "2P"
+    incomer_a = iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
+    incomer_kind = "MCCB" if (eac.ct_metering_required or incomer_a > 100) else "Main Isolator"
+    main_incomer_lbl = (
+        f"{incomer_a} A {poles_lbl} {incomer_kind} "
+        f"(Supply: {eac.recommended_main_breaker_a} A)"
+    )
     origin_rcd_lbl = (
-        "100 mA Type-S (130–500 ms)"
+        f"{incomer_a} A {poles_lbl} 100 mA Type-S (130–500 ms)"
         if d.earthing_system.value == "TT"
         else "N/A (TN-C-S — 30 mA RCBOs at DB)"
+    )
+    earthing_note = (
+        f"{d.earthing_system.value} (Design Ze/Ra = {d.ze_or_ra_ohm:.2f} Ω)"
+        + (
+            " · Private MV/LV Substation Only"
+            if d.earthing_system.value == "TN-S"
+            else ""
+        )
     )
     return render_template(
         "eac_application_form.html",
         {
             "__PROJECT_NAME__": esc(d.building.project_name),
             "__EAC_FORM_CSS__": load_indented_css("eac_application_form.css"),
+            "__STATUTORY_STD_BADGE__": esc(_statutory_badge(eac.eac_profile)),
             "__GROUPED_HTML__": grouped_html,
             "__SUBMAIN_SECTION__": submain_section,
             "__PV_STORAGE_SECTION__": pv_storage_section,
             "__REINSPECTION_TEXT__": esc(reinspection_text),
-            "__EARTHING_DETAIL__": (
-                f"{esc(d.earthing_system.value)} (Design Ze/Ra = {d.ze_or_ra_ohm:.2f} Ω)"
-            ),
+            "__EARTHING_DETAIL__": esc(earthing_note),
             "__SUPPLY_CHK_HTML__": supply_chk_html,
             "__MAIN_CABLE_SPEC__": esc(main_cable_spec),
             "__MAIN_FEEDER_VD_PCT__": f"{main_feeder_vd_pct:.2f}",
             "__REM_LIGHTING_VD_PCT__": f"{rem_lighting_vd_pct:.2f}",
             "__REM_POWER_VD_PCT__": f"{rem_power_vd_pct:.2f}",
-            "__MAIN_BREAKER_A__": str(eac.recommended_main_breaker_a),
-            "__POLES_LBL__": poles_lbl,
+            "__MAIN_INCOMER_LBL__": esc(main_incomer_lbl),
             "__IPF_KA__": f"{d.prospective_fault_current_ka:.1f}",
             "__ORIGIN_RCD_LBL__": esc(origin_rcd_lbl),
             "__COMM_SUMMARY_ROW__": comm_summary_row,
@@ -756,7 +920,7 @@ def render_eac_application_form_html(result: Phase2DesignResult) -> str:
             "__SPD_IN__": esc(spd_in),
             "__SPD_UP__": esc(spd_up),
             "__SPD_UC__": esc(spd_uc),
-            "__HMY_ROWS__": hmy_rows,
+            "__HMY_TABLE_A_BOARDS__": hmy_table_a_boards,
             "__TABLE_B_ROWS__": table_b_rows,
             "__CHK_ROWS__": chk_rows,
             "__DISTRICT_ROWS__": district_rows,
@@ -770,7 +934,7 @@ def export_eac_application_form(
     *,
     export_pdf: bool = False,
 ) -> dict[str, Path]:
-    """Write Cyprus EAC (Ε-ΔΔ-516) + HMY 58 Application Form HTML (and optional WeasyPrint PDF)."""
+    """Write Cyprus EAC (Ε-ΔΔ-516) + HMY 58.18-1 Application Form HTML (and optional PDF)."""
     from cyelec.render.pdf_export import export_html_to_pdf
 
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -295,7 +295,7 @@ def render_site_plan_dxf(result: Phase2DesignResult) -> Drawing:
         "5. Main Equipotential Bonding: 10mm2 Cu Water/Gas/MET",
         f"6. Garden Lighting: {info['n_bollards']}x IP65 Bollards (Photocell/Timer)",
         f"7. Exterior CCTV: {info['n_cams']}x IP67 PoE Cameras (Cat6 to NVR)",
-        f"8. Roof PV: {info['pv_kva']:g} kVA Net-Metering AC+DC Riser"
+        f"8. Roof PV: {info['pv_kva']:g} kVA RES Own Consumption AC+DC Riser (EAC 2026)"
         if info["has_pv"]
         else "8. Roof PV: Spare 32mm Conduit Provision to Roof",
     ]
@@ -363,11 +363,18 @@ def _wrap_svg_bullet(
 
 def render_site_plan_svg(result: Phase2DesignResult) -> str:
     """Render E-104 Site Works, Trenching, Earthing & IEC 62305-2 LPS sheet as vector SVG."""
+    from cyelec.render.i18n import t, t_pair
+
     d = result.design
     b = d.building
+    lang = d.report_language
     info = _site_geometry_summary(result)
     lps = info["lps"]
-    lps_verdict = lps.recommended_lps_class if lps else "External LPS Not Required"
+    lps_verdict = (
+        lps.recommended_lps_class
+        if lps
+        else t_pair("External LPS Not Required", "Δεν Απαιτείται Εξωτερική Αντικεραυνική", lang)
+    )
     lps_spd = lps.spd_requirement if lps else "Type 2 SPD (40kA) at MDB"
     lps_r1 = f"{lps.risk_r1:.2e}" if lps else "N/A"
     lps_ad = f"{lps.collection_area_ad_m2:.0f} m²" if lps else "N/A"
@@ -377,21 +384,43 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
     w_sm = 'class="wsm"'
 
     panel_w = 1072.0 - 700.0
-    verdict_lines = _wrap_svg_bullet(f"• Verdict: {lps_verdict}", panel_w, 9.5, bold=True)
-    spd_lines = _wrap_svg_bullet(f"• Surge Protection: {lps_spd}", panel_w, 9.3)
+    verdict_lbl = t_pair("Verdict", "Πόρισμα", lang)
+    spd_lbl = t_pair("Surge Protection (SPD)", "Προστασία Υπέρτασης (SPD)", lang)
+    verdict_lines = _wrap_svg_bullet(f"• {verdict_lbl}: {lps_verdict}", panel_w, 9.5, bold=True)
+    spd_lines = _wrap_svg_bullet(f"• {spd_lbl}: {lps_spd}", panel_w, 9.3)
 
     # Full-length (wrapped) title band
     title_lines = wrap_text_to_width(
-        f"E-104 SITE WORKS, TRENCHING, EARTHING & LPS — {b.project_name}", 1064.0, 15.0, bold=True
+        f"{t('sheet_e104', lang)} — {b.project_name}", 1064.0, 15.0, bold=True
     )
-    sub_lines = wrap_text_to_width(
+    sub_txt = t_pair(
         f"Plot: {info['plot_w']}m x {info['plot_l']}m (Setback {info['setback']}m) | "
         f"{d.eac_compliance.recommended_supply_tier} | "
         f"Earthing: {d.earthing_system.value} ({info['earthing_type']})",
-        1064.0,
-        10.5,
+        f"Οικόπεδο: {info['plot_w']}m × {info['plot_l']}m (Υποχώρηση {info['setback']}m) | "
+        f"{d.eac_compliance.recommended_supply_tier} | "
+        f"Γείωση: {d.earthing_system.value} ({info['earthing_type']})",
+        lang,
     )
+    sub_lines = wrap_text_to_width(sub_txt, 1064.0, 10.5)
     hdr_extra = (len(title_lines) - 1) * 18.0 + (len(sub_lines) - 1) * 13.0
+
+    plot_hdr = t_pair(
+        f'PLOT BOUNDARY ({info["plot_w"]}m x {info["plot_l"]}m) — VERIFY ON SITE PLAN',
+        f'ΟΡΙΑ ΟΙΚΟΠΕΔΟΥ ({info["plot_w"]}m × {info["plot_l"]}m) — ΕΠΑΛΗΘΕΥΣΗ ΣΕ ΚΤΗΜΑΤΟΛΟΓΙΚΟ',
+        lang,
+    )
+    bldg_hdr = f"{t('e104_bldg', lang)} ({b.total_floor_area_m2:.1f} m²)"
+    duct_eac_txt = t_pair(
+        f"2xØ110mm HDPE EAC Duct ({info['trench_m']}m, -750mm)",
+        f"2×Ø110mm HDPE ΑΗΚ ({info['trench_m']}m, -750mm)",
+        lang,
+    )
+    duct_cyta_txt = t_pair(
+        f'2xØ32mm Fiber Duct ({info["trench_m"]}m)',
+        f'2×Ø32mm Οπτική Ίνα ({info["trench_m"]}m)',
+        lang,
+    )
 
     parts: list[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -429,26 +458,20 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             '  <rect x="42" y="94" width="620" height="538" fill="#f7fafc" '
             'stroke="#4a5568" stroke-width="2" stroke-dasharray="10,4" />'
         ),
-        (
-            f'  <text x="52" y="112" class="lbl" style="fill:#4a5568;">'
-            f'PLOT BOUNDARY ({info["plot_w"]}m x {info["plot_l"]}m) — VERIFY ON SITE PLAN</text>'
-        ),
+        f'  <text x="52" y="112" class="lbl" style="fill:#4a5568;">{esc(plot_hdr)}</text>',
         (
             '  <rect x="42" y="646" width="620" height="68" '
             'fill="#edf2f7" stroke="#a0aec0" stroke-width="1.5" />'
         ),
         (
-            '  <text x="352" y="684" text-anchor="middle" class="sec">'
-            "PUBLIC STREET — EAC (AHK) LV NETWORK &amp; CYTA FIBER CORRIDOR</text>"
+            f'  <text x="352" y="684" text-anchor="middle" class="sec">'
+            f"{esc(t('e104_street', lang))}</text>"
         ),
         (
             '  <rect x="160" y="210" width="360" height="240" '
             'fill="#ffffff" stroke="#1b365d" stroke-width="2.5" />'
         ),
-        (
-            '  <text x="340" y="318" text-anchor="middle" class="sec">'
-            f"BUILDING ENVELOPE ({b.total_floor_area_m2:.1f} m²)</text>"
-        ),
+        f'  <text x="340" y="318" text-anchor="middle" class="sec">{esc(bldg_hdr)}</text>',
         (
             '  <rect x="146" y="196" width="388" height="268" fill="none" '
             'stroke="#2f855a" stroke-width="2" stroke-dasharray="6,3" />'
@@ -456,8 +479,8 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         if info["earthing_type"] == "foundation_ring"
         else "",
         (
-            '  <text x="148" y="188" class="lbl" style="fill:#2f855a;">'
-            "FOUNDATION / RING EARTH ELECTRODE (30x3.5mm Cu/Galv Tape + Test Links)</text>"
+            f'  <text x="148" y="188" class="lbl" style="fill:#2f855a;">'
+            f"{esc(t('e104_ring', lang))}</text>"
         )
         if info["earthing_type"] == "foundation_ring"
         else "",
@@ -466,10 +489,13 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         '  <rect x="330" y="390" width="84" height="34" rx="3" fill="#2b6cb0" />',
         f'  <text x="372" y="411" text-anchor="middle" {w_s}>9U RACK</text>',
         (
-            '  <rect x="194" y="588" width="80" height="34" rx="3" '
+            '  <rect x="190" y="588" width="88" height="34" rx="3" '
             'fill="#c53030" stroke="#742a2a" stroke-width="1.5" />'
         ),
-        f'  <text x="234" y="609" text-anchor="middle" {w_s}>EAC METER</text>',
+        (
+            f'  <text x="234" y="609" text-anchor="middle" {w_s}>'
+            f"{esc(t('e104_eac_mc', lang))}</text>"
+        ),
         (
             '  <line x1="234" y1="588" x2="234" y2="424" '
             'stroke="#c53030" stroke-width="4" stroke-dasharray="8,4" />'
@@ -477,16 +503,12 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         *[
             f'  <text x="242" y="{500 + k * 12}" class="lbl" style="fill:#c53030;">'
             f"{esc(ln)}</text>"
-            for k, ln in enumerate(
-                wrap_text_to_width(
-                    f"2xØ110mm HDPE EAC Duct ({info['trench_m']}m, -750mm)", 120.0, 9.5, bold=True
-                )
-            )
+            for k, ln in enumerate(wrap_text_to_width(duct_eac_txt, 120.0, 9.5, bold=True))
         ],
         '  <circle cx="146" cy="605" r="16" fill="#c6f6d5" stroke="#2f855a" stroke-width="2" />',
         (
             '  <text x="146" y="608" text-anchor="middle" '
-            'style="fill:#22543d;font-size:8px;font-weight:700;">EARTH</text>'
+            'style="fill:#22543d;font-size:8.5px;font-weight:700;">EP</text>'
         ),
         '  <line x1="146" y1="589" x2="146" y2="464" stroke="#2f855a" stroke-width="2.5" />',
         '  <rect x="338" y="590" width="68" height="30" rx="3" fill="#2b6cb0" />',
@@ -495,10 +517,7 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             '  <line x1="372" y1="590" x2="372" y2="424" '
             'stroke="#2b6cb0" stroke-width="3" stroke-dasharray="6,4" />'
         ),
-        (
-            '  <text x="380" y="545" class="lbl" style="fill:#2b6cb0;">'
-            f'2xØ32mm Fiber Duct ({info["trench_m"]}m)</text>'
-        ),
+        f'  <text x="380" y="545" class="lbl" style="fill:#2b6cb0;">{esc(duct_cyta_txt)}</text>',
     ]
     if info["has_ev"]:
         parts.append('  <rect x="74" y="330" width="76" height="30" rx="3" fill="#d69e2e" />')
@@ -511,21 +530,27 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             'fill="#ebf8ff" stroke="#3182ce" stroke-width="2" />'
         )
         parts.append(
-            '  <text x="594" y="305" text-anchor="middle" class="lbl" style="fill:#2b6cb0;">'
-            "POOL SEC.702</text>"
+            f'  <text x="594" y="305" text-anchor="middle" class="lbl" style="fill:#2b6cb0;">'
+            f"{esc(t_pair('POOL SEC.702', 'ΠΙΣΙΝΑ ΤΜ.702', lang))}</text>"
         )
     if info["has_gate"]:
         parts.append('  <rect x="506" y="592" width="136" height="26" rx="3" fill="#805ad5" />')
         parts.append(
-            f'  <text x="574" y="609" text-anchor="middle" {w_sm}>GATE MOTOR + INTERCOM</text>'
+            f'  <text x="574" y="609" text-anchor="middle" {w_sm}>'
+            f"{esc(t_pair('GATE MOTOR + INTERCOM', 'ΑΥΛΟΠΟΡΤΑ + ΘΥΡΟΤΗΛ.', lang))}</text>"
         )
     if info["has_pv"]:
         parts.append(
             '  <rect x="200" y="230" width="280" height="40" rx="4" '
             'fill="#fefcbf" stroke="#b7791f" stroke-width="1.5" />'
         )
+        pv_banner = t_pair(
+            f"ROOF PV OWN CONSUMPTION: {info['pv_kva']:g} kVA (AC+DC RISER + SPD)",
+            f"Φ/Β ΙΔΙΑΣ ΚΑΤΑΝΑΛΩΣΗΣ: {info['pv_kva']:g} kVA (AC+DC + SPD)",
+            lang,
+        )
         pv_lines, pv_fs = fit_text_lines(
-            f"ROOF PV PROVISION: {info['pv_kva']:g} kVA (AC+DC RISER + SPD)",
+            pv_banner,
             266.0,
             9.5,
             max_lines=1,
@@ -553,7 +578,7 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
     parts.append("")  # placeholder for the panel background (height known at the end)
     ly_cur = 120.0
     parts.append(
-        f'  <text x="700" y="{ly_cur:.0f}" class="sec">A. UNDERGROUND DUCTS &amp; SITE WORKS</text>'
+        f'  <text x="700" y="{ly_cur:.0f}" class="sec">{esc(t("e104_sec_a", lang))}</text>'
     )
     ly_cur += 4.0
 
@@ -573,12 +598,36 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
 
     bullets(
         [
-            f"• EAC Incoming Duct: 2xØ110mm HDPE ({info['trench_m']}m, -750mm)",
-            f"• Telecom / Cyta Duct: 2xØ32mm HDPE + draw pit ({info['trench_m']}m)",
-            f"• Earthing Electrode: {d.earthing_system.value} — {eth_title}",
-            "• Main Bonding: 10mm² Cu to water, gas & solar metalwork",
-            f"• External Lighting: {info['n_bollards']}x IP65 Bollards (Photocell/Timer)",
-            f"• Exterior Security: {info['n_cams']}x IP67 PoE CCTV Cameras (Cat6)",
+            t_pair(
+                f"• EAC Incoming Duct: 2xØ110mm HDPE ({info['trench_m']}m, -750mm)",
+                f"• Σωλήνες Παροχής ΑΗΚ: 2×Ø110mm HDPE ({info['trench_m']}m, -750mm)",
+                lang,
+            ),
+            t_pair(
+                f"• Telecom / Cyta Duct: 2xØ32mm HDPE + draw pit ({info['trench_m']}m)",
+                f"• Σωλήνες Τηλεπικ. / Cyta: 2×Ø32mm HDPE + φρεάτιο ({info['trench_m']}m)",
+                lang,
+            ),
+            t_pair(
+                f"• Earthing Electrode (EP): {d.earthing_system.value} — {eth_title}",
+                f"• Ηλεκτρόδιο Γείωσης (EP): {d.earthing_system.value} — {eth_title}",
+                lang,
+            ),
+            t_pair(
+                "• Main Equipotential Bonding: 10mm² Cu to water, gas & solar metalwork",
+                "• Κύρια Ισοδυναμική Γεφύρωση: 10mm² Cu σε ύδρευση, αέριο & μεταλλικά μέρη",
+                lang,
+            ),
+            t_pair(
+                f"• External Lighting: {info['n_bollards']}x IP65 Bollards (Photocell/Timer)",
+                f"• Εξωτερικός Φωτισμός: {info['n_bollards']}× Φωτιστικά IP65 (Φωτοκύτταρο)",
+                lang,
+            ),
+            t_pair(
+                f"• Exterior Security: {info['n_cams']}x IP67 PoE CCTV Cameras (Cat6)",
+                f"• Εξωτερική Ασφάλεια: {info['n_cams']}× Κάμερες CCTV IP67 PoE (Cat6)",
+                lang,
+            ),
         ]
     )
     ly_cur += 18.0
@@ -588,15 +637,26 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
     )
     ly_cur += 24.0
     parts.append(
-        f'  <text x="700" y="{ly_cur:.0f}" class="sec">'
-        "B. IEC 62305-2 LIGHTNING RISK ASSESSMENT</text>"
+        f'  <text x="700" y="{ly_cur:.0f}" class="sec">{esc(t("e104_sec_b", lang))}</text>'
     )
     ly_cur += 4.0
     bullets(
         [
-            f"• Cyprus Flash Density Ng: {ng_v:.2f} flashes/km²/yr",
-            f"• Equivalent Collection Area Ad: {lps_ad} (H = {hm_v:.1f} m)",
-            f"• Calculated Risk R1: {lps_r1} (Tolerable RT = 1.00e-05)",
+            t_pair(
+                f"• Cyprus Flash Density Ng: {ng_v:.2f} flashes/km²/yr",
+                f"• Πυκνότητα Κεραυνών Κύπρου Ng: {ng_v:.2f} πτώσεις/km²/έτος",
+                lang,
+            ),
+            t_pair(
+                f"• Equivalent Collection Area Ad: {lps_ad} (H = {hm_v:.1f} m)",
+                f"• Ισοδύναμη Επιφάνεια Συλλογής Ad: {lps_ad} (H = {hm_v:.1f} m)",
+                lang,
+            ),
+            t_pair(
+                f"• Calculated Risk R1: {lps_r1} (Tolerable RT = 1.00e-05)",
+                f"• Υπολογισμένος Κίνδυνος R1: {lps_r1} (Ανεκτός RT = 1.00e-05)",
+                lang,
+            ),
         ]
     )
     ly_cur += 22.0
@@ -628,7 +688,8 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             ),
             (
                 f'  <text x="700" y="{sec_c_y}" class="sec">'
-                "C. TRENCH CROSS-SECTION DETAIL (N.T.S.)</text>"
+                f"{esc(t_pair('C. TRENCH CROSS-SECTION (N.T.S.)', 'Γ. ΤΟΜΗ ΕΚΣΚΑΦΗΣ', lang))}"
+                "</text>"
             ),
             (
                 f'  <rect x="720" y="{tr_y}" width="330" height="190" '
@@ -640,7 +701,8 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             ),
             (
                 f'  <text x="730" y="{tr_y + 24}" class="lbl" style="fill:#2f855a;">'
-                "FINISHED GROUND LEVEL (FGL 0.00)</text>"
+                f"{esc(t_pair('FINISHED GROUND LEVEL (0.00)', 'ΤΕΛΙΚΗ ΣΤΑΘΜΗ ΕΔΑΦΟΥΣ', lang))}"
+                "</text>"
             ),
             (
                 f'  <line x1="730" y1="{tr_y + 80}" x2="1040" y2="{tr_y + 80}" '
@@ -648,7 +710,14 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             ),
             (
                 f'  <text x="742" y="{tr_y + 72}" class="txt">'
-                "WARNING TAPE (-350mm): DANGER ELECTRICITY</text>"
+                + esc(
+                    t_pair(
+                        "WARNING TAPE (-350mm): ELECTRICITY",
+                        "ΤΑΙΝΙΑ (-350mm): ΚΙΝΔΥΝΟΣ ΡΕΥΜΑΤΟΣ",
+                        lang,
+                    )
+                )
+                + "</text>"
             ),
             (
                 f'  <circle cx="810" cy="{tr_y + 144}" r="16" '
@@ -658,7 +727,7 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
                 f'  <circle cx="852" cy="{tr_y + 144}" r="16" '
                 'fill="#fed7d7" stroke="#c53030" stroke-width="2" />'
             ),
-            f'  <text x="774" y="{tr_y + 176}" class="txt">2xØ110mm EAC (-750mm)</text>',
+            f'  <text x="774" y="{tr_y + 176}" class="txt">2xØ110mm ΑΗΚ (-750mm)</text>',
             (
                 f'  <circle cx="965" cy="{tr_y + 150}" r="10" '
                 'fill="#bee3f8" stroke="#2b6cb0" stroke-width="2" />'

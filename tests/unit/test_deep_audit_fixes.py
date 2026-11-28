@@ -315,7 +315,7 @@ def test_bug11_riser_and_site_scoped_css_and_clean_meter_label(tmp_path: Path) -
     assert not re.search(r"^\s*text\s*\{", riser_svg, flags=re.MULTILINE)
     assert "(3x100A (6" not in riser_svg
     assert "(3x80A (5" not in riser_svg
-    assert "EAC METER (3x" in riser_svg
+    assert "EAC-MC (3x" in riser_svg
 
     site_svg = render_site_plan_svg(res)
     assert 'class="cy-e104"' in site_svg

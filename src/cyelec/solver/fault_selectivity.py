@@ -12,7 +12,6 @@ Computes:
 
 from __future__ import annotations
 
-import math
 from typing import Literal
 
 from cyelec.models.electrical import (
@@ -149,15 +148,9 @@ def evaluate_fault_and_selectivity(
     origin_ik3_ka = max(1.0, design.prospective_fault_current_ka)
     # Single-phase minimum fault at origin (IEC 60909 c_min=0.95 / typical Z0/Z1 ratio)
     origin_ik1_ka = round(origin_ik3_ka * 0.72, 2)
-    eac_fuse_a = max(60, int(math.ceil(eac.recommended_main_breaker_a / 20.0) * 20))
-    if eac.recommended_main_breaker_a <= 40:
-        eac_fuse_a = 63
-    elif eac.recommended_main_breaker_a <= 60:
-        eac_fuse_a = 80
-    elif eac.recommended_main_breaker_a <= 80:
-        eac_fuse_a = 100
-    elif eac.recommended_main_breaker_a <= 100:
-        eac_fuse_a = 125
+    from cyelec.solver.eac_compliance import eac_cutout_fuse_rating_a
+
+    eac_fuse_a = eac_cutout_fuse_rating_a(eac.recommended_main_breaker_a)
 
     min_icu_ka = 10.0 if (origin_ik3_ka > 6.0 or eac.ct_metering_required) else 6.0
     by_board: dict[str, list[SolvedCircuit]] = {}

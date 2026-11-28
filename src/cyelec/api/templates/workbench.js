@@ -561,8 +561,11 @@
           data-cid="${cid}" data-field="grouping_count" value="${curCg}" />`;
         const bCls = c.overall_pass ? 'b-pass' : 'b-fail';
         const stTxt = c.overall_pass ? T.pass : T.fail;
+        const wayBadge = c.board_way_ref
+          ? ` <span style="font-size:10px;color:#475569;font-weight:400;">(${escapeHtml(c.board_way_ref)})</span>`
+          : '';
         return `<tr>
-          <td><strong>${cid}</strong></td>
+          <td><strong>${cid}</strong>${wayBadge}</td>
           <td><code>${bid}</code></td>
           <td>${desc}</td>
           <td>${phSelect}</td>
@@ -615,7 +618,7 @@
           '04': 'ΕΝΟΤΗΤΑ 04 — Ρευματοδότες & Μόνιμα Εξαρτήματα',
           '05': 'ΕΝΟΤΗΤΑ 05 — Μηχανολογικά, Κλιματισμός, Ρολά & Αντλίες',
           '06': 'ΕΝΟΤΗΤΑ 06 — Ασθενή Ρεύματα (ELV), Ασφάλεια & Πυρανίχνευση',
-          '07': 'ΕΝΟΤΗΤΑ 07 — Γείωση, Ισοδυναμικές & Αντικεραυνική Προστασία',
+          '07': 'ΕΝΟΤΗΤΑ 07 — Γείωση, Ισοδυναμικές Γεφυρώσεις & Αντικεραυνική Προστασία',
           '08': 'ΕΝΟΤΗΤΑ 08 — Εξωτερικά Έργα Οικοπέδου & Εκσκαφές',
           '09': 'ΕΝΟΤΗΤΑ 09 — Έξυπνο Σπίτι / Αυτοματισμός KNX',
           '10': 'ΕΝΟΤΗΤΑ 10 — Έλεγχοι, Δοκιμές & Τεκμηρίωση ΑΗΚ (Η.Μ.Υ. 58)',

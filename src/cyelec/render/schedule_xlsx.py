@@ -12,6 +12,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from cyelec.models.electrical import ElectricalDesignResult, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice, SpatialLayoutResult
+from cyelec.solver.eac_compliance import suggested_eac_tariff
 
 _NAVY_FILL = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
 _SUBHEADER_FILL = PatternFill(start_color="D9E2EC", end_color="D9E2EC", fill_type="solid")
@@ -613,18 +614,27 @@ def _write_eac_application_sheet(wb: Workbook, result: ElectricalDesignResult) -
             "A. Premises",
             "EAC Tariff Code",
             "Διατίμηση ΑΗΚ",
-            "Code 10 (Commercial)"
-            if result.building.building_type.value in ("office", "shop", "workshop")
-            else "Code 01 (Domestic)",
+            suggested_eac_tariff(
+                result.building.building_type,
+                ct_metering=eac.ct_metering_required,
+                diversified_kva=eac.total_diversified_kva,
+                main_breaker_a=eac.recommended_main_breaker_a,
+                supply_phases=eac.supply_phases,
+            ),
         ),
         ("B. Ε-ΔΔ-516", "Consulting Firm", "Μελετητικό Γραφείο ΕΤΕΚ", firm_str),
         ("B. Ε-ΔΔ-516", "Lead Engineer", "Μελετητής Ηλεκτρολόγος Μηχανικός", eng_str),
-        ("B. Ε-ΔΔ-516", "ETEK Reg. No.", "Αρ. Μητρώου ΕΤΕΚ", etek_str),
+        (
+            "B. Ε-ΔΔ-516",
+            "ETEK & HMY Reg. / kVA Scope (Part E)",
+            "Αρ. Μητρώου ΕΤΕΚ & Η.Μ.Υ. / Όρια (kVA)",
+            etek_str,
+        ),
         (
             "B. Ε-ΔΔ-514",
-            "Licensed Installer (Class A/B/C)",
-            "Αδειούχος Εγκαταστάτης",
-            "[Contractor Name & HMY Licence No.]",
+            "Licensed HMY Installer — Reg. No. & kVA Scope (Part Z)",
+            "Αδειούχος Εγκαταστάτης Η.Μ.Υ. — Αρ. Μητρώου & Όρια (kVA)",
+            "[Contractor Name, HMY Reg. No. & kVA Scope]",
         ),
         ("C. Supply", "Requested EAC Tier", "Αιτούμενη Παροχή ΑΗΚ", eac.recommended_supply_tier),
         ("C. Supply", "Connected / Diversified kVA", "Εγκατεστημένη / Ταυτόχρονη", kva_str),
@@ -632,8 +642,13 @@ def _write_eac_application_sheet(wb: Workbook, result: ElectricalDesignResult) -
         ("C. Supply", "CT Metering (>100 A/ph)", "Θάλαμος Μετρητών CT", ct_str),
         ("C. Supply", "Substation (>=150 kVA)", "Υποσταθμός ΑΗΚ", sub_str),
         ("C. Supply", "Earthing & Ze/Ra", "Σύστημα Γείωσης", earth_str),
-        ("D. Systems", "PV Capacity (kVA)", "Φωτοβολταϊκά (Φ/Β)", pv_str),
-        ("D. Systems", "EV Charger (Sec 722)", "Φορτιστής EV", ev_str),
+        (
+            "D. Systems",
+            "PV RES Own Consumption (kVA)",
+            "Φ/Β ΑΠΕ Ιδίας Κατανάλωσης (Ε-ΔΔ-806/807)",
+            pv_str,
+        ),
+        ("D. Systems", "EV Charger (Sec 722 / Annex 3-4)", "Φορτιστής EV (Παρ. 3-4)", ev_str),
         (
             "E. Sign-Off",
             "ETEK Statutory Stamp (Ε-ΔΔ-516)",
@@ -646,7 +661,7 @@ def _write_eac_application_sheet(wb: Workbook, result: ElectricalDesignResult) -
             c = ws4.cell(row=app_r_idx, column=app_c_idx, value=app_val)
             c.font = _BOLD_FONT if app_c_idx == 2 else _BODY_FONT
             c.border = _CELL_BORDER
-    _autosize_columns(ws4, max_width=46)
+    _autosize_columns(ws4, max_width=48)
 
 
 def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
@@ -657,7 +672,7 @@ def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> Non
     ws5.page_setup.orientation = ws5.ORIENTATION_LANDSCAPE
     ws5.page_setup.paperSize = ws5.PAPERSIZE_A4
 
-    ws5["A1"] = "CYPRUS HMY 58 (18-1) — BS 7671 INITIAL VERIFICATION CIRCUIT TEST SCHEDULE"
+    ws5["A1"] = "CYPRUS HMY 58.18-1 — BS 7671 INITIAL VERIFICATION CIRCUIT TEST SCHEDULE"
     ws5["A1"].font = _TITLE_FONT
     ws5["A2"] = (
         f"Project: {result.building.project_name} | Earthing: {earth_str} | "
@@ -667,6 +682,7 @@ def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> Non
 
     hmy_headers = [
         "Board",
+        "Way (Αρ./Φάση)",
         "Circuit ID",
         "Phase",
         "Description",
@@ -691,6 +707,7 @@ def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> Non
     for t_idx, circ in enumerate(result.circuits, start=5):
         hmy_row: list[str | float | int | None] = [
             circ.spec.board_id,
+            circ.board_way_ref or circ.spec.circuit_id,
             circ.spec.circuit_id,
             circ.phase.value,
             circ.spec.description,
@@ -708,7 +725,7 @@ def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> Non
         ]
         for c_idx, cell_val in enumerate(hmy_row, start=1):
             tc = ws5.cell(row=t_idx, column=c_idx, value=cell_val)
-            tc.font = _BOLD_FONT if c_idx == 2 else _BODY_FONT
+            tc.font = _BOLD_FONT if c_idx in (2, 3) else _BODY_FONT
             tc.border = _CELL_BORDER
     _autosize_columns(ws5, max_width=32)
 

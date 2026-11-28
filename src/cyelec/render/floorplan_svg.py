@@ -19,8 +19,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from cyelec.models.building import Point2D
-from cyelec.models.electrical import CircuitCategory
+from cyelec.models.electrical import CircuitCategory, ReportLanguage
 from cyelec.models.spatial import DeviceType, Phase2DesignResult, PlacedDevice
+from cyelec.render.i18n import localize_room_label, t, t_pair
 from cyelec.render.label_layout import LabelLayoutEngine, estimate_text_size
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.text_fit import (
@@ -698,7 +699,8 @@ def _render_conduits_and_wiring(
                     f'  <polygon points="{pts_a}" '
                     f'fill="{c_stroke}" style="pointer-events:none;" />'
                 )
-                deferred_tags.append((hx, hy, f"{cid}→DB", c_stroke))
+                hr_target = target_bid if target_bid else building.db_anchor.id
+                deferred_tags.append((hx, hy, f"{cid}→{hr_target}", c_stroke))
 
             if not is_ext:
                 for idx, (a_d, b_d) in enumerate(itertools.pairwise(ordered)):
@@ -988,7 +990,7 @@ def _render_placed_devices_and_tags(
         elif dt == DeviceType.SHUTTER_SWITCH:
             _badge(dx, dy, "SH", fill="#e0e7ff", stroke="#4338ca", fg="#312e81", w=16.0)
         elif dt == DeviceType.KITCHEN_FCU:
-            _badge(dx, dy, "FCU", fill="#fce7f3", stroke="#be185d", fg="#831843", w=19.0)
+            _badge(dx, dy, "SFCU", fill="#fce7f3", stroke="#be185d", fg="#831843", w=22.0)
         elif dt == DeviceType.ROOM_THERMOSTAT:
             _badge(dx, dy, "T", fill="#fff7ed", stroke="#ea580c", fg="#9a3412", w=12.0, h=11.0)
         elif dt in (DeviceType.HEAT_PUMP_OUTDOOR, DeviceType.VRV_OUTDOOR):
@@ -1002,9 +1004,9 @@ def _render_placed_devices_and_tags(
             lbl = (
                 "HYDRO"
                 if dt == DeviceType.HEAT_PUMP_HYDROBOX
-                else ("UFH" if dt == DeviceType.UFH_MANIFOLD else "FCU-AC")
+                else ("UFH" if dt == DeviceType.UFH_MANIFOLD else "FCU")
             )
-            _badge(dx, dy, lbl, fill="#e0f2fe", stroke="#0284c7", fg="#075985", w=24.0, h=11.5)
+            _badge(dx, dy, lbl, fill="#e0f2fe", stroke="#0284c7", fg="#075985", w=22.0, h=11.5)
         elif dt == DeviceType.WATER_BOOSTER_PUMP:
             _badge(dx, dy, "WP", fill="#cffafe", stroke="#0891b2", fg="#155e75", w=18.0)
         elif dt == DeviceType.GATE_MOTOR:
@@ -1017,11 +1019,11 @@ def _render_placed_devices_and_tags(
             _badge(
                 dx,
                 dy,
-                "EAC-M",
+                "EAC-MC",
                 fill="#dbeafe",
                 stroke="#1e40af",
                 fg="#1e3a8a",
-                w=28.0,
+                w=30.0,
                 h=14.0,
                 anchor="meter",
             )
@@ -1029,7 +1031,7 @@ def _render_placed_devices_and_tags(
             _badge(
                 dx,
                 dy,
-                "TT",
+                "EP",
                 fill="#dcfce7",
                 stroke="#15803d",
                 fg="#14532d",
@@ -1087,6 +1089,7 @@ def _render_placed_devices_and_tags(
             deferred_tags.append((dx, dy, cid, "#6b46c1"))
 
     # 8b. Place Room Bilingual Titles + Area via LabelLayoutEngine (avoiding DB1, badges & lights!)
+    lang = ctx.result.design.report_language
     for room in building.rooms:
         c = room.centroid_mm()
         cx, cy = tx(c.x_mm), ty(c.y_mm)
@@ -1094,7 +1097,7 @@ def _render_placed_devices_and_tags(
         r_ys = [ty(p.y_mm) for p in room.polygon_mm]
         r_bbox = (min(r_xs), min(r_ys), max(r_xs), max(r_ys))
         room_px_w = max(32.0, (r_bbox[2] - r_bbox[0]) - 8.0)
-        raw_lbl = room.raw_label.strip()
+        raw_lbl = localize_room_label(room.raw_label.strip(), room.normalized_type, lang)
         lbl_parts = (
             [p.strip() for p in raw_lbl.split(" / ") if p.strip()] if " / " in raw_lbl else []
         ) or [raw_lbl]
@@ -1164,9 +1167,175 @@ def _render_placed_devices_and_tags(
 
 
 
+def _floorplan_legend_content(
+    discipline: SvgDiscipline,
+    bath_excl_m: float,
+    lang: ReportLanguage,
+) -> tuple[str, list[tuple[str, str]], str, list[str], str]:
+    """Return localized (legend_hdr, legend_items, mh_hdr, mh_lines, lux_hdr)."""
+    is_el = lang == ReportLanguage.EL
+    if discipline == "lighting":
+        leg_hdr = "ΥΠΟΜΝΗΜΑ (ΦΩΤΙΣΜΟΣ)" if is_el else "LEGEND (LIGHTING)"
+        items = (
+            [
+                ("#c53030", "Πίνακας Διανομής (DB / MDB)"),
+                ("#fefce8", "Φωτιστικό IEC ⊗ (IP20/44/65)"),
+                ("#fef08a", "Κρεμαστό / Φωτ. Καθρέφτη IP44"),
+                ("#fef3c7", "Εξωτερικό PIR / Κολωνάκι IP65"),
+                ("#e0f2fe", "Εξαεριστήρας Λουτρού (+2.4m)"),
+                ("#bbf7d0", "Διακόπτης IEC 1G/2G/2-Way"),
+                ("#dcfce7", "Απομονωτής Εξαερ. 3P (+2.2m)"),
+                ("#16a34a", "Τόξο Ελέγχου Διακόπτη (a / b)"),
+                ("#b7791f", "Κύκλωμα & Βέλος Προς Πίνακα"),
+            ]
+            if is_el
+            else [
+                ("#c53030", "DB / MDB Distribution Board"),
+                ("#fefce8", "IEC Luminaire ⊗ (IP20/44/65)"),
+                ("#fef08a", "Dining Pendant / IP44 Mirror"),
+                ("#fef3c7", "IP65 Outdoor PIR / Bollard"),
+                ("#e0f2fe", "Bathroom Exhaust Fan (+2.4m)"),
+                ("#bbf7d0", "IEC Switch 1G1W/2G1W/1G2W"),
+                ("#dcfce7", "3P Fan Isolator (+2.2m)"),
+                ("#16a34a", "Chained Switch Arc (a / b)"),
+                ("#b7791f", "Lighting Home-Run & Loops"),
+            ]
+        )
+    elif discipline == "power":
+        leg_hdr = "ΥΠΟΜΝΗΜΑ (ΙΣΧΥΣ)" if is_el else "LEGEND (POWER)"
+        items = (
+            [
+                ("#c53030", "Πίνακας Διανομής (DB / MDB)"),
+                ("#ccfbf1", "Διπλός Ρευματοδότης 13A (+0.45m)"),
+                ("#ebf8ff", "Κλιματισμός (A/C / HP / VRV / FCU)"),
+                ("#e0e7ff", "Διακόπτης Ρολών (+1.2m)"),
+                ("#fce7f3", "SFCU Κουζίνας / CCU 45A / WH DP"),
+                ("#cffafe", "Αντλίες / Πύλη / EV / Πισίνα"),
+                ("#dbeafe", "Ερμάριο Μετρητή ΑΗΚ (EAC-MC)"),
+                ("#dcfce7", "Φρεάτιο Γείωσης (EP)"),
+                ("#0284c7", "Κύκλωμα Ισχύος & Προς Πίνακα"),
+                ("#7c3aed", "Ανεξάρτητες Γραμμές Ισχύος"),
+                ("#fbb6ce", f"Αποκλ. Ρευματοδ. Λουτρού ({bath_excl_m:.1f} m)"),
+            ]
+            if is_el
+            else [
+                ("#c53030", "DB / MDB Distribution Board"),
+                ("#ccfbf1", "IEC Twin 13A Socket (+0.45m)"),
+                ("#ebf8ff", "HVAC (Split A/C / HP / VRV / FCU)"),
+                ("#e0e7ff", "Electric Shutter Switch (+1.2m)"),
+                ("#fce7f3", "Kitchen SFCU / 45A CCU / WH DP"),
+                ("#cffafe", "Water Pumps / Gate / EV / Pool"),
+                ("#dbeafe", "EAC Meter Cabinet (EAC-MC)"),
+                ("#dcfce7", "Earth Pit (EP)"),
+                ("#0284c7", "Power Home-Run & Loops"),
+                ("#7c3aed", "Dedicated Heavy Circuits"),
+                ("#fbb6ce", f"EAC Socket Excl ({bath_excl_m:.1f} m)"),
+            ]
+        )
+    elif discipline == "elv":
+        leg_hdr = "ΥΠΟΜΝΗΜΑ (ΑΣΘΕΝΗ)" if is_el else "LEGEND (ELV)"
+        items = (
+            [
+                ("#dbeafe", "Ερμάριο Τηλεπικοιν. 9U (Cyta)"),
+                ("#eff6ff", "Έξοδος Δεδομένων 2xCat6 (+0.45m)"),
+                ("#f0fdf4", "Έξοδος TV / SAT (+0.45m)"),
+                ("#e0f2fe", "Wi-Fi 6 AP Οροφής (PoE)"),
+                ("#eef2ff", "Θυροτηλεόραση Εξωτ. / Οθόνη"),
+                ("#fef2f2", "Συναγερμός EN 50131 / PIR"),
+                ("#f1f5f9", "Κάμερα CCTV IP67 PoE (+2.8m)"),
+                ("#fee2e2", "Πυρανίχνευση BS 5839-6 (SD/HD)"),
+                ("#dcfce7", "Πληκτρολόγιο KNX (Προαιρ.)"),
+            ]
+            if is_el
+            else [
+                ("#dbeafe", "9U Telecom Rack (Cyta Fiber)"),
+                ("#eff6ff", "2xCat6 RJ45 Data (+0.45m)"),
+                ("#f0fdf4", "TV / SAT Coax Outlet (+0.45m)"),
+                ("#e0f2fe", "Ceiling PoE Wi-Fi 6 AP"),
+                ("#eef2ff", "Video Intercom Out / Monitor"),
+                ("#fef2f2", "EN 50131 Alarm / Keypad / PIR"),
+                ("#f1f5f9", "IP67 PoE CCTV Camera (+2.8m)"),
+                ("#fee2e2", "BS 5839-6 Smoke / Heat Loop"),
+                ("#dcfce7", "KNX Smart Bus Keypad (Opt.)"),
+            ]
+        )
+    else:
+        leg_hdr = "ΥΠΟΜΝΗΜΑ (ΣΥΝΔΥΑΣΜΕΝΟ)" if is_el else "LEGEND (COMBINED)"
+        items = (
+            [
+                ("#c53030", "Πίνακας Διανομής (DB / MDB)"),
+                ("#fefce8", "Φωτιστικά IEC / Κρεμαστά / PIR"),
+                ("#bbf7d0", "Διακόπτες IEC / Dimmer / 3P Fan"),
+                ("#ccfbf1", "Διπλοί Ρευματοδότες 13A (+0.45m)"),
+                ("#ebf8ff", "HVAC / Ρολά / SFCU / Αντλίες"),
+                ("#dbeafe", "Ερμάριο ΑΗΚ (EAC-MC) / 9U Rack"),
+                ("#fee2e2", "Πυρανίχνευση / Συναγερμός / CCTV"),
+                ("#dcfce7", "Φρεάτιο Γείωσης (EP) / EV / KNX"),
+                ("#0284c7", "Γραμμές & Βέλη Προς Πίνακα"),
+                ("#fecaca", "Ζώνες Λουτρού 0 / 1 (Sec 701)"),
+                ("#fbb6ce", f"Αποκλ. Ρευματοδ. Λουτρού ({bath_excl_m:.1f} m)"),
+            ]
+            if is_el
+            else [
+                ("#c53030", "DB1 / MDB Distribution Board"),
+                ("#fefce8", "IEC Luminaires / Pendant / PIR"),
+                ("#bbf7d0", "IEC Switches / Dimmers / 3P Fan"),
+                ("#ccfbf1", "IEC Twin 13A Sockets (+0.45m)"),
+                ("#ebf8ff", "HVAC / Shutters / SFCU / Pumps"),
+                ("#dbeafe", "EAC-MC Meter / 9U Telecom Rack"),
+                ("#fee2e2", "BS 5839-6 Smoke / Alarm / CCTV"),
+                ("#dcfce7", "Earth Pit (EP) / EV / KNX"),
+                ("#0284c7", "Cyprus Home-Run & Loop Arcs"),
+                ("#fecaca", "Sec 701 Zone 0 / Zone 1"),
+                ("#fbb6ce", f"EAC Socket Excl ({bath_excl_m:.1f} m)"),
+            ]
+        )
+
+    mh_hdr = "ΥΨΗ ΤΟΠΟΘΕΤΗΣΗΣ (ΑΠΟ ΔΑΠΕΔΟ)" if is_el else "MOUNTING HEIGHTS (FFL)"
+    if discipline == "elv":
+        mh_lines = (
+            [
+                "Δεδομένα RJ45 / TV: +450 (TV +1200)",
+                "Θυροτηλ. / Πληκτρ. / KNX: +1450 mm",
+                "PIR: +2400 | Κάμερα CCTV: +2800 mm",
+                "Ανιχνευτές SD/HD & Wi-Fi: Οροφή",
+                "Ερμάριο 9U Telecom: +1600 mm",
+            ]
+            if is_el
+            else [
+                "Data RJ45 / TV: +450 mm (TV +1200)",
+                "Intercom / Keypad / KNX: +1450 mm",
+                "Alarm PIR: +2400 | CCTV: +2800 mm",
+                "Smoke/Heat & Wi-Fi AP: Ceiling",
+                "9U Telecom Rack: +1600 mm (FFL)",
+            ]
+        )
+    else:
+        mh_lines = (
+            [
+                "Ρευματοδότες: +450 (Κουζ. +1150)",
+                "Διακόπτες / Ρολά: +1200 (Κρεβ. +750)",
+                "Απομον. A/C & Εξαερ. 3P: +2200 mm",
+                "CCU: +1150 | Θερμ. WH / Θερμ/της: +1200",
+                "Πίνακας DB: +1600 | Καθρέφτης: +2000",
+            ]
+            if is_el
+            else [
+                "Sockets: +450 mm (Kitchen +1150)",
+                "Switches/Shutters: +1200 (Bed +750)",
+                "A/C & 3P Fan Isol: +2200 mm",
+                "CCU: +1150 | WH DP / T-Stat: +1200",
+                "DB Top: +1600 | Mirror: +2000",
+            ]
+        )
+    lux_hdr = "ΦΩΤΟΜΕΤΡΙΚΗ ΚΛΙΜΑΚΑ LUX (2D)" if is_el else "2D PHOTOMETRIC LUX SCALE"
+    return leg_hdr, items, mh_hdr, mh_lines, lux_hdr
+
+
 def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
     """Render Layer 9: discipline symbol legend, mounting heights & photometric lux scale."""
     eac = ctx.result.design.eac_compliance
+    lang = ctx.result.design.report_language
     discipline = ctx.discipline
     show_lux_heatmap = ctx.show_lux_heatmap
     pad_left = ctx.pad_left
@@ -1176,58 +1345,9 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
     # 9. Legend + Standard Mounting Heights Sidebar
     lx = pad_left + draw_w + 22.0
     ly = pad_top
-    if discipline == "lighting":
-        legend_items = [
-            ("#c53030", "DB / MDB Distribution Board"),
-            ("#fefce8", "IEC Luminaire ⊗ (IP20/44/65)"),
-            ("#fef08a", "Dining Pendant / IP44 Mirror"),
-            ("#fef3c7", "IP65 Outdoor PIR / Bollard"),
-            ("#e0f2fe", "Bathroom Exhaust Fan (+2.4m)"),
-            ("#bbf7d0", "IEC Switch 1G1W/2G1W/1G2W"),
-            ("#dcfce7", "3P Fan Isolator (+2.2m)"),
-            ("#16a34a", "Chained Switch Arc (a / b)"),
-            ("#b7791f", "Lighting Home-Run & Loops"),
-        ]
-    elif discipline == "power":
-        legend_items = [
-            ("#c53030", "DB / MDB Distribution Board"),
-            ("#ccfbf1", "IEC Twin 13A Socket (+0.45m)"),
-            ("#ebf8ff", "HVAC (Split A/C / HP / VRV)"),
-            ("#e0e7ff", "Electric Shutter Switch (+1.2m)"),
-            ("#fce7f3", "Kitchen FCU / 45A CCU / WH DP"),
-            ("#cffafe", "Water Pumps / Gate / EV / Pool"),
-            ("#dbeafe", "EAC Meter Cabinet (Relocatable)"),
-            ("#dcfce7", "TT Earth Pit (Relocatable)"),
-            ("#0284c7", "Power Home-Run & Loops"),
-            ("#7c3aed", "Dedicated Heavy Circuits"),
-            ("#fbb6ce", f"EAC Socket Excl ({eac.bathroom_socket_exclusion_m:.1f} m)"),
-        ]
-    elif discipline == "elv":
-        legend_items = [
-            ("#dbeafe", "9U Telecom Rack (Cyta Fiber)"),
-            ("#eff6ff", "2xCat6 RJ45 Data (+0.45m)"),
-            ("#f0fdf4", "TV / SAT Coax Outlet (+0.45m)"),
-            ("#e0f2fe", "Ceiling PoE Wi-Fi 6 AP"),
-            ("#eef2ff", "Video Intercom Out / Monitor"),
-            ("#fef2f2", "EN 50131 Alarm / Keypad / PIR"),
-            ("#f1f5f9", "IP67 PoE CCTV Camera (+2.8m)"),
-            ("#fee2e2", "BS 5839-6 Smoke / Heat Loop"),
-            ("#dcfce7", "KNX Smart Bus Keypad (Opt.)"),
-        ]
-    else:
-        legend_items = [
-            ("#c53030", "DB1 / MDB Distribution Board"),
-            ("#fefce8", "IEC Luminaires / Pendant / PIR"),
-            ("#bbf7d0", "IEC Switches / Dimmers / 3P Fan"),
-            ("#ccfbf1", "IEC Twin 13A Sockets (+0.45m)"),
-            ("#ebf8ff", "HVAC / Shutters / FCUs / Pumps"),
-            ("#dbeafe", "EAC Meter / 9U Telecom Rack"),
-            ("#fee2e2", "BS 5839-6 Smoke / Alarm / CCTV"),
-            ("#dcfce7", "TT Earth Pit / EV / KNX"),
-            ("#0284c7", "Cyprus Home-Run & Loop Arcs"),
-            ("#fecaca", "Sec 701 Zone 0 / Zone 1"),
-            ("#fbb6ce", f"EAC Socket Excl ({eac.bathroom_socket_exclusion_m:.1f} m)"),
-        ]
+    leg_hdr, legend_items, mh_hdr, mh_lines, lux_hdr = _floorplan_legend_content(
+        discipline, eac.bathroom_socket_exclusion_m, lang
+    )
     leg_h = 34 + len(legend_items) * 19 + 8
     parts.extend(
         [
@@ -1237,7 +1357,7 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
             ),
             (
                 f'  <text x="{lx + 10:.0f}" y="{ly + 19:.0f}" class="leg-hdr">'
-                f"LEGEND ({discipline.upper()})</text>"
+                f"{_esc(leg_hdr)}</text>"
             ),
         ]
     )
@@ -1250,28 +1370,12 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
         parts.append(f'  <text x="{lx + 26:.0f}" y="{iy:.0f}" class="leg-txt">{_esc(label)}</text>')
 
     my = ly + leg_h + 12
-    if discipline == "elv":
-        mh_lines = [
-            "Data RJ45 / TV: +450 mm (TV +1200)",
-            "Intercom / Keypad / KNX: +1450 mm",
-            "Alarm PIR: +2400 | CCTV: +2800 mm",
-            "Smoke/Heat & Wi-Fi AP: Ceiling",
-            "9U Telecom Rack: +1600 mm (FFL)",
-        ]
-    else:
-        mh_lines = [
-            "Sockets: +450 mm (Kitchen +1150)",
-            "Switches/Shutters: +1200 (Bed +750)",
-            "A/C & 3P Fan Isol: +2200 mm",
-            "CCU: +1150 | WH DP / T-Stat: +1200",
-            "DB Top: +1600 | Mirror: +2000",
-        ]
     parts.append(
         f'  <rect x="{lx:.0f}" y="{my:.0f}" width="222" height="{26 + len(mh_lines) * 16}" '
         'rx="4" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.05" />'
     )
     parts.append(
-        f'  <text x="{lx + 10:.0f}" y="{my + 17:.0f}" class="leg-hdr">MOUNTING HEIGHTS (FFL)</text>'
+        f'  <text x="{lx + 10:.0f}" y="{my + 17:.0f}" class="leg-hdr">{_esc(mh_hdr)}</text>'
     )
     for idx, mline in enumerate(mh_lines):
         parts.append(
@@ -1290,7 +1394,7 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
                 ),
                 (
                     f'  <text x="{lx + 10:.0f}" y="{hy + 16:.0f}" class="leg-hdr">'
-                    "2D PHOTOMETRIC LUX SCALE</text>"
+                    f"{_esc(lux_hdr)}</text>"
                 ),
                 *[
                     f'  <rect x="{lx + 10 + i * 40:.0f}" y="{hy + 23:.0f}" '
@@ -1306,7 +1410,6 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
         )
 
 
-
 def render_floorplan_svg(
     result: Phase2DesignResult,
     *,
@@ -1317,6 +1420,7 @@ def render_floorplan_svg(
     building = result.design.building
     spatial = result.spatial
     eac = result.design.eac_compliance
+    lang = result.design.report_language
 
     all_pts = [p for r in building.rooms for p in r.polygon_mm]
     if not all_pts:
@@ -1355,19 +1459,16 @@ def render_floorplan_svg(
     draw_w = 900.0
     svg_w = math.ceil(pad_left + draw_w + pad_right)
 
-    sheet_title = (
-        "E-101 LIGHTING, PHOTOMETRICS & SWITCHING LAYOUT"
+    sheet_key = (
+        "sheet_e101"
         if discipline == "lighting"
         else (
-            "E-102 POWER, SOCKETS & MECHANICAL PLANT LAYOUT"
+            "sheet_e102"
             if discipline == "power"
-            else (
-                "E-103 ELV, SECURITY, INTERCOM & LIFE SAFETY LAYOUT"
-                if discipline == "elv"
-                else "E-100 COMBINED LV ELECTRICAL LAYOUT (COORDINATION)"
-            )
+            else ("sheet_e103" if discipline == "elv" else "sheet_e100")
         )
     )
+    sheet_title = t(sheet_key, lang)
     # Full-length title band: wrap (never truncate) the title + project name and subtitle.
     title_max_w = svg_w - pad_left - 24.0
     title_lines, title_fs = fit_text_lines(
@@ -1378,12 +1479,22 @@ def render_floorplan_svg(
         min_font_px=11.0,
         bold=True,
     )
-    sub_txt = (
-        f"Area: {building.total_floor_area_m2:.1f} m² | "
-        f"Profile: {eac.eac_profile.value} "
-        f"(Bath excl: {eac.bathroom_socket_exclusion_m:.1f} m) | "
-        f"Points: {len(active_devices)} | "
-        f"Total Conduit: {spatial.total_conduit_m:.1f} m"
+    sub_txt = t_pair(
+        (
+            f"Area: {building.total_floor_area_m2:.1f} m² | "
+            f"Profile: {eac.eac_profile.value} "
+            f"(Bath excl: {eac.bathroom_socket_exclusion_m:.1f} m) | "
+            f"Points: {len(active_devices)} | "
+            f"Total Conduit: {spatial.total_conduit_m:.1f} m"
+        ),
+        (
+            f"Εμβαδόν: {building.total_floor_area_m2:.1f} m² | "
+            f"Πρότυπο: {eac.eac_profile.value} "
+            f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
+            f"Σημεία: {len(active_devices)} | "
+            f"Σωλήνωση: {spatial.total_conduit_m:.1f} m"
+        ),
+        lang,
     )
     sub_lines = wrap_text_to_width(sub_txt, title_max_w, 9.8)
     title_lh = title_fs * 1.2

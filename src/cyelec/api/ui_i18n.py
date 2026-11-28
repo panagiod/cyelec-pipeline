@@ -32,7 +32,7 @@ JS_I18N_EN: dict[str, object] = {
     "selCheck": "Check Icu",
     "lpsReq": "LPS Class IV Req.",
     "noLps": "No External LPS",
-    "pvBessHdr": "EAC 2026 PV/BESS (PVS-S-1.2):",
+    "pvBessHdr": "EAC 2026 RES Own Consumption PV/BESS (Annex 1 & 2):",
     "storageReady": " · Storage-Ready",
     "photTitle": "Point-by-Point 2D Photometrics & Uniformity U₀ (BS EN 12464-1)",
     "compliant": "Compliant",
@@ -118,7 +118,7 @@ JS_I18N_EL: dict[str, object] = {
     "selCheck": "Έλεγχος Icu",
     "lpsReq": "Απαιτείται Αλεξικέραυνο (LPS IV)",
     "noLps": "Χωρίς Εξωτ. LPS",
-    "pvBessHdr": "ΑΗΚ 2026 Φ/Β & BESS (PVS-S-1.2):",
+    "pvBessHdr": "ΑΗΚ 2026 ΑΠΕ Ιδίας Κατανάλωσης Φ/Β & BESS (Παρ. 1 & 2):",
     "storageReady": " · Έτοιμο για Μπαταρία",
     "photTitle": "Φωτομετρία 2D Σημείο-προς-Σημείο & Ομοιομορφία U₀ (BS EN 12464-1)",
     "compliant": "Συμμόρφωση",
@@ -168,7 +168,7 @@ JS_I18N_EL: dict[str, object] = {
         "04": "ΕΝΟΤΗΤΑ 04 — Ρευματοδότες & Μόνιμα Εξαρτήματα",
         "05": "ΕΝΟΤΗΤΑ 05 — Μηχανολογικά, Κλιματισμός, Ρολά & Αντλίες",
         "06": "ΕΝΟΤΗΤΑ 06 — Ασθενή Ρεύματα (ELV), Ασφάλεια, Θυροτηλέφωνο & Πυρανίχνευση",
-        "07": "ΕΝΟΤΗΤΑ 07 — Γείωση, Ισοδυναμικές Συνδέσεις & Αντικεραυνική Προστασία",
+        "07": "ΕΝΟΤΗΤΑ 07 — Γείωση, Ισοδυναμικές Γεφυρώσεις & Αντικεραυνική Προστασία",
         "08": "ΕΝΟΤΗΤΑ 08 — Εξωτερικά Έργα Οικοπέδου & Εκσκαφές",
         "09": "ΕΝΟΤΗΤΑ 09 — Έξυπνο Σπίτι / Αυτοματισμός KNX",
         "10": "ΕΝΟΤΗΤΑ 10 — Έλεγχοι, Δοκιμές & Τεκμηρίωση ΑΗΚ (Η.Μ.Υ. 58)",
@@ -265,10 +265,18 @@ _STATIC_HTML_EL_MAP: tuple[tuple[str, str], ...] = (
     # Sidebar Section 2
     ("2. BS 7671 &amp; EAC Overrides", "2. Παράμετροι BS 7671 &amp; ΑΗΚ"),
     ("EAC / BS 7671 Profile", "Πρότυπο ΑΗΚ / BS 7671"),
-    ("cyprus_eac_18th_a2 (2.5 m Bath Excl)", "ΑΗΚ 18η Έκδοση A2 (Ζώνη Λουτρού 2.5 m)"),
-    ("cyprus_eac_17th_a3 (3.0 m Bath Excl)", "ΑΗΚ 17η Έκδοση A3 (Ζώνη Λουτρού 3.0 m)"),
+    (
+        "BS 7671 17th Ed. · Κ.Δ.Π. 168/2017 (3.0 m Bath Excl — Statutory)",
+        "BS 7671 17η Έκδ. · Κ.Δ.Π. 168/2017 (Ζώνη Λουτρού 3.0 m — Νομοθετικό)",
+    ),
+    (
+        "BS 7671 18th Ed. A2 (2.5 m Bath Excl — Opt-in)",
+        "BS 7671 18η Έκδ. A2 (Ζώνη Λουτρού 2.5 m — Προαιρετικό)",
+    ),
     ("Earthing System", "Σύστημα Γείωσης"),
     ("TT (Cyprus EAC Default)", "TT (Προεπιλογή ΑΗΚ Κύπρου)"),
+    ("TN-C-S (EAC PME Supply)", "TN-C-S (Παροχή PME ΑΗΚ)"),
+    ("TN-S (Private MV/LV Substation Only)", "TN-S (Μόνο Ιδιωτικός Υποσταθμός ΜΤ/ΧΤ)"),
     ("Ze / Ra (Ω, optional)", "Ze / Ra (Ω, προαιρετικό)"),
     ("Default (TT=80, TN-S=0.8)", "Προεπιλογή (TT=80, TN-S=0.8)"),
     ("Global Ambient Override (°C, optional)", "Θερμοκρασία Περιβάλλοντος (°C, προαιρ.)"),
@@ -342,7 +350,10 @@ _STATIC_HTML_EL_MAP: tuple[tuple[str, str], ...] = (
         "BS 5839-6 Grade D1 Interlinked Smoke/Heat",
         "Διασυνδεδεμένοι Ανιχνευτές Καπνού/Θερμότητας (BS 5839-6)",
     ),
-    ("Kitchen Hood / Fridge / Microwave FCUs", "Παροχές Απορροφητήρα / Ψυγείου / Φούρνου (FCUs)"),
+    (
+        "Kitchen Hood / Fridge / Microwave SFCUs",
+        "Παροχές Απορροφητήρα / Ψυγείου / Φούρνου (SFCU)",
+    ),
     ("Water Booster &amp; Hot Water Recirc Pumps", "Πιεστικό Νερού &amp; Κυκλοφορητής ΖΝΧ"),
     ("Sliding Yard Gate / Garage Motor", "Ηλεκτρική Αυλόπορτα / Γκαραζόπορτα"),
     (
@@ -451,8 +462,8 @@ _STATIC_HTML_EL_MAP: tuple[tuple[str, str], ...] = (
     ("E-102 Power &amp; Plant", "E-102 Ισχύς &amp; Εξοπλισμός"),
     ("E-103 ELV &amp; Security", "E-103 Ασθενή &amp; Ασφάλεια"),
     ("Anchor: DB1 / MDB", "Σημείο: Πίνακας DB1 / MDB"),
-    ("Anchor: EAC Meter", "Σημείο: Μετρητής ΑΗΚ"),
-    ("Anchor: TT Earth Pit", "Σημείο: Φρεάτιο Γείωσης TT"),
+    ("Anchor: EAC Meter Cabinet (EAC-MC)", "Σημείο: Ερμάριο Μετρητή ΑΗΚ (EAC-MC)"),
+    ("Anchor: Earth Pit (EP)", "Σημείο: Φρεάτιο Γείωσης (EP)"),
     ("Anchor: 9U Telecom", "Σημείο: Rack 9U Τηλεπ/νιών"),
     ("Relocate DB1 on Floorplan", "Μετακίνηση DB1 στην Κάτοψη"),
     ("Reset Visual Overrides", "Επαναφορά Θέσεων"),
@@ -555,8 +566,11 @@ _STATIC_HTML_EL_MAP: tuple[tuple[str, str], ...] = (
     ),
     ('placeholder="e.g., 10482910"', 'placeholder="π.χ. 10482910"'),
     ('placeholder="Auto (e.g., Code 01 Domestic)"', 'placeholder="Αυτόματα (π.χ. Κωδ. 01)"'),
-    ('placeholder="Class A Electrical Contractor"', 'placeholder="Εργολάβος Ηλεκτρολόγος Τάξης Α"'),
-    ('placeholder="e.g., HMY-A-1420"', 'placeholder="π.χ. ΗΜΥ-Α-1420"'),
+    (
+        'placeholder="Licensed HMY Installer (Name &amp; kVA Scope)"',
+        'placeholder="Αδειούχος Εγκαταστάτης Η.Μ.Υ. (Όνομα &amp; Όρια kVA)"',
+    ),
+    ('placeholder="e.g., HMY-1420 (≤ 100 kVA)"', 'placeholder="π.χ. ΗΜΥ-1420 (≤ 100 kVA)"'),
     ('placeholder="e.g., 2026-11-27"', 'placeholder="π.χ. 2026-11-27"'),
     ('placeholder="e.g., 0.35"', 'placeholder="π.χ. 0.35"'),
     ('placeholder="e.g., 28.5"', 'placeholder="π.χ. 28.5"'),
@@ -644,7 +658,8 @@ def render_workbench_guide_tab_el_html(*, show_api_docs: bool = True) -> str:
       </h2>
       <p style="color:#475569;">
         Το <strong>CyElec v{html.escape(__version__)}</strong> εκτελεί ντετερμινιστικούς
-        υπολογισμούς BS 7671 (18η Έκδοση A2 / 17η A3) και κανονισμών ΑΗΚ Κύπρου
+        υπολογισμούς BS 7671 (17η Έκδοση A3 · Κ.Δ.Π. 168/2017 προεπιλογή / 18η Έκδοση A2
+        προαιρετικό) και κανονισμών ΑΗΚ Κύπρου
         (40°C εσωτερικοί χώροι, 45°C στέγη/εξωτερικοί, σύστημα γείωσης TT, κλίμακες παροχής
         ΑΗΚ, επιλεκτικότητα IEC 60909 και φωτομετρία 2D κατά BS EN 12464-1).
       </p>

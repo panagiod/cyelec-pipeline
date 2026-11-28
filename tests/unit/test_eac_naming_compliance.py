@@ -1,0 +1,247 @@
+"""Comprehensive regression tests for the 2026 Cyprus EAC / ΑΗΚ & Η.Μ.Υ. 58.18-1 naming audit."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cyelec.api.app import create_app
+from cyelec.models.building import BuildingType
+from cyelec.models.electrical import (
+    DesignOverrides,
+    EacProfile,
+    EarthingSystem,
+    ReportLanguage,
+    ResidentialSystemsBrief,
+)
+from cyelec.pipeline import run_phase1_pipeline, run_phase2_pipeline
+from cyelec.render.board_designs import render_board_designs_svg
+from cyelec.render.details_dxf import render_details_notes_svg
+from cyelec.render.eac_forms import render_eac_application_form_html
+from cyelec.render.floorplan_svg import render_floorplan_svg
+from cyelec.render.label_layout import count_svg_text_bbox_overlaps
+from cyelec.render.riser_dxf import render_riser_and_db_svg
+from cyelec.render.selectivity_svg import render_selectivity_curves_svg
+from cyelec.render.site_plan_dxf import render_site_plan_svg
+from cyelec.render.sld import render_sld_svg
+from cyelec.solver.eac_compliance import (
+    eac_cutout_fuse_rating_a,
+    eac_main_feeder_spec,
+    iec_din_incomer_rating_a,
+    suggested_eac_tariff,
+)
+from cyelec.standards_loader import load_standards
+from cyelec.synth.benchmarks import BenchmarkTemplate, generate_benchmark_dxf
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_zero_legacy_or_non_eac_strings_in_codebase() -> None:
+    """Lock out repealed/erroneous terms across src/cyelec and standards/."""
+    forbidden = re.compile(
+        r"CYS HD 384|PVS-S-1\.2|Net-Meter|Net-Billing|Class A\b|HMY CLASS|\bAHK\b|"
+        r"EAC-MTR|TT-EARTH|FCU-AC|Πρίζ|Απαγωγός|Ισοδυναμικές Συνδ|Κιβώτιο Μετρητή"
+    )
+    hits: list[str] = []
+    for root in (REPO_ROOT / "src" / "cyelec", REPO_ROOT / "standards"):
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or path.suffix not in {".py", ".yaml", ".html", ".js"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for idx, line in enumerate(text.splitlines(), 1):
+                if forbidden.search(line):
+                    hits.append(f"{path.relative_to(REPO_ROOT)}:{idx}: {line.strip()}")
+    assert not hits, "Forbidden pre-audit EAC terminology found:\n" + "\n".join(hits)
+
+
+def test_statutory_17th_ed_default_profile_and_18th_opt_in() -> None:
+    """Verify Cyprus statutory BS 7671:2008+A3 (Κ.Δ.Π. 168/2017, 3.0 m) default & 18th opt-in."""
+    std = load_standards()
+    assert std.eac_rules.default_profile == EacProfile.EAC_17TH_A3
+    assert std.eac_rules.supply_rules.single_phase_max_kva == 9.2
+    sp_tiers = [t.amps for t in std.eac_rules.supply_tiers.single_phase]
+    assert sp_tiers == [40], f"Only standard EAC 1x40A tier expected, got {sp_tiers}"
+
+    bldg = generate_benchmark_dxf(BenchmarkTemplate.APARTMENT_3BED)
+    p17 = run_phase2_pipeline(bldg)
+    assert p17.design.eac_compliance.eac_profile == EacProfile.EAC_17TH_A3
+    assert p17.design.eac_compliance.bathroom_socket_exclusion_m == 3.0
+    html17 = render_eac_application_form_html(p17)
+    assert "Κ.Δ.Π. 168/2017" in html17
+    assert "17η Έκδοση" in html17
+
+    p18 = run_phase2_pipeline(bldg, overrides=DesignOverrides(eac_profile=EacProfile.EAC_18TH_A2))
+    assert p18.design.eac_compliance.eac_profile == EacProfile.EAC_18TH_A2
+    assert p18.design.eac_compliance.bathroom_socket_exclusion_m == 2.5
+    html18 = render_eac_application_form_html(p18)
+    assert "18η Έκδοση" in html18
+
+
+def test_official_march_2026_eac_tariffs_and_iec_ratings() -> None:
+    """Verify March 2026 EAC tariff codes, IEC 60947-3 incomer ratings & BS 88-3 cutout fuses."""
+    assert suggested_eac_tariff(BuildingType.APARTMENT_3BED_PLUS).startswith("Code 01")
+    assert suggested_eac_tariff(BuildingType.INDEPENDENT_HOUSE).startswith("Code 01")
+    assert suggested_eac_tariff(BuildingType.OFFICE, main_breaker_a=80).startswith("Code 10")
+    assert suggested_eac_tariff(BuildingType.SHOP, main_breaker_a=60).startswith("Code 10")
+    assert suggested_eac_tariff(BuildingType.INDUSTRIAL, main_breaker_a=80).startswith("Code 20")
+    assert suggested_eac_tariff(
+        BuildingType.OFFICE, ct_metering=True, main_breaker_a=200
+    ).startswith("Code 30")
+
+    assert iec_din_incomer_rating_a(40) == 40
+    assert iec_din_incomer_rating_a(60) == 63
+    assert iec_din_incomer_rating_a(80) == 80
+    assert iec_din_incomer_rating_a(100) == 100
+    assert iec_din_incomer_rating_a(200) == 200
+
+    assert eac_cutout_fuse_rating_a(40) == 40
+    assert eac_cutout_fuse_rating_a(60) == 63
+    assert eac_cutout_fuse_rating_a(80) == 80
+    assert eac_cutout_fuse_rating_a(100) == 100
+    assert eac_cutout_fuse_rating_a(200) == 200
+
+
+def test_3x60a_incomer_cutout_and_feeder_parity() -> None:
+    """Verify 3x60A domestic supply uses 63A IEC DIN isolator, 63A fuse & 4x16mm² PVC tails."""
+    bldg = generate_benchmark_dxf(BenchmarkTemplate.APARTMENT_3BED)
+    p2 = run_phase2_pipeline(bldg)
+    d = p2.design
+    assert d.eac_compliance.recommended_main_breaker_a == 60
+    assert d.selectivity_analysis is not None
+    assert d.selectivity_analysis.eac_main_fuse_a == 63
+
+    main_db = d.din_rail_boards[0]
+    incomer_labels = [sl.label for row in main_db.rows for sl in row.slots if sl.kind == "incomer"]
+    assert any("63A 4P" in lbl for lbl in incomer_labels), incomer_labels
+    assert not any("60A 4P" in lbl for lbl in incomer_labels), incomer_labels
+
+    sld_svg = render_sld_svg(d)
+    e301_svg = render_details_notes_svg(d)
+    form_html = render_eac_application_form_html(p2)
+    assert "63A 4P" in sld_svg
+    assert "4×16 mm²" in sld_svg
+    assert "4×16 mm²" in e301_svg
+    assert "4×16 mm²" in form_html
+
+
+def test_commercial_200a_functional_subboards_feeder_and_hmy_tables() -> None:
+    """Verify 200A commercial office promotes real SDB-LP/SDB-HVAC sub-mains & full HMY Form 58."""
+    bldg = generate_benchmark_dxf(BenchmarkTemplate.COMMERCIAL_OFFICE)
+    p2 = run_phase2_pipeline(bldg)
+    d = p2.design
+    assert d.eac_compliance.recommended_main_breaker_a == 200
+    assert d.eac_compliance.ct_metering_required is True
+
+    # Feeder cross-sheet parity: 4x95mm² Cu XLPE/SWA (Code G) everywhere
+    code, spec = eac_main_feeder_spec(200, 3, ct_metering=True)
+    assert code == "G" and "4×95 mm²" in spec and "XLPE/SWA" in spec
+    sld_svg = render_sld_svg(d)
+    e301_svg = render_details_notes_svg(d)
+    form_html = render_eac_application_form_html(p2)
+    for doc_name, txt in (("SLD", sld_svg), ("E-301", e301_svg), ("HMY58", form_html)):
+        assert "4×95 mm²" in txt, f"Missing 4×95 mm² feeder in {doc_name}"
+        assert "4×50 mm²" not in txt, f"Undersized 4×50 mm² feeder leaked into {doc_name}"
+
+    # Real BS 7671-solved sub-mains matching circuit board_ids and E-204 cards
+    sm_ids = {sm.board_id for sm in d.sub_mains}
+    assert {"SDB-LP", "SDB-HVAC"} <= sm_ids
+    circ_bids = {c.spec.board_id for c in d.circuits}
+    assert {"SDB-LP", "SDB-HVAC"} <= circ_bids
+    board_ids = {brd.board_id for brd in d.din_rail_boards}
+    assert {"MDB1", "SDB-LP", "SDB-HVAC"} <= board_ids
+
+    # Official per-board ΠΙΝΑΚΑΣ Α + Inspector Μέρος Η / ΠΙΝΑΚΑΣ Β
+    assert "ΠΙΝΑΚΑΣ Α" in form_html
+    assert "ΠΡΟΣΘΕΤΟΣ ΠΙΝΑΚΑΣ" in form_html
+    assert "SDB-LP" in form_html and "SDB-HVAC" in form_html
+    assert "Μέρος Η" in form_html and "ΠΙΝΑΚΑΣ Β" in form_html
+    assert "✓ / X / Δ/Ε" in form_html
+
+
+def test_pv_ev_2026_res_nomenclature_and_tag_unification() -> None:
+    """Verify 2026 EAC RES Own Consumption PV/EV references & SFCU/FCU/EAC-MC/EP tags."""
+    bldg = generate_benchmark_dxf(BenchmarkTemplate.VILLA_PV_EV)
+    p2 = run_phase2_pipeline(
+        bldg,
+        overrides=DesignOverrides(
+            residential_brief=ResidentialSystemsBrief(hvac_mode="vrv", vrv_outdoor_kw=7.5)
+        ),
+    )
+    d = p2.design
+    # Every circuit gets an authentic per-board HMY 58.18-1 Αρ./Φάση way reference
+    assert all(c.board_way_ref for c in d.circuits)
+    assert any(c.board_way_ref.startswith("1L1") for c in d.circuits)
+    assert any(c.board_way_ref.startswith("TP") for c in d.circuits)
+
+    # E-102 SVG uses unified SFCU / FCU / EAC-MC / EP tags without collision
+    e102_svg = render_floorplan_svg(p2, discipline="power")
+    assert ">SFCU<" in e102_svg
+    assert ">FCU<" in e102_svg
+    assert ">EAC-MC<" in e102_svg
+    assert ">EP<" in e102_svg
+    assert ">EAC-M<" not in e102_svg
+    assert ">FCU-AC<" not in e102_svg
+
+    # Official 2026 RES Own Consumption & EV form references
+    form_html = render_eac_application_form_html(p2)
+    assert "Ε-ΔΔ-806" in form_html
+    assert "Ε-ΔΔ-740" in form_html
+    assert "Παράρτημα 1" in form_html and "Παράρτημα 2" in form_html
+    assert "Παράρτημα 3" in form_html and "Παράρτημα 4" in form_html
+    assert "Ιδία Κατανάλωση" in form_html
+
+
+def test_tns_without_substation_emits_eac_info_flag() -> None:
+    """TN-S without a private MV/LV substation emits explicit EAC clarification flag."""
+    bldg = generate_benchmark_dxf(BenchmarkTemplate.APARTMENT_3BED)
+    d = run_phase1_pipeline(
+        bldg, overrides=DesignOverrides(earthing_system=EarthingSystem.TN_S)
+    )
+    codes = {f.code for f in d.review_flags}
+    assert "EAC_TNS_PRIVATE_SUBSTATION_ONLY" in codes
+
+
+@pytest.mark.parametrize(
+    "template",
+    [BenchmarkTemplate.APARTMENT_3BED, BenchmarkTemplate.VILLA_PV_EV],
+)
+def test_greek_el_drawing_localization_and_zero_overlaps(template: BenchmarkTemplate) -> None:
+    """Verify full EL-mode Greek drawing rendering across E-101..E-301 with zero bbox overlaps."""
+    bldg = generate_benchmark_dxf(template)
+    p2 = run_phase2_pipeline(bldg, overrides=DesignOverrides(report_language=ReportLanguage.EL))
+
+    for disc in ("combined", "lighting", "power", "elv"):
+        svg = render_floorplan_svg(p2, discipline=disc)  # type: ignore[arg-type]
+        assert count_svg_text_bbox_overlaps(svg) == 0, f"Overlap in EL {template.value}/{disc}"
+        assert "ΥΠΟΜΝΗΜΑ" in svg
+        assert "ΥΨΗ ΤΟΠΟΘΕΤΗΣΗΣ" in svg
+    e102_el = render_floorplan_svg(p2, discipline="power")
+    assert "Ρευματοδότης" in e102_el
+    assert "Ερμάριο Μετρητή ΑΗΚ (EAC-MC)" in e102_el
+    assert "Φρεάτιο Γείωσης (EP)" in e102_el
+    assert "Σαλόνι" in e102_el or "Κουζίνα" in e102_el
+
+    assert "ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ" in render_sld_svg(p2.design)
+    assert "ΕΡΜΑΡΙΟ ΑΗΚ" in render_site_plan_svg(p2)
+    assert "ΚΑΤΑΚΟΡΥΦΟ ΔΙΑΓΡΑΜΜΑ" in render_riser_and_db_svg(p2)
+    assert "ΕΠΙΛΕΚΤΙΚΟΤΗΤΑ" in render_selectivity_curves_svg(p2.design)
+    assert "ΚΥΡΙΟΣ ΠΙΝΑΚΑΣ" in render_board_designs_svg(p2)
+    assert "ΓΕΝΙΚΕΣ ΗΛΕΚΤΡΟΛΟΓΙΚΕΣ ΣΗΜΕΙΩΣΕΙΣ" in render_details_notes_svg(p2)
+
+
+def test_workbench_en_and_el_default_to_statutory_17th_ed_and_hmy_scope() -> None:
+    """Verify web UI defaults to statutory 17th Ed. (Κ.Δ.Π. 168/2017) & HMY kVA scope."""
+    client = TestClient(create_app())
+    en_html = client.get("/").text
+    assert '<option value="cyprus_eac_17th_a3" selected>' in en_html
+    assert "Κ.Δ.Π. 168/2017" in en_html
+    assert "Class A" not in en_html
+
+    el_html = client.get("/el").text
+    assert '<option value="cyprus_eac_17th_a3" selected>' in el_html
+    assert "Νομοθετικό" in el_html
+    assert "Αδειούχος Εγκαταστάτης Η.Μ.Υ." in el_html
+    assert "Τάξης Α" not in el_html

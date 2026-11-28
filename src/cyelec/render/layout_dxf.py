@@ -417,7 +417,7 @@ def _ensure_iec_blocks(doc: Drawing, inv_scale: float) -> None:
         blk.add_circle((0.0, 0.0), radius=_s(42.0), dxfattribs={"layer": "0"})
         blk.add_line((-rr, -rr), (rr, rr), dxfattribs={"layer": "0"})
 
-    # 14. EAC Meter Cabinet (Kibwtio Metrhth AHK)
+    # 14. EAC Meter Cabinet (Ερμάριο Μετρητή ΑΗΚ — EAC-MC)
     if "CYELEC_METER_BOX" not in doc.blocks:
         blk = doc.blocks.new(name="CYELEC_METER_BOX")
         rx, ry = _s(210.0), _s(130.0)
@@ -874,8 +874,10 @@ def _add_dxf_conduit_routes(
 
 
 _DXF_STATIC_DEVICE_TAGS: dict[DeviceType, str] = {
-    DeviceType.EAC_METER_CABINET: "EAC-MTR H+1500",
-    DeviceType.EARTH_PIT: "TT-EARTH-PIT",
+    DeviceType.EAC_METER_CABINET: "EAC-MC H+1500",
+    DeviceType.EARTH_PIT: "EP EARTH PIT",
+    DeviceType.KITCHEN_FCU: "SFCU 13A H+1150",
+    DeviceType.VRV_INDOOR_ISOLATOR: "FCU",
     DeviceType.TELECOM_CABINET: "9U-RACK/ONT H+1800",
     DeviceType.INTERCOM_OUTDOOR: "V-INTERCOM-EXT",
     DeviceType.ALARM_PANEL: "ALARM-PANEL",
@@ -1418,12 +1420,12 @@ def _add_iso_paper_space_sheet(
         ]
     elif discipline == "power":
         sym_items = [
-            ("E-SOCK", "Twin 13A Socket / Kitchen FCU", "sock"),
+            ("E-SOCK", "Twin 13A Socket / Kitchen SFCU", "sock"),
             ("E-AC", "A/C / VRV / Heat Pump / Thermo", "ac"),
             ("E-APPL", "Shutters / CCU / EV / Pump", "appl"),
             ("E-COND-PWR", "Power Loop & Home-Run", "line"),
             ("E-COND-DED", "Dedicated Heavy Feeder", "line"),
-            ("E-EARTHING", "EAC Meter / TT Earth Pit", "box"),
+            ("E-EARTHING", "EAC-MC Meter / Earth Pit (EP)", "box"),
             ("E-WETZONE-EXCL", "EAC 2.5m/3.0m Socket Excl", "box"),
         ]
     elif discipline == "elv":

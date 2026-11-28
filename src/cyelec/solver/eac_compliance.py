@@ -7,14 +7,154 @@ from typing import Literal
 
 from cyelec.models.building import BuildingModel, BuildingType, RoomType
 from cyelec.models.electrical import (
+    CircuitCategory,
     EacComplianceResult,
     EacProfile,
+    EarthingSystem,
     PhaseBalanceResult,
     ReviewFlag,
     ReviewSeverity,
     SolvedCircuit,
 )
 from cyelec.standards_loader import StandardsBundle, SupplyTier
+
+_COMMERCIAL_TARIFF_TYPES: frozenset[BuildingType] = frozenset(
+    {BuildingType.OFFICE, BuildingType.SHOP}
+)
+_INDUSTRIAL_TARIFF_TYPES: frozenset[BuildingType] = frozenset(
+    {BuildingType.INDUSTRIAL, BuildingType.WORKSHOP}
+)
+_IEC_DIN_INCOMER_RATINGS_A: tuple[int, ...] = (40, 63, 80, 100, 125, 160, 200, 250, 400)
+_EAC_BS88_CUTOUT_RATINGS_A: tuple[int, ...] = (32, 40, 63, 80, 100, 125, 160, 200, 250, 400)
+
+
+def iec_din_incomer_rating_a(supply_breaker_a: int) -> int:
+    """Return standard IEC 60947-3 / IEC 61008-1 consumer main isolator & RCCB rating (>= supply).
+
+    Cyprus EAC cutout tiers include 3x60A, whereas standard IEC DIN-rail switch-disconnectors
+    and 100 mA Type-S RCCBs are rated 40/63/80/100 A (never 60 A).
+    """
+    return next((r for r in _IEC_DIN_INCOMER_RATINGS_A if r >= supply_breaker_a), 400)
+
+
+def eac_cutout_fuse_rating_a(supply_breaker_a: int) -> int:
+    """Return actual EAC sealed service cut-out BS 88-2 gG fuse rating matching the supply tier."""
+    return next((r for r in _EAC_BS88_CUTOUT_RATINGS_A if r >= supply_breaker_a), 400)
+
+
+def suggested_eac_tariff(
+    btype: BuildingType,
+    *,
+    ct_metering: bool = False,
+    diversified_kva: float = 0.0,
+    main_breaker_a: int = 60,
+    supply_phases: int = 3,
+) -> str:
+    """Return official March 2026 EAC (ΑΗΚ) LV tariff code & bilingual description.
+
+    Per EAC Commercial & Industrial Use Tariffs (20/03/2026):
+      - Code 01: Domestic Use (or Code 08 Vulnerable / Code 56 Thermal Storage)
+      - Code 10: Commercial Use <= 70 kVA (up to 3x100A direct metering)
+      - Code 20: Industrial Use <= 70 kVA (factories, workshops)
+      - Code 30: Monthly LV Commercial & Industrial > 70 kVA (> 3x100A CT metering)
+    """
+    is_commercial = btype in _COMMERCIAL_TARIFF_TYPES
+    is_industrial = btype in _INDUSTRIAL_TARIFF_TYPES
+    if is_commercial or is_industrial:
+        over_70kva = (
+            ct_metering
+            or main_breaker_a > 100
+            or (supply_phases == 3 and diversified_kva > 70.0)
+        )
+        if over_70kva:
+            return (
+                "Code 30 — Monthly LV Commercial & Industrial (>70 kVA) / "
+                "Μηνιαία Εμπορική & Βιομηχανική ΧΤ (>70 kVA)"
+            )
+        if is_industrial:
+            return "Code 20 — Industrial Use (≤70 kVA) / Βιομηχανική Διατίμηση (≤70 kVA)"
+        return "Code 10 — Commercial Use (≤70 kVA) / Εμπορική Διατίμηση (≤70 kVA)"
+    return "Code 01 — Domestic Use / Οικιακή Διατίμηση"
+
+
+def eac_main_feeder_spec(
+    main_breaker_a: int,
+    supply_phases: int,
+    *,
+    ct_metering: bool = False,
+) -> tuple[str, str]:
+    """Return official (HMY_58_wiring_code, feeder_spec) consistent across SLD, E-204 & Form 58.
+
+    - Direct-metered <=100A: HMY Code C (PVC insulated 6181Y meter tails in non-metallic conduit).
+    - CT-metered >100A: HMY Code G (armoured Cu XLPE/SWA sized for 125A/160-200A/250-400A).
+    """
+    cores = 4 if supply_phases == 3 else 2
+    if ct_metering or main_breaker_a > 100:
+        if main_breaker_a >= 250:
+            return (
+                "G",
+                f"4×150 mm² Cu XLPE/SWA + 70 mm² Cu PE (EAC CT Metering {main_breaker_a}A 3P)",
+            )
+        if main_breaker_a >= 160:
+            return (
+                "G",
+                f"4×95 mm² Cu XLPE/SWA + 50 mm² Cu PE (EAC CT Metering {main_breaker_a}A 3P)",
+            )
+        return (
+            "G",
+            f"4×70 mm² Cu XLPE/SWA + 35 mm² Cu PE (EAC CT Metering {main_breaker_a}A 3P)",
+        )
+    if main_breaker_a >= 100:
+        return (
+            "C",
+            f"{cores}×35 mm² Cu PVC Meter Tails (6181Y) in Conduit + 16 mm² Cu PE",
+        )
+    if main_breaker_a >= 80:
+        return (
+            "C",
+            f"{cores}×25 mm² Cu PVC Meter Tails (6181Y) in Conduit + 16 mm² Cu PE",
+        )
+    return (
+        "C",
+        f"{cores}×16 mm² Cu PVC Meter Tails (6181Y) in Conduit + 16 mm² Cu PE",
+    )
+
+
+def is_armoured_swa_circuit(
+    category: CircuitCategory,
+    description: str,
+    cable_mm2: float,
+) -> bool:
+    """Return True when a final circuit uses XLPE/SWA armoured cable (HMY Code G & BOQ parity)."""
+    if cable_mm2 >= 16.0:
+        return True
+    desc_l = description.lower()
+    is_outdoor = any(
+        tok in desc_l for tok in ("external", "garden", "gate", "ev charger", "pool", "outdoor")
+    )
+    armoured_cats = (
+        CircuitCategory.GATE_GARAGE,
+        CircuitCategory.EV_CHARGER,
+        CircuitCategory.POOL,
+    )
+    return bool((is_outdoor or category in armoured_cats) and cable_mm2 >= 4.0)
+
+
+def hmy_circuit_wiring_code(
+    category: CircuitCategory,
+    description: str,
+    cable_mm2: float,
+) -> str:
+    """Return official HMY 58.18-1 Table A wiring code (C / F / G) matching BOQ cable type."""
+    if is_armoured_swa_circuit(category, description, cable_mm2):
+        return "G"
+    desc_l = description.lower()
+    if (
+        any(tok in desc_l for tok in ("external", "garden", "gate", "pool", "outdoor"))
+        or category in (CircuitCategory.GATE_GARAGE, CircuitCategory.POOL)
+    ):
+        return "F"
+    return "C"
 
 
 def _select_supply_tier(
@@ -39,8 +179,9 @@ def evaluate_eac_compliance(
     prospective_fault_current_ka: float | None = None,
     min_supply_headroom_pct: float = 0.0,
     min_main_breaker_a: int | None = None,
+    earthing_system: EarthingSystem | None = None,
 ) -> EacComplianceResult:
-    """Evaluate Cyprus EAC 1P/3P supply rules, tiering, CT metering, and BS 7671+A2 checks."""
+    """Evaluate Cyprus EAC 1P/3P supply rules, tiering, CT metering, and BS 7671 checks."""
     eac_rules = standards.eac_rules
     active_profile = eac_profile or eac_rules.default_profile
     profile_spec = eac_rules.profiles[active_profile]
@@ -198,11 +339,26 @@ def evaluate_eac_compliance(
                 code="EAC_PV_THREE_PHASE_MANDATORY",
                 severity=ReviewSeverity.INFO,
                 category="eac",
-                regulation_ref="EAC Net-Metering / PV Connection Rules",
+                regulation_ref="EAC 2026 RES Systems for Own Consumption (Annex 1 & 2)",
                 message=(
                     f"PV capacity {pv_kva:.2f} kVA > 5.0 kVA mandates a 3-phase EAC supply "
-                    "and grid-tie inverter compliance submission."
+                    "and grid-tie inverter compliance submission (Forms Ε-ΔΔ-806/807/744)."
                 ),
+            )
+        )
+
+    if earthing_system == EarthingSystem.TN_S and not substation_consultation_required:
+        flags.append(
+            ReviewFlag(
+                code="EAC_TNS_PRIVATE_SUBSTATION_ONLY",
+                severity=ReviewSeverity.INFO,
+                category="eac",
+                regulation_ref="Form Η.Μ.Υ. 58.18-1 Section Ι (EAC Public LV Network)",
+                message=(
+                    "Form Η.Μ.Υ. 58.18-1 Section Ι provides TT and TN-C-S for public EAC LV "
+                    "connections; TN-S applies only to private MV/LV transformer substations."
+                ),
+                requires_etek_signoff=False,
             )
         )
 

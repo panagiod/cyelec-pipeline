@@ -145,7 +145,6 @@ def test_cyprus_real_plan_unlabelled_wet_room_leader_verandas_and_two_way_switch
     for token in (
         "Ε-ΔΔ-707",
         "Η.Μ.Υ. 58.18-1",
-        "ΗΜΥ 58",
         "ΕΠΟΜΕΝΗ ΕΠΙΘΕΩΡΗΣΗ",
         "ΚΩΔΙΚΕΣ ΓΙΑ ΤΟΝ ΤΥΠΟ ΣΥΡΜΑΤΩΣΗΣ",
         "Αρ. Σημείων",
@@ -163,7 +162,7 @@ def test_cyprus_real_plan_unlabelled_wet_room_leader_verandas_and_two_way_switch
     for token in (
         "EAC BIDIRECTIONAL METER",
         "EAC R1 CURTAILMENT + R2 ZERO-EXPORT RX",
-        "PVS-S-1.2",
+        "EAC 2026 Annex 1",
         "Uc=275V",
         "SPD TYPE 2 (40kA)",
     ):
@@ -274,7 +273,7 @@ def test_dc_pv_stringing_bess_eps_decorative_sconces_and_hmy_commissioning(
     assert "Battery Energy Storage System 15 kWh LiFePO4" in boq_descs
     assert "EPS Automatic Transfer Switch" in boq_descs
 
-    # 3. Export deliverables and verify Annex VII, Overhead SPD Type 1+2, Commissioning & SLD
+    # 3. Export deliverables and verify EAC 2026 Annex 1/2, Overhead SPD Type 1+2 & SLD
     out_dir = tmp_path / "pack"
     export_phase3_deliverables(res, out_dir, export_pdf=False, source_dxf_path=dxf_path)
 
@@ -283,7 +282,7 @@ def test_dc_pv_stringing_bess_eps_decorative_sconces_and_hmy_commissioning(
         "10482910",
         "Type 1+2 (Class I+II)",
         "12.5 kA (10/350µs)",
-        "Annex VII",
+        "Παράρτημα 1",
         "15 kWh nominal / 13.5 kWh usable",
         "EPS Critical-Load Backup",
         "2026-11-27",

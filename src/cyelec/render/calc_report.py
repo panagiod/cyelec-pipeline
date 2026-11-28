@@ -569,7 +569,9 @@ def _render_html_balance_submains_pv(
         mppt_st = "PASS" if pvs.mppt_window_pass else "CHECK"
         pv_storage_html = f"""
   <section>
-    <h2>2b. DC-Side PV Array &amp; Battery Storage (BS 7671 Sec. 712 / EAC 2026 PVS-S-1.2)</h2>
+    <h2>
+      2b. DC-Side PV Array &amp; Battery Storage (BS 7671 Sec. 712 / EAC 2026 Annex 1 &amp; 2)
+    </h2>
     <table>
       <thead>
         <tr><th style="width:32%">Parameter</th><th>Engineered Specification</th></tr>

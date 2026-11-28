@@ -20,8 +20,10 @@ from cyelec.models.electrical import (
     BoardModuleSlot,
     DinRailBoardLayout,
     ElectricalDesignResult,
+    ReportLanguage,
 )
 from cyelec.models.spatial import Phase2DesignResult
+from cyelec.render.i18n import t, t_pair
 from cyelec.render.pdf_export import export_svg_sheet_to_pdf
 from cyelec.render.svg_utils import unwrap_design as _unwrap
 from cyelec.render.text_fit import (
@@ -32,11 +34,11 @@ from cyelec.render.text_fit import (
 )
 
 _ROLE_META: dict[str, tuple[str, str]] = {
-    "main": ("MAIN BOARD", "#1b365d"),
-    "secondary_floor": ("SECONDARY FLOOR DB", "#3730a3"),
-    "secondary_pool": ("SECONDARY IP65 POOL DB", "#0f766e"),
-    "secondary_eps": ("SECONDARY EPS BACKUP DB", "#b45309"),
-    "secondary_functional": ("SECONDARY FUNCTIONAL SDB", "#1e40af"),
+    "main": ("e204_role_main", "#1b365d"),
+    "secondary_floor": ("e204_role_floor", "#3730a3"),
+    "secondary_pool": ("e204_role_pool", "#0f766e"),
+    "secondary_eps": ("e204_role_eps", "#b45309"),
+    "secondary_functional": ("e204_role_func", "#1e40af"),
 }
 
 _SLOT_STYLE: dict[str, tuple[str, str]] = {
@@ -114,9 +116,9 @@ class _CardLayout:
 
 _DOOR_COLS: tuple[tuple[float, float], ...] = (
     (6.0, 24.0),  # Way
-    (34.0, 40.0),  # ID
-    (78.0, 24.0),  # Ph
-    (106.0, 132.0),  # Protective Device
+    (34.0, 44.0),  # Ref (1L1/C1)
+    (82.0, 22.0),  # Ph
+    (108.0, 130.0),  # Protective Device
     (244.0, 94.0),  # Cable
     (344.0, 236.0),  # Load / Room
 )
@@ -127,14 +129,28 @@ def _compute_board_card_layout(
     *,
     svg_w: int,
     left_w: float,
+    lang: ReportLanguage = ReportLanguage.EN,
 ) -> _CardLayout:
     """Pre-compute collision-free E-204 board card layout with full unwrapped text."""
-    role_lbl, role_col = _ROLE_META.get(brd.board_role, ("BOARD", "#1b365d"))
+    role_key, role_col = _ROLE_META.get(brd.board_role, ("e204_role_main", "#1b365d"))
+    role_lbl = t(role_key, lang)
     parent_txt = (
-        f"Fed from {brd.parent_board_id}" if brd.parent_board_id else "EAC Service Origin"
+        t_pair(
+            f"Fed from {brd.parent_board_id}",
+            f"Τροφοδοσία από {brd.parent_board_id}",
+            lang,
+        )
+        if brd.parent_board_id
+        else t_pair("EAC Service Origin", "Αφετηρία Παροχής ΑΗΚ", lang)
     )
-    r1 = f"{brd.total_modules_used}/{brd.total_modules_capacity}M ({brd.spare_pct:.0f}% spare)"
-    r2 = f"Dims: {brd.enclosure_dims_mm} | {brd.ip_rating} | Busbar: {brd.busbar_rating_a}A Cu"
+    r1 = (
+        f"{brd.total_modules_used}/{brd.total_modules_capacity}M "
+        f"({brd.spare_pct:.0f}% {t_pair('spare', 'εφεδρ.', lang)})"
+    )
+    r2 = (
+        f"{t_pair('Dims', 'Διαστ.', lang)}: {brd.enclosure_dims_mm} | {brd.ip_rating} | "
+        f"{t_pair('Busbar', 'Ζυγός', lang)}: {brd.busbar_rating_a}A Cu"
+    )
     av1 = (svg_w - 30) - text_width_px(r1, 11.0, bold=True) - 16.0 - 30.0
     av2 = (svg_w - 30) - text_width_px(r2, 8.5) - 16.0 - 30.0
     h1, h1_fs = _wrapped(
@@ -142,13 +158,13 @@ def _compute_board_card_layout(
         av1,
         11.0,
         bold=True,
-        min_font_px=9.5,
+        min_font_px=9.2,
     )
     h2, h2_fs = _wrapped(
-        f"{parent_txt} · Supply: {brd.incoming_supply_spec}",
+        f"{parent_txt} · {t_pair('Supply', 'Παροχή', lang)}: {brd.incoming_supply_spec}",
         av2,
         8.5,
-        min_font_px=7.6,
+        min_font_px=7.4,
     )
     h1_lh, h2_lh = 13.0, 10.5
     h2_y0 = 15.0 + (len(h1) - 1) * h1_lh + 13.0
@@ -156,9 +172,14 @@ def _compute_board_card_layout(
 
     n_rows = max(1, len(brd.rows))
     cab_h = 26.0 + n_rows * 62.0 + 18.0
-    th_txt = "PASS" if brd.thermal_pass else "UPGRADE ENCLOSURE"
+    th_txt = (
+        t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
+        if brd.thermal_pass
+        else t_pair("UPGRADE ENCLOSURE", "ΑΥΞΗΣΗ ΠΕΡΙΒΛΗΜΑΤΟΣ", lang)
+    )
     thermal = (
-        f"IEC 60890 Thermal (40°C): P_loss = {brd.power_dissipation_w:.1f} W <= "
+        f"{t_pair('IEC 60890 Thermal (40°C)', 'Θερμικός Έλεγχος IEC 60890 (40°C)', lang)}: "
+        f"P_loss = {brd.power_dissipation_w:.1f} W <= "
         f"P_max = {brd.max_enclosure_dissipation_w:.0f} W [{th_txt}]"
     )
     pl = brd.phase_loads_a
@@ -166,16 +187,24 @@ def _compute_board_card_layout(
         f"L1: {pl.get('L1', 0.0):.1f}A | L2: {pl.get('L2', 0.0):.1f}A | "
         f"L3: {pl.get('L3', 0.0):.1f}A"
         if pl
-        else "Feeder Bus"
+        else t_pair("Feeder Bus", "Ζυγός Τροφοδοσίας", lang)
     )
-    load_txt = f"Board Load: {ph_str}"
+    load_txt = f"{t_pair('Board Load', 'Φορτίο Πίνακα', lang)}: {ph_str}"
     load_same_row = (
         text_width_px(thermal, 8.0, bold=True) + text_width_px(load_txt, 7.8) + 16.0
         <= left_w
     )
-    bars, bars_fs = _wrapped(f"Bars: {brd.terminal_bars_spec}", left_w, 7.8, min_font_px=7.2)
+    bars, bars_fs = _wrapped(
+        f"{t_pair('Bars', 'Μπάρες', lang)}: {brd.terminal_bars_spec}",
+        left_w,
+        7.8,
+        min_font_px=7.2,
+    )
     sel, sel_fs = _wrapped(
-        f"Selectivity: {brd.selectivity_note}", left_w, 7.8, min_font_px=7.2
+        f"{t_pair('Selectivity', 'Επιλεκτικότητα', lang)}: {brd.selectivity_note}",
+        left_w,
+        7.8,
+        min_font_px=7.2,
     )
     foot_lh = 10.5
     n_foot = 1 + (0 if load_same_row else 1) + len(bars) + len(sel)
@@ -183,16 +212,17 @@ def _compute_board_card_layout(
 
     rows_cells: list[tuple[list[tuple[list[str], float]], float]] = []
     for lr in brd.door_legend:
+        id_txt = f"{lr.way_ref}·{lr.circuit_id}" if lr.way_ref else lr.circuit_id
         vals = (
             f"R{lr.rail_no}.{lr.way_no}",
-            lr.circuit_id,
+            id_txt,
             lr.phase,
             lr.device_spec,
             lr.cable_spec,
             lr.description,
         )
         cells = [
-            fit_text_lines(v, cw, 7.4, max_lines=2, min_font_px=6.6)
+            fit_text_lines(v, cw, 7.4, max_lines=2, min_font_px=6.4)
             for v, (_ox, cw) in zip(vals, _DOOR_COLS, strict=True)
         ]
         n_ln = max(len(c[0]) for c in cells)
@@ -231,6 +261,7 @@ def _render_board_elevation_svg(
     y_card: float,
     left_x: float,
     left_w: float,
+    lang: ReportLanguage = ReportLanguage.EN,
 ) -> None:
     """Append left-column physical 18 mm DIN-rail elevation and thermal/terminal footer."""
     ex = left_x
@@ -238,10 +269,12 @@ def _render_board_elevation_svg(
     ew = left_w
     cab_h = cd.cab_h
 
-    parts.append(
-        f'  <text x="{ex:.1f}" y="{ey + 10:.1f}" class="sec">'
-        "PHYSICAL FRONT ELEVATION (TRUE 18mm MODULE SCALE)</text>"
+    elev_hdr = t_pair(
+        "PHYSICAL FRONT ELEVATION (TRUE 18mm MODULE SCALE)",
+        "ΟΨΗ ΠΙΝΑΚΑ ΡΑΓΑΣ DIN (ΚΛΙΜΑΚΑ 18mm ΑΝΑ ΜΟΝΑΔΑ)",
+        lang,
     )
+    parts.append(f'  <text x="{ex:.1f}" y="{ey + 10:.1f}" class="sec">{esc(elev_hdr)}</text>')
     parts.append(
         f'  <text x="{ex + ew:.1f}" y="{ey + 10:.1f}" text-anchor="end" class="xs">'
         f"Ipf {brd.incoming_ipf_ka:.2f} kA &lt;= Icu {brd.min_device_icu_ka:.0f} kA</text>"
@@ -259,14 +292,15 @@ def _render_board_elevation_svg(
         f'  <rect x="{ex + 12:.1f}" y="{bar_y:.1f}" width="250" height="12" rx="2" '
         'fill="#dbeafe" stroke="#2563eb" stroke-width="1" />'
     )
+    n_bar_lbl = t_pair("NEUTRAL TERMINAL BAR (N)", "ΜΠΑΡΑ ΟΥΔΕΤΕΡΟΥ (N)", lang)
     parts.append(
         f'  <text x="{ex + 137:.1f}" y="{bar_y + 9:.1f}" text-anchor="middle" '
-        'style="font-size:7px;font-weight:700;fill:#1e40af;">NEUTRAL TERMINAL BAR (N)</text>'
+        f'style="font-size:7px;font-weight:700;fill:#1e40af;">{esc(n_bar_lbl)}</text>'
     )
     pe_lbl = (
-        "PE + SEC.702 BONDING BAR"
+        t_pair("PE + SEC.702 BONDING BAR", "ΜΠΑΡΑ ΓΕΙΩΣΗΣ PE + ΤΜ.702", lang)
         if brd.board_role == "secondary_pool"
-        else "EARTH / PROTECTIVE BAR (PE)"
+        else t_pair("EARTH / PROTECTIVE BAR (PE)", "ΜΠΑΡΑ ΓΕΙΩΣΗΣ / ΠΡΟΣΤΑΣΙΑΣ (PE)", lang)
     )
     parts.append(
         f'  <rect x="{ex + ew - 262:.1f}" y="{bar_y:.1f}" width="250" height="12" rx="2" '
@@ -274,7 +308,7 @@ def _render_board_elevation_svg(
     )
     parts.append(
         f'  <text x="{ex + ew - 137:.1f}" y="{bar_y + 9:.1f}" text-anchor="middle" '
-        f'style="font-size:7px;font-weight:700;fill:#166534;">{pe_lbl}</text>'
+        f'style="font-size:7px;font-weight:700;fill:#166534;">{esc(pe_lbl)}</text>'
     )
 
     rail_x0 = ex + 26.0
@@ -334,10 +368,14 @@ def _render_board_elevation_svg(
         f'  <line x1="{ex + 10:.1f}" y1="{gy:.1f}" x2="{ex + ew - 10:.1f}" y2="{gy:.1f}" '
         'stroke="#94a3b8" stroke-width="1" stroke-dasharray="4,3" />'
     )
+    gland_lbl = t_pair(
+        "REMOVABLE CABLE GLAND ENTRY PLATE (BOTTOM / TOP CONDUIT & SWA GLANDS)",
+        "ΑΠΟΣΠΩΜΕΝΗ ΠΛΑΚΑ ΕΙΣΟΔΟΥ ΚΑΛΩΔΙΩΝ & ΣΤΥΠΙΟΘΛΙΠΤΩΝ (CONDUIT / SWA)",
+        lang,
+    )
     parts.append(
         f'  <text x="{ex + ew / 2.0:.1f}" y="{gy + 9.5:.1f}" text-anchor="middle" '
-        'style="font-size:6.8px;fill:#64748b;">REMOVABLE CABLE GLAND ENTRY PLATE '
-        "(BOTTOM / TOP CONDUIT &amp; SWA GLANDS)</text>"
+        f'style="font-size:6.8px;fill:#64748b;">{esc(gland_lbl)}</text>'
     )
 
     fy = cy0 + cab_h + 13.0
@@ -371,26 +409,31 @@ def _render_board_door_directory_svg(
     y_card: float,
     right_x: float,
     right_w: float,
+    lang: ReportLanguage = ReportLanguage.EN,
 ) -> None:
     """Append right-column BS 7671 Reg 514.9.1 Inside-Door Circuit Directory table."""
     tx0 = right_x
     ty0 = y_card + cd.header_h + 8.0
     parts.append(
         f'  <text x="{tx0:.1f}" y="{ty0 + 10:.1f}" class="sec">'
-        "BS 7671 REG 514.9.1 INSIDE-DOOR CIRCUIT DIRECTORY</text>"
+        f"{esc(t('e204_door_hdr', lang))}</text>"
     )
     th_y = ty0 + 16.0
     parts.append(
         f'  <rect x="{tx0:.1f}" y="{th_y:.1f}" width="{right_w:.1f}" height="18" '
         'fill="#e2e8f0" stroke="#cbd5e1" stroke-width="0.8" />'
     )
-    for (ox, _cw), htxt in zip(
-        _DOOR_COLS,
-        ("Way", "ID", "Ph", "Protective Device", "Cable", "Load / Room"),
-        strict=True,
-    ):
+    col_hdrs = (
+        t("e204_col_way", lang),
+        t("e204_col_id", lang),
+        t("e204_col_ph", lang),
+        t("e204_col_dev", lang),
+        t("e204_col_cab", lang),
+        t("e204_col_desc", lang),
+    )
+    for (ox, _cw), htxt in zip(_DOOR_COLS, col_hdrs, strict=True):
         parts.append(
-            f'  <text x="{tx0 + ox:.1f}" y="{th_y + 12.2:.1f}" class="th">{htxt}</text>'
+            f'  <text x="{tx0 + ox:.1f}" y="{th_y + 12.2:.1f}" class="th">{esc(htxt)}</text>'
         )
     row_y = th_y + 18.0
     for idx_l, (cells, rh) in enumerate(cd.rows_cells):
@@ -418,6 +461,7 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
     design = _unwrap(result)
     b = design.building
     eac = design.eac_compliance
+    lang = design.report_language
     boards = design.din_rail_boards
 
     svg_w = 1240
@@ -426,30 +470,41 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
 
     main_cnt = sum(1 for bd in boards if bd.board_role == "main")
     sec_cnt = len(boards) - main_cnt
-    sec_names = ", ".join(bd.board_id for bd in boards if bd.board_role != "main") or "None needed"
+    sec_names = (
+        ", ".join(bd.board_id for bd in boards if bd.board_role != "main")
+        or t_pair("None needed", "Δεν απαιτούνται", lang)
+    )
 
     title_lines, title_fs = fit_text_lines(
-        f"E-204 MAIN & SECONDARY DISTRIBUTION BOARD DESIGNS — {b.project_name}",
+        f"{t('sheet_e204', lang)} — {b.project_name}",
         float(svg_w - 48),
         14.5,
         max_lines=1,
-        min_font_px=11.0,
+        min_font_px=10.5,
         bold=True,
     )
-    sub_lines, sub_fs = fit_text_lines(
+    sub_str = t_pair(
         f"Supply: {eac.recommended_supply_tier} | Earthing: {design.earthing_system.value} | "
         f"Main: {main_cnt} | Secondary: {sec_cnt} ({sec_names})",
+        f"Παροχή: {eac.recommended_supply_tier} | Γείωση: {design.earthing_system.value} | "
+        f"Κύριοι: {main_cnt} | Δευτερεύοντες: {sec_cnt} ({sec_names})",
+        lang,
+    )
+    sub_lines, sub_fs = fit_text_lines(
+        sub_str,
         820.0,
         9.5,
         max_lines=1,
-        min_font_px=8.0,
+        min_font_px=7.8,
     )
     title_lh = round(title_fs * 1.25, 1)
     sub_lh = round(sub_fs * 1.35, 1)
     sub_y0 = 34.0 + (len(title_lines) - 1) * title_lh + 17.0
     hdr_line_y = sub_y0 + (len(sub_lines) - 1) * sub_lh + 11.0
 
-    cards = [_compute_board_card_layout(brd, svg_w=svg_w, left_w=left_w) for brd in boards]
+    cards = [
+        _compute_board_card_layout(brd, svg_w=svg_w, left_w=left_w, lang=lang) for brd in boards
+    ]
     y_first = hdr_line_y + 12.0
     svg_h = int(max(760.0, y_first + 22.0 + sum(c.h + 18.0 for c in cards) + 34.0))
 
@@ -497,14 +552,19 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
         (896, "#1e293b", "", "L2"),
         (936, "#64748b", "", "L3"),
         (976, "#1d4ed8", "", "3P"),
-        (1020, "#fee2e2", ' stroke="#dc2626"', "Incomer"),
-        (1088, "#ede9fe", ' stroke="#7c3aed"', "Feeder"),
-        (1152, "#f1f5f9", ' stroke="#94a3b8" stroke-dasharray="2,2"', "Spare"),
+        (1020, "#fee2e2", ' stroke="#dc2626"', t_pair("Incomer", "Γενικός", lang)),
+        (1088, "#ede9fe", ' stroke="#7c3aed"', t_pair("Feeder", "Παροχή", lang)),
+        (
+            1152,
+            "#f1f5f9",
+            ' stroke="#94a3b8" stroke-dasharray="2,2"',
+            t_pair("Spare", "Εφεδρ.", lang),
+        ),
     ):
         parts.append(
             f'  <rect x="{kx}" y="{ky:.1f}" width="12" height="8" fill="{fill}"{extra} />'
         )
-        parts.append(f'  <text x="{kx + 16}" y="{kt:.1f}" class="xs">{lbl}</text>')
+        parts.append(f'  <text x="{kx + 16}" y="{kt:.1f}" class="xs">{esc(lbl)}</text>')
     parts.append(
         f'  <line x1="10" y1="{hdr_line_y:.1f}" x2="{svg_w - 10}" y2="{hdr_line_y:.1f}" '
         'stroke="#cbd5e1" stroke-width="1.4" />'
@@ -539,10 +599,10 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
             f"{esc(cd.r2)}</text>"
         )
         _render_board_elevation_svg(
-            parts, brd, cd, y_card=y_card, left_x=left_x, left_w=left_w
+            parts, brd, cd, y_card=y_card, left_x=left_x, left_w=left_w, lang=lang
         )
         _render_board_door_directory_svg(
-            parts, cd, y_card=y_card, right_x=right_x, right_w=right_w
+            parts, cd, y_card=y_card, right_x=right_x, right_w=right_w, lang=lang
         )
         y_card += cd.h + 18.0
 

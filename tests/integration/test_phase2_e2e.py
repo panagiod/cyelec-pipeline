@@ -26,7 +26,7 @@ def test_phase2_dxf_to_deliverables_end_to_end(tmp_path: Path) -> None:
     assert p2.design.provenance.input_sha256 == gt.source_sha256
     assert p2.design.building.total_floor_area_m2 == pytest.approx(120.0, abs=0.05)
     assert p2.design.earthing_system == EarthingSystem.TT
-    assert p2.design.eac_compliance.eac_profile == EacProfile.EAC_18TH_A2
+    assert p2.design.eac_compliance.eac_profile == EacProfile.EAC_17TH_A3
     assert p2.design.has_blockers is False
     assert all(c.overall_pass for c in p2.design.circuits)
 

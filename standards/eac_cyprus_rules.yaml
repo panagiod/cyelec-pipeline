@@ -1,21 +1,21 @@
-# Electricity Authority of Cyprus (EAC) & Cyprus Wiring Regulations Rules
+# Electricity Authority of Cyprus (EAC / ΑΗΚ) & Cyprus Wiring Regulations Rules
 # Supports dual profiles:
-#   - cyprus_eac_17th_a3: BS 7671:2008+A3 (3.0 m bathroom socket exclusion)
-#   - cyprus_eac_18th_a2: BS 7671:2018+A2 (2.5 m bathroom socket exclusion, Reg 701.512.3)
+#   - cyprus_eac_17th_a3: BS 7671:2008+A3:2015 (Statutory Cyprus Law Κ.Δ.Π. 168/2017, 3.0 m bath excl.)
+#   - cyprus_eac_18th_a2: BS 7671:2018+A2:2022 (Opt-in Enhanced Profile, 2.5 m bath excl., Reg 701.512.3)
 
 schema_version: "1.0"
-standards_version: "EAC-CYPRUS-RULES-2024.1"
-source_reference: "Electricity Authority of Cyprus (EAC) Wiring Regulations & BS 7671:2018+A2 / 2008+A3"
+standards_version: "EAC-CYPRUS-RULES-2026.1"
+source_reference: "Electricity Authority of Cyprus (EAC / ΑΗΚ) Rules, Κ.Δ.Π. 168/2017 & BS 7671:2008+A3:2015 (17th Ed. Statutory) / BS 7671:2018+A2:2022 (Opt-in)"
 
-default_profile: "cyprus_eac_18th_a2"
+default_profile: "cyprus_eac_17th_a3"
 
 profiles:
   cyprus_eac_17th_a3:
-    standard_ref: "BS 7671:2008+A3:2015 (EAC 17th Ed. Baseline)"
+    standard_ref: "BS 7671:2008+A3:2015 (Statutory Cyprus 17th Ed. · Κ.Δ.Π. 168/2017)"
     bathroom_socket_exclusion_m: 3.0
     rcd_socket_max_rating_a: 20
   cyprus_eac_18th_a2:
-    standard_ref: "BS 7671:2018+A2:2022 (EAC 18th Ed. A2)"
+    standard_ref: "BS 7671:2018+A2:2022 (18th Ed. A2 Opt-in / Enhanced)"
     bathroom_socket_exclusion_m: 2.5
     rcd_socket_max_rating_a: 32
 
@@ -32,7 +32,7 @@ ambient_defaults_c:
 
 earthing:
   default_system: "TT"
-  supported_systems: ["TT", "TN-S", "TN-C-S"]
+  supported_systems: ["TT", "TN-C-S", "TN-S"]
   tt_touch_voltage_limit_v: 50.0
   tt_electrode_stability_warning_ohm: 200.0
   default_rcd_idn_ma: 30
@@ -59,7 +59,7 @@ supply_rules:
     - "apartment_1bed"
     - "common_area_small"
   pv_three_phase_threshold_kva: 5.0
-  single_phase_max_kva: 13.8
+  single_phase_max_kva: 9.2
   ct_metering_threshold_a_per_phase: 100.0
   substation_warning_kva: 100.0
   substation_blocker_kva: 150.0
@@ -70,9 +70,6 @@ supply_tiers:
     - label: "1x40A (9.2 kVA)"
       amps: 40
       kva: 9.2
-    - label: "1x60A (13.8 kVA)"
-      amps: 60
-      kva: 13.8
   three_phase:
     - label: "3x30A (20.8 kVA)"
       amps: 30

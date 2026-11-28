@@ -167,15 +167,15 @@ __WORKBENCH_CSS__  </style>
       <h2 style="margin-top:14px;">2. BS 7671 &amp; EAC Overrides</h2>
       <label for="eacProfile">EAC / BS 7671 Profile</label>
       <select id="eacProfile">
-        <option value="cyprus_eac_18th_a2">cyprus_eac_18th_a2 (2.5 m Bath Excl)</option>
-        <option value="cyprus_eac_17th_a3">cyprus_eac_17th_a3 (3.0 m Bath Excl)</option>
+        <option value="cyprus_eac_17th_a3" selected>BS 7671 17th Ed. · Κ.Δ.Π. 168/2017 (3.0 m Bath Excl — Statutory)</option>
+        <option value="cyprus_eac_18th_a2">BS 7671 18th Ed. A2 (2.5 m Bath Excl — Opt-in)</option>
       </select>
 
       <label for="earthing">Earthing System</label>
       <select id="earthing">
-        <option value="TT">TT (Cyprus EAC Default)</option>
-        <option value="TN-S">TN-S</option>
-        <option value="TN-C-S">TN-C-S</option>
+        <option value="TT" selected>TT (Cyprus EAC Default)</option>
+        <option value="TN-C-S">TN-C-S (EAC PME Supply)</option>
+        <option value="TN-S">TN-S (Private MV/LV Substation Only)</option>
       </select>
 
       <label for="zeRa">Ze / Ra (Ω, optional)</label>
@@ -308,7 +308,7 @@ __WORKBENCH_CSS__  </style>
         </label>
         <label style="display:flex;align-items:center;gap:6px;margin-top:4px;cursor:pointer;">
           <input id="briefKitchenFcus" type="checkbox" checked style="width:auto;" />
-          <span>Kitchen Hood / Fridge / Microwave FCUs</span>
+          <span>Kitchen Hood / Fridge / Microwave SFCUs</span>
         </label>
         <label style="display:flex;align-items:center;gap:6px;margin-top:4px;cursor:pointer;">
           <input id="briefPumps" type="checkbox" checked style="width:auto;" />
@@ -374,9 +374,9 @@ __WORKBENCH_CSS__  </style>
         <label for="eacTariff">EAC Tariff Code (optional)</label>
         <input id="eacTariff" placeholder="Auto (e.g., Code 01 Domestic)" />
         <label for="eacContractor">Licensed Installer Name</label>
-        <input id="eacContractor" placeholder="Class A Electrical Contractor" />
+        <input id="eacContractor" placeholder="Licensed HMY Installer (Name &amp; kVA Scope)" />
         <label for="eacHmyReg">Contractor HMY Licence No.</label>
-        <input id="eacHmyReg" placeholder="e.g., HMY-A-1420" />
+        <input id="eacHmyReg" placeholder="e.g., HMY-1420 (≤ 100 kVA)" />
         <label for="eacInspDate">Commissioning / Inspection Date</label>
         <input id="eacInspDate" placeholder="e.g., 2026-11-27" />
         <div style="margin-top:8px;padding-top:6px;border-top:1px dashed #cbd5e1;
@@ -541,8 +541,8 @@ __WORKBENCH_CSS__  </style>
             <select id="anchorTargetSel" class="fit-auto" title="Select key anchor to relocate"
               onchange="updateAnchorBtnLabel()">
               <option value="db">Anchor: DB1 / MDB</option>
-              <option value="meter">Anchor: EAC Meter</option>
-              <option value="earth_pit">Anchor: TT Earth Pit</option>
+              <option value="meter">Anchor: EAC Meter Cabinet (EAC-MC)</option>
+              <option value="earth_pit">Anchor: Earth Pit (EP)</option>
               <option value="telecom">Anchor: 9U Telecom</option>
             </select>
             <button id="btnDbMode" class="btn btn-secondary btn-sm" onclick="toggleDbMode()">

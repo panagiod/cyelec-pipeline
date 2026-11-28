@@ -375,6 +375,9 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
     design = _unwrap(result)
     b = design.building
     eac = design.eac_compliance
+    lang = design.report_language
+    from cyelec.render.i18n import t, t_pair
+
     boards = design.din_rail_boards
     has_multi_boards = len(boards) > 1
     floors = [sb.floor for sb in b.sub_boards] if b.sub_boards else ["GF"]
@@ -394,19 +397,23 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
     svg_w = 1190
     # Header (wrapped, never clipped by the sheet edge)
     title_lines = wrap_text_to_width(
-        f"E-202 VERTICAL RISER & 18mm DIN-RAIL DB SCHEDULE — {b.project_name}",
+        f"{t('sheet_e202', lang)} — {b.project_name}",
         svg_w - 52.0,
         15.0,
         bold=True,
     )
-    sub_lines = wrap_text_to_width(
+    sub_str = t_pair(
         f"Supply: {eac.recommended_supply_tier} | "
         f"Earthing: {design.earthing_system.value} | "
         f"Ipf: {design.prospective_fault_current_ka:.1f} kA | Boards: {len(boards)} "
         "(See E-204 for Full Module Elevations & Door Schedules)",
-        svg_w - 52.0,
-        10.0,
+        f"Παροχή: {eac.recommended_supply_tier} | "
+        f"Γείωση: {design.earthing_system.value} | "
+        f"Προσδ. Ipf: {design.prospective_fault_current_ka:.1f} kA | Πίνακες: {len(boards)} "
+        "(Βλ. E-204 για Πλήρεις Όψεις & Πίνακες Θύρας)",
+        lang,
     )
+    sub_lines = wrap_text_to_width(sub_str, svg_w - 52.0, 10.0)
     hdr_extra = (len(title_lines) - 1) * 18.0 + (len(sub_lines) - 1) * 13.0
 
     # Pre-compute exact right-pane height so cards never clip at the bottom
@@ -449,10 +456,7 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
                 f'  <line x1="12" y1="66" x2="{svg_w - 12}" y2="66" '
                 'stroke="#cbd5e0" stroke-width="1.5" />'
             ),
-            (
-                '  <text x="28" y="90" class="sec">'
-                "A. VERTICAL RISER SCHEMATIC (POWER / ELV / PV / EARTHING)</text>"
-            ),
+            f'  <text x="28" y="90" class="sec">{esc(t("e202_sec_a", lang))}</text>',
             (
                 f'  <line x1="560" y1="66" x2="560" y2="{body_h - 16}" '
                 'stroke="#cbd5e0" stroke-width="1.5" />'
@@ -497,7 +501,12 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             f'  <line x1="26" y1="{ly:.1f}" x2="548" y2="{ly:.1f}" '
             'stroke="#e2e8f0" stroke-width="1.5" stroke-dasharray="4,4" />'
         )
-        lvl_lines, lvl_fs = _box_lines(lvl, 76.0, 8.6, min_font_px=6.4)
+        lvl_disp = (
+            t("e202_site", lang)
+            if lvl == "SITE / STREET"
+            else (t("e202_roof", lang) if lvl == "ROOF" else lvl)
+        )
+        lvl_lines, lvl_fs = _box_lines(lvl_disp, 76.0, 8.6, min_font_px=6.4)
         for li, l_txt in enumerate(lvl_lines):
             fs_css = f"font-size:{lvl_fs:.1f}px;" if lvl_fs != 8.6 else ""
             parts.append(
@@ -506,11 +515,17 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             )
         if lvl == "SITE / STREET":
             parts.append(box(pwr_x, ly, 136, 24, "#c53030", "", 0))
-            parts += _svg_box_text(pwr_x, mid, f"EAC METER ({tier_short})", 136, "wlbl")
+            parts += _svg_box_text(
+                pwr_x,
+                mid,
+                f"{t_pair('EAC-MC', 'ΕΡΜΑΡΙΟ ΑΗΚ', lang)} ({tier_short})",
+                136,
+                "wlbl",
+            )
             parts.append(box(elv_x, ly, 100, 24, "#2b6cb0", "", 0))
-            parts += _svg_box_text(elv_x, mid, "CYTA FIBER PIT", 100, "wlbl")
+            parts += _svg_box_text(elv_x, mid, t("e202_fiber_pit", lang), 100, "wlbl")
             parts.append(box(ear_x, ly, 96, 24, "#2f855a", "", 0))
-            parts += _svg_box_text(ear_x, mid, "EARTH ELECTRODE", 96, "wlbl")
+            parts += _svg_box_text(ear_x, mid, t("e202_earth_pit", lang), 96, "wlbl")
         elif lvl.startswith("MAIN ("):
             mdb_lbl = f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A MAIN)"
             parts.append(box(pwr_x, ly, 144, 24, "#1b365d", "#0f172a", 1.6))
@@ -529,14 +544,14 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             pv_s = (
                 f"PV {b.pv_capacity_kva:g}kVA + ISOL"
                 if b.pv_capacity_kva > 0
-                else "PV CONDUIT + SOLAR WH"
+                else t_pair("PV CONDUIT + SOLAR WH", "ΠΡΟΝΟΙΑ Φ/Β + ΗΛΙΑΚΟΣ", lang)
             )
             parts.append(box(pwr_x, ly, 136, 22, "#d69e2e", "", 0))
             parts += _svg_box_text(pwr_x, ly - 13.0, pv_s, 136, "wlbl")
             lps_s = (
                 "LPS CLASS IV"
                 if (design.lightning_risk and design.lightning_risk.lps_required)
-                else "ROOF BONDING"
+                else t_pair("ROOF BONDING", "ΓΕΦΥΡΩΣΗ ΔΩΜΑΤΟΣ", lang)
             )
             parts.append(box(ear_x, ly, 96, 22, "#2f855a", "", 0))
             parts += _svg_box_text(ear_x, ly - 13.0, lps_s, 96, "wlbl")
@@ -553,15 +568,16 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             e_lbl = "9U RACK + NVR + ALARM" if idx == first_hab_idx else f"WIFI AP + DATA ({lvl})"
             parts.append(box(elv_x, ly, 136, 24, "#ebf8ff", "#2b6cb0", 1.4))
             parts += _svg_box_text(elv_x, mid, e_lbl, 136, "lbl", "fill:#2c5282;")
-            g_lbl = "MET / 10mm² BOND" if idx == first_hab_idx else "PE RISER 10mm²"
+            g_lbl = (
+                t_pair("MET / 10mm² BOND", "MET / 10mm² ΓΕΦ.", lang)
+                if idx == first_hab_idx
+                else "PE RISER 10mm²"
+            )
             parts.append(box(ear_x, ly, 96, 24, "#f0fff4", "#2f855a", 1.4))
             parts += _svg_box_text(ear_x, mid, g_lbl, 96, "lbl", "fill:#22543d;")
 
     # Right Pane: Physical 18mm DIN-Rail DB Summary (full scaled elevations on Sheet E-204)
-    parts.append(
-        '  <text x="580" y="90" class="sec">'
-        "B. MAIN &amp; SECONDARY DB SUMMARY (FULL ELEVATIONS ON SHEET E-204)</text>"
-    )
+    parts.append(f'  <text x="580" y="90" class="sec">{esc(t("e202_sec_b", lang))}</text>')
     y_b = 108.0
     for brd, head_lines, encl_lines, sel_lines, row_lines in cards:
         box_h = _card_height(head_lines, encl_lines, sel_lines, row_lines)

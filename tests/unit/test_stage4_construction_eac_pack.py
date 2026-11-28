@@ -213,8 +213,8 @@ def test_w2_separate_discipline_dxfs_details_sheet_and_pdfs(tmp_path: Path) -> N
     assert "DETAIL 3: BS 7671 SEC. 701 WET ZONES" in e301_texts
 
     e301_svg = outputs["e301_details_svg"].read_text(encoding="utf-8")
-    assert "ΓΕΝΙΚΕΣ ΣΗΜΕΙΩΣΕΙΣ" in e301_svg
-    assert "ΚΙΒΩΤΙΟ ΜΕΤΡΗΤΗ ΑΗΚ" in e301_svg
+    assert "GENERAL ELECTRICAL NOTES" in e301_svg
+    assert "EAC METER CABINET" in e301_svg
     assert "Limassol" in e301_svg
     assert "418" in e301_svg
 

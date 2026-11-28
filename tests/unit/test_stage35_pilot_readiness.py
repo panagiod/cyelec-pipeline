@@ -283,7 +283,7 @@ def test_ws3_eac_edd516_hmy58_html_and_5_sheet_excel(tmp_path: Path) -> None:
     html = render_eac_application_form_html(p2)
     assert "Ε-ΔΔ-516" in html
     assert "Ε-ΔΔ-514" in html
-    assert "ΗΜΥ 58" in html
+    assert "Η.Μ.Υ. 58" in html
     assert "8.5 kA" in html
     assert "amc-lefkosia@eac.com.cy" in html
     assert "amc-lemesos@eac.com.cy" in html
@@ -309,7 +309,7 @@ def test_ws3_eac_edd516_hmy58_html_and_5_sheet_excel(tmp_path: Path) -> None:
         for r in range(1, ws5.max_row + 1)
         for c in range(1, ws5.max_column + 1)
     )
-    assert "HMY 58 (18-1)" in ws5_text
+    assert "HMY 58.18-1" in ws5_text
     assert p2.design.circuits[0].spec.circuit_id in ws5_text
 
 

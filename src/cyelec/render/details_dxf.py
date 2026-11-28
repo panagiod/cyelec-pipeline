@@ -8,17 +8,22 @@ from pathlib import Path
 from ezdxf.document import Drawing
 from ezdxf.filemanagement import new as new_dxf
 
-from cyelec.models.electrical import ElectricalDesignResult
+from cyelec.models.electrical import EacProfile, ElectricalDesignResult, ReportLanguage
 from cyelec.models.spatial import Phase2DesignResult
+from cyelec.render.i18n import t, t_pair
 from cyelec.render.text_fit import (
     dxf_char_budget,
     text_width_px,
     wrap_text_chars,
     wrap_text_to_width,
 )
+from cyelec.solver.eac_compliance import eac_main_feeder_spec
 
 GENERAL_NOTES_CYPRUS: list[str] = [
-    "1. ALL WORKS SHALL STRICTLY COMPLY WITH BS 7671 (18TH ED. A2), CYS HD 384 & EAC (AHK) RULES.",
+    (
+        "1. ALL WORKS SHALL STRICTLY COMPLY WITH BS 7671:2008+A3:2015 "
+        "(17TH ED. · Κ.Δ.Π. 168/2017) & EAC (ΑΗΚ) RULES."
+    ),
     (
         "2. FINAL CIRCUITS: H07V-U COPPER IN RECESSED HEAVY-DUTY PVC CONDUIT "
         "(MIN 20MM / 25MM FOR >=4MM2)."
@@ -32,7 +37,7 @@ GENERAL_NOTES_CYPRUS: list[str] = [
         "TYPE 2 SPD (40KA) AT ORIGIN (REG 443.4)."
     ),
     (
-        "5. TT EARTHING: COPPER-BONDED ROD 16X1200MM IN INSPECTION PIT "
+        "5. TT EARTHING: COPPER-BONDED ROD 16X1200MM IN EARTH PIT (EP) "
         "(RA <= 80 OHM); 16MM2 MEC TO MET."
     ),
     (
@@ -40,23 +45,66 @@ GENERAL_NOTES_CYPRUS: list[str] = [
         "GAS & EXTRANEOUS METALWORK."
     ),
     (
-        "7. WET ROOMS (SEC. 701): NO 13A SOCKETS WITHIN EAC 2.5M/3.0M EXCLUSION; "
+        "7. WET ROOMS (SEC. 701): NO 13A SOCKETS WITHIN EAC 3.0M EXCLUSION; "
         "MIN IP44 LIGHTS & FAN."
     ),
     "8. DISTRIBUTION BOARD: NON-COMBUSTIBLE ENCLOSURE (REG 421.1.201) WITH MIN 20% SPARE WAYS.",
     (
-        "9. VERIFY EXACT EAC METER CABINET & EARTH PIT BOUNDARY LOCATION "
+        "9. VERIFY EXACT EAC METER CABINET (EAC-MC) & EARTH PIT (EP) LOCATION "
         "AGAINST LAND REGISTRY SITE PLAN."
     ),
     (
-        "10. CONTRACTOR (HMY CLASS A) SHALL PERFORM FULL BS 7671 INITIAL VERIFICATION "
-        "& COMPLETE FORM HMY 58."
+        "10. LICENSED HMY INSTALLER (FORM Ε-ΔΔ-514) SHALL PERFORM BS 7671 INITIAL VERIFICATION "
+        "& COMPLETE FORM HMY 58.18-1."
+    ),
+]
+
+GENERAL_NOTES_CYPRUS_EL: list[str] = [
+    (
+        "1. ΟΛΕΣ ΟΙ ΕΡΓΑΣΙΕΣ ΝΑ ΣΥΜΜΟΡΦΩΝΟΝΤΑΙ ΜΕ BS 7671:2008+A3:2015 "
+        "(17η ΕΚΔ. · Κ.Δ.Π. 168/2017) & ΚΑΝΟΝΙΣΜΟΥΣ ΑΗΚ."
+    ),
+    (
+        "2. ΤΕΛΙΚΑ ΚΥΚΛΩΜΑΤΑ: ΑΓΩΓΟΙ ΧΑΛΚΟΥ H07V-U ΣΕ ΕΝΤΟΙΧΙΣΜΕΝΗ ΣΩΛΗΝΑ PVC ΒΑΡΕΩΣ ΤΥΠΟΥ "
+        "(ΕΛΑΧ. Φ20 / Φ25 ΓΙΑ >=4mm²)."
+    ),
+    (
+        "3. ΧΡΩΜΑΤΙΣΜΟΣ ΑΓΩΓΩΝ: L1=ΚΑΦΕ, L2=ΜΑΥΡΟ, L3=ΓΚΡΙ, N=ΜΠΛΕ, "
+        "PE/CPC=ΠΡΑΣΙΝΟ-ΚΙΤΡΙΝΟ (BS 7671 ΠΙΝ. 51)."
+    ),
+    (
+        "4. ΠΡΟΣΤΑΣΙΑ: ΑΤΟΜΙΚΟΣ RCBO 30mA TYPE A ΑΝΑ ΚΥΚΛΩΜΑ· ΣΥΣΚΕΥΗ ΠΡΟΣΤΑΣΙΑΣ ΑΠΟ ΥΠΕΡΤΑΣΗ "
+        "SPD ΤΥΠΟΥ 2 (40kA) ΣΤΗΝ ΑΦΕΤΗΡΙΑ."
+    ),
+    (
+        "5. ΓΕΙΩΣΗ TT: ΧΑΛΚΙΝΗ ΡΑΒΔΟΣ 16x1200mm ΣΕ ΦΡΕΑΤΙΟ ΓΕΙΩΣΗΣ (EP) "
+        "(Ra <= 80 Ω)· 16mm² MEC ΠΡΟΣ MET."
+    ),
+    (
+        "6. ΙΣΟΔΥΝΑΜΙΚΗ ΓΕΦΥΡΩΣΗ: 10mm² Cu ΚΥΡΙΑ ΙΣΟΔΥΝΑΜΙΚΗ ΓΕΦΥΡΩΣΗ ΣΕ ΥΔΡΕΥΣΗ, "
+        "ΑΕΡΙΟ & ΜΕΤΑΛΛΙΚΕΣ ΚΑΤΑΣΚΕΥΕΣ (<= 0.5 Ω)."
+    ),
+    (
+        "7. ΥΓΡΟΙ ΧΩΡΟΙ (ΤΜΗΜΑ 701): ΚΑΝΕΝΑΣ ΡΕΥΜΑΤΟΔΟΤΗΣ 13A ΕΝΤΟΣ ΖΩΝΗΣ ΑΠΟΚΛΕΙΣΜΟΥ 3.0m ΑΗΚ· "
+        "ΦΩΤΙΣΤΙΚΑ & ΑΝΕΜΙΣΤΗΡΑΣ >= IP44."
+    ),
+    (
+        "8. ΠΙΝΑΚΑΣ ΔΙΑΝΟΜΗΣ: ΜΗ ΕΥΦΛΕΚΤΟ ΜΕΤΑΛΛΙΚΟ ΠΕΡΙΒΛΗΜΑ (REG 421.1.201) "
+        "ΜΕ >=20% ΕΦΕΔΡΙΚΕΣ ΘΕΣΕΙΣ."
+    ),
+    (
+        "9. ΕΠΑΛΗΘΕΥΣΗ ΑΚΡΙΒΟΥΣ ΘΕΣΗΣ ΕΡΜΑΡΙΟΥ ΜΕΤΡΗΤΗ ΑΗΚ (EAC-MC) & ΦΡΕΑΤΙΟΥ ΓΕΙΩΣΗΣ (EP) "
+        "ΣΤΟ ΚΤΗΜΑΤΟΛΟΓΙΚΟ ΣΧΕΔΙΟ."
+    ),
+    (
+        "10. ΑΔΕΙΟΥΧΟΣ ΕΓΚΑΤΑΣΤΑΤΗΣ Η.Μ.Υ. (Ε-ΔΔ-514) ΝΑ ΔΙΕΝΕΡΓΗΣΕΙ ΠΛΗΡΗ ΑΡΧΙΚΟ ΕΛΕΓΧΟ BS 7671 "
+        "& ΝΑ ΥΠΟΒΑΛΕΙ ΕΝΤΥΠΟ Η.Μ.Υ. 58.18-1."
     ),
 ]
 
 MOUNTING_HEIGHTS_CYPRUS: list[tuple[str, str, str]] = [
-    ("Twin 13A Socket Outlets (General)", "+450 mm FFL", "IP20 (IP65 Outdoor)"),
-    ("Kitchen / Utility Worktop Sockets", "+1,150 mm FFL", "Min 300 mm from Sink/Hob"),
+    ("Twin 13A Socket-Outlets (General)", "+450 mm FFL", "IP20 (IP65 Outdoor)"),
+    ("Kitchen / Utility Worktop Sockets & SFCU", "+1,150 mm FFL", "Min 300 mm from Sink/Hob"),
     ("Light Switches (1G1W / 2G1W / 1G2W)", "+1,200 mm FFL", "Outside Wet Rooms"),
     ("Master Bedroom Bedside 2-Way Switch", "+750 mm FFL", "1G2W Strapped to Entry"),
     ("Distribution Board (DB / MDB Top)", "+1,600 mm FFL", "Clear Access 1,000 mm"),
@@ -64,8 +112,63 @@ MOUNTING_HEIGHTS_CYPRUS: list[tuple[str, str, str]] = [
     ("20A DP Water Heater Switch (Neon)", "+1,200 mm FFL", "Flex Outlet +1,600 mm"),
     ("20A DP Split A/C & 3P Fan Isolators", "+2,200 mm FFL", "3P Fan Isolator Outside Bath"),
     ("IP44 Bathroom Vanity Mirror Light", "+2,000 mm FFL", "Zone 2 / Outside Zone 1"),
-    ("Bathroom Exhaust Fan / EAC Meter Box", "+2,400 / +1,500 mm", "Verify Meter Box on Site Plan"),
+    (
+        "Bathroom Exhaust Fan / EAC Meter Cabinet",
+        "+2,400 / +1,500 mm",
+        "Verify EAC-MC on Site Plan",
+    ),
 ]
+
+MOUNTING_HEIGHTS_CYPRUS_EL: list[tuple[str, str, str]] = [
+    ("Διπλοί Ρευματοδότες 13A (Γενικοί)", "+450 mm ΔΑΠ.", "IP20 (IP65 Εξωτερικοί)"),
+    ("Ρευματοδότες Πάγκου Κουζίνας & SFCU 13A", "+1,150 mm ΔΑΠ.", "Ελάχ. 300 mm από Νεροχύτη"),
+    ("Διακόπτες Φωτισμού (1G1W / 2G1W / 2-Way)", "+1,200 mm ΔΑΠ.", "Εκτός Υγρών Χώρων"),
+    ("Διακόπτης 2-Way Κομοδίνου Υπνοδωματίου", "+750 mm ΔΑΠ.", "Διπλής Κατεύθυνσης με Είσοδο"),
+    ("Πίνακας Διανομής (Άνω Άκρο DB / MDB)", "+1,600 mm ΔΑΠ.", "Ελεύθερη Πρόσβαση 1,000 mm"),
+    ("Διπολικός Διακόπτης Κουζίνας 45A (Ενδ.)", "+1,150 mm ΔΑΠ.", "Έξοδος Σύνδεσης +450 mm"),
+    ("Διπολικός Διακόπτης Θερμοσίφωνα 20A", "+1,200 mm ΔΑΠ.", "Έξοδος Καλωδίου +1,600 mm"),
+    ("Αποζεύκτης Κλιματιστικού 20A & 3P Ανεμ.", "+2,200 mm ΔΑΠ.", "3P Αποζεύκτης Εκτός Λουτρού"),
+    ("Φωτιστικό Καθρέφτη Λουτρού IP44", "+2,000 mm ΔΑΠ.", "Ζώνη 2 / Εκτός Ζώνης 1"),
+    (
+        "Ανεμιστήρας Λουτρού / Ερμάριο Μετρητή ΑΗΚ",
+        "+2,400 / +1,500 mm",
+        "Επαλήθευση EAC-MC σε Σχέδιο",
+    ),
+]
+
+
+def _build_general_notes(design: ElectricalDesignResult, *, greek: bool) -> list[str]:
+    """Return active BS 7671 / EAC profile-aware general notes in EN or EL."""
+    from cyelec.solver.residential_engineering import is_spd_type12_required
+
+    eac = design.eac_compliance
+    is_18th = eac.eac_profile == EacProfile.EAC_18TH_A2
+    excl_m = eac.bathroom_socket_exclusion_m
+    notes = list(GENERAL_NOTES_CYPRUS_EL if greek else GENERAL_NOTES_CYPRUS)
+    if is_18th:
+        notes[0] = (
+            "1. ΟΛΕΣ ΟΙ ΕΡΓΑΣΙΕΣ ΝΑ ΣΥΜΜΟΡΦΩΝΟΝΤΑΙ ΜΕ BS 7671:2018+A2:2022 (18η ΕΚΔ. OPT-IN) & "
+            "ΚΑΝΟΝΙΣΜΟΥΣ ΑΗΚ (ΕΠΑΛΗΘΕΥΣΗ Κ.Δ.Π. 168/2017 ΖΩΝΗΣ 3.0m)."
+            if greek
+            else "1. ALL WORKS SHALL COMPLY WITH BS 7671:2018+A2:2022 (18TH ED. OPT-IN) & "
+            "EAC (ΑΗΚ) RULES (VERIFY Κ.Δ.Π. 168/2017 3.0M BATHROOM RULE)."
+        )
+    if is_spd_type12_required(design):
+        notes[3] = (
+            "4. ΠΡΟΣΤΑΣΙΑ: ΑΤΟΜΙΚΟΣ RCBO 30mA TYPE A ΑΝΑ ΚΥΚΛΩΜΑ· ΣΥΣΚΕΥΗ ΠΡΟΣΤΑΣΙΑΣ ΑΠΟ ΥΠΕΡΤΑΣΗ "
+            "SPD ΤΥΠΟΥ 1+2 (12.5kA 10/350µs) ΣΤΗΝ ΑΦΕΤΗΡΙΑ (IEC 62305-2)."
+            if greek
+            else "4. PROTECTION: INDIVIDUAL 30MA TYPE A RCBO PER FINAL CIRCUIT; "
+            "TYPE 1+2 SPD (12.5KA 10/350US) AT ORIGIN (IEC 62305-2 / REG 443.4)."
+        )
+    notes[6] = (
+        f"7. ΥΓΡΟΙ ΧΩΡΟΙ (ΤΜΗΜΑ 701): ΚΑΝΕΝΑΣ ΡΕΥΜΑΤΟΔΟΤΗΣ 13A ΕΝΤΟΣ ΖΩΝΗΣ ΑΠΟΚΛΕΙΣΜΟΥ "
+        f"{excl_m:.1f}m ΑΗΚ· ΦΩΤΙΣΤΙΚΑ & ΑΝΕΜΙΣΤΗΡΑΣ >= IP44."
+        if greek
+        else f"7. WET ROOMS (SEC. 701): NO 13A SOCKETS WITHIN EAC {excl_m:.1f}M EXCLUSION; "
+        "MIN IP44 LIGHTS & FAN."
+    )
+    return notes
 
 
 def _unwrap_design(result: Phase2DesignResult | ElectricalDesignResult) -> ElectricalDesignResult:
@@ -101,24 +204,23 @@ def render_details_notes_dxf(result: Phase2DesignResult | ElectricalDesignResult
         dxfattribs={"layer": "E-TITLE"},
     )
     msp.add_text(
-        "E-301: CYPRUS EAC (AHK) & BS 7671 CONSTRUCTION DETAILS, EARTHING & GENERAL NOTES",
+        "E-301: CYPRUS EAC (ΑΗΚ) & BS 7671 CONSTRUCTION DETAILS, EARTHING & GENERAL NOTES",
         dxfattribs={"layer": "E-TITLE", "height": 4.2},
     ).set_placement((8.0, h_tot - 10.0))
     msp.add_line((0.0, h_tot - 14.0), (w_tot, h_tot - 14.0), dxfattribs={"layer": "E-TITLE"})
 
     # Left Column (x=6..196): General Notes (top) + Mounting Heights Table (bottom)
+    is_18th = design.eac_compliance.eac_profile == EacProfile.EAC_18TH_A2
+    sec_a_dxf = (
+        "A. GENERAL ELECTRICAL NOTES (BS 7671 18TH ED. A2 OPT-IN / EAC ΑΗΚ)"
+        if is_18th
+        else "A. GENERAL ELECTRICAL NOTES (BS 7671:2008+A3 / Κ.Δ.Π. 168/2017 / EAC ΑΗΚ)"
+    )
     msp.add_text(
-        "A. GENERAL ELECTRICAL NOTES (CYS HD 384 / BS 7671 18TH ED. A2 / EAC)",
+        sec_a_dxf,
         dxfattribs={"layer": "E-NOTES", "height": 3.0},
     ).set_placement((8.0, h_tot - 22.0))
-    notes_dxf = list(GENERAL_NOTES_CYPRUS)
-    from cyelec.solver.residential_engineering import is_spd_type12_required
-
-    if is_spd_type12_required(design):
-        notes_dxf[3] = (
-            "4. PROTECTION: INDIVIDUAL 30MA TYPE A RCBO PER FINAL CIRCUIT; "
-            "TYPE 1+2 SPD (12.5KA 10/350US) AT ORIGIN."
-        )
+    notes_dxf = _build_general_notes(design, greek=False)
     # Every note is printed in full: wrapped to the 188 mm column, the font stepped down
     # (2.1 -> 1.6 mm) only as far as needed for all notes to fit above the heights table.
     note_h = 2.1
@@ -385,31 +487,41 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
     """Render print-ready A3 landscape SVG of E-301 Construction Details & General Notes."""
     design = _unwrap_design(result)
     eac = design.eac_compliance
+    lang = design.report_language
+    is_el = lang == ReportLanguage.EL
     br = design.branding
     meta = design.eac_metadata
-    firm = br.firm_name if br and br.firm_name else "ETEK Licensed Electrical Practice"
-    eng = br.engineer_name if br and br.engineer_name else "ETEK Review Pending"
+    firm = (
+        br.firm_name
+        if br and br.firm_name
+        else t_pair("ETEK Licensed Electrical Practice", "Αδειούχο Μελετητικό Γραφείο ΕΤΕΚ", lang)
+    )
+    eng = (
+        br.engineer_name
+        if br and br.engineer_name
+        else t_pair("ETEK Review Pending", "Αναμονή Ελέγχου ΕΤΕΚ", lang)
+    )
     reg = br.etek_reg_no if br and br.etek_reg_no else "ETEK-E"
     excl_m = eac.bathroom_socket_exclusion_m
-    main_a = eac.recommended_main_breaker_a
-    tail_mm2 = 16 if main_a <= 63 else 25
+    _, feeder_spec = eac_main_feeder_spec(
+        eac.recommended_main_breaker_a,
+        eac.supply_phases,
+        ct_metering=eac.ct_metering_required,
+    )
+    short_feeder = feeder_spec.split("(")[0].strip()
     plot_str = (
         f"{meta.district} | Sheet/Plan: {meta.sheet_plan} | Plot: {meta.plot_no}"
         if meta and (meta.district or meta.plot_no)
-        else "Verify Cadastral Plot & Site Boundary"
+        else t_pair(
+            "Verify Cadastral Plot & Site Boundary",
+            "Επαλήθευση Κτηματολογικού Σχεδίου",
+            lang,
+        )
     )
     sha_short = design.provenance.input_sha256[:16]
     ra_ohm = f"{design.ze_or_ra_ohm:.0f}"
-    from cyelec.solver.residential_engineering import is_spd_type12_required
 
-    lps_req = is_spd_type12_required(design)
-
-    notes_list = list(GENERAL_NOTES_CYPRUS)
-    if lps_req:
-        notes_list[3] = (
-            "4. PROTECTION: INDIVIDUAL 30MA TYPE A RCBO PER FINAL CIRCUIT; "
-            "TYPE 1+2 SPD (12.5KA 10/350US) AT ORIGIN (IEC 62305-2 / REG 443.4)."
-        )
+    notes_list = _build_general_notes(design, greek=is_el)
 
     note_els: list[str] = []
     ny = 109
@@ -424,7 +536,8 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
     tbl_hdr_y = tbl_title_y + 8
     mh_rows: list[str] = []
     ry_top = tbl_hdr_y + 23
-    for i, (item, h_s, req_s) in enumerate(MOUNTING_HEIGHTS_CYPRUS):
+    mh_src = MOUNTING_HEIGHTS_CYPRUS_EL if is_el else MOUNTING_HEIGHTS_CYPRUS
+    for i, (item, h_s, req_s) in enumerate(mh_src):
         item_l = wrap_text_to_width(item, 268.0, 10.0)
         h_l = wrap_text_to_width(h_s, 122.0, 10.0, bold=True)
         req_l = wrap_text_to_width(req_s, 186.0, 9.5)
@@ -444,15 +557,13 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
         ry_top += row_h
     mh_svg = "\n".join(mh_rows)
 
-    # Title bar: full project / tier / earthing string, never truncated. It sits right of
-    # the sheet title when it fits on <= 2 lines, otherwise it wraps below it (bar grows).
-    title_txt = "E-301 — CYPRUS EAC (ΑΗΚ) & BS 7671 DETAILS, EARTHING & NOTES"
+    title_txt = t("sheet_e301", lang)
     sub_txt = (
         f"{design.building.project_name} · {eac.recommended_supply_tier} · "
         f"{design.earthing_system.value}"
     )
     side_w = 1286.0 - 34.0 - text_width_px(title_txt, 15.0, bold=True) - 28.0
-    side_lines = wrap_text_to_width(sub_txt, side_w, 10.5)
+    side_lines = wrap_text_to_width(sub_txt, side_w, 10.5) if side_w > 180.0 else ["", "", ""]
     if len(side_lines) <= 2:
         bar_extra = 0
         y0 = 47 if len(side_lines) == 1 else 40
@@ -472,7 +583,16 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
     g_open = f'<g transform="translate(0,{bar_extra})">' if bar_extra else ""
     g_close = "</g>" if bar_extra else ""
 
-    # Bottom title block: every line wrapped to the strip width; strip grows downward.
+    drw_lbl = t_pair(
+        "DRAWING: E-301 (ISO A3 — NOT TO SCALE)",
+        "ΣΧΕΔΙΟ: E-301 (ISO A3 — ΧΩΡΙΣ ΚΛΙΜΑΚΑ)",
+        lang,
+    )
+    etek_lbl = t_pair(
+        "ETEK STATUTORY REVIEW & STAMP REQUIRED BEFORE EAC SUBMISSION",
+        "ΑΠΑΙΤΕΙΤΑΙ ΕΛΕΓΧΟΣ & ΣΦΡΑΓΙΔΑ ΕΤΕΚ ΠΡΙΝ ΤΗΝ ΥΠΟΒΟΛΗ ΣΤΗΝ ΑΗΚ",
+        lang,
+    )
     tb_specs = (
         ("tb-h", 12.5, True, 23, f"FIRM: {firm} \u00a0|\u00a0 ENGINEER: {eng} ({reg})"),
         (
@@ -480,14 +600,14 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
             11.0,
             False,
             23,
-            f"CADASTRAL: {plot_str} \u00a0|\u00a0 DRAWING: E-301 (ISO A3 — NOT TO SCALE)",
+            f"{t_pair('CADASTRAL', 'ΚΤΗΜΑΤΟΛΟΓΙΟ', lang)}: {plot_str} \u00a0|\u00a0 {drw_lbl}",
         ),
         (
             "tb-m",
             10.0,
             False,
             21,
-            f"SHA256: {sha_short} · ETEK STATUTORY REVIEW & STAMP REQUIRED BEFORE EAC SUBMISSION",
+            f"SHA256: {sha_short} · {etek_lbl}",
         ),
     )
     tb_els: list[str] = []
@@ -503,16 +623,77 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
     body_h = 800 + tb_h + 18
     svg_h = body_h + bar_extra
 
-    # Detail-1 labels wrapped clear of the MEC riser (x=795) and the MET bar (x>=958)
-    fgl_l = wrap_text_to_width("Finished Ground Level (FGL)", 108.0, 10.0)
+    fgl_l = wrap_text_to_width(
+        t_pair("Finished Ground Level (FGL)", "Στάθμη Εδάφους (FGL)", lang), 108.0, 10.0
+    )
     fgl_svg = "\n".join(
         f'  <text x="680" y="{178 - (len(fgl_l) - 1 - k) * 12}" class="dtxt">{escape(ln)}</text>'
         for k, ln in enumerate(fgl_l)
     )
-    mec_l = wrap_text_to_width("16 mm² Cu Main Earth (MEC)", 152.0, 10.5, bold=True)
+    mec_l = wrap_text_to_width(
+        t_pair("16 mm² Cu Main Earth (MEC)", "16 mm² Cu Κύρια Γείωση (MEC)", lang),
+        152.0,
+        10.5,
+        bold=True,
+    )
     mec_svg = "\n".join(
         f'  <text x="800" y="{135 - (len(mec_l) - 1 - k) * 13}" class="dgrn">{escape(ln)}</text>'
         for k, ln in enumerate(mec_l)
+    )
+    sec_a_hdr = (
+        t("e301_sec_a_18", lang)
+        if eac.eac_profile == EacProfile.EAC_18TH_A2
+        else t("e301_sec_a_17", lang)
+    )
+    sec_b_hdr = t("e301_sec_b", lang)
+    th_item = t_pair("Accessory / Equipment", "Εξοπλισμός / Εξάρτημα", lang)
+    th_height = t_pair("Mounting Height", "Ύψος Τοποθέτησης", lang)
+    th_note = t_pair("Installation Note", "Σημείωση Εγκατάστασης", lang)
+    d1_hdr = t_pair(
+        "DETAIL 1 — TT COPPER EARTH ROD PIT (EP) & EQUIPOTENTIAL BONDING (BS 7671 CH. 54)",
+        "ΛΕΠΤΟΜΕΡΕΙΑ 1 — ΦΡΕΑΤΙΟ ΓΕΙΩΣΗΣ TT (EP) & ΙΣΟΔΥΝΑΜΙΚΗ ΓΕΦΥΡΩΣΗ (BS 7671 ΚΕΦ. 54)",
+        lang,
+    )
+    d2_hdr = t_pair(
+        "DETAIL 2 — CYPRUS EAC METER CABINET (ΕΡΜΑΡΙΟ ΜΕΤΡΗΤΗ ΑΗΚ · EAC-MC) & INCOMING DUCT",
+        "ΛΕΠΤΟΜΕΡΕΙΑ 2 — ΕΡΜΑΡΙΟ ΜΕΤΡΗΤΗ ΑΗΚ (EAC-MC) & ΥΠΟΓΕΙΑ ΣΩΛΗΝΑ ΠΑΡΟΧΗΣ",
+        lang,
+    )
+    d3_hdr = t_pair(
+        f"DETAIL 3 — BS 7671 SECTION 701 WET ZONES & CYPRUS EAC {excl_m:.1f} m SOCKET EXCLUSION",
+        f"ΛΕΠΤΟΜΕΡΕΙΑ 3 — ΖΩΝΕΣ ΥΓΡΑΣΙΑΣ ΤΜΗΜΑ 701 & ΑΠΟΚΛΕΙΣΜΟΣ ΡΕΥΜΑΤΟΔΟΤΩΝ {excl_m:.1f} m ΑΗΚ",
+        lang,
+    )
+    rod_lbl = t_pair("Ø16×1200mm Cu Earth Rod", "Χάλκινη Ράβδος Ø16×1200mm", lang)
+    pit_lbl = t_pair(
+        f"Concrete Earth Pit EP (Ra ≤ {ra_ohm} Ω)",
+        f"Φρεάτιο Γείωσης EP (Ra ≤ {ra_ohm} Ω)",
+        lang,
+    )
+    w_bond = t_pair("10 mm² Cu → Water Pipe", "10 mm² Cu → Ύδρευση", lang)
+    g_bond = t_pair("10 mm² Cu → Gas / Steel", "10 mm² Cu → Αέριο / Μέταλλα", lang)
+    m_bond = f"16 mm² Cu → {design.building.db_anchor.id}"
+    mc_title = t_pair("EAC-MC CABINET", "ΕΡΜΑΡΙΟ ΑΗΚ (EAC-MC)", lang)
+    mc_sub = t_pair("Plot Boundary · H=+1.5m FGL", "Όριο Οικοπέδου · H=+1.5m", lang)
+    duct_lbl = t_pair(
+        "Ø100 mm Heavy-Duty PVC Duct (Min 600 mm cover + warning tape)",
+        "Σωλήνα PVC Φ100 βαρέως τύπου (Ελάχ. κάλυψη 600 mm + ταινία)",
+        lang,
+    )
+    duct_sub = t_pair(
+        "Underground service entry from EAC LV street distribution pillar",
+        "Υπόγεια παροχή από το δίκτυο χαμηλής τάσης (ΧΤ) της ΑΗΚ",
+        lang,
+    )
+    no_sock_lbl = t_pair(
+        f"EAC NO 13A SOCKETS ({excl_m:.1f} m)",
+        f"ΧΩΡΙΣ ΡΕΥΜΑΤΟΔΟΤΕΣ ({excl_m:.1f} m)",
+        lang,
+    )
+    no_sock_sub = t_pair(
+        "Switches & 3P Fan Isolator Outside Wet Room",
+        "Διακόπτες & 3P Αποζεύκτης Εκτός Λουτρού",
+        lang,
     )
     return f"""<svg xmlns="http://www.w3.org/2000/svg" class="cy-e301" viewBox="0 0 1320 {svg_h}"
      width="1320" height="{svg_h}">
@@ -546,82 +727,68 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
 {g_open}
 
   <!-- Left Column (x=30..636): General Notes + Mounting Heights Table -->
-  <text x="34" y="87" class="sec">
-    A. GENERAL ELECTRICAL NOTES / ΓΕΝΙΚΕΣ ΣΗΜΕΙΩΣΕΙΣ (BS 7671 / CYS HD 384 / ΑΗΚ)
-  </text>
+  <text x="34" y="87" class="sec">{escape(sec_a_hdr)}</text>
   <line x1="30" y1="93" x2="636" y2="93" stroke="#1b365d" stroke-width="1.2"/>
 {notes_svg}
 
-  <text x="34" y="{tbl_title_y}" class="sec">
-    B. STANDARD CYPRUS MOUNTING HEIGHTS SCHEDULE (ABOVE FINISHED FLOOR LEVEL)
-  </text>
+  <text x="34" y="{tbl_title_y}" class="sec">{escape(sec_b_hdr)}</text>
   <rect x="30" y="{tbl_hdr_y}" width="606" height="23" fill="#1b365d"/>
-  <text x="38" y="{tbl_hdr_y + 15}" class="th">Accessory / Equipment</text>
-  <text x="314" y="{tbl_hdr_y + 15}" class="th">Mounting Height</text>
-  <text x="444" y="{tbl_hdr_y + 15}" class="th">Installation Note</text>
+  <text x="38" y="{tbl_hdr_y + 15}" class="th">{escape(th_item)}</text>
+  <text x="314" y="{tbl_hdr_y + 15}" class="th">{escape(th_height)}</text>
+  <text x="444" y="{tbl_hdr_y + 15}" class="th">{escape(th_note)}</text>
 {mh_svg}
 
   <!-- Right Column (x=658..1290): 3 Standard Vector Details -->
   <!-- Detail 1: TT Earth Inspection Pit & Main Protective Bonding -->
   <rect x="658" y="76" width="632" height="226" fill="#fcfdfd" stroke="#1b365d" stroke-width="1.4"/>
   <rect x="658" y="76" width="632" height="26" fill="#e6f4ea"/>
-  <text x="672" y="94" class="d1-h">
-    DETAIL 1 — TT COPPER EARTH ROD PIT &amp; EQUIPOTENTIAL BONDING (BS 7671 CH. 54)
-  </text>
+  <text x="672" y="94" class="d1-h">{escape(d1_hdr)}</text>
   <line x1="676" y1="184" x2="914" y2="184" stroke="#64748b" stroke-width="2"/>
 {fgl_svg}
   <rect x="768" y="184" width="54" height="42" fill="#e2e8f0" stroke="#334155" stroke-width="1.5"/>
   <line x1="795" y1="198" x2="795" y2="288" stroke="#15803d" stroke-width="4"/>
   <circle cx="795" cy="198" r="5" fill="#15803d"/>
-  <text x="812" y="248" class="dgrn">Ø16×1200mm Cu Earth Rod</text>
-  <text x="812" y="266" class="dtxt">Concrete Inspection Pit (Ra ≤ {ra_ohm} Ω)</text>
+  <text x="812" y="248" class="dgrn">{escape(rod_lbl)}</text>
+  <text x="812" y="266" class="dtxt">{escape(pit_lbl)}</text>
   <polyline points="795,198 795,142 958,142" fill="none" stroke="#15803d" stroke-width="2.6"/>
 {mec_svg}
   <rect x="958" y="126" width="70" height="32" fill="#dcfce7" stroke="#15803d" stroke-width="2"/>
   <text x="993" y="147" text-anchor="middle" class="d1-h">MET</text>
   <line x1="1028" y1="136" x2="1076" y2="126" stroke="#15803d" stroke-width="2"/>
-  <text x="1082" y="130" class="dlbl">10 mm² Cu → Water Pipe</text>
+  <text x="1082" y="130" class="dlbl">{escape(w_bond)}</text>
   <line x1="1028" y1="144" x2="1076" y2="160" stroke="#15803d" stroke-width="2"/>
-  <text x="1082" y="164" class="dlbl">10 mm² Cu → Gas / Steel</text>
+  <text x="1082" y="164" class="dlbl">{escape(g_bond)}</text>
   <line x1="1028" y1="152" x2="1076" y2="194" stroke="#15803d" stroke-width="2"/>
-  <text x="1082" y="198" class="dlbl">16 mm² Cu → MDB / DB1</text>
+  <text x="1082" y="198" class="dlbl">{escape(m_bond)}</text>
 
   <!-- Detail 2: EAC Meter Cabinet & Underground Duct -->
   <rect x="658" y="318" width="632" height="222" fill="#fcfdfd"
         stroke="#1b365d" stroke-width="1.4"/>
   <rect x="658" y="318" width="632" height="26" fill="#eff6ff"/>
-  <text x="672" y="336" class="d2-h">
-    DETAIL 2 — CYPRUS EAC METER CABINET (ΚΙΒΩΤΙΟ ΜΕΤΡΗΤΗ ΑΗΚ) &amp; INCOMING DUCT
-  </text>
+  <text x="672" y="336" class="d2-h">{escape(d2_hdr)}</text>
   <rect x="684" y="362" width="168" height="92" fill="#dbeafe" stroke="#1e40af" stroke-width="2"/>
-  <text x="768" y="392" text-anchor="middle" class="d2-h">EAC METER BOX</text>
-  <text x="768" y="411" text-anchor="middle" class="dtxt">Plot Boundary · H=+1.5m FGL</text>
+  <text x="768" y="392" text-anchor="middle" class="d2-h">{escape(mc_title)}</text>
+  <text x="768" y="411" text-anchor="middle" class="dtxt">{escape(mc_sub)}</text>
   <text x="768" y="431" text-anchor="middle" class="dtxt">
     EAC Cut-Out + {escape(eac.recommended_supply_tier.split("(")[0].strip())}
   </text>
   <line x1="674" y1="472" x2="1274" y2="472" stroke="#64748b" stroke-width="1.8"/>
   <polyline points="742,454 742,506 1054,506" fill="none" stroke="#b45309" stroke-width="3.2"/>
-  <text x="754" y="497" class="damb">
-    Ø100 mm Heavy-Duty PVC Duct (Min 600 mm cover + warning tape)
-  </text>
-  <text x="754" y="523" class="dtxt">
-    Underground service entry from EAC LV street distribution pillar
-  </text>
+  <text x="754" y="497" class="damb">{escape(duct_lbl)}</text>
+  <text x="754" y="523" class="dtxt">{escape(duct_sub)}</text>
   <line x1="852" y1="408" x2="1090" y2="408" stroke="#15803d" stroke-width="3"/>
-  <text x="971" y="398" text-anchor="middle" class="dlbl">
-    4×{tail_mm2} mm² XLPE/PVC + 16 mm² E
-  </text>
+  <text x="971" y="398" text-anchor="middle" class="dlbl">{escape(short_feeder)}</text>
   <rect x="1090" y="378" width="168" height="60" fill="#f1f5f9" stroke="#1b365d" stroke-width="2"/>
-  <text x="1174" y="405" text-anchor="middle" class="sec">MDB / DB1</text>
+  <text x="1174" y="405" text-anchor="middle" class="sec">
+    {escape(design.building.db_anchor.id)}
+  </text>
   <text x="1174" y="424" text-anchor="middle" class="dtxt">H=+1.6m FFL (Indoor)</text>
 
   <!-- Detail 3: BS 7671 Section 701 Wet Zones Elevation -->
   <rect x="658" y="556" width="632" height="226" fill="#fcfdfd"
         stroke="#1b365d" stroke-width="1.4"/>
   <rect x="658" y="556" width="632" height="26" fill="#fef2f2"/>
-  <text x="672" y="574" class="d3-h">
-    DETAIL 3 — BS 7671 SECTION 701 WET ZONES &amp; CYPRUS EAC {excl_m:.1f} m SOCKET EXCLUSION
-  </text>
+  <text x="672" y="574" class="d3-h">{escape(d3_hdr)}</text>
   <rect x="680" y="714" width="136" height="44" fill="#fee2e2" stroke="#dc2626" stroke-width="1.8"/>
   <text x="748" y="740" text-anchor="middle" class="d3-h">ZONE 0 (IPX7)</text>
   <rect x="680" y="604" width="136" height="110" fill="#ffedd5"
@@ -634,12 +801,8 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
   <text x="867" y="688" text-anchor="middle" class="dtxt">0.60 m (IPX4)</text>
   <rect x="918" y="604" width="256" height="154" fill="#fae8ff" stroke="#a21caf" stroke-width="1.6"
         stroke-dasharray="6,4"/>
-  <text x="1046" y="668" text-anchor="middle" class="dlbl">
-    EAC NO 13A SOCKETS ({excl_m:.1f} m)
-  </text>
-  <text x="1046" y="690" text-anchor="middle" class="dtxt">
-    Switches &amp; 3P Fan Isolator Outside Wet Room
-  </text>
+  <text x="1046" y="668" text-anchor="middle" class="dlbl">{escape(no_sock_lbl)}</text>
+  <text x="1046" y="690" text-anchor="middle" class="dtxt">{escape(no_sock_sub)}</text>
   <rect x="1174" y="604" width="96" height="154" fill="#dcfce7"
         stroke="#15803d" stroke-width="1.5"/>
   <text x="1222" y="684" text-anchor="middle" class="dgrn">13A OK</text>

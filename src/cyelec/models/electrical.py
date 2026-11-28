@@ -199,6 +199,9 @@ class EacProjectMetadata(BaseModel):
     eac_tariff: str = ""
     contractor_name: str = ""
     contractor_hmy_reg: str = ""
+    contractor_kva_limit: str = ""
+    designer_hmy_reg: str = ""
+    designer_kva_limit: str = ""
     supply_connection_type: Literal["underground", "overhead"] = "underground"
     inspection_date: str = ""
     # Optional site commissioning test values for Η.Μ.Υ. 58.18-1 pre-fill
@@ -272,7 +275,7 @@ class PvStorageEngineeringResult(BaseModel):
     voc_cold_pass: bool
     mppt_window_pass: bool
     dc_vd_pass: bool
-    # Optional Battery Energy Storage System (BESS) per March 2026 EAC DRG. No PVS-S-1.2
+    # Optional Battery Energy Storage System (BESS) per 2026 EAC Annex 2 (Storage Guide 2026.3)
     battery_enabled: bool = False
     battery_nominal_kwh: float = 0.0
     battery_usable_kwh: float = 0.0
@@ -284,8 +287,11 @@ class PvStorageEngineeringResult(BaseModel):
     battery_dc_cable_spec: str = ""
     eps_backup_enabled: bool = False
     eps_changeover_spec: str = ""
-    eac_2026_drg_ref: str = "EAC DRG. No PVS-S-1.2 (2026) · R1 Curtailment + R2 Zero-Export"
-    standard_ref: str = "BS 7671 Sec. 712 / IEC 62548 / EAC Storage Guide 2026"
+    eac_2026_drg_ref: str = (
+        "EAC 2026 Annex 1 (PV Guide) & Annex 2 (Storage Guide 2026.3) · "
+        "R1 Curtailment + R2 Zero-Export"
+    )
+    standard_ref: str = "BS 7671 Sec. 712 / IEC 62548 / EAC 2026 Annex 1 & 2"
 
 
 class RoomLumenCheck(BaseModel):
@@ -349,6 +355,7 @@ class BoardCircuitLegendRow(BaseModel):
     way_no: int = Field(ge=1)
     rail_no: int = Field(ge=1)
     circuit_id: str
+    way_ref: str = ""
     phase: str
     device_spec: str
     cable_spec: str
@@ -494,6 +501,7 @@ class SolvedCircuit(BaseModel):
 
     spec: CircuitSpec
     phase: PhaseAssignment
+    board_way_ref: str = ""
     breaker_in_a: int
     breaker_curve: BreakerCurve
     device_label: str

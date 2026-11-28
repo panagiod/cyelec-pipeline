@@ -14,6 +14,7 @@ from cyelec.models.electrical import (
     ElectricalDesignResult,
 )
 from cyelec.models.spatial import DeviceType, SpatialLayoutResult
+from cyelec.solver.eac_compliance import iec_din_incomer_rating_a, is_armoured_swa_circuit
 from cyelec.solver.residential_engineering import is_spd_type12_required
 from cyelec.standards_loader import CyprusBoqRates, StandardsBundle
 
@@ -68,7 +69,7 @@ def _add_boq_cables_and_containment(
     rates: CyprusBoqRates,
 ) -> None:
     """Append BOQ Sections 1-2: copper cables, PVC conduits & galvanized cable tray."""
-    cable_m: dict[tuple[float, bool], float] = defaultdict(float)
+    cable_m: dict[tuple[float, bool, bool], float] = defaultdict(float)
     conduit_20_m = 0.0
     conduit_25_m = 0.0
     conduit_32_m = 0.0
@@ -76,7 +77,8 @@ def _add_boq_cables_and_containment(
 
     for circ in design.circuits:
         s = circ.spec
-        key = (circ.cable_mm2, s.is_three_phase)
+        is_swa = is_armoured_swa_circuit(s.category, s.description, circ.cable_mm2)
+        key = (circ.cable_mm2, s.is_three_phase, is_swa)
         cable_m[key] += s.length_m * rates.wastage_factor
         if circ.recommended_containment == "20mm PVC":
             conduit_20_m += s.length_m
@@ -88,20 +90,21 @@ def _add_boq_cables_and_containment(
             cable_tray_m += s.length_m
 
     for sm in design.sub_mains:
-        key = (sm.cable_mm2, sm.is_three_phase)
+        is_swa_sm = sm.cable_mm2 >= 16.0
+        key = (sm.cable_mm2, sm.is_three_phase, is_swa_sm)
         cable_m[key] += sm.length_m * rates.wastage_factor
         if sm.cable_mm2 >= 25.0 or (sm.is_three_phase and sm.cable_mm2 >= 16.0):
             cable_tray_m += sm.length_m
         else:
             conduit_25_m += sm.length_m
 
-    for (size_mm2, is_3p), length_m in sorted(cable_m.items()):
+    for (size_mm2, is_3p, is_swa), length_m in sorted(cable_m.items()):
         base_rate = rates.get_cable_rate(size_mm2)
         unit_rate = round(base_rate * rates.three_phase_cable_multiplier, 2) if is_3p else base_rate
         cores = "5-core (3P+N+PE)" if is_3p else "3-core (L+N+PE)"
         cores_el = "5-κλωνο (3Φ+N+PE)" if is_3p else "3-κλωνο (L+N+PE)"
-        insul_en = "Cu XLPE/SWA Cable" if size_mm2 >= 50.0 else "Cu PVC Cable"
-        insul_el = "Καλώδιο Χαλκού XLPE/SWA" if size_mm2 >= 50.0 else "Καλώδιο Χαλκού"
+        insul_en = "Cu XLPE/SWA Cable" if is_swa else "Cu PVC Cable (H07V-U)"
+        insul_el = "Καλώδιο Χαλκού XLPE/SWA" if is_swa else "Καλώδιο Χαλκού PVC (H07V-U)"
         _add(
             "Cables",
             f"{insul_en} {size_mm2:g} mm² {cores}, incl. 10% termination wastage",
@@ -157,6 +160,7 @@ def _add_boq_boards_and_switchgear(
     eac = design.eac_compliance
     sw = rates.switchgear_eur
     is_3p_supply = eac.supply_phases == 3
+    incomer_a = iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
     _add(
         "Switchgear",
         f"Main Distribution Board ({design.building.db_anchor.id}) — "
@@ -170,8 +174,8 @@ def _add_boq_boards_and_switchgear(
     if design.sub_mains:
         _add(
             "Switchgear",
-            "Floor Sub-Distribution Board Enclosure (flush-mounted 3-Phase IP40)",
-            "Υποπίνακας Ορόφου (εντοιχισμένος τριφασικός IP40)",
+            "Secondary Sub-Distribution Board Enclosure (flush/surface 3-Phase IP40)",
+            "Υποπίνακας Διανομής (εντοιχισμένος/επίτοιχος τριφασικός IP40)",
             "no.",
             len(design.sub_mains),
             sw["sub_board_3p"],
@@ -179,10 +183,11 @@ def _add_boq_boards_and_switchgear(
 
     _add(
         "Switchgear",
-        f"Main Switch-Disconnector {eac.recommended_main_breaker_a} A "
-        f"({'4P' if is_3p_supply else '2P'})",
-        f"Γενικός Διακόπτης Απομόνωσης {eac.recommended_main_breaker_a} A "
-        f"({'4P' if is_3p_supply else '2P'})",
+        f"Main Switch-Disconnector {incomer_a} A ({'4P' if is_3p_supply else '2P'}, IEC 60947-3)",
+        (
+            f"Γενικός Διακόπτης Απομόνωσης {incomer_a} A "
+            f"({'4P' if is_3p_supply else '2P'}, IEC 60947-3)"
+        ),
         "no.",
         1,
         sw["main_isolator_4p"] if is_3p_supply else sw["main_isolator_2p"],
@@ -193,7 +198,7 @@ def _add_boq_boards_and_switchgear(
             "Switchgear",
             f"Combined Surge Protection Device (SPD Type 1+2, 12.5 kA 10/350µs, "
             f"{'3P+N' if is_3p_supply else '1P+N'}) per IEC 62305 & BS 7671 Sec. 443",
-            f"Συνδυασμένος Απαγωγός Υπερτάσεων (SPD Type 1+2, 12.5 kA, "
+            f"Συνδυασμένη Συσκευή Προστασίας από Υπέρταση (SPD Type 1+2, 12.5 kA, "
             f"{'3P+N' if is_3p_supply else '1P+N'})",
             "no.",
             1,
@@ -204,7 +209,7 @@ def _add_boq_boards_and_switchgear(
             "Switchgear",
             f"Surge Protection Device (SPD Type 2, {'3P+N' if is_3p_supply else '1P+N'}) "
             "per BS 7671 Section 443",
-            f"Απαγωγός Υπερτάσεων (SPD Type 2, {'3P+N' if is_3p_supply else '1P+N'})",
+            f"Συσκευή Προστασίας από Υπέρταση (SPD Type 2, {'3P+N' if is_3p_supply else '1P+N'})",
             "no.",
             1,
             sw["spd_type2_3p"] if is_3p_supply else sw["spd_type2_1p"],
@@ -213,8 +218,8 @@ def _add_boq_boards_and_switchgear(
     if eac.ct_metering_required:
         _add(
             "Switchgear",
-            "EAC CT Metering Enclosure & Current Transformer Set (>100 A/phase)",
-            "Κιβώτιο Μετρητή ΑΗΚ με Μετασχηματιστές Έντασης CT (>100 A/φάση)",
+            "EAC CT Metering Cabinet & Current Transformer Set (>100 A/phase)",
+            "Ερμάριο Μετρητή ΑΗΚ με Μετασχηματιστές Έντασης CT (>100 A/φάση)",
             "no.",
             1,
             sw["ct_metering_enclosure"],
@@ -433,7 +438,7 @@ def _add_boq_accessories_and_points(
     _add(
         "Accessories",
         "10 A Lighting Switch (1G1W / 2G1W / 1G2W flush-mounted BS EN 60669)",
-        "Διακόπτης Φωτισμού 10 A (Απλός / Διπλός / Αλλέ-Ρετούρ)",
+        "Διακόπτης Φωτισμού 10 A (Απλός / Διπλός / Διπλής Κατεύθυνσης 2-Way)",
         "no.",
         n_sw,
         acc["light_switch"],
@@ -441,7 +446,7 @@ def _add_boq_accessories_and_points(
     _add(
         "Accessories",
         "Twin 13 A Switched Socket-Outlet (BS 1363 — Cyprus standard)",
-        "Διπλή Πρίζα 13 A με Διακόπτη (BS 1363 — Πρότυπο Κύπρου)",
+        "Διπλός Ρευματοδότης 13 A με Διακόπτη (BS 1363 — Πρότυπο Κύπρου)",
         "no.",
         n_sock,
         acc["twin_13a_socket"],
@@ -516,7 +521,7 @@ def _add_boq_earthing_pv_ev(
         _add(
             "Earthing",
             "TT Earth Electrode Kit (copper-clad rod, inspection pit, 16 mm² earthing conductor)",
-            "Σύστημα Γείωσης TT (ράβδος χαλκού, φρεάτιο επιθεώρησης, αγωγός 16 mm²)",
+            "Σύστημα Γείωσης TT (ράβδος χαλκού, φρεάτιο γείωσης, αγωγός 16 mm²)",
             "set",
             1,
             acc["tt_earth_rod_kit"],
@@ -524,7 +529,7 @@ def _add_boq_earthing_pv_ev(
     _add(
         "Earthing",
         "Main Protective Equipotential Bonding (10 mm² Cu to Water, Gas & MET Clamps)",
-        "Κύρια Ισοδυναμική Σύνδεση (10 mm² Cu σε Ύδρευση, Αέριο & MET)",
+        "Κύρια Ισοδυναμική Γεφύρωση (10 mm² Cu σε Ύδρευση, Αέριο & MET)",
         "set",
         1,
         acc.get("main_equipotential_bonding_10mm", 120.0),
@@ -533,8 +538,14 @@ def _add_boq_earthing_pv_ev(
     if design.building.pv_capacity_kva > 0.0:
         _add(
             "Specialist",
-            "PV AC Lockable Rotary Isolator, Generation Meter Enclosure & Labeling (EAC Net-Meter)",
-            "Περιστροφικός Αποζεύκτης AC Φ/Β, Κιβώτιο Μετρητή Παραγωγής & Σήμανση ΑΗΚ",
+            (
+                "PV AC Lockable Rotary Isolator, Generation Meter Enclosure & Labeling "
+                "(EAC 2026 RES Own Consumption)"
+            ),
+            (
+                "Περιστροφικός Αποζεύκτης AC Φ/Β, Ερμάριο Μετρητή Παραγωγής & Σήμανση "
+                "(ΑΗΚ 2026 — ΑΠΕ για Ιδία Κατανάλωση)"
+            ),
             "set",
             1,
             acc.get("pv_ac_isolator_meter_kit", 240.0),
@@ -560,11 +571,11 @@ def _add_boq_earthing_pv_ev(
                     "Specialist",
                     (
                         "EPS Automatic Transfer Switch (ATS) & Critical-Load "
-                        "Backup Sub-Busbar (EAC PVS-S-1.2)"
+                        "Backup Sub-Busbar (EAC 2026 Annex 2)"
                     ),
                     (
                         "Αυτόματος Μεταγωγέας Εφεδρικής Τροφοδοσίας (EPS / ATS) "
-                        "& Υποζυγός Κρίσιμων Φορτίων"
+                        "& Υποζυγός Κρίσιμων Φορτίων (ΑΗΚ 2026 Παρ. 2)"
                     ),
                     "no.",
                     1,
@@ -642,8 +653,11 @@ def _add_boq_stage5_and_commissioning(
         )
         _add(
             "Mechanical & Plant",
-            "13 A Switched Fused Connection Unit (Kitchen Hood / Fridge / Microwave)",
-            "Ασφαλειοδιακόπτης 13 A FCU (Απορροφητήρας / Ψυγείο / Φούρνος Μικροκυμάτων)",
+            "13 A Switched Fused Connection Unit — SFCU (Kitchen Hood / Fridge / Microwave)",
+            (
+                "Ασφαλειοδιακόπτης 13 A με Διακόπτη SFCU "
+                "(Απορροφητήρας / Ψυγείο / Φούρνος Μικροκυμάτων)"
+            ),
             "no.",
             dev_counts[DeviceType.KITCHEN_FCU],
             acc.get("kitchen_fcu_13a", 32.0),
@@ -669,7 +683,7 @@ def _add_boq_stage5_and_commissioning(
             _add(
                 "Mechanical & Plant",
                 "3-Phase IP65 VRV/VRF Outdoor Isolator & Indoor FCU Isolation Kit",
-                "Τριφασικός Αποζεύκτης IP65 Εξωτερικής Μονάδας VRV & Εσωτερικών Μονάδων",
+                "Τριφασικός Αποζεύκτης IP65 Εξωτερικής Μονάδας VRV & Εσωτερικών Μονάδων FCU",
                 "set",
                 1,
                 acc.get("vrv_3p_isolator_kit", 195.0),
@@ -717,7 +731,7 @@ def _add_boq_stage5_and_commissioning(
         _add(
             "ELV & Security",
             "Dual Cat6 UTP RJ45 Data Outlet incl. Cable Run to Telecom Rack (H=+450 mm)",
-            "Διπλή Πρίζα Δεδομένων Cat6 RJ45 με Καλωδίωση στο Καμπινέ",
+            "Διπλός Ρευματοδότης Δεδομένων Cat6 RJ45 με Καλωδίωση στο Καμπινέ",
             "no.",
             dev_counts[DeviceType.DATA_RJ45],
             acc.get("cat6_dual_rj45_point", 68.0),
@@ -725,7 +739,7 @@ def _add_boq_stage5_and_commissioning(
         _add(
             "ELV & Security",
             "TV / Satellite RG6 Coaxial Outlet incl. Star Cable to Rack",
-            "Πρίζα Τηλεόρασης / Δορυφορικής RG6 με Καλωδίωση",
+            "Ρευματοδότης Τηλεόρασης / Δορυφορικής RG6 με Καλωδίωση",
             "no.",
             dev_counts[DeviceType.TV_OUTLET],
             acc.get("tv_coax_point", 42.0),
