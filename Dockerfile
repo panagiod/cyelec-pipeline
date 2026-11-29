@@ -12,7 +12,7 @@ RUN npm run build
 FROM python:3.12-slim AS dwg-builder
 
 ARG LIBREDWG_VER=0.13.3
-ARG LIBREDWG_SHA256=83f1f6e78a42422c14e847fe6c8ac0403b4cbd6f
+ARG LIBREDWG_SHA256=83f1f6e78a744777a481ff4520e4cef3f8ac4b2c1c25671077ca12fe81e8816e
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
