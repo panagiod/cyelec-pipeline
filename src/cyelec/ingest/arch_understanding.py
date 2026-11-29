@@ -14,6 +14,7 @@ Vector PDF, Scanned PDF):
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Literal
@@ -108,13 +109,36 @@ class _RoomTopo:
     wall_neighbors: set[str] = field(default_factory=set)
 
 
+_DOC_CONTEXT_PATTERNS: tuple[tuple[BuildingContext, re.Pattern[str]], ...] = (
+    (
+        "clinical_medical",
+        re.compile(r"\b(?:dental|clinic|hospital|medical|surgery|cbct|examination\s+room)\b"),
+    ),
+    (
+        "educational",
+        re.compile(
+            r"\b(?:classroom|wildlife\s+lab|lecture\s+hall|primary\s+school|school|campus)\b"
+        ),
+    ),
+    (
+        "hospitality_food",
+        re.compile(r"\b(?:restaurant|bistro|banquet|cafeteria|canteen|commercial\s+kitchen)\b"),
+    ),
+    (
+        "industrial_workshop",
+        re.compile(r"\b(?:makerspace|warehouse|factory|workshop|loading\s+bay|hangar)\b"),
+    ),
+)
+
+
 def infer_building_context(
     rooms: list[Room],
     locked_room_ids: set[str],
     signs_by_room: dict[str, list[ArchitecturalSign]],
     source_hint: str = "",
+    extra_doc_texts: list[str] | None = None,
 ) -> BuildingContext:
-    """Infer whole-building architectural typology from labels, signs, and project/file hint."""
+    """Infer whole-building architectural typology from labels, signs, doc text & project hint."""
     votes: Counter[BuildingContext] = Counter()
 
     # 1. Explicit high-confidence room types carry strongest signal
@@ -160,7 +184,20 @@ def infer_building_context(
             elif s.sign_type == "block_sofa_tv":
                 votes["residential"] += 1
 
-    # 3. Project / filename hint breaks ties cleanly when text labels are absent (e.g. outlined PDF)
+    # 3. Drawing-wide institutional annotations (title blocks or unenclosed 'Classroom'/'Surgery')
+    if extra_doc_texts:
+        seen_doc: set[str] = set()
+        for raw_txt in extra_doc_texts:
+            norm_txt = normalize_label(raw_txt.replace("\n", " "))
+            if not norm_txt or len(norm_txt) > 120 or norm_txt in seen_doc:
+                continue
+            seen_doc.add(norm_txt)
+            for ctx, pat in _DOC_CONTEXT_PATTERNS:
+                if pat.search(norm_txt):
+                    votes[ctx] += 4
+                    break
+
+    # 4. Project / filename hint breaks ties cleanly when text labels are absent (e.g. outlined PDF)
     norm_hint = normalize_label(source_hint.replace("_", " ").replace("-", " "))
     if norm_hint:
         for ctx, kws in _CONTEXT_KEYWORDS:
@@ -791,6 +828,7 @@ def enhance_rooms_with_arch_understanding(
     std: StandardsBundle,
     flags: list[ReviewFlag],
     source_hint: str = "",
+    extra_doc_texts: list[str] | None = None,
     allow_topology_inference: bool = True,
 ) -> BuildingContext:
     """Fuse architectural signs, BIM/CAD elements & spatial topology across unlocked rooms.
@@ -801,7 +839,13 @@ def enhance_rooms_with_arch_understanding(
     if not rooms:
         return "residential"
 
-    context = infer_building_context(rooms, locked_room_ids, signs_by_room, source_hint=source_hint)
+    context = infer_building_context(
+        rooms,
+        locked_room_ids,
+        signs_by_room,
+        source_hint=source_hint,
+        extra_doc_texts=extra_doc_texts,
+    )
     rooms_by_id = {r.id: r for r in rooms}
     resolved_ids: set[str] = set(locked_room_ids)
 
@@ -842,7 +886,13 @@ def enhance_rooms_with_arch_understanding(
         return context
 
     # Re-evaluate building context after strong sign promotions (e.g. desks/beds discovered)
-    context = infer_building_context(rooms, resolved_ids, signs_by_room, source_hint=source_hint)
+    context = infer_building_context(
+        rooms,
+        resolved_ids,
+        signs_by_room,
+        source_hint=source_hint,
+        extra_doc_texts=extra_doc_texts,
+    )
 
     # Guard: on a single-room residential drawing with zero signs, keep conservative STORAGE
     if len(rooms) == 1 and context == "residential":

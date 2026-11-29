@@ -1019,5 +1019,6 @@ def _enhance_dxf_rooms_architecturally(
         std=std,
         flags=flags,
         source_hint=source_hint,
+        extra_doc_texts=[raw_t for raw_t, _pt, _lay in scan.text_labels],
         allow_topology_inference=True,
     )

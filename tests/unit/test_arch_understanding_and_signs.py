@@ -621,3 +621,38 @@ def test_topology_and_sign_fusion_across_commercial_workshop_and_residential_flo
     assert o1.normalized_type == RoomType.OPEN_OFFICE
     assert cor.normalized_type == RoomType.CORRIDOR
     assert core.normalized_type == RoomType.MEETING_ROOM
+
+
+def test_extra_doc_texts_infers_educational_context_without_filename() -> None:
+    """Drawing-wide institutional notes ('Classroom', 'Wildlife Lab') prevent fake bedrooms."""
+    std = load_standards()
+    r1, p1 = _make_room("S1", "Unnamed Room 1", RoomType.STORAGE, 0, 0, 7000, 6000)
+    r2, p2 = _make_room("S2", "Unnamed Room 2", RoomType.STORAGE, 7000, 0, 12000, 6000)
+    r3, p3 = _make_room("S3", "Unnamed Room 3", RoomType.STORAGE, 12000, 0, 14000, 3000)
+    ctx = enhance_rooms_with_arch_understanding(
+        rooms=[r1, r2, r3],
+        room_polys={"S1": p1, "S2": p2, "S3": p3},
+        doors=[],
+        windows=[],
+        signs_by_room={},
+        locked_room_ids=set(),
+        std=std,
+        flags=[],
+        source_hint="plan",
+        extra_doc_texts=["Classroom", "Wildlife\nLab", "Toilets"],
+    )
+    assert ctx == "educational"
+    assert all(
+        r.normalized_type not in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM) for r in (r1, r2, r3)
+    )
+
+
+def test_safe_upload_stem_preserves_project_name_and_blocks_traversal() -> None:
+    """API upload temp stems preserve architectural names while blocking path traversal."""
+    from cyelec.api.workers import _safe_upload_stem
+
+    assert _safe_upload_stem("dxf_primary_school.dxf") == "dxf_primary_school"
+    assert _safe_upload_stem("C:\\Plans\\Dental Clinic (GF).pdf") == "Dental_Clinic_GF"
+    assert _safe_upload_stem("../../etc/passwd.dxf") == "passwd"
+    assert _safe_upload_stem("..hidden..name.dxf") == "plan"
+    assert _safe_upload_stem(None) == "plan"

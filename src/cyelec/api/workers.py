@@ -342,16 +342,27 @@ def inspect_dxf_layers_sync(data: bytes, suffix: str = ".dxf") -> list[DxfLayerI
         return inspect_dxf_layers(in_path)
 
 
+def _safe_upload_stem(filename: str | None) -> str:
+    """Sanitize an uploaded filename into a traversal-safe temp stem preserving project hints."""
+    if not filename:
+        return "plan"
+    raw_stem = Path(filename.replace("\\", "/")).stem
+    clean = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_stem).strip("._-")[:64]
+    return clean if clean and ".." not in clean else "plan"
+
+
 def solve_dxf_bytes_sync(
     data: bytes,
     suffix: str,
     overrides: DesignOverrides | None,
     building_type: BuildingType | None,
     layer_mapping: DxfLayerMapping | None = None,
+    filename: str | None = None,
 ) -> Phase2DesignResult:
     """Run Phase 0-2 deterministic pipeline on an uploaded CAD/BIM/PDF byte buffer."""
+    stem = _safe_upload_stem(filename)
     with tempfile.TemporaryDirectory(prefix="cyelec_req_") as tmp_dir:
-        in_path = Path(tmp_dir) / f"plan{suffix}"
+        in_path = Path(tmp_dir) / f"{stem}{suffix}"
         in_path.write_bytes(data)
         return run_phase2_pipeline(
             in_path,
@@ -387,13 +398,15 @@ def solve_dxf_bundle_sync(
     overrides: DesignOverrides | None,
     building_type: BuildingType | None,
     layer_mapping: DxfLayerMapping | None = None,
+    filename: str | None = None,
 ) -> tuple[Phase2DesignResult, bytes]:
     """Solve an uploaded CAD/BIM/PDF file through Phase 3 and build the EAC ZIP bundle."""
+    stem = _safe_upload_stem(filename)
     with _BUNDLE_SEMAPHORE:
         try:
             with tempfile.TemporaryDirectory(prefix="cyelec_bundle_") as tmp_dir:
                 tmp = Path(tmp_dir)
-                in_path = tmp / f"plan{suffix}"
+                in_path = tmp / f"{stem}{suffix}"
                 in_path.write_bytes(data)
                 extra_flags = []
                 source_dxf: Path | None = None

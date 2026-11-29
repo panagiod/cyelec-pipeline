@@ -157,7 +157,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     ) -> SolveResponseEnvelope:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
-        data, _filename, suffix = await resolve_uploaded_cad_payload(
+        data, filename, suffix = await resolve_uploaded_cad_payload(
             file=file,
             upload_id=upload_id,
             tenant_id=tid,
@@ -170,7 +170,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         overrides = ctx.merge_tenant_defaults(tid, parse_overrides_json(overrides_json))
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
         p2 = await run_cad_sync(
-            solve_dxf_bytes_sync, data, suffix, overrides, building_type, layer_mapping
+            solve_dxf_bytes_sync, data, suffix, overrides, building_type, layer_mapping, filename
         )
         ctx.store.record_usage(tid, "solve_dxf", (time.perf_counter() - t0) * 1000.0, len(data))
         return SolveResponseEnvelope(tenant_id=tid, result=p2)
@@ -215,7 +215,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         """Run full Phase 0-3 pipeline and return a ZIP archive of the EAC submission pack."""
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
-        data, _filename, suffix = await resolve_uploaded_cad_payload(
+        data, filename, suffix = await resolve_uploaded_cad_payload(
             file=file,
             upload_id=upload_id,
             tenant_id=tid,
@@ -228,7 +228,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         overrides = ctx.merge_tenant_defaults(tid, parse_overrides_json(overrides_json))
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
         p2, zip_bytes = await run_cad_sync(
-            solve_dxf_bundle_sync, data, suffix, overrides, building_type, layer_mapping
+            solve_dxf_bundle_sync, data, suffix, overrides, building_type, layer_mapping, filename
         )
         ctx.store.record_usage(
             tid, "solve_dxf_bundle", (time.perf_counter() - t0) * 1000.0, len(zip_bytes)
