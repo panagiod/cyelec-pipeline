@@ -378,16 +378,19 @@ def _classify_fixture_type(
 
 def _infer_building_type(rooms: list[Room]) -> BuildingType:
     types = [r.normalized_type for r in rooms]
-    if any(t in (RoomType.WAREHOUSE, RoomType.PLANT_ROOM) for t in types):
-        return BuildingType.WORKSHOP
-    if any(t == RoomType.RETAIL_FLOOR for t in types):
-        return BuildingType.SHOP
-    if any(t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM) for t in types):
-        return BuildingType.OFFICE
-
     bed_count = sum(
-        1 for r in rooms if r.normalized_type in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM)
+        1 for t in types if t in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM)
     )
+    if bed_count == 0:
+        if any(t in (RoomType.WAREHOUSE, RoomType.PLANT_ROOM) for t in types):
+            return BuildingType.WORKSHOP
+        if any(t == RoomType.RETAIL_FLOOR for t in types):
+            return BuildingType.SHOP
+        if any(
+            t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM) for t in types
+        ):
+            return BuildingType.OFFICE
+
     if bed_count >= 3:
         return BuildingType.APARTMENT_3BED_PLUS
     if bed_count == 2:

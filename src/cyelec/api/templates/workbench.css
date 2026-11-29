@@ -395,6 +395,83 @@
       background: #f8fafc;
     }
     .fs-body svg { display: block; height: auto; background: #fff; margin: 0 auto; }
+    .pdf-pre-pages {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+      gap: 6px;
+      margin-top: 6px;
+      max-height: 185px;
+      overflow-y: auto;
+    }
+    .pdf-pre-card {
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 4px;
+      font-size: 9.8px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .pdf-pre-card img { width: 100%; height: 64px; object-fit: contain; background: #f8fafc; }
+    .tracer-layout {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 205px minmax(0, 1fr) 235px;
+      background: #f1f5f9;
+    }
+    .tracer-pages, .tracer-side {
+      background: #ffffff;
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      padding: 10px;
+      font-size: 11px;
+    }
+    .tracer-side { border-right: none; border-left: 1px solid var(--border); }
+    .tracer-thumb {
+      border: 2px solid #cbd5e1;
+      border-radius: 5px;
+      padding: 4px;
+      margin-bottom: 7px;
+      cursor: pointer;
+      background: #fff;
+      transition: border-color 0.15s;
+    }
+    .tracer-thumb.active { border-color: #1b365d; background: #eff6ff; }
+    .tracer-thumb img { width: 100%; height: 84px; object-fit: contain; display: block; }
+    .tracer-canvas-wrap {
+      overflow: auto;
+      position: relative;
+      background: #334155;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-start;
+      padding: 12px;
+    }
+    .tracer-canvas-wrap canvas {
+      background: #fff;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+      cursor: crosshair;
+      display: block;
+    }
+    .tracer-room-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      margin-bottom: 4px;
+      border-radius: 4px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      font-size: 10.5px;
+    }
+    @media (max-width: 960px) {
+      .tracer-layout { grid-template-columns: 1fr; overflow-y: auto; }
+      .tracer-pages { max-height: 150px; display: flex; gap: 8px; overflow-x: auto; }
+      .tracer-thumb { min-width: 120px; margin-bottom: 0; }
+    }
     .auth-gate-banner {
       display: none;
       align-items: center;

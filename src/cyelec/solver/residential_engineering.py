@@ -1099,7 +1099,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
     w_main = ctx.w_main
     layouts: list[DinRailBoardLayout] = []
     # 1. Main Distribution Board (MDB) feeding all floor sub-mains
-    is_pb = is_commercial and supply_in > 100
+    is_pb = supply_in > 100
     mdb_slots: list[tuple[str, BoardModuleSlot]] = []
     mdb_extra: dict[str, tuple[str, str, str]] = {}
     inc_w = 8 if is_pb else w_main
@@ -1269,6 +1269,11 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
 
     # 2. Each Floor Secondary Distribution Board (DB-GF, DB-1F, ...)
     sm_by_board = {sm.board_id: sm for sm in design.sub_mains}
+    knx_floor = (
+        "GF"
+        if any(s.floor == "GF" for s in design.building.sub_boards)
+        else design.building.sub_boards[0].floor
+    )
     for sb in design.building.sub_boards:
         sub_m = sm_by_board.get(sb.board_id)
         sb_in = sub_m.breaker_in_a if sub_m else 63
@@ -1305,7 +1310,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
         }
         board_circs = [c for c in design.circuits if c.spec.board_id == sb.board_id]
         sb_aux_slots: list[tuple[str, BoardModuleSlot]] = []
-        if brief.include_knx and sb.floor in ("GF", design.building.sub_boards[0].floor):
+        if brief.include_knx and sb.floor == knx_floor:
             for k_code, k_title, k_lbl, k_desc in (
                 ("KNX-P", "KNX PSU 640mA", "KNX PSU", "KNX 640mA Bus Power Supply + Choke"),
                 (
@@ -2098,6 +2103,7 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     for c in eps_circs[:8]:
         eps_slots.append(_circuit_slot(c))
     eps_ipf = round(max(1.2, ipf_origin * 0.65), 2)
+    eps_icu = 10.0 if eps_ipf > 6.0 else 6.0
     layouts.append(
         _finalize_board(
             board_id="DB-EPS",
@@ -2109,11 +2115,11 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             extra_legend=eps_extra,
             incoming_supply_spec=eps_supply,
             incoming_ipf_ka=eps_ipf,
-            min_device_icu_ka=6.0,
+            min_device_icu_ka=eps_icu,
             selectivity_pass=True,
             selectivity_note=(
                 f"Hybrid Inverter EPS + 40A ATS -> Critical 30mA RCBOs "
-                f"(Grid-mode Ipf={eps_ipf:.2f} kA <= 6 kA; Island-mode N-E Bonded)"
+                f"(Grid-mode Ipf={eps_ipf:.2f} kA <= Icu={eps_icu:.0f} kA; Island-mode N-E Bonded)"
             ),
             busbar_req_a=63,
             is_commercial=is_commercial,

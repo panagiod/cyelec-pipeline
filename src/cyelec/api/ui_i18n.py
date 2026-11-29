@@ -180,6 +180,34 @@ JS_I18N_EL: dict[str, object] = {
     "boqVat": "ΦΠΑ Κύπρου",
     "boqGrand": "ΓΕΝΙΚΟ ΣΥΝΟΛΟ (με ΦΠΑ)",
     "boqTender": "ΑΤΙΜΟΛΟΓΗΤΟ BOQ ΠΡΟΣΦΟΡΑΣ (Για συμπλήρωση από Εργολάβο)",
+    "pdfInspecting": "Έλεγχος σελίδων αρχιτεκτονικού PDF...",
+    "pdfInspectFail": "Αποτυχία ελέγχου PDF",
+    "pdfVectorReady": "Διανυσματικό CAD PDF Έτοιμο",
+    "pdfClickSolve": "Πατήστε Επίλυση για παραγωγή σχεδίων BS 7671 / ΑΗΚ.",
+    "pdfMultiVectorHdr": "Εντοπίστηκε Πολυσέλιδο Διανυσματικό CAD PDF",
+    "pdfMultiVectorSub": "Επιλέξτε σελίδες κατόψεων για πολυώροφο (MDB -> Υποπίνακες):",
+    "pdfExtractBtn": "Εξαγωγή Ορόφων & Επίλυση",
+    "pdfTraceBtn": "Σχεδίαση / Trace",
+    "pdfScannedHdr": "Εντοπίστηκε Σαρωμένο PDF (Εικόνα / Raster)",
+    "pdfScannedBody": (
+        "Οι σαρωμένες κατόψεις δεν περιέχουν διανυσματικές γραμμές CAD. "
+        "Ζητήστε τα .dwg/.dxf από τον αρχιτέκτονα ή ιχνηλατήστε τους χώρους πάνω στην εικόνα:"
+    ),
+    "pdfOpenTracerBtn": "Άνοιγμα Εργαλείου Κλίμακας & Ιχνηλάτησης (PDF -> DXF)",
+    "pdfCopyEmailBtn": "Αντιγραφή Email Αιτήματος .DWG/.DXF προς Αρχιτέκτονα",
+    "pdfEmailCopied": "Το κείμενο αιτήματος CAD αντιγράφηκε στο πρόχειρο.",
+    "pdfDxfDownloaded": "Έγινε λήψη των αρχείων CAD .DXF.",
+    "pdfSelectOnePage": "Επιλέξτε τουλάχιστον μία σελίδα κάτοψης.",
+    "pdfExtracting": "Εξαγωγή διανυσματικών κατόψεων PDF σε CAD .DXF...",
+    "pdfExtractFail": "Αποτυχία εξαγωγής ορόφων",
+    "pdfLoadingPage": "Φόρτωση σελίδας υψηλής ανάλυσης",
+    "pdfReadyTrace": "Κλίμακα έτοιμη — σύρετε ορθογώνια πάνω σε κάθε χώρο.",
+    "pdfCalPrompt": "Κάντε 2 κλικ σε γνωστή διάσταση (ή πατήστε 1:100).",
+    "pdfScalePresetOk": "Εφαρμόστηκε κλίμακα 1:100. Σύρετε ορθογώνια στους χώρους.",
+    "pdfNotCal": "Μη Βαθμονομημένη Κλίμακα — 2 κλικ σε γνωστή διάσταση",
+    "pdfCalSecond": "Κάντε κλικ στο δεύτερο άκρο της διάστασης.",
+    "pdfNeedRoom": "Ιχνηλατήστε τουλάχιστον έναν χώρο πριν τη δημιουργία .DXF.",
+    "pdfGeneratingDxf": "Δημιουργία αρχείων CAD .DXF...",
 }
 
 
@@ -226,6 +254,27 @@ _STATIC_HTML_EL_MAP: tuple[tuple[str, str], ...] = (
     (">Close<", ">Κλείσιμο<"),
     ("Close (Esc)", "Κλείσιμο (Esc)"),
     ("Drawing Sheet Viewer", "Προβολή Σχεδίου"),
+    (
+        "Blueprint Scale &amp; Room Tracer (Scanned PDF -&gt; CAD .DXF)",
+        "Εργαλείο Κλίμακας &amp; Ιχνηλάτησης Κάτοψης (PDF -&gt; CAD .DXF)",
+    ),
+    (
+        "Not Calibrated — Click 2 points on a known dimension",
+        "Μη Βαθμονομημένη Κλίμακα — 2 κλικ σε γνωστή διάσταση",
+    ),
+    ("1. Calibrate Scale", "1. Βαθμονόμηση Κλίμακας"),
+    ("2. Trace Room", "2. Σχεδίαση Χώρου"),
+    ("3. Place DB", "3. Τοποθέτηση Πίνακα"),
+    ("PDF Pages (Pick Floor Plans)", "Σελίδες PDF (Επιλογή Κατόψεων)"),
+    ("Active Floor Settings", "Ρυθμίσεις Ενεργού Ορόφου"),
+    ("Floor Label (B1 / GF / 1F)", "Όροφος (B1 / GF / 1F)"),
+    ("Calibration Dimension (m)", "Γνωστή Διάσταση (m)"),
+    ("Next Traced Room Type", "Τύπος Επόμενου Χώρου"),
+    ("Custom Room Label (optional)", "Όνομα Χώρου (προαιρετικό)"),
+    ("Traced Rooms (", "Χώροι Κάτοψης ("),
+    ("Generate CAD .DXF &amp; Solve Now", "Δημιουργία CAD .DXF &amp; Επίλυση Τώρα"),
+    ("Download Traced .DXF Files Only", "Λήψη Μόνο των Αρχείων .DXF"),
+    ("Clear Current Floor", "Εκκαθάριση Ορόφου"),
     (
         "Forgot your password? Contact your firm Owner (Team Seats -> Reset Password) or Pilot\n"
         "        Administrator for instant recovery.",

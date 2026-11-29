@@ -1,0 +1,423 @@
+"""PDF preflight inspection, multi-page vector floor extraction & scanned-blueprint DXF builder."""
+
+from __future__ import annotations
+
+import base64
+import io
+import math
+import re
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from shapely.geometry import Polygon
+
+from cyelec.ingest.pdf_vector_ingest import (
+    _detect_pdf_scale,
+    _extract_page_segments_pt,
+    ingest_vector_pdf,
+)
+from cyelec.models.building import (
+    BuildingModel,
+    BuildingType,
+    DistributionBoardAnchor,
+    PlumbingFixture,
+    Point2D,
+    Room,
+    RoomType,
+    WallSegment,
+)
+from cyelec.standards_loader import load_standards, normalize_label
+from cyelec.synth.sample_plan import render_building_to_dxf
+
+_SAFE_FLOOR_RE = re.compile(r"[^A-Z0-9_-]")
+_SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+class PdfPagePreflight(BaseModel):
+    """Per-page structural inspection summary + lightweight preview thumbnail."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_no: int = Field(ge=1)
+    width_pt: float
+    height_pt: float
+    vector_segments: int = Field(ge=0)
+    text_words: int = Field(ge=0)
+    is_vector: bool
+    detected_scale: int | None = None
+    title_hint: str = ""
+    suggested_role: Literal["floor_plan", "site_plan", "elevation_section", "unknown"] = "unknown"
+    suggested_floor: str = "GF"
+    thumbnail_data_url: str = ""
+
+
+class PdfPreflightResult(BaseModel):
+    """Document-level PDF classification for instant UI preflight & floor-page routing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str
+    page_count: int = Field(ge=1)
+    inspected_pages: int = Field(ge=1)
+    classification: Literal["vector_single", "vector_multipage", "scanned_raster"]
+    vector_floor_pages: list[int] = Field(default_factory=list)
+    pages: list[PdfPagePreflight] = Field(default_factory=list)
+    recommended_action: str = ""
+
+
+class TracedRoomSpec(BaseModel):
+    """Single room traced over a calibrated scanned blueprint in the browser."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=120)
+    room_type: RoomType
+    polygon_mm: list[tuple[float, float]] = Field(min_length=3, max_length=32)
+
+    @field_validator("polygon_mm")
+    @classmethod
+    def _validate_finite_polygon(cls, pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        for x, y in pts:
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise ValueError("Room polygon coordinates must be finite numbers.")
+            if abs(x) > 500_000.0 or abs(y) > 500_000.0:
+                raise ValueError("Room polygon coordinates exceed 500 m limit.")
+        return pts
+
+
+class TracedFloorSpec(BaseModel):
+    """One calibrated floor plan traced from a scanned PDF or image blueprint."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    floor: str = Field(default="GF", min_length=1, max_length=16)
+    submain_m: float = Field(default=10.0, ge=1.0, le=200.0)
+    ceiling_height_mm: float = Field(default=3000.0, ge=2100.0, le=8000.0)
+    db_location_mm: tuple[float, float] | None = None
+    rooms: list[TracedRoomSpec] = Field(min_length=1, max_length=60)
+
+
+class ExportedFloorDxf(BaseModel):
+    """Generated standard AutoCAD R2018 .dxf file payload for one floor."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    floor: str
+    filename: str
+    submain_m: float
+    room_count: int
+    total_area_m2: float
+    dxf_text: str
+
+
+def _classify_page_role(
+    words: list[dict[str, Any]], page_no: int
+) -> tuple[str, Literal["floor_plan", "site_plan", "elevation_section", "unknown"], str]:
+    joined = " ".join(str(w.get("text", "")) for w in words[:120])
+    norm = normalize_label(joined)
+
+    if any(k in norm for k in ("elevation", "section", "οψη", "προσοψη", "τομη")):
+        return f"Page {page_no} (Elevation / Section)", "elevation_section", f"F{page_no}"
+    if any(k in norm for k in ("site plan", "general plan", "χωροταξικ", "τοπογραφικ")):
+        return f"Page {page_no} (Site / General Plan)", "site_plan", "SITE"
+    if any(k in norm for k in ("basement", "υπογει")):
+        return f"Page {page_no} (Basement B1)", "floor_plan", "B1"
+    if any(k in norm for k in ("ground floor", "ισογει")):
+        return f"Page {page_no} (Ground Floor GF)", "floor_plan", "GF"
+    if any(k in norm for k in ("first floor", "1st floor", "α οροφ", "πρωτ")):
+        return f"Page {page_no} (First Floor 1F)", "floor_plan", "1F"
+    if any(k in norm for k in ("second floor", "2nd floor", "β οροφ", "δευτερ")):
+        return f"Page {page_no} (Second Floor 2F)", "floor_plan", "2F"
+    if any(k in norm for k in ("roof", "δωμα", "στεγ", "drainage")):
+        return f"Page {page_no} (Roof Plan)", "elevation_section", "RF"
+    if any(k in norm for k in ("floor plan", "κατοψη", "bedroom", "kitchen", "living", "σαλονι")):
+        return f"Page {page_no} (Floor Plan)", "floor_plan", "GF" if page_no == 1 else f"{page_no}F"
+    return f"Page {page_no}", "unknown", "GF" if page_no == 1 else f"F{page_no}"
+
+
+def _render_page_jpeg_data_url(
+    page: Any, *, max_width_px: int, quality: int = 75
+) -> tuple[str, int, int]:
+    """Render a pdfplumber Page to a compact RGB JPEG data URL via bundled pypdfium2."""
+    w_pt = max(float(page.width), 72.0)
+    target_dpi = max(24, min(180, round(max_width_px * 72.0 / w_pt)))
+    rendered = page.to_image(resolution=target_dpi)
+    img = rendered.original.convert("RGB")
+    if img.width > max_width_px:
+        new_h = max(1, round(img.height * (max_width_px / float(img.width))))
+        img = img.resize((max_width_px, new_h))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality, optimize=True)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}", int(img.width), int(img.height)
+
+
+def inspect_pdf_document(
+    pdf_path: Path,
+    *,
+    filename: str | None = None,
+    max_pages: int = 20,
+    thumb_width_px: int = 320,
+) -> PdfPreflightResult:
+    """Inspect an uploaded PDF to distinguish vector CAD exports from scanned raster blueprints."""
+    import pdfplumber
+
+    pages_out: list[PdfPagePreflight] = []
+    vector_pages: list[int] = []
+    with pdfplumber.open(str(pdf_path)) as pdf:
+        total_pages = len(pdf.pages)
+        if total_pages == 0:
+            raise ValueError("Uploaded PDF contains zero pages.")
+        limit = min(total_pages, max_pages)
+        for idx in range(limit):
+            page = pdf.pages[idx]
+            pno = idx + 1
+            raw_segs = _extract_page_segments_pt(page)
+            words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
+            is_vec = len(raw_segs) >= 25
+            scale_n, scale_found = _detect_pdf_scale(words) if words else (100, False)
+            title_hint, role, floor_lbl = _classify_page_role(words, pno)
+            if is_vec and role in ("floor_plan", "unknown"):
+                vector_pages.append(pno)
+            thumb_url, _, _ = _render_page_jpeg_data_url(
+                page, max_width_px=thumb_width_px, quality=68
+            )
+            pages_out.append(
+                PdfPagePreflight(
+                    page_no=pno,
+                    width_pt=round(float(page.width), 1),
+                    height_pt=round(float(page.height), 1),
+                    vector_segments=len(raw_segs),
+                    text_words=len(words),
+                    is_vector=is_vec,
+                    detected_scale=scale_n if scale_found else None,
+                    title_hint=title_hint,
+                    suggested_role=role,
+                    suggested_floor=floor_lbl,
+                    thumbnail_data_url=thumb_url,
+                )
+            )
+
+    any_vector = any(p.is_vector for p in pages_out)
+    if not any_vector:
+        classification: Literal["vector_single", "vector_multipage", "scanned_raster"] = (
+            "scanned_raster"
+        )
+        action = (
+            "Scanned raster PDF detected (0 CAD vectors). Request the architect's native "
+            ".dwg/.dxf export OR open the Interactive Blueprint Scale & Room Tracer below."
+        )
+    elif len(vector_pages) >= 2:
+        classification = "vector_multipage"
+        action = (
+            f"Multi-page vector CAD PDF detected ({len(vector_pages)} floor-plan pages). "
+            "Select the floor pages below to extract and solve as a multi-floor building."
+        )
+    else:
+        classification = "vector_single"
+        action = "CAD-exported vector PDF ready for direct BS 7671 & EAC solve."
+
+    return PdfPreflightResult(
+        filename=filename or pdf_path.name,
+        page_count=total_pages,
+        inspected_pages=len(pages_out),
+        classification=classification,
+        vector_floor_pages=vector_pages,
+        pages=pages_out,
+        recommended_action=action,
+    )
+
+
+def render_pdf_page_image(
+    pdf_path: Path,
+    page_no: int,
+    *,
+    max_width_px: int = 1800,
+) -> tuple[str, int, int]:
+    """Render one specific 1-indexed PDF page at high resolution for the interactive tracer."""
+    import pdfplumber
+
+    with pdfplumber.open(str(pdf_path)) as pdf:
+        if page_no < 1 or page_no > len(pdf.pages):
+            raise ValueError(f"Requested page {page_no} out of range (1..{len(pdf.pages)}).")
+        return _render_page_jpeg_data_url(
+            pdf.pages[page_no - 1], max_width_px=max_width_px, quality=82
+        )
+
+
+def _model_to_dxf_text(model: BuildingModel) -> str:
+    doc = render_building_to_dxf(model)
+    buf = io.StringIO()
+    doc.write(buf)
+    return buf.getvalue()
+
+
+def extract_vector_pdf_floors_to_dxf(
+    pdf_path: Path,
+    page_specs: list[tuple[int, str, float]],
+    *,
+    project_name: str = "Vector PDF Multi-Floor",
+) -> list[ExportedFloorDxf]:
+    """Extract selected pages from a multi-page vector PDF into clean layered floor DXF files."""
+    if not page_specs:
+        raise ValueError("Select at least one vector PDF floor page to extract.")
+    std = load_standards()
+    stem = _SAFE_STEM_RE.sub("_", project_name).strip("_")[:32] or "FloorPlan"
+    out: list[ExportedFloorDxf] = []
+    for idx, (page_no, floor_raw, submain_m) in enumerate(page_specs):
+        floor = _SAFE_FLOOR_RE.sub("", floor_raw.upper())[:12] or f"F{idx + 1}"
+        model, _flags = ingest_vector_pdf(
+            pdf_path,
+            standards=std,
+            project_name=f"{project_name} ({floor})",
+            page_index=page_no - 1,
+        )
+        updated_rooms = [r.model_copy(update={"floor": floor}) for r in model.rooms]
+        model_floor = model.model_copy(
+            update={
+                "rooms": updated_rooms,
+                "db_anchor": model.db_anchor.model_copy(update={"id": f"DB-{floor}"}),
+            }
+        )
+        dxf_text = _model_to_dxf_text(model_floor)
+        out.append(
+            ExportedFloorDxf(
+                floor=floor,
+                filename=f"{stem}_{floor}.dxf",
+                submain_m=round(max(1.0, float(submain_m)), 1),
+                room_count=len(updated_rooms),
+                total_area_m2=round(sum(r.area_m2 for r in updated_rooms), 2),
+                dxf_text=dxf_text,
+            )
+        )
+    return out
+
+
+def _deduplicated_walls(rooms: list[Room]) -> list[WallSegment]:
+    seen: set[tuple[int, int, int, int]] = set()
+    walls: list[WallSegment] = []
+    for r in rooms:
+        pts = r.polygon_mm
+        for i in range(len(pts)):
+            p1, p2 = pts[i], pts[(i + 1) % len(pts)]
+            if math.hypot(p2.x_mm - p1.x_mm, p2.y_mm - p1.y_mm) < 150.0:
+                continue
+            k1 = (
+                round(p1.x_mm / 50),
+                round(p1.y_mm / 50),
+                round(p2.x_mm / 50),
+                round(p2.y_mm / 50),
+            )
+            k2 = (k1[2], k1[3], k1[0], k1[1])
+            key = min(k1, k2)
+            if key in seen:
+                continue
+            seen.add(key)
+            walls.append(
+                WallSegment(
+                    id=f"W{len(walls) + 1}",
+                    start=p1,
+                    end=p2,
+                    thickness_mm=220.0,
+                    is_exterior=False,
+                )
+            )
+    return walls
+
+
+def build_dxf_from_traced_floors(
+    floors: list[TracedFloorSpec],
+    *,
+    project_name: str = "Traced Blueprint Project",
+    building_type: BuildingType = BuildingType.INDEPENDENT_HOUSE,
+) -> list[ExportedFloorDxf]:
+    """Convert calibrated browser-traced floor rooms into standard layered AutoCAD R2018 DXFs."""
+    std = load_standards()
+    stem = _SAFE_STEM_RE.sub("_", project_name).strip("_")[:32] or "TracedPlan"
+    out: list[ExportedFloorDxf] = []
+
+    for f_idx, fl in enumerate(floors):
+        floor = _SAFE_FLOOR_RE.sub("", fl.floor.upper())[:12] or f"F{f_idx + 1}"
+        # Shift coordinates to non-negative origin for clean CAD layout
+        all_xs = [x for rm in fl.rooms for x, _ in rm.polygon_mm]
+        all_ys = [y for rm in fl.rooms for _, y in rm.polygon_mm]
+        min_x, min_y = min(all_xs), min(all_ys)
+
+        rooms: list[Room] = []
+        for r_idx, rm in enumerate(fl.rooms, 1):
+            shifted = [(round(x - min_x, 1), round(y - min_y, 1)) for x, y in rm.polygon_mm]
+            poly = Polygon(shifted)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            area_m2 = round(float(poly.area) / 1_000_000.0, 2)
+            if area_m2 < 1.0:
+                continue
+            pts_mm = [Point2D(x_mm=x, y_mm=y) for x, y in shifted]
+            rt = std.room_templates.rooms[rm.room_type]
+            fixtures: list[PlumbingFixture] = []
+            if rm.room_type in (RoomType.BATHROOM, RoomType.ENSUITE):
+                bx0, by0, bx1, by1 = poly.bounds
+                fw = min(900.0, max(500.0, (bx1 - bx0) * 0.35))
+                fh = min(1400.0, max(600.0, (by1 - by0) * 0.40))
+                fixtures.append(
+                    PlumbingFixture(
+                        id=f"{floor}-FIX{r_idx}",
+                        room_id=f"{floor}_R{r_idx}",
+                        fixture_type="shower_tray",
+                        polygon_mm=[
+                            Point2D(x_mm=round(bx1 - fw, 1), y_mm=round(by1 - fh, 1)),
+                            Point2D(x_mm=round(bx1, 1), y_mm=round(by1 - fh, 1)),
+                            Point2D(x_mm=round(bx1, 1), y_mm=round(by1, 1)),
+                            Point2D(x_mm=round(bx1 - fw, 1), y_mm=round(by1, 1)),
+                        ],
+                    )
+                )
+            rooms.append(
+                Room(
+                    id=f"{floor}_R{r_idx}",
+                    raw_label=rm.label.strip(),
+                    normalized_type=rm.room_type,
+                    floor=floor,
+                    polygon_mm=pts_mm,
+                    area_m2=area_m2,
+                    ceiling_height_mm=fl.ceiling_height_mm,
+                    is_wet_room=rt.is_wet_room,
+                    is_outdoor=rt.is_outdoor,
+                    ambient_temp_c=(
+                        std.eac_rules.ambient_defaults_c.roof_outdoor_c if rt.is_outdoor else None
+                    ),
+                    fixtures=fixtures,
+                )
+            )
+        if not rooms:
+            raise ValueError(f"Floor {floor} has no valid traced rooms (>= 1.0 m²).")
+
+        if fl.db_location_mm is not None:
+            db_pt = Point2D(
+                x_mm=round(fl.db_location_mm[0] - min_x, 1),
+                y_mm=round(fl.db_location_mm[1] - min_y, 1),
+            )
+        else:
+            corr = next((r for r in rooms if r.normalized_type == RoomType.CORRIDOR), None)
+            db_pt = (corr or max(rooms, key=lambda r: r.area_m2)).centroid_mm()
+
+        model = BuildingModel(
+            project_name=f"{project_name} ({floor})",
+            building_type=building_type,
+            total_floor_area_m2=round(sum(r.area_m2 for r in rooms), 2),
+            rooms=rooms,
+            walls=_deduplicated_walls(rooms),
+            db_anchor=DistributionBoardAnchor(id=f"DB-{floor}", location_mm=db_pt),
+        )
+        out.append(
+            ExportedFloorDxf(
+                floor=floor,
+                filename=f"{stem}_{floor}.dxf",
+                submain_m=fl.submain_m,
+                room_count=len(rooms),
+                total_area_m2=model.total_floor_area_m2,
+                dxf_text=_model_to_dxf_text(model),
+            )
+        )
+    return out

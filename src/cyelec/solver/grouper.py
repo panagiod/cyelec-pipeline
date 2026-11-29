@@ -19,6 +19,15 @@ from cyelec.models.electrical import (
 )
 from cyelec.standards_loader import StandardsBundle
 
+_RESIDENTIAL_BUILDING_TYPES = frozenset(
+    {
+        BuildingType.STUDIO,
+        BuildingType.APARTMENT_1BED,
+        BuildingType.APARTMENT_2BED,
+        BuildingType.APARTMENT_3BED_PLUS,
+        BuildingType.INDEPENDENT_HOUSE,
+    }
+)
 _COMMERCIAL_BUILDING_TYPES = frozenset(
     {
         BuildingType.OFFICE,
@@ -45,6 +54,8 @@ def is_commercial_building(building: BuildingModel) -> bool:
     """Return True when building type or room types indicate commercial/industrial MEP scope."""
     if building.building_type in _COMMERCIAL_BUILDING_TYPES:
         return True
+    if building.building_type in _RESIDENTIAL_BUILDING_TYPES:
+        return False
     return any(r.normalized_type in _COMMERCIAL_ROOM_TYPES for r in building.rooms)
 
 
@@ -485,6 +496,12 @@ def _build_board_ac_shutter_appliance_circuits(
                 is_commercial
                 and room.normalized_type == RoomType.KITCHEN
                 and app.category in (CircuitCategory.COOKER, CircuitCategory.OVEN)
+            ):
+                continue
+            if (
+                not is_commercial
+                and room.normalized_type == RoomType.PLANT_ROOM
+                and app.key == "plant_3p_hvac_chiller"
             ):
                 continue
             if app.key in emitted_keys:
@@ -1141,7 +1158,7 @@ def generate_circuits(
     if building.sub_boards:
         floor_to_board = {sb.floor: sb for sb in building.sub_boards}
         rooms_by_board: dict[str, list[Room]] = {sb.board_id: [] for sb in building.sub_boards}
-        default_board = building.sub_boards[0]
+        default_board = floor_to_board.get("GF", building.sub_boards[0])
         for room in building.rooms:
             target_sb = floor_to_board.get(room.floor, default_board)
             rooms_by_board[target_sb.board_id].append(room)

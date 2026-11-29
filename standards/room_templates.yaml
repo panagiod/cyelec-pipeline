@@ -494,7 +494,12 @@ rooms:
         "dressing",
         "dressing room",
         "wardrobe",
+        "cellar",
+        "wine cellar",
+        "kelari",
+        "tool storage",
         "garage",
+        "carport",
         "electrical room",
         "elec room",
         "wood shop",
@@ -502,7 +507,18 @@ rooms:
         "apothiki",
         "apoth.",
       ]
-    aliases_el: ["ΑΠΟΘΗΚΗ", "ΑΠΟΘ."]
+    aliases_el:
+      [
+        "ΑΠΟΘΗΚΗ",
+        "ΑΠΟΘ.",
+        "ΑΠΟΘΗΚΗ ΕΡΓΑΛΕΙΩΝ",
+        "ΚΕΛΑΡΙ",
+        "ΚΕΛΛΑΡΙ",
+        "ΓΚΑΡΝΤΑΡΟΜΠΑ",
+        "ΓΚΑΡΑΖ",
+        "ΧΩΡΟΣ ΣΤΑΘΜΕΥΣΗΣ",
+        "ΚΑΛΥΜΜΕΝΟΣ ΧΩΡΟΣ ΣΤΑΘΜΕΥΣΗΣ",
+      ]
     lighting_w_per_m2: 6.0
     min_lighting_points: 1
     lighting_zone: "day"

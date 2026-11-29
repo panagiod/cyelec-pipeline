@@ -83,6 +83,7 @@ def render_etek_workbench_html(
         {
             "__WORKBENCH_CSS__": load_template("workbench.css"),
             "__WORKBENCH_JS__": workbench_js,
+            "__PDF_TRACER_JS__": load_template("pdf_tracer.js"),
             "__OG_IMG__": og_img,
             "__LOGO_URL__": logo_url,
             "__INVITE_DISP__": invite_disp,

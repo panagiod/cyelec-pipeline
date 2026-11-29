@@ -617,6 +617,7 @@ def ingest_vector_pdf(
     project_name: str | None = None,
     building_type: BuildingType | None = None,
     pv_capacity_kva: float = 0.0,
+    page_index: int | None = None,
 ) -> tuple[BuildingModel, list[ReviewFlag]]:
     """Ingest a CAD-exported vector architectural PDF directly into a BuildingModel."""
     if not pdf_path.is_file():
@@ -630,7 +631,16 @@ def ingest_vector_pdf(
 
     try:
         with pdfplumber.open(str(pdf_path)) as pdf:
-            page_idx, page, words, _ = _select_best_floorplan_page(pdf)
+            if page_index is not None:
+                if page_index < 0 or page_index >= len(pdf.pages):
+                    raise ValueError(
+                        f"Requested PDF page {page_index + 1} out of range (1..{len(pdf.pages)})."
+                    )
+                page_idx = page_index
+                page = pdf.pages[page_idx]
+                words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
+            else:
+                page_idx, page, words, _ = _select_best_floorplan_page(pdf)
             page_h_pt = float(page.height)
             raw_segs_pt = _extract_page_segments_pt(page)
     except ValueError:

@@ -273,6 +273,51 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         time.sleep(0.2)
         assert not page.locator("#btnClearFiles").is_visible()
 
+        # 6b. Scanned Raster PDF upload -> Instant Preflight -> Blueprint Tracer -> Auto-Solve
+        from PIL import Image as PilImage
+
+        scan_pdf = tmp_path / "scanned_plan_demo.pdf"
+        PilImage.new("RGB", (900, 620), (248, 250, 252)).save(
+            str(scan_pdf),
+            format="PDF",
+            save_all=True,
+            append_images=[PilImage.new("RGB", (900, 620), (242, 246, 250))],
+            resolution=100.0,
+        )
+        page.set_input_files("#dxfFile", str(scan_pdf))
+        page.wait_for_selector("#btnOpenPdfTracer", timeout=25000)
+        page.click("#btnOpenPdfTracer")
+        page.wait_for_function(
+            "() => document.getElementById('tracerCanvas').width > 200 "
+            "&& tracerState.imgObj !== null",
+            timeout=25000,
+        )
+        page.click("button:has-text('1:100')")
+        tbox = page.locator("#tracerCanvas").bounding_box()
+        assert tbox is not None
+        for rtype, rlbl, rx0, ry0, rx1, ry1 in (
+            ("living_room", "Living Room", 0.15, 0.20, 0.48, 0.55),
+            ("master_bedroom", "Master Bedroom", 0.48, 0.20, 0.80, 0.55),
+        ):
+            page.select_option("#tracerRoomType", rtype)
+            page.fill("#tracerRoomLabel", rlbl)
+            page.mouse.move(tbox["x"] + tbox["width"] * rx0, tbox["y"] + tbox["height"] * ry0)
+            page.mouse.down()
+            page.mouse.move(
+                tbox["x"] + tbox["width"] * rx1, tbox["y"] + tbox["height"] * ry1, steps=4
+            )
+            page.mouse.up()
+        prev_st = page.locator("#statusLine").text_content() or ""
+        page.click("#btnTracerSolve")
+        page.wait_for_function(
+            "(prev) => { const t = document.getElementById('statusLine').textContent || ''; "
+            "return t !== prev && t.includes('Solved cleanly'); }",
+            arg=prev_st,
+            timeout=45000,
+        )
+        page.click("#btnClearFiles")
+        time.sleep(0.2)
+
         # 7. Responsive Tablet 768x1024 & Mobile 390x844 (0 horizontal overflow) + /guide
         page.click("button.tab:has-text('Circuits')")
         for label, w, h in (("tablet_768", 768, 1024), ("mobile_390", 390, 844)):

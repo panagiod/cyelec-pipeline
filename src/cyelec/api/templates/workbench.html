@@ -94,6 +94,77 @@ __WORKBENCH_CSS__  </style>
     </div>
   </div>
 
+  <div id="pdfTracerModal" class="fs-backdrop" onclick="if(event.target===this)closePdfTracerModal()">
+    <div class="fs-modal">
+      <div class="fs-hdr">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <strong style="font-size:13.5px;">Blueprint Scale &amp; Room Tracer (Scanned PDF -&gt; CAD .DXF)</strong>
+          <span id="tracerScaleBadge" class="badge b-warn">Not Calibrated — Click 2 points on a known dimension</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button id="btnModeCal" type="button" class="btn btn-active btn-xs" onclick="setTracerMode('calibrate')">1. Calibrate Scale</button>
+          <button id="btnModeRoom" type="button" class="btn btn-secondary btn-xs" onclick="setTracerMode('room')">2. Trace Room</button>
+          <button id="btnModeDb" type="button" class="btn btn-secondary btn-xs" onclick="setTracerMode('db')">3. Place DB</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="zoomTracer(-0.2)">−</button>
+          <span id="tracerZoomLbl" class="zoom-pct" style="color:#fff;">100%</span>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="zoomTracer(0.2)">+</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="closePdfTracerModal()">Close (Esc)</button>
+        </div>
+      </div>
+      <div class="tracer-layout">
+        <div class="tracer-pages">
+          <strong style="color:#1b365d;display:block;margin-bottom:6px;">PDF Pages (Pick Floor Plans)</strong>
+          <div id="tracerPageList"></div>
+        </div>
+        <div class="tracer-canvas-wrap">
+          <canvas id="tracerCanvas" width="900" height="620"></canvas>
+        </div>
+        <div class="tracer-side">
+          <strong style="color:#1b365d;display:block;margin-bottom:6px;">Active Floor Settings</strong>
+          <label for="tracerFloorLbl" style="margin-top:2px;">Floor Label (B1 / GF / 1F)</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <input id="tracerFloorLbl" value="GF" oninput="syncActiveFloorMeta()" />
+            <input id="tracerSubmainM" type="number" min="1" max="150" value="10" title="Sub-main m" oninput="syncActiveFloorMeta()" />
+          </div>
+          <label for="tracerKnownM">Calibration Dimension (m)</label>
+          <div style="display:flex;gap:4px;">
+            <input id="tracerKnownM" type="number" step="0.05" min="0.5" value="10.00" />
+            <button type="button" class="btn btn-secondary btn-xs" style="width:auto;margin:0;" onclick="applyPresetScale100()">1:100</button>
+          </div>
+          <label for="tracerRoomType">Next Traced Room Type</label>
+          <select id="tracerRoomType">
+            <option value="living_room">Living / Family Room (Σαλόνι)</option>
+            <option value="kitchen">Kitchen / Dining (Κουζίνα)</option>
+            <option value="kitchen_living">Open Kitchen-Living (Ενιαίος)</option>
+            <option value="master_bedroom">Master Bedroom (Κύριο Υπν.)</option>
+            <option value="bedroom">Bedroom / Study (Υπνοδωμάτιο)</option>
+            <option value="bathroom">Bathroom (Μπάνιο)</option>
+            <option value="ensuite">En-Suite Bath (Μπάνιο En-Suite)</option>
+            <option value="wc">Guest WC</option>
+            <option value="corridor">Corridor / Foyer (Διάδρομος)</option>
+            <option value="utility">Utility / Laundry (Πλυσταριό)</option>
+            <option value="veranda">Veranda / Terrace / BBQ (Βεράντα)</option>
+            <option value="storage">Storage / Cellar / Garage (Αποθήκη)</option>
+            <option value="plant_room">Plant / Pool Mech Room (Μηχανοστάσιο)</option>
+            <option value="lift_shaft">Lift Shaft (Ανελκυστήρας)</option>
+            <option value="stairwell">Stairwell (Κλιμακοστάσιο)</option>
+            <option value="open_office">Commercial Office (Γραφείο)</option>
+          </select>
+          <label for="tracerRoomLabel">Custom Room Label (optional)</label>
+          <input id="tracerRoomLabel" placeholder="e.g., ΣΑΛΟΝΙ / Living Room" />
+          <div id="tracerStatus" style="font-size:10.5px;color:#334155;margin-top:8px;min-height:28px;"></div>
+          <strong style="color:#1b365d;display:block;margin-top:8px;">Traced Rooms (<span id="tracerRoomCount">0</span>)</strong>
+          <div id="tracerRoomList" style="margin-top:4px;max-height:210px;overflow-y:auto;"></div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px;">
+            <button id="btnTracerSolve" type="button" class="btn btn-primary" style="margin:0;" onclick="exportTracedToWorkbench(true)">Generate CAD .DXF &amp; Solve Now</button>
+            <button type="button" class="btn btn-secondary" style="margin:0;" onclick="exportTracedToWorkbench(false)">Download Traced .DXF Files Only</button>
+            <button type="button" class="btn btn-secondary btn-xs" style="margin:0;" onclick="clearActiveFloorTrace()">Clear Current Floor</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <header>
     <div class="brand-lockup">
       <img src="/logo.png" alt="CyElec" class="brand-logo" width="34" height="34" />
@@ -872,6 +943,7 @@ __WORKBENCH_CSS__  </style>
   </div>
 
   <script>
-__WORKBENCH_JS__  </script>
+__WORKBENCH_JS__
+__PDF_TRACER_JS__  </script>
 </body>
 </html>

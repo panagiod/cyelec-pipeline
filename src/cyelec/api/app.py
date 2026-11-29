@@ -12,6 +12,7 @@ from cyelec.api.middleware import register_security_middleware
 from cyelec.api.routes import (
     build_auth_team_router,
     build_billing_router,
+    build_pdf_tools_router,
     build_solve_router,
     build_ui_assets_router,
     build_workspace_router,
@@ -140,6 +141,7 @@ def create_app(
     register_security_middleware(api, ctx)
     api.include_router(build_ui_assets_router(ctx))
     api.include_router(build_solve_router(ctx))
+    api.include_router(build_pdf_tools_router(ctx))
     api.include_router(build_workspace_router(ctx))
     api.include_router(build_auth_team_router(ctx))
     api.include_router(build_billing_router(ctx))

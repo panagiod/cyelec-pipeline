@@ -150,6 +150,7 @@
       document.getElementById('multiFloorRows').innerHTML = '';
       document.getElementById('layerWizard').style.display = 'none';
       document.getElementById('layerRows').innerHTML = '';
+      if (typeof clearPdfPreflightUi === 'function') clearPdfPreflightUi();
       Object.keys(layerRoleChoices).forEach(k => delete layerRoleChoices[k]);
       clearDesignOverrides();
       runSolve();
@@ -797,10 +798,11 @@
       resetMemberPassword(btn.dataset.resetUid, btn.dataset.resetEmail || '');
     });
 
-    // Keyboard shortcuts: Escape closes Fullscreen SVG modal; Enter submits Auth Modal
+    // Keyboard shortcuts: Escape closes Fullscreen SVG & Blueprint Tracer modals
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
         closeFullscreenSvg();
+        if (typeof closePdfTracerModal === 'function') closePdfTracerModal();
       }
     });
     document.getElementById('authModal').addEventListener('keydown', (ev) => {
@@ -836,7 +838,7 @@
       runSolve();
     });
 
-    // Multi-Floor selector + DXF Layer Mapping Wizard trigger on file select
+    // Multi-Floor selector + PDF Preflight + DXF Layer Mapping Wizard trigger on file select
     document.getElementById('dxfFile').addEventListener('change', async (ev) => {
       const files = ev.target.files;
       const mfBox = document.getElementById('multiFloorBox');
@@ -847,6 +849,7 @@
       const fTxt = document.getElementById('fileStatusTxt');
       Object.keys(layerRoleChoices).forEach(k => delete layerRoleChoices[k]);
       clearDesignOverrides();
+      if (typeof clearPdfPreflightUi === 'function') clearPdfPreflightUi();
 
       if (files.length > 0) {
         const names = Array.from(files).map(x => x.name).join(', ');
@@ -876,6 +879,11 @@
 
       const f = files[0];
       const fnLow = f ? f.name.toLowerCase() : '';
+      if (f && fnLow.endsWith('.pdf')) {
+        box.style.display = 'none';
+        if (typeof runPdfPreflight === 'function') await runPdfPreflight(f);
+        return;
+      }
       if (!f || (!fnLow.endsWith('.dxf') && !fnLow.endsWith('.dwg'))) {
         box.style.display = 'none';
         return;
