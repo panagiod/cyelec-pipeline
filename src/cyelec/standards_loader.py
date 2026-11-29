@@ -459,9 +459,7 @@ def _load_standards_cached(resolved_root: str) -> StandardsBundle:
     cables = CableStandards.model_validate(_read_yaml(root / "bs7671_cables.yaml"))
     devices = DeviceStandards.model_validate(_read_yaml(root / "bs7671_devices.yaml"))
     eac_rules = EacCyprusRules.model_validate(_read_yaml(root / "eac_cyprus_rules.yaml"))
-    room_templates = RoomTemplatesStandards.model_validate(
-        _read_yaml(root / "room_templates.yaml")
-    )
+    room_templates = RoomTemplatesStandards.model_validate(_read_yaml(root / "room_templates.yaml"))
     boq_rates = CyprusBoqRates.model_validate(_read_yaml(root / "cyprus_boq_rates.yaml"))
     return StandardsBundle(
         cables=cables,

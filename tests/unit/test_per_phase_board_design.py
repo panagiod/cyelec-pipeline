@@ -273,14 +273,17 @@ def test_greek_el_localization_and_workbench_ui_selector() -> None:
     assert "Διακ." in e204_el and "ΔΔΕ" in e204_el
     assert "ΑΝΑ ΦΑΣΗ: Q-L1/L2/L3 + F-L1/L2/L3" in sld_el
 
+    from tests.spa_helpers import fetch_spa_bundle
+
     client = TestClient(create_app())
-    en_html = client.get("/").text
-    el_html = client.get("/el").text
-    assert 'id="boardProtMode"' in en_html
-    assert 'value="rcbo" selected' in en_html
-    assert 'value="rccb_mcb"' in en_html
-    assert "Αρχιτεκτονική Πίνακα (Ράγες ανά Φάση · RCBO ή MCB)" in el_html
-    assert "Διακόπτες Φάσης (Q-L1/L2/L3) + ΔΔΕ 30mA (F-L1/L2/L3) + MCB 1P" in el_html
+    en_spa = fetch_spa_bundle(client, "/")
+    el_spa = fetch_spa_bundle(client, "/el")
+    assert en_spa.config["uiLang"] == "en"
+    assert el_spa.config["uiLang"] == "el"
+    assert "boardProtMode" in en_spa.js
+    assert "rccb_mcb" in en_spa.js
+    assert "Αρχιτεκτονική Πίνακα (Ράγες ανά Φάση · RCBO ή MCB)" in el_spa.js
+    assert "Διακόπτες Φάσης (Q-L1/L2/L3) + ΔΔΕ 30mA (F-L1/L2/L3) + MCB 1P" in el_spa.js
 
     resp_mcb = client.post(
         "/v1/solve/benchmark/villa_pv_ev",

@@ -209,9 +209,7 @@ def create_budget_gate_app(
             decoded = base64.b64decode(envelope.message.data).decode("utf-8")
             notif = BudgetNotification.model_validate_json(decoded)
         except Exception as exc:
-            raise HTTPException(
-                status_code=400, detail="Invalid budget Pub/Sub payload."
-            ) from exc
+            raise HTTPException(status_code=400, detail="Invalid budget Pub/Sub payload.") from exc
 
         project_id = os.environ.get("CYELEC_GCP_PROJECT", "").strip()
         region = os.environ.get("CYELEC_GCP_REGION", "europe-west1").strip()

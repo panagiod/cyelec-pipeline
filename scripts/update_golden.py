@@ -198,9 +198,7 @@ def compute_scenario_snapshot(
 
 
 def compute_all_golden_snapshots() -> dict[str, dict[str, Any]]:
-    return {
-        name: compute_scenario_snapshot(name, tmpl, ov) for name, tmpl, ov in SCENARIOS
-    }
+    return {name: compute_scenario_snapshot(name, tmpl, ov) for name, tmpl, ov in SCENARIOS}
 
 
 def main() -> None:

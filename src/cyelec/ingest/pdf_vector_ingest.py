@@ -177,7 +177,7 @@ def _extract_page_segments_pt(
 def _select_best_floorplan_page(pdf: Any) -> tuple[int, Any, list[dict[str, Any]], int]:
     """Score every PDF page and pick the architectural floor-plan sheet."""
     best_idx = -1
-    best_score = -10**9
+    best_score = -(10**9)
     best_words: list[dict[str, Any]] = []
     max_vec_segs = 0
 
@@ -196,9 +196,7 @@ def _select_best_floorplan_page(pdf: Any) -> tuple[int, Any, list[dict[str, Any]
             {stem for t in cleaned for stem in _ROOM_HINT_STEMS if stem in normalize_label(t)}
         )
         has_plan_title = any(tok in norm_all for tok in _PLAN_TITLE_TOKENS)
-        thick_cnt = sum(
-            1 for ln in (pg.lines or []) if float(ln.get("linewidth") or 0.0) >= 0.35
-        )
+        thick_cnt = sum(1 for ln in (pg.lines or []) if float(ln.get("linewidth") or 0.0) >= 0.35)
 
         score = (
             uniq_room_stems * 35
@@ -422,6 +420,7 @@ def _extract_pdf_wall_cavities(
 
     filtered_labels = labels
     if len(islands) > 1:
+
         def _island_score(isl: Polygon) -> float:
             hits = sum(1 for pt in room_hint_pts if isl.buffer(400.0).contains(pt))
             return float(hits * 1000.0 + (float(isl.area) / 1_000_000.0))
@@ -477,9 +476,7 @@ def _extract_pdf_wall_cavities(
         return (matched_hints * 10 + len(polys), sum(p.area for p in polys))
 
     raw_polys = (
-        bridged_polys
-        if _eval_polys(bridged_polys) >= _eval_polys(tight_polys)
-        else tight_polys
+        bridged_polys if _eval_polys(bridged_polys) >= _eval_polys(tight_polys) else tight_polys
     )
     if not raw_polys:
         raw_polys = tight_polys or bridged_polys
@@ -603,9 +600,7 @@ def _build_pdf_rooms_and_walls(
             seen_edges.add(k1)
             mid = Point((a.x_mm + b.x_mm) * 0.5, (a.y_mm + b.y_mm) * 0.5)
             is_ext = float(outer_ring.distance(mid)) < 90.0
-            walls.append(
-                WallSegment(id=f"W{len(walls) + 1}", start=a, end=b, is_exterior=is_ext)
-            )
+            walls.append(WallSegment(id=f"W{len(walls) + 1}", start=a, end=b, is_exterior=is_ext))
     return rooms, walls, low_conf_rooms
 
 

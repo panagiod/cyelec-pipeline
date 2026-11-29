@@ -215,9 +215,7 @@ class FirestoreWorkspaceStore:
                 str(data["stripe_customer_id"]) if data.get("stripe_customer_id") else None
             ),
             stripe_subscription_id=(
-                str(data["stripe_subscription_id"])
-                if data.get("stripe_subscription_id")
-                else None
+                str(data["stripe_subscription_id"]) if data.get("stripe_subscription_id") else None
             ),
             monthly_quota_override=int(raw_qo) if raw_qo is not None else None,
             report_language=ReportLanguage(str(data.get("report_language", "en"))),
@@ -254,9 +252,7 @@ class FirestoreWorkspaceStore:
                 else None
             ),
             latest_boq_eur=(
-                float(data["latest_boq_eur"])
-                if data.get("latest_boq_eur") is not None
-                else None
+                float(data["latest_boq_eur"]) if data.get("latest_boq_eur") is not None else None
             ),
             created_at=str(data["created_at"]),
             updated_at=str(data["updated_at"]),
@@ -460,10 +456,7 @@ class FirestoreWorkspaceStore:
         now = _utc_now()
         d = result.design
         boq_total = d.boq.grand_total_eur if d.boq is not None else 0.0
-        blob_path = (
-            f"tenants/{tenant_id}/projects/{project_id}/"
-            f"revisions/{rev_id}.json.gz"
-        )
+        blob_path = f"tenants/{tenant_id}/projects/{project_id}/revisions/{rev_id}.json.gz"
 
         # Verify project exists before writing GCS blob
         proj_snap = proj_ref.get()
@@ -708,9 +701,7 @@ class FirestoreWorkspaceStore:
                 else current.subscription_status
             ),
             "stripe_customer_id": (
-                stripe_customer_id
-                if stripe_customer_id is not None
-                else current.stripe_customer_id
+                stripe_customer_id if stripe_customer_id is not None else current.stripe_customer_id
             ),
             "stripe_subscription_id": (
                 stripe_subscription_id
@@ -845,15 +836,12 @@ class FirestoreWorkspaceStore:
 
     def list_users(self, tenant_id: str) -> list[UserRecord]:
         users = [
-            self._doc_to_user(snap.to_dict() or {})
-            for snap in self._users_col(tenant_id).stream()
+            self._doc_to_user(snap.to_dict() or {}) for snap in self._users_col(tenant_id).stream()
         ]
         users.sort(key=lambda u: u.created_at)
         return users
 
-    def update_user_role(
-        self, tenant_id: str, user_id: str, role: Role
-    ) -> UserRecord | None:
+    def update_user_role(self, tenant_id: str, user_id: str, role: Role) -> UserRecord | None:
         ref = self._users_col(tenant_id).document(self._safe_id(user_id, "user_id"))
         snap = ref.get()
         if not snap.exists:
@@ -898,9 +886,7 @@ class FirestoreWorkspaceStore:
         self._batch_delete_refs([ref, self._email_index_ref(cur.email)])
         return True
 
-    def get_monthly_solve_count(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> int:
+    def get_monthly_solve_count(self, tenant_id: str, month_key: str | None = None) -> int:
         mk = month_key or current_month_key()
         snap = self._quota_ref(tenant_id, mk).get()
         if not snap.exists:
@@ -908,9 +894,7 @@ class FirestoreWorkspaceStore:
         data = snap.to_dict() or {}
         return int(data.get("solve_count", 0))
 
-    def increment_monthly_solve_count(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> int:
+    def increment_monthly_solve_count(self, tenant_id: str, month_key: str | None = None) -> int:
         self.get_or_create_tenant(tenant_id)
         mk = month_key or current_month_key()
         q_ref = self._quota_ref(tenant_id, mk)
@@ -932,9 +916,7 @@ class FirestoreWorkspaceStore:
         q_ref.set({"month_key": mk, "solve_count": nxt, "updated_at": now}, merge=True)
         return nxt
 
-    def get_quota_status(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> QuotaStatus:
+    def get_quota_status(self, tenant_id: str, month_key: str | None = None) -> QuotaStatus:
         mk = month_key or current_month_key()
         tenant = self.get_or_create_tenant(tenant_id)
         plan_spec = resolve_plan_spec(tenant.plan)

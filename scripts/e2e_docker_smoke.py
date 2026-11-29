@@ -151,13 +151,27 @@ def main() -> int:
         assert health.get("dwg_available") is True, f"LibreDWG dwg2dxf missing: {health}"
         assert health.get("ifc_available") is True, f"IfcOpenShell missing: {health}"
         assert health.get("pdf_export_available") is True, f"WeasyPrint missing: {health}"
+        assert health.get("ocr_available") is True, f"Tesseract EN+EL OCR missing: {health}"
         report["health"] = {
             "pipeline_version": health.get("pipeline_version"),
             "store_backend": health.get("store_backend"),
             "dwg_available": health.get("dwg_available"),
             "ifc_available": health.get("ifc_available"),
             "pdf_export_available": health.get("pdf_export_available"),
+            "ocr_available": health.get("ocr_available"),
         }
+
+        # 1b. Verify built React + TypeScript + Vite SPA serves cleanly in EN & EL
+        import re as _re
+
+        for ui_path in ("/", "/el"):
+            r_ui = client.get(f"{base_url}{ui_path}")
+            assert r_ui.status_code == 200, f"SPA {ui_path} failed: {r_ui.status_code}"
+            js_m = _re.search(r'src="(/app-assets/[^"]+\.js)"', r_ui.text)
+            css_m = _re.search(r'href="(/app-assets/[^"]+\.css)"', r_ui.text)
+            assert js_m and css_m, f"Missing Vite /app-assets/ in {ui_path}"
+            assert client.get(f"{base_url}{js_m.group(1)}").status_code == 200
+            assert client.get(f"{base_url}{css_m.group(1)}").status_code == 200
 
         # 2. Binary .dwg preview (LibreDWG subprocess)
         t0 = time.perf_counter()

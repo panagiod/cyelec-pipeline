@@ -194,8 +194,7 @@ def _compute_board_card_layout(
     )
     load_txt = f"{t_pair('Board Load', 'Φορτίο Πίνακα', lang)}: {ph_str}"
     load_same_row = (
-        text_width_px(thermal, 8.0, bold=True) + text_width_px(load_txt, 7.8) + 16.0
-        <= left_w
+        text_width_px(thermal, 8.0, bold=True) + text_width_px(load_txt, 7.8) + 16.0 <= left_w
     )
     bars, bars_fs = _wrapped(
         f"{t_pair('Bars', 'Μπάρες', lang)}: {brd.terminal_bars_spec}",
@@ -367,9 +366,7 @@ def _render_board_elevation_svg(
                 if sl.kind not in ("meter", "knx"):
                     tw = min(14.0, max(5.0, sw * 0.42))
                     tx = sx + (sw - tw) / 2.0
-                    tgl_col = (
-                        "#dc2626" if sl.kind in ("incomer", "phase_switch") else "#1e293b"
-                    )
+                    tgl_col = "#dc2626" if sl.kind in ("incomer", "phase_switch") else "#1e293b"
                     parts.append(
                         f'  <rect x="{tx:.1f}" y="{ry + 20.5:.1f}" width="{tw:.1f}" '
                         f'height="6.5" rx="1" fill="{tgl_col}" />'
@@ -412,9 +409,7 @@ def _render_board_elevation_svg(
 
     fy = cy0 + cab_h + 13.0
     th_cls = "ok" if brd.thermal_pass else "warn"
-    parts.append(
-        f'  <text x="{ex:.1f}" y="{fy:.1f}" class="{th_cls}">{esc(cd.thermal)}</text>'
-    )
+    parts.append(f'  <text x="{ex:.1f}" y="{fy:.1f}" class="{th_cls}">{esc(cd.thermal)}</text>')
     if cd.load_same_row:
         parts.append(
             f'  <text x="{ex + ew:.1f}" y="{fy:.1f}" text-anchor="end" class="xs">'
@@ -422,9 +417,7 @@ def _render_board_elevation_svg(
         )
     else:
         fy += 10.5
-        parts.append(
-            f'  <text x="{ex:.1f}" y="{fy:.1f}" class="xs">{esc(cd.load_txt)}</text>'
-        )
+        parts.append(f'  <text x="{ex:.1f}" y="{fy:.1f}" class="xs">{esc(cd.load_txt)}</text>')
     for f_lines, f_fs in ((cd.bars, cd.bars_fs), (cd.sel, cd.sel_fs)):
         for ln in f_lines:
             fy += 10.5
@@ -502,9 +495,8 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
 
     main_cnt = sum(1 for bd in boards if bd.board_role == "main")
     sec_cnt = len(boards) - main_cnt
-    sec_names = (
-        ", ".join(bd.board_id for bd in boards if bd.board_role != "main")
-        or t_pair("None needed", "Δεν απαιτούνται", lang)
+    sec_names = ", ".join(bd.board_id for bd in boards if bd.board_role != "main") or t_pair(
+        "None needed", "Δεν απαιτούνται", lang
     )
 
     title_lines, title_fs = fit_text_lines(
@@ -596,9 +588,7 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
             t_pair("Spare", "Εφεδρ.", lang),
         ),
     ):
-        parts.append(
-            f'  <rect x="{kx}" y="{ky:.1f}" width="11" height="8" fill="{fill}"{extra} />'
-        )
+        parts.append(f'  <rect x="{kx}" y="{ky:.1f}" width="11" height="8" fill="{fill}"{extra} />')
         parts.append(f'  <text x="{kx + 14}" y="{kt:.1f}" class="xs">{esc(lbl)}</text>')
     parts.append(
         f'  <line x1="10" y1="{hdr_line_y:.1f}" x2="{svg_w - 10}" y2="{hdr_line_y:.1f}" '
@@ -766,12 +756,10 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
             mm_per_m = rw / float(cap_m)
             r_tag = row.rail_label or (row.rail_phase if row.rail_phase != "N/A" else "")
             r_lbl = f"R{row.row_no} {r_tag}".strip()
-            msp.add_text(
-                r_lbl, dxfattribs={"layer": "E-DB-TEXT", "height": 1.35}
-            ).set_placement((8.5, ry - 7.0))
-            msp.add_line(
-                (rx0, ry - 6.5), (rx0 + rw, ry - 6.5), dxfattribs={"layer": "E-DIN-RAIL"}
+            msp.add_text(r_lbl, dxfattribs={"layer": "E-DB-TEXT", "height": 1.35}).set_placement(
+                (8.5, ry - 7.0)
             )
+            msp.add_line((rx0, ry - 6.5), (rx0 + rw, ry - 6.5), dxfattribs={"layer": "E-DIN-RAIL"})
             for sl in row.slots:
                 sx0 = rx0 + (sl.slot_start_m - 1) * mm_per_m + 0.25
                 sx1 = rx0 + (sl.slot_start_m - 1 + sl.width_m) * mm_per_m - 0.25
@@ -808,9 +796,9 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
         ty -= 5.0
         for d_lines in door:
             for d_ln in d_lines:
-                msp.add_text(
-                    d_ln, dxfattribs={"layer": "E-DB-TEXT", "height": 1.65}
-                ).set_placement((tx, ty))
+                msp.add_text(d_ln, dxfattribs={"layer": "E-DB-TEXT", "height": 1.65}).set_placement(
+                    (tx, ty)
+                )
                 ty -= 5.2
 
         y_top = y_bot - 10.0

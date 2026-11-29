@@ -354,10 +354,13 @@ def test_perf_large_48_room_4storey_stress_plan(tmp_path: Path) -> None:
             dj = devs[j]
             if room_floor.get(dj.room_id, "") != fi:
                 continue
-            if math.hypot(
-                di.location_mm.x_mm - dj.location_mm.x_mm,
-                di.location_mm.y_mm - dj.location_mm.y_mm,
-            ) < 100.0:
+            if (
+                math.hypot(
+                    di.location_mm.x_mm - dj.location_mm.x_mm,
+                    di.location_mm.y_mm - dj.location_mm.y_mm,
+                )
+                < 100.0
+            ):
                 stacked += 1
 
     non_compliant_lux = [lc.room_label for lc in res.design.lumen_checks if not lc.compliant]

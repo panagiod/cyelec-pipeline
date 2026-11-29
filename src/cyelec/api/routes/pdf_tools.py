@@ -12,6 +12,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from cyelec.api.context import AppContext
 from cyelec.api.workers import read_upload_bounded, run_cad_sync, sanitize_client_error
+from cyelec.ingest.ocr_blueprint import (
+    AutoDetectedBlueprintResponse,
+    auto_analyze_scanned_pdf,
+)
 from cyelec.ingest.pdf_preflight import (
     ExportedFloorDxf,
     PdfPreflightResult,
@@ -89,8 +93,17 @@ def _build_traced_dxf_sync(payload: TraceExportRequest) -> ExportedFloorsDxfResp
     return ExportedFloorsDxfResponse(floors=floors)
 
 
+def _auto_detect_pdf_sync(
+    data: bytes, target_pages: list[int] | None
+) -> AutoDetectedBlueprintResponse:
+    with tempfile.TemporaryDirectory(prefix="cyelec_pdfocr_") as tmp_dir:
+        pdf_p = Path(tmp_dir) / "upload.pdf"
+        pdf_p.write_bytes(data)
+        return auto_analyze_scanned_pdf(pdf_p, target_pages=target_pages)
+
+
 def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
-    """Register PDF preflight, page imaging, multi-page vector split & blueprint DXF routes."""
+    """Register PDF preflight, page imaging, OCR auto-detect, multi-page vector & DXF routes."""
     router = APIRouter()
 
     @router.post("/v1/pdf/preflight", response_model=PdfPreflightResult)
@@ -106,6 +119,36 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
         data = await read_upload_bounded(file)
         try:
             return await run_cad_sync(_preflight_pdf_bytes_sync, data, fname)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=sanitize_client_error(exc)) from exc
+
+    @router.post("/v1/pdf/auto-detect", response_model=AutoDetectedBlueprintResponse)
+    async def pdf_auto_detect(
+        request: Request,
+        file: Annotated[UploadFile, File(description="Scanned architectural .pdf")],
+        pages_json: Annotated[str | None, Form()] = None,
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> AutoDetectedBlueprintResponse:
+        ctx.effective_tenant(request, x_tenant_id)
+        fname = file.filename or "plan.pdf"
+        if not fname.lower().endswith(".pdf"):
+            raise HTTPException(status_code=422, detail="Auto-detect requires a .pdf file.")
+        target_pages: list[int] | None = None
+        if pages_json and pages_json.strip():
+            try:
+                raw_pages = json.loads(pages_json)
+                if not isinstance(raw_pages, list) or not all(
+                    isinstance(p, int) and 1 <= p <= 50 for p in raw_pages
+                ):
+                    raise ValueError("pages_json must be a list of 1-indexed integers (1..50).")
+                target_pages = raw_pages[:6]
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=422, detail=f"Invalid pages_json payload: {exc}"
+                ) from exc
+        data = await read_upload_bounded(file)
+        try:
+            return await run_cad_sync(_auto_detect_pdf_sync, data, target_pages)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=sanitize_client_error(exc)) from exc
 

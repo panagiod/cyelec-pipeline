@@ -362,9 +362,11 @@ def test_api_preview_stage5_svgs_anchor_relocation_and_workbench_ui() -> None:
     client = TestClient(create_app())
 
     # 1. Workbench UI includes 60-Second Brief, E-103/E-104/E-202 tabs & anchor selector
-    ui_html = client.get("/").text
+    from tests.spa_helpers import fetch_spa_bundle
+
+    spa = fetch_spa_bundle(client, "/")
     for token in ("briefBox", "btnSheetElv", "tabSite", "tabRiser", "anchorTargetSel"):
-        assert token in ui_html
+        assert token in spa.js, f"Missing Stage 5 token in SPA bundle: {token}"
 
     # 2. Preview solve with Brief + Meter/Earth/Telecom relocation overrides
     payload = DesignOverrides(

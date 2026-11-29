@@ -1,0 +1,345 @@
+export type UiLang = 'en' | 'el'
+
+export type BenchmarkId =
+  | 'apartment_3bed'
+  | 'villa_pv_ev'
+  | 'villa_2storey'
+  | 'commercial_office'
+
+export type RoomType =
+  | 'living_room'
+  | 'kitchen'
+  | 'kitchen_living'
+  | 'master_bedroom'
+  | 'bedroom'
+  | 'bathroom'
+  | 'ensuite'
+  | 'wc'
+  | 'corridor'
+  | 'utility'
+  | 'veranda'
+  | 'storage'
+  | 'plant_room'
+  | 'lift_shaft'
+  | 'stairwell'
+  | 'open_office'
+  | 'private_office'
+  | 'meeting_room'
+  | 'reception'
+  | 'server_room'
+  | 'retail_shop'
+  | 'workshop'
+
+export interface CyElecBootstrapConfig {
+  uiLang: UiLang
+  version: string
+  showApiDocs: boolean
+  ifcAvailable: boolean
+  dwgAvailable: boolean
+  ocrAvailable: boolean
+  authRequired: boolean
+  inviteCodeRequired: boolean
+  guideTabHtml: string
+}
+
+export interface DxfLayerInfo {
+  layer_name: string
+  entity_count: number
+  inferred_role: string
+}
+
+export interface PdfPagePreflight {
+  page_no: number
+  width_pt: number
+  height_pt: number
+  vector_segments: number
+  text_words: number
+  is_vector: boolean
+  detected_scale: number | null
+  title_hint: string
+  suggested_role: 'floor_plan' | 'site_plan' | 'elevation_section' | 'unknown'
+  suggested_floor: string
+  thumbnail_data_url: string
+}
+
+export interface PdfPreflightResult {
+  filename: string
+  page_count: number
+  inspected_pages: number
+  classification: 'vector_single' | 'vector_multipage' | 'scanned_raster'
+  vector_floor_pages: number[]
+  scanned_floor_pages: number[]
+  ocr_available: boolean
+  pages: PdfPagePreflight[]
+  recommended_action: string
+}
+
+export interface AutoDetectedRoom {
+  label: string
+  room_type: RoomType
+  x0_px: number
+  y0_px: number
+  x1_px: number
+  y1_px: number
+  area_m2: number
+  confidence: number
+}
+
+export interface AutoDetectedFloor {
+  page_no: number
+  floor: string
+  title_hint: string
+  submain_m: number
+  detected_scale: number
+  mm_per_px: number
+  image_width_px: number
+  image_height_px: number
+  db_px: [number, number] | null
+  rooms: AutoDetectedRoom[]
+}
+
+export interface AutoDetectedBlueprintResponse {
+  ocr_available: boolean
+  detected_floors: AutoDetectedFloor[]
+  summary: string
+}
+
+export interface PdfPageImageResponse {
+  page_no: number
+  width_px: number
+  height_px: number
+  image_data_url: string
+}
+
+export interface ExportedFloorDxf {
+  floor: string
+  filename: string
+  submain_m: number
+  room_count: number
+  total_area_m2: number
+  dxf_text: string
+}
+
+export interface TracedRoomBox {
+  id: string
+  label: string
+  roomType: RoomType
+  x0Px: number
+  y0Px: number
+  x1Px: number
+  y1Px: number
+  source: 'ocr_auto' | 'manual'
+  confidence?: number
+}
+
+export interface TracedFloorState {
+  pageNo: number
+  floor: string
+  titleHint: string
+  submainM: number
+  widthPt: number
+  mmPerPx: number | null
+  calLine: { x1: number; y1: number; x2: number; y2: number; meters: number } | null
+  dbPx: { x: number; y: number } | null
+  rooms: TracedRoomBox[]
+}
+
+export interface FloorRowSpec {
+  filename: string
+  floor: string
+  submainM: number
+}
+
+export interface VectorPagePick {
+  pageNo: number
+  selected: boolean
+  floor: string
+  submainM: number
+}
+
+export interface CircuitResult {
+  spec: {
+    circuit_id: string
+    board_id?: string
+    description: string
+    design_current_ib_a: number
+    length_m: number
+    grouping_count: number
+    is_three_phase?: boolean
+  }
+  phase: 'L1' | 'L2' | 'L3' | '3P'
+  board_way_ref?: string
+  breaker_in_a: number
+  breaker_curve: string
+  device_label: string
+  cable_mm2: number
+  cpc_mm2: number
+  iz_derated_a: number
+  required_iz_a: number
+  voltage_drop_pct: number
+  overall_pass: boolean
+}
+
+export interface ReviewFlag {
+  code: string
+  severity: 'blocker' | 'warning' | 'info'
+  message: string
+  standard_ref?: string | null
+}
+
+export interface BoqItem {
+  item_no: string
+  category: string
+  description_en: string
+  description_el: string
+  unit: string
+  quantity: number
+  unit_rate_eur: number
+  total_eur: number
+}
+
+export interface DinRailBoardSummary {
+  board_id: string
+  floor: string
+  total_modules_used: number
+  total_modules_capacity: number
+  spare_pct: number
+  selectivity_pass: boolean
+  thermal_pass: boolean
+}
+
+export interface SolvePreviewEnvelope {
+  tenant_id: string
+  result: {
+    design: {
+      building: {
+        project_name: string
+        building_type: string
+        total_floor_area_m2: number
+        rooms: Array<{ id: string; raw_label: string; floor: string; area_m2: number }>
+      }
+      provenance: {
+        input_sha256: string
+      }
+      eac_compliance: {
+        recommended_supply_tier: string
+        supply_tier_utilization_pct?: number
+        total_diversified_kva: number
+        total_connected_kva: number
+      }
+      phase_balance: {
+        imbalance_pct: number
+        phase_currents_a: { L1: number; L2: number; L3: number }
+      }
+      circuits: CircuitResult[]
+      review_flags: ReviewFlag[]
+      boq: {
+        items: BoqItem[]
+        subtotal_eur: number
+        vat_rate: number
+        vat_eur: number
+        grand_total_eur: number
+        tender_blank_rates?: boolean
+      }
+      lightning_risk?: {
+        lps_required: boolean
+        recommended_lps_class: string
+        risk_r1: number
+        spd_requirement: string
+      } | null
+      din_rail_boards?: DinRailBoardSummary[]
+      lumen_checks?: Array<{
+        room_id: string
+        room_label: string
+        target_lux: number
+        achieved_lux: number
+        uniformity_u0?: number | null
+        luminaire_count: number
+        compliant: boolean
+      }>
+    }
+    spatial: {
+      total_conduit_m: number
+      devices: Array<{ id: string; device_type: string; room_id: string }>
+    }
+  }
+  floorplan_svg: string
+  lighting_svg: string
+  heatmap_svg: string
+  power_svg: string
+  elv_svg: string
+  site_svg: string
+  sld_svg: string
+  riser_svg: string
+  selectivity_svg: string
+  boards_svg: string
+  details_svg: string
+}
+
+export type AnchorTarget = 'db' | 'meter' | 'earth' | 'telecom'
+
+export type AnchorOverrides = Partial<Record<AnchorTarget, [number, number]>>
+
+export interface EngineeringFormState {
+  eacProfile: 'cyprus_eac_17th_a3' | 'bs7671_18th_a2'
+  earthingSystem: 'TT' | 'TN-S' | 'TN-C-S'
+  includeTtMainRcdS: boolean
+  zeOhm: string
+  ambientC: string
+  reportLanguage: 'en' | 'el' | 'bilingual'
+  pvKva: string
+  supplyHeadroomPct: string
+  applyCorridorCg: boolean
+  finalCircuitProtection: 'rcbo' | 'rccb_mcb'
+  hvacMode: 'split_ac' | 'vrv' | 'heat_pump_ufh'
+  vrvOutdoorKw: string
+  evChargerKw: string
+  batteryStorageKwh: string
+  includeEpsBackup: boolean
+  includePool: boolean
+  includeKnx: boolean
+  includeElectricShutters: boolean
+  includeElv: boolean
+  includeSmokeDetectors: boolean
+  includeKitchenFcus: boolean
+  includeWaterPumps: boolean
+  includeGateMotor: boolean
+  includeSiteWorks: boolean
+  includeWallSconces: boolean
+  buildingHeightM: string
+  plotWidthM: string
+  plotLengthM: string
+  tenderBlankRates: boolean
+  vatRate: number
+  firmName: string
+  engineerName: string
+  etekRegNo: string
+  eacDistrict: string
+  eacMunicipality: string
+  eacPermitNo: string
+  eacOwnerName: string
+  eacPremisesNo: string
+  eacSupplyConn: 'underground' | 'overhead'
+  measMainBond: string
+  measRcd5x: string
+}
+
+export interface AuthSession {
+  token: string | null
+  apiKey: string
+  tenantId: string
+  user: {
+    user_id: string
+    email: string
+    full_name: string
+    role: string
+    tenant_id: string
+    firm_name?: string
+  } | null
+}
+
+declare global {
+  interface Window {
+    __CYELEC_CONFIG__?: CyElecBootstrapConfig
+  }
+}

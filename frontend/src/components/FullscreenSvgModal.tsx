@@ -1,0 +1,76 @@
+import { useState } from 'react'
+
+interface FullscreenSvgModalProps {
+  title: string
+  svgMarkup: string | null
+  onClose: () => void
+}
+
+export function FullscreenSvgModal({ title, svgMarkup, onClose }: FullscreenSvgModalProps) {
+  const [zoomPct, setZoomPct] = useState<number>(100)
+  if (!svgMarkup) return null
+
+  const saveSvg = () => {
+    const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${title.replace(/[^A-Za-z0-9_-]+/g, '_')}.svg`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <div
+      id="fsModal"
+      className="modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="fs-modal">
+        <div className="fs-hdr">
+          <strong>{title}</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => setZoomPct((z) => Math.max(50, z - 25))}
+            >
+              −
+            </button>
+            <span style={{ fontSize: '11.5px' }}>{zoomPct}%</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => setZoomPct((z) => Math.min(350, z + 25))}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => setZoomPct(100)}
+            >
+              Fit
+            </button>
+            <button type="button" className="btn btn-secondary btn-xs" onClick={saveSvg}>
+              Save SVG
+            </button>
+            <button type="button" className="btn btn-active btn-xs" onClick={onClose}>
+              Close (Esc)
+            </button>
+          </div>
+        </div>
+        <div className="fs-body">
+          <div
+            style={{ width: `${zoomPct}%`, minWidth: '100%' }}
+            dangerouslySetInnerHTML={{ __html: svgMarkup }}
+          />
+        </div>
+      </div>
+    </div>
+  )
+}

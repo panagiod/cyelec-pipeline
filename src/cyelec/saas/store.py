@@ -180,22 +180,16 @@ class WorkspaceStoreProtocol(Protocol):
     def get_user_by_email(self, email: str) -> UserRecord | None: ...
     def get_user(self, tenant_id: str, user_id: str) -> UserRecord | None: ...
     def list_users(self, tenant_id: str) -> list[UserRecord]: ...
-    def update_user_role(
-        self, tenant_id: str, user_id: str, role: Role
-    ) -> UserRecord | None: ...
+    def update_user_role(self, tenant_id: str, user_id: str, role: Role) -> UserRecord | None: ...
     def update_user_password(
         self, tenant_id: str, user_id: str, new_password: str
     ) -> UserRecord | None: ...
     def delete_user(self, tenant_id: str, user_id: str) -> bool: ...
-    def get_monthly_solve_count(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> int: ...
+    def get_monthly_solve_count(self, tenant_id: str, month_key: str | None = None) -> int: ...
     def increment_monthly_solve_count(
         self, tenant_id: str, month_key: str | None = None
     ) -> int: ...
-    def get_quota_status(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> QuotaStatus: ...
+    def get_quota_status(self, tenant_id: str, month_key: str | None = None) -> QuotaStatus: ...
     def create_project(
         self, tenant_id: str, name: str, description: str = ""
     ) -> ProjectSummary: ...
@@ -361,8 +355,7 @@ class WorkspaceStore:
             )
             # Safe idempotent migrations for pre-existing SQLite databases
             cols = {
-                str(r["name"])
-                for r in self._conn.execute("PRAGMA table_info(tenants)").fetchall()
+                str(r["name"]) for r in self._conn.execute("PRAGMA table_info(tenants)").fetchall()
             }
             if "api_key_prefix" not in cols:
                 self._conn.execute("ALTER TABLE tenants ADD COLUMN api_key_prefix TEXT")
@@ -378,15 +371,12 @@ class WorkspaceStore:
             if "stripe_subscription_id" not in cols:
                 self._conn.execute("ALTER TABLE tenants ADD COLUMN stripe_subscription_id TEXT")
             if "monthly_quota_override" not in cols:
-                self._conn.execute(
-                    "ALTER TABLE tenants ADD COLUMN monthly_quota_override INTEGER"
-                )
+                self._conn.execute("ALTER TABLE tenants ADD COLUMN monthly_quota_override INTEGER")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tenants_key_prefix ON tenants(api_key_prefix)"
             )
             self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_tenants_stripe_cust "
-                "ON tenants(stripe_customer_id)"
+                "CREATE INDEX IF NOT EXISTS idx_tenants_stripe_cust ON tenants(stripe_customer_id)"
             )
             self._conn.commit()
 
@@ -615,9 +605,7 @@ class WorkspaceStore:
                 ),
             )
             self._conn.commit()
-            row = self._conn.execute(
-                "SELECT * FROM users WHERE user_id = ?", (uid,)
-            ).fetchone()
+            row = self._conn.execute("SELECT * FROM users WHERE user_id = ?", (uid,)).fetchone()
         if row is None:
             raise RuntimeError(f"User '{uid}' missing immediately after insert.")
         return self._row_to_user(row)
@@ -662,9 +650,7 @@ class WorkspaceStore:
             ).fetchall()
         return [self._row_to_user(r) for r in rows]
 
-    def update_user_role(
-        self, tenant_id: str, user_id: str, role: Role
-    ) -> UserRecord | None:
+    def update_user_role(self, tenant_id: str, user_id: str, role: Role) -> UserRecord | None:
         with self._lock:
             cur = self._conn.execute(
                 "SELECT * FROM users WHERE user_id = ? AND tenant_id = ?",
@@ -738,9 +724,7 @@ class WorkspaceStore:
             self._conn.commit()
             return True
 
-    def get_monthly_solve_count(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> int:
+    def get_monthly_solve_count(self, tenant_id: str, month_key: str | None = None) -> int:
         mk = month_key or current_month_key()
         with self._lock:
             row = self._conn.execute(
@@ -750,9 +734,7 @@ class WorkspaceStore:
             ).fetchone()
         return int(row["solve_count"]) if row is not None else 0
 
-    def increment_monthly_solve_count(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> int:
+    def increment_monthly_solve_count(self, tenant_id: str, month_key: str | None = None) -> int:
         self.get_or_create_tenant(tenant_id)
         mk = month_key or current_month_key()
         now = _utc_now()
@@ -774,9 +756,7 @@ class WorkspaceStore:
             ).fetchone()
         return int(row["solve_count"]) if row is not None else 1
 
-    def get_quota_status(
-        self, tenant_id: str, month_key: str | None = None
-    ) -> QuotaStatus:
+    def get_quota_status(self, tenant_id: str, month_key: str | None = None) -> QuotaStatus:
         mk = month_key or current_month_key()
         tenant = self.get_or_create_tenant(tenant_id)
         plan_spec = resolve_plan_spec(tenant.plan)
@@ -1188,4 +1168,3 @@ class WorkspaceStore:
             self._conn.execute("DELETE FROM tenants WHERE tenant_id = ?", (tenant_id,))
             self._conn.commit()
             return row is not None
-

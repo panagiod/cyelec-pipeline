@@ -34,18 +34,18 @@ def _meter_tail_spec(result: ElectricalDesignResult) -> str:
 
 
 SLD_DXF_LAYERS: dict[str, int] = {
-    "E-SLD-BUS": 1,     # Red main busbars
-    "E-SLD-DEV": 5,     # Blue protective devices / meter / SPD
-    "E-SLD-WIRE": 7,    # White/black schematic conductors
-    "E-SLD-EARTH": 3,   # Green earthing / PE / TT electrode
-    "E-SLD-TEXT": 2,    # Yellow labels & ratings
-    "E-SLD-TITLE": 8,   # Grey border & EAC/ETEK title block
+    "E-SLD-BUS": 1,  # Red main busbars
+    "E-SLD-DEV": 5,  # Blue protective devices / meter / SPD
+    "E-SLD-WIRE": 7,  # White/black schematic conductors
+    "E-SLD-EARTH": 3,  # Green earthing / PE / TT electrode
+    "E-SLD-TEXT": 2,  # Yellow labels & ratings
+    "E-SLD-TITLE": 8,  # Grey border & EAC/ETEK title block
 }
 
 _PHASE_HEX: dict[PhaseAssignment, str] = {
-    PhaseAssignment.L1: "#8B4513",          # BS 7671 Harmonized Brown
-    PhaseAssignment.L2: "#1A202C",          # BS 7671 Harmonized Black
-    PhaseAssignment.L3: "#718096",          # BS 7671 Harmonized Grey
+    PhaseAssignment.L1: "#8B4513",  # BS 7671 Harmonized Brown
+    PhaseAssignment.L2: "#1A202C",  # BS 7671 Harmonized Black
+    PhaseAssignment.L3: "#718096",  # BS 7671 Harmonized Grey
     PhaseAssignment.THREE_PHASE: "#1B365D",  # Navy for 3P feeders
 }
 
@@ -76,13 +76,9 @@ def _render_sld_incomer(
         if (eac.ct_metering_required or incomer_a > 100)
         else t("sld_main_isolator", lang)
     )
-    supply_wire_label = (
-        "3P+N+PE 400/230V 50Hz" if eac.supply_phases == 3 else "1P+N+PE 230V 50Hz"
-    )
+    supply_wire_label = "3P+N+PE 400/230V 50Hz" if eac.supply_phases == 3 else "1P+N+PE 230V 50Hz"
     tail_spec = _meter_tail_spec(result)
-    show_tt_rcd_s = (
-        result.earthing_system == EarthingSystem.TT and result.include_tt_main_rcd_s
-    )
+    show_tt_rcd_s = result.earthing_system == EarthingSystem.TT and result.include_tt_main_rcd_s
     has_pv = result.building.pv_capacity_kva > 0.0
     meter_hdr = t("sld_meter_bi", lang) if has_pv else t("sld_meter_kwh", lang)
     meter_w = 216 if has_pv else 168
@@ -366,7 +362,6 @@ def _render_sld_incomer(
         )
 
 
-
 def _render_sld_busbar_and_submains(
     parts: list[str],
     result: ElectricalDesignResult,
@@ -509,9 +504,7 @@ def _render_sld_busbar_and_submains(
                 ]
             )
         # Optional Direct MDB Feeders header (for circuits connected straight to MDB)
-        direct_indices = [
-            i for i, c in enumerate(circuits) if c.spec.board_id not in sub_board_ids
-        ]
+        direct_indices = [i for i, c in enumerate(circuits) if c.spec.board_id not in sub_board_ids]
         if direct_indices:
             dx0 = int(bus_x0 + step_x * min(direct_indices) + 10)
             dx1 = int(bus_x0 + step_x * (max(direct_indices) + 1) - 10)
@@ -530,7 +523,6 @@ def _render_sld_busbar_and_submains(
                     ),
                 ]
             )
-
 
 
 def _render_sld_final_feeders(
@@ -701,7 +693,6 @@ def _render_sld_final_feeders(
         )
 
 
-
 def _render_sld_titleblock(
     parts: list[str],
     result: ElectricalDesignResult,
@@ -750,21 +741,30 @@ def _render_sld_titleblock(
             f"Project: {result.building.project_name} | "
             f"Type: {result.building.building_type.value} | "
             f"Area: {result.building.total_floor_area_m2:.2f} m²",
-            "sm", 9.0, 22.0, False,
+            "sm",
+            9.0,
+            22.0,
+            False,
         ),
         (
             f"EAC Supply Tier: {eac.recommended_supply_tier} | "
             f"Connected: {eac.total_connected_kva:.2f} kVA | "
             f"Diversified: {eac.total_diversified_kva:.2f} kVA | "
             f"PV: {result.building.pv_capacity_kva:.2f} kVA",
-            "sm", 9.0, 20.0, False,
+            "sm",
+            9.0,
+            20.0,
+            False,
         ),
         (f"Load Balance: {imb_txt}", "sm", 9.0, 20.0, False),
         (
             f"Provenance: cyelec-pipeline v{prov.pipeline_version} | "
             f"SHA-256: {prov.input_sha256[:16]} | "
             f"UTC: {prov.timestamp_utc} | Status: {blocker_txt}",
-            "xs", 8.2, 22.0, False,
+            "xs",
+            8.2,
+            22.0,
+            False,
         ),
         (f"Standards: {std_summary}", "xs", 8.2, 20.0, False),
     ]
@@ -912,9 +912,7 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
         parts.append(f'  <g transform="translate(0,{hdr_extra})">')
 
     _render_sld_incomer(parts, result, circuits, margin_x, cx_incomer, bus_x1, bus_y, lps_req)
-    _render_sld_busbar_and_submains(
-        parts, result, circuits, bus_x0, bus_x1, bus_y, sub_board_ids
-    )
+    _render_sld_busbar_and_submains(parts, result, circuits, bus_x0, bus_x1, bus_y, sub_board_ids)
     _render_sld_final_feeders(
         parts,
         result,
@@ -979,9 +977,7 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
         close=True,
         dxfattribs={"layer": "E-SLD-TITLE"},
     )
-    msp.add_line(
-        (0, 3200.0), (sheet_w, 3200.0), dxfattribs={"layer": "E-SLD-TITLE"}
-    )
+    msp.add_line((0, 3200.0), (sheet_w, 3200.0), dxfattribs={"layer": "E-SLD-TITLE"})
     msp.add_text(
         f"SINGLE-LINE DIAGRAM — {result.building.project_name} ({eac.recommended_supply_tier})",
         dxfattribs={"layer": "E-SLD-TEXT", "height": 360.0},
@@ -1015,9 +1011,7 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
 
     # EAC Meter, Meter Tails, Main Isolator, optional 100mA Type-S RCD, SPD & PV branch
     tail_spec = _meter_tail_spec(result)
-    show_tt_rcd_s = (
-        result.earthing_system == EarthingSystem.TT and result.include_tt_main_rcd_s
-    )
+    show_tt_rcd_s = result.earthing_system == EarthingSystem.TT and result.include_tt_main_rcd_s
     spare_ways = max(2, math.ceil(len(circuits) * 0.2))
 
     msp.add_line(
@@ -1231,9 +1225,7 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
                 ),
                 dxfattribs={"layer": "E-SLD-TEXT", "height": 160.0},
             ).set_placement((scx - half_w + 180.0, sub_box_bot + 260.0))
-            msp.add_line(
-                (scx, sub_box_bot), (scx, sub_bus_y), dxfattribs={"layer": "E-SLD-WIRE"}
-            )
+            msp.add_line((scx, sub_box_bot), (scx, sub_bus_y), dxfattribs={"layer": "E-SLD-WIRE"})
             msp.add_line((sx0, sub_bus_y), (sx1, sub_bus_y), dxfattribs={"layer": "E-SLD-BUS"})
 
     # Final circuits

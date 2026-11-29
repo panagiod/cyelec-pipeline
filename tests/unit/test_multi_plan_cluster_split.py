@@ -209,7 +209,9 @@ def test_side_by_side_gf_1f_roof_auto_split_end_to_end(tmp_path: Path) -> None:
     # 6. Per-floor Paper-Space DXF tabs in logical order (GF then 1F) + 0 audit errors
     for disc, prefix in (("lighting", "E101-LITE"), ("power", "E102-PWR")):
         out_dxf = export_electrical_layout_dxf(
-            result, tmp_path / f"{disc}.dxf", discipline=disc  # type: ignore[arg-type]
+            result,
+            tmp_path / f"{disc}.dxf",
+            discipline=disc,  # type: ignore[arg-type]
         )
         out_doc = read_dxf(str(out_dxf))
         assert len(out_doc.audit().errors) == 0

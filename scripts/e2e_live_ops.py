@@ -80,6 +80,7 @@ def _check_health_with_cold_timing(
                 assert data.get("dwg_available") is True, f"dwg_available!=True: {data}"
                 assert data.get("ifc_available") is True, f"ifc_available!=True: {data}"
                 assert data.get("pdf_export_available") is True, f"pdf_export!=True: {data}"
+                assert data.get("ocr_available") is True, f"ocr_available!=True: {data}"
                 return data, time.perf_counter() - t0
             last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
         except Exception as exc:

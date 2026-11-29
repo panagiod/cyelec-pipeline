@@ -1,0 +1,387 @@
+"""DXF polygon/text geometry extraction, unit scale inference & wall cavity polygonization."""
+
+from __future__ import annotations
+
+import logging
+import math
+from typing import Literal
+
+from ezdxf.entities.dxfgfx import DXFGraphic
+from ezdxf.entities.lwpolyline import LWPolyline
+from ezdxf.entities.mtext import MText
+from ezdxf.entities.polyline import Polyline
+from ezdxf.entities.spline import Spline
+from ezdxf.entities.text import Text
+from shapely import set_precision
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import polygonize, snap, unary_union
+
+from cyelec.ingest.dxf.layers import _INSUNITS_TO_MM
+from cyelec.ingest.messy_cad_recovery import (
+    strip_mtext_formatting,
+)
+from cyelec.models.building import (
+    BuildingType,
+    Point2D,
+    Room,
+    RoomType,
+)
+from cyelec.models.electrical import ReviewFlag, ReviewSeverity
+from cyelec.standards_loader import normalize_label
+
+_logger = logging.getLogger(__name__)
+
+
+def _flatten_spline_xy(entity: Spline, scale: float) -> list[tuple[float, float]]:
+    """Flatten a DXF SPLINE entity into scaled 2D vertices (mm)."""
+    try:
+        dist = max(0.02, 50.0 / max(scale, 1e-6))
+        return [(float(v.x) * scale, float(v.y) * scale) for v in entity.flattening(dist)]
+    except Exception:
+        return [(float(p[0]) * scale, float(p[1]) * scale) for p in entity.control_points]
+
+
+def _extract_poly_coords(entity: DXFGraphic, scale: float) -> list[tuple[float, float]] | None:
+    pts: list[tuple[float, float]] = []
+    if isinstance(entity, LWPolyline):
+        raw = list(entity.get_points("xy"))
+        if len(raw) < 3:
+            return None
+        is_closed = bool(entity.closed) or (
+            math.hypot(raw[0][0] - raw[-1][0], raw[0][1] - raw[-1][1]) < 1e-3
+        )
+        if not is_closed:
+            return None
+        pts = [(float(x) * scale, float(y) * scale) for x, y in raw]
+    elif isinstance(entity, Polyline):
+        raw_v = [(float(v.dxf.location.x), float(v.dxf.location.y)) for v in entity.vertices]
+        if len(raw_v) < 3:
+            return None
+        is_closed = bool(entity.is_closed) or (
+            math.hypot(raw_v[0][0] - raw_v[-1][0], raw_v[0][1] - raw_v[-1][1]) < 1e-3
+        )
+        if not is_closed:
+            return None
+        pts = [(x * scale, y * scale) for x, y in raw_v]
+    elif isinstance(entity, Spline):
+        raw_s = _flatten_spline_xy(entity, scale)
+        if len(raw_s) < 3:
+            return None
+        is_closed = bool(entity.closed) or (
+            math.hypot(raw_s[0][0] - raw_s[-1][0], raw_s[0][1] - raw_s[-1][1]) < 25.0
+        )
+        if not is_closed:
+            return None
+        pts = raw_s
+    else:
+        return None
+
+    if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-3:
+        pts = pts[:-1]
+    return pts if len(pts) >= 3 else None
+
+
+def _extract_text_item(entity: DXFGraphic, scale: float) -> tuple[str, tuple[float, float]] | None:
+    if isinstance(entity, MText):
+        raw = str(entity.plain_text()).strip()
+        text = strip_mtext_formatting(raw) or raw
+        ins = entity.dxf.insert
+        return (text, (float(ins.x) * scale, float(ins.y) * scale)) if text else None
+    if isinstance(entity, Text):
+        raw = str(entity.dxf.text).strip()
+        text = strip_mtext_formatting(raw) or raw
+        ins = entity.dxf.insert
+        return (text, (float(ins.x) * scale, float(ins.y) * scale)) if text else None
+    return None
+
+
+def _infer_unit_scale(
+    insunits: int,
+    raw_extents_max: float,
+    flags: list[ReviewFlag],
+    *,
+    raw_door_arc_radii: list[float] | None = None,
+) -> float:
+    radii = raw_door_arc_radii or []
+    median_arc = sorted(radii)[len(radii) // 2] if radii else 0.0
+
+    if insunits in _INSUNITS_TO_MM:
+        declared_scale = _INSUNITS_TO_MM[insunits]
+        # Sanity check: real architectural buildings span >= 3000 mm (3.0 m).
+        # AutoCAD files often leave $INSUNITS=4 (mm) even when drawn in inches, cm, or metres.
+        if declared_scale == 1.0 and 0.0 < raw_extents_max < 2500.0:
+            if raw_extents_max < 100.0:
+                scale, guessed = 1000.0, "metres"
+            elif 18.0 <= median_arc <= 42.0:
+                scale, guessed = 25.4, "inches"
+            else:
+                scale, guessed = 10.0, "centimetres"
+            flags.append(
+                ReviewFlag(
+                    code="DXF_SCALE_AUTO_CORRECTED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"DXF declared $INSUNITS={insunits} (mm) but building span is only "
+                        f"{raw_extents_max:.1f} units (median door arc {median_arc:.1f}); "
+                        f"auto-corrected to {guessed} ({scale:g} mm/unit). Verify drawing scale."
+                    ),
+                )
+            )
+            return scale
+        return declared_scale
+
+    if raw_extents_max <= 0.0:
+        return 1.0
+    if raw_extents_max < 100.0:
+        scale, guessed = 1000.0, "metres"
+    elif 18.0 <= median_arc <= 42.0 and raw_extents_max < 2500.0:
+        scale, guessed = 25.4, "inches"
+    elif raw_extents_max < 2500.0:
+        scale, guessed = 10.0, "centimetres"
+    else:
+        scale, guessed = 1.0, "millimetres"
+    flags.append(
+        ReviewFlag(
+            code="DXF_UNITLESS_INFERRED",
+            severity=ReviewSeverity.WARNING,
+            category="geometry",
+            message=(
+                f"DXF $INSUNITS={insunits} is unitless/unsupported; inferred {guessed} "
+                f"(scale={scale:g} mm/unit) from geometry span {raw_extents_max:.1f}. "
+                "Verify drawing scale."
+            ),
+        )
+    )
+    return scale
+
+
+def _classify_fixture_type(
+    label: str | None,
+    poly: Polygon,
+    room_is_wet: bool,
+) -> Literal["bathtub", "shower_tray", "basin", "wc", "sink"]:
+    if label:
+        norm = normalize_label(label)
+        if any(k in norm for k in ("bathtub", "bath", "μπανιερα", "mpaniera")):
+            return "bathtub"
+        if any(k in norm for k in ("shower", "ντους", "ντουζιερα", "ntoys", "ntous")):
+            return "shower_tray"
+        if any(k in norm for k in ("basin", "washbasin", "νιπτηρ", "niptir")):
+            return "basin"
+        if any(k in norm for k in ("sink", "νεροχυτ", "neroxyt")):
+            return "sink"
+        if any(k in norm for k in ("wc", "toilet", "λεκαν")):
+            return "wc"
+
+    minx, miny, maxx, maxy = poly.bounds
+    dims = sorted([maxx - minx, maxy - miny])
+    short_mm, long_mm = dims[0], dims[1]
+    if room_is_wet:
+        if long_mm >= 1350.0 and 550.0 <= short_mm <= 1050.0:
+            return "bathtub"
+        if 650.0 <= short_mm <= 1250.0 and 650.0 <= long_mm <= 1350.0:
+            return "shower_tray"
+        return "basin"
+    return "sink"
+
+
+def _infer_building_type(rooms: list[Room]) -> BuildingType:
+    types = [r.normalized_type for r in rooms]
+    bed_count = sum(1 for t in types if t in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM))
+    if bed_count == 0:
+        if any(t in (RoomType.WAREHOUSE, RoomType.PLANT_ROOM) for t in types):
+            return BuildingType.WORKSHOP
+        if any(t == RoomType.RETAIL_FLOOR for t in types):
+            return BuildingType.SHOP
+        if any(
+            t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM) for t in types
+        ):
+            return BuildingType.OFFICE
+
+    if bed_count >= 3:
+        return BuildingType.APARTMENT_3BED_PLUS
+    if bed_count == 2:
+        return BuildingType.APARTMENT_2BED
+    if bed_count == 1:
+        return BuildingType.APARTMENT_1BED
+    return BuildingType.STUDIO
+
+
+def _find_containing_room(
+    pt: Point,
+    room_polys: list[tuple[str, Polygon]],
+    *,
+    max_fallback_dist_mm: float = 1500.0,
+) -> str | None:
+    for rid, poly in room_polys:
+        if poly.contains(pt) or poly.touches(pt):
+            return rid
+    best_rid: str | None = None
+    best_dist = float("inf")
+    for rid, poly in room_polys:
+        d = float(poly.distance(pt))
+        if d < best_dist:
+            best_dist = d
+            best_rid = rid
+    return best_rid if best_dist <= max_fallback_dist_mm else None
+
+
+def _extract_wall_cavities(
+    lines: list[LineString],
+    *,
+    buffer_mm: float = 140.0,
+    subtract_thin_mm: float = 0.0,
+) -> list[Polygon]:
+    """Morphological wall-cavity extractor for double-line walls and doorless partition gaps."""
+    if not lines:
+        return []
+    merged_lines = unary_union(lines)
+    jstyle = "bevel" if len(lines) > 250 else "mitre"
+    wall_band = merged_lines.buffer(buffer_mm, quad_segs=2, join_style=jstyle)
+    wall_thin = (
+        merged_lines.buffer(subtract_thin_mm, quad_segs=2, join_style=jstyle)
+        if subtract_thin_mm > 0.0 and len(lines) <= 600
+        else None
+    )
+    geoms = list(wall_band.geoms) if hasattr(wall_band, "geoms") else [wall_band]
+    cavities: list[Polygon] = []
+    for geom in geoms:
+        if not isinstance(geom, Polygon):
+            continue
+        for interior in geom.interiors:
+            hole = Polygon(interior)
+            expanded = hole.buffer(max(10.0, buffer_mm - 20.0), quad_segs=2, join_style=jstyle)
+            if wall_thin is not None:
+                expanded = expanded.difference(wall_thin)
+                if hasattr(expanded, "geoms"):
+                    poly_parts = [g for g in expanded.geoms if isinstance(g, Polygon)]
+                    if not poly_parts:
+                        continue
+                    expanded = max(poly_parts, key=lambda g: g.area)
+            if isinstance(expanded, Polygon) and expanded.is_valid:
+                simplified = expanded.simplify(25.0, preserve_topology=True)
+                if (
+                    isinstance(simplified, Polygon)
+                    and simplified.is_valid
+                    and 1.2e6 <= simplified.area <= 5e8
+                ):
+                    cavities.append(simplified)
+    return cavities
+
+
+def _polygonize_rooms_from_walls(
+    wall_lines: list[tuple[Point2D, Point2D]],
+    door_arcs: list[tuple[Point2D, float, float, float]],
+    window_lines: list[tuple[Point2D, Point2D]],
+    door_leaves: list[tuple[Point2D, Point2D]] | None = None,
+    *,
+    flags: list[ReviewFlag] | None = None,
+) -> list[Polygon]:
+    """Derive closed room polygons from wall + doorway + window segments when A-ROOM is absent."""
+    lines: list[LineString] = []
+    for p0, p1 in wall_lines:
+        if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 10.0:
+            lines.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
+    for p0, p1 in window_lines:
+        if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 10.0:
+            lines.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
+    for p0, p1 in door_leaves or []:
+        if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 10.0:
+            lines.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
+    # Seal doorway wall openings along both start and end rays of each swing arc
+    for center, radius, start_ang, end_ang in door_arcs:
+        for ang in (start_ang, end_ang):
+            rad = math.radians(ang)
+            end_x = center.x_mm + radius * math.cos(rad)
+            end_y = center.y_mm + radius * math.sin(rad)
+            lines.append(LineString([(center.x_mm, center.y_mm), (end_x, end_y)]))
+
+    if not lines:
+        return []
+
+    # Guard against dense raw PDF-to-DXF vector clouds (>600 segments) where O(V^2) GEOS snap stalls
+    dense_raw = len(lines) > 600
+    if dense_raw:
+        orig_count = len(lines)
+        long_lines = [ln for ln in lines if ln.length >= 150.0]
+        if len(long_lines) >= 30:
+            lines = long_lines
+        if len(lines) > 1200:
+            lines.sort(key=lambda ln: ln.length, reverse=True)
+            lines = lines[:1200]
+        if flags is not None and len(lines) < orig_count:
+            flags.append(
+                ReviewFlag(
+                    code="RAW_DENSE_GEOMETRY_SIMPLIFIED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"Dense unlayered CAD/PDF vector input ({orig_count} segments) filtered "
+                        f"to {len(lines)} structural wall candidates (>=150 mm) to prevent "
+                        "polygonization timeout. Prefer clean layered AutoCAD DXF/DWG input."
+                    ),
+                )
+            )
+
+    merged = unary_union(lines)
+    if dense_raw:
+        # O(N log N) fixed-precision grid noding instead of O(V^2) GEOS snap
+        noded = unary_union(set_precision(merged, 25.0))
+    else:
+        # Snap tiny drafting tolerances (<= 80 mm) so nearly touching wall corners close cleanly
+        snapped = snap(merged, merged, 80.0)
+        noded = unary_union(snapped)
+
+    raw_polys = [
+        p for p in polygonize(noded) if isinstance(p, Polygon) and 1_200_000.0 <= p.area <= 5e8
+    ]
+    if len(raw_polys) < 2 and len(lines) <= 800:
+        cavities = _extract_wall_cavities(lines, buffer_mm=140.0)
+        if len(cavities) > len(raw_polys):
+            raw_polys = cavities
+
+    # Morphological doorway-gap closing (<= 960 mm door openings) when drawing has no door
+    # geometry OR walls severely under-segmented due to open/unbridged interior doorways.
+    has_doors = bool(door_arcs or door_leaves)
+    if len(lines) <= 800 and ((not has_doors) or (len(raw_polys) <= 3 and len(wall_lines) >= 20)):
+        bridged = _extract_wall_cavities(lines, buffer_mm=480.0, subtract_thin_mm=80.0)
+        raw_area = sum(p.area for p in raw_polys)
+        bridged_area = sum(p.area for p in bridged)
+        if len(bridged) > len(raw_polys) and (raw_area <= 0.0 or bridged_area >= 0.70 * raw_area):
+            raw_polys = bridged
+            if flags is not None:
+                flags.append(
+                    ReviewFlag(
+                        code="DOORWAY_GAPS_MORPHOLOGICALLY_BRIDGED",
+                        severity=ReviewSeverity.INFO,
+                        category="geometry",
+                        message=(
+                            f"Bridged open/doorless partition gaps (<= 960 mm) morphologically "
+                            f"to separate {len(bridged)} enclosed room polygon(s). "
+                            "Verify room boundaries."
+                        ),
+                    )
+                )
+
+    if not raw_polys:
+        return []
+
+    # Guard against O(P^2) containment checks on uncleaned raw PDF/hatch vector dumps
+    if len(raw_polys) > 150:
+        raw_polys.sort(key=lambda p: p.area, reverse=True)
+        raw_polys = raw_polys[:150]
+
+    # Drop any outer shell polygon that encloses 2+ smaller interior rooms
+    filtered: list[Polygon] = []
+    for i, cand in enumerate(raw_polys):
+        contained = sum(
+            1
+            for j, other in enumerate(raw_polys)
+            if i != j
+            and cand.area > other.area * 1.15
+            and cand.contains(other.representative_point())
+        )
+        if contained < 2:
+            filtered.append(cand)
+    return filtered

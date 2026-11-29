@@ -19,9 +19,7 @@ def _severity_order(sev: ReviewSeverity) -> int:
     return {ReviewSeverity.BLOCKER: 0, ReviewSeverity.WARNING: 1, ReviewSeverity.INFO: 2}[sev]
 
 
-def _append_md_pv_balance_submains(
-    lines: list[str], result: ElectricalDesignResult
-) -> None:
+def _append_md_pv_balance_submains(lines: list[str], result: ElectricalDesignResult) -> None:
     """Append Markdown sections 2b (PV/BESS), 3 (3-phase balance) and 3b (sub-mains)."""
     if result.pv_storage_design is not None:
         pvs = result.pv_storage_design
@@ -106,9 +104,7 @@ def _append_md_pv_balance_submains(
         lines.append("")
 
 
-def _append_md_circuits_and_studies(
-    lines: list[str], result: ElectricalDesignResult
-) -> None:
+def _append_md_circuits_and_studies(lines: list[str], result: ElectricalDesignResult) -> None:
     """Append Markdown sections 4 (circuits), 4b (selectivity), 4d (boards) and 4c (lux)."""
     circuit_hdr = (
         "| ID | Description | Ph | Topo | Ib (A) | Device (Cat. Ref) | Cable/CPC (mm²) | "
@@ -258,11 +254,7 @@ def render_calc_report_md(result: ElectricalDesignResult) -> str:
     lines: list[str] = [
         f"# {t('report_title', lang)} — {result.building.project_name}",
         "",
-        *(
-            [f"**Consulting Practice:** {branding_line}", ""]
-            if branding_line
-            else []
-        ),
+        *([f"**Consulting Practice:** {branding_line}", ""] if branding_line else []),
         f"> **STATUTORY NOTICE:** {t('statutory_notice', lang)}",
         "",
         "## 1. Provenance & Design Basis",
@@ -541,7 +533,7 @@ def _render_html_balance_submains_pv(
                 <th class="c">Status</th>
               </tr>
             </thead>
-            <tbody>{''.join(sm_rows)}</tbody>
+            <tbody>{"".join(sm_rows)}</tbody>
           </table>
         </section>
         """
@@ -618,8 +610,8 @@ def _render_html_studies_and_boq(
     """Render optional HTML sections 4b (selectivity), 4d (boards), 4c (lux) and 5b (BOQ)."""
     lang = result.report_language
     selectivity_section = (
-        '<section><h2>4b. IEC 60909 Short-Circuit Profile &amp; Selectivity (E-203)</h2>'
-        '<table><thead><tr><th>Board</th><th>Upstream</th><th>Downstream Max</th>'
+        "<section><h2>4b. IEC 60909 Short-Circuit Profile &amp; Selectivity (E-203)</h2>"
+        "<table><thead><tr><th>Board</th><th>Upstream</th><th>Downstream Max</th>"
         '<th class="r">Ik3 / Ik1 (kA)</th><th class="r">Icu (kA)</th>'
         '<th class="r">Is Limit (kA)</th><th>Vendor Ref</th><th class="c">Selectivity</th>'
         "</tr></thead><tbody>"
@@ -630,7 +622,7 @@ def _render_html_studies_and_boq(
             f'<td class="r">{b.ik3_max_ka:.2f} / {b.ik1_min_ka:.2f}</td>'
             f'<td class="r">{b.device_icu_ka:g}</td>'
             f'<td class="r">{b.discrimination_limit_is_ka:.1f}</td>'
-            f'<td><small>{_esc(b.vendor_coordination_ref or "-")}</small></td>'
+            f"<td><small>{_esc(b.vendor_coordination_ref or '-')}</small></td>"
             f'<td class="c"><span class="badge '
             f'{"badge-pass" if b.selectivity_type != "check_required" else "badge-warn"}">'
             f"{_esc(b.selectivity_type.upper())}</span></td></tr>"
@@ -649,7 +641,7 @@ def _render_html_studies_and_boq(
         + "".join(
             f"<tr><td><strong>{_esc(bd.board_id)}</strong> <small>({_esc(bd.floor)})</small></td>"
             f"<td>{_esc(bd.board_role)}</td>"
-            f'<td>{_esc(bd.parent_board_id or "EAC Origin")}</td>'
+            f"<td>{_esc(bd.parent_board_id or 'EAC Origin')}</td>"
             f"<td><small>{_esc(bd.standard_ref)}</small></td>"
             f"<td><small>{_esc(bd.enclosure_dims_mm)}</small></td>"
             f'<td class="c">{_esc(bd.ip_rating)}</td>'
@@ -680,7 +672,7 @@ def _render_html_studies_and_boq(
             f'<td class="r">{lc.target_lux}</td>'
             f'<td class="r"><strong>{lc.achieved_lux:.0f}</strong></td>'
             f'<td class="r">'
-            f'{f"{lc.min_lux:.0f} / {lc.max_lux:.0f}" if lc.min_lux is not None else "-"}</td>'
+            f"{f'{lc.min_lux:.0f} / {lc.max_lux:.0f}' if lc.min_lux is not None else '-'}</td>"
             '<td class="r">'
             + (
                 f"{lc.uniformity_u0:.2f}/{lc.u0_target:.2f}"
@@ -691,7 +683,7 @@ def _render_html_studies_and_boq(
             f'<td class="r">{lc.grid_points_evaluated}</td>'
             f'<td class="c"><span class="badge '
             f'{"badge-pass" if (lc.compliant and lc.u0_compliant) else "badge-warn"}">'
-            f'{"PASS" if (lc.compliant and lc.u0_compliant) else "CHECK"}</span></td></tr>'
+            f"{'PASS' if (lc.compliant and lc.u0_compliant) else 'CHECK'}</span></td></tr>"
             for lc in result.lumen_checks
         )
         + "</tbody></table></section>"
@@ -727,7 +719,7 @@ def _render_html_studies_and_boq(
         vat_pct = round(boq.vat_rate * 100)
         boq_section = f"""
   <section>
-    <h2>5b. {_esc(t('boq_title', lang))}</h2>
+    <h2>5b. {_esc(t("boq_title", lang))}</h2>
     <table>
       <thead>
         <tr>
@@ -736,7 +728,7 @@ def _render_html_studies_and_boq(
         </tr>
       </thead>
       <tbody>
-        {''.join(b_rows)}
+        {"".join(b_rows)}
         <tr>
           <td colspan="6" class="r"><strong>Subtotal (excl. VAT)</strong></td>
           <td class="r"><strong>€{boq.subtotal_eur:,.2f}</strong></td>
@@ -778,8 +770,7 @@ def render_calc_report_html(result: ElectricalDesignResult) -> str:
     )
 
     standards_list = " | ".join(
-        f"{_esc(k)}: <code>{_esc(v)}</code>"
-        for k, v in sorted(prov.standards_versions.items())
+        f"{_esc(k)}: <code>{_esc(v)}</code>" for k, v in sorted(prov.standards_versions.items())
     )
     earthing_txt = f"{_esc(result.earthing_system.value)} (Ze/Ra={result.ze_or_ra_ohm:.2f} Ω)"
     demand_txt = f"{eac.total_diversified_kva:.2f} / {eac.total_connected_kva:.2f} kVA"

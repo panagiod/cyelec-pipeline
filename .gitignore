@@ -9,6 +9,11 @@ dist/
 .venv/
 venv/
 
+# Frontend (Node / Vite)
+frontend/node_modules/
+frontend/coverage/
+frontend/.vite/
+
 # Tooling caches
 .mypy_cache/
 .pytest_cache/

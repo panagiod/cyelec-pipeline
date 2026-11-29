@@ -69,11 +69,7 @@ def render_eac_submission_pack_html(
     branding_line = format_branding_line(design.branding)
     eng_name = (design.branding.engineer_name or "") if design.branding else ""
     etek_no = (design.branding.etek_reg_no or "") if design.branding else ""
-    boq_txt = (
-        f"€{design.boq.grand_total_eur:,.2f} (incl. VAT)"
-        if design.boq is not None
-        else "N/A"
-    )
+    boq_txt = f"€{design.boq.grand_total_eur:,.2f} (incl. VAT)" if design.boq is not None else "N/A"
 
     def esc(val: object) -> str:
         return html.escape(str(val))
@@ -118,9 +114,7 @@ def render_eac_submission_pack_html(
         else ""
     )
 
-    branding_banner = (
-        f'<div class="brand-bar">{esc(branding_line)}</div>' if branding_line else ""
-    )
+    branding_banner = f'<div class="brand-bar">{esc(branding_line)}</div>' if branding_line else ""
     default_logo_uri = get_logo_svg_data_uri()
     header_logo_uri = (
         design.branding.logo_data_uri

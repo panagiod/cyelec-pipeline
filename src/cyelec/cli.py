@@ -442,9 +442,7 @@ def solve_eac(
         export_pdf=export_pdf,
     )
     if zip_bundle:
-        outputs["zip_bundle"] = build_submission_zip(
-            outputs, out_dir / "eac_submission_pack.zip"
-        )
+        outputs["zip_bundle"] = build_submission_zip(outputs, out_dir / "eac_submission_pack.zip")
 
     res = p2.design
     sp = p2.spatial
@@ -562,9 +560,7 @@ def solve_multifloor(
     p2 = run_phase2_pipeline(model, overrides=overrides, extra_flags=mf_flags)
     outputs = export_phase3_deliverables(p2, out_dir)
     if zip_bundle:
-        outputs["zip_bundle"] = build_submission_zip(
-            outputs, out_dir / "eac_submission_pack.zip"
-        )
+        outputs["zip_bundle"] = build_submission_zip(outputs, out_dir / "eac_submission_pack.zip")
 
     res = p2.design
     boards = ", ".join(sb.board_id for sb in res.building.sub_boards) or res.building.db_anchor.id
@@ -667,8 +663,7 @@ def eval_compare(
 
     typer.echo(f"Evaluation Plan : {report.plan_name}")
     typer.echo(
-        f"Verdict         : {report.verdict} | "
-        f"Concordance: {report.concordance_score_pct:.1f}%"
+        f"Verdict         : {report.verdict} | Concordance: {report.concordance_score_pct:.1f}%"
     )
     typer.echo(
         f"Area / Rooms    : {report.area_actual_m2:.1f} m² (ref {report.area_ref_m2:.1f} m², "

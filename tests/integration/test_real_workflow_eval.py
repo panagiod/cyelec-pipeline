@@ -221,8 +221,9 @@ def test_dimension_stripping_and_hall_precedence() -> None:
         == RoomType.KITCHEN_LIVING
     )
     assert (
-        classify_room_label("PRIMARY BEDROOM 13'-11\" x 12'-1\"", bundle.room_templates)
-        .normalized_type
+        classify_room_label(
+            "PRIMARY BEDROOM 13'-11\" x 12'-1\"", bundle.room_templates
+        ).normalized_type
         == RoomType.MASTER_BEDROOM
     )
 
@@ -337,5 +338,3 @@ def test_overlong_circuits_auto_split_for_practicability() -> None:
             assert circ.cable_mm2 <= 2.5
         if circ.spec.category == CircuitCategory.SOCKET_RING:
             assert circ.spec.length_m <= 120.0
-
-

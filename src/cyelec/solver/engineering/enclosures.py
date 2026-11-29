@@ -1,0 +1,352 @@
+"""IEC 61439 enclosure catalog, circuit slots, door schedules, thermal & board finalization."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from cyelec.models.electrical import (
+    BoardCircuitLegendRow,
+    BoardModuleSlot,
+    DinRailBoardLayout,
+    DinRailRow,
+    ElectricalDesignResult,
+    ResidentialSystemsBrief,
+    SolvedCircuit,
+)
+from cyelec.solver.engineering.din_packing import (
+    _board_phase_loads_a,
+    _build_per_phase_groups,
+    _circuit_slot,
+    _pack_din_slots,
+    _pack_per_phase_din_slots,
+    _SlotPhase,
+)
+
+
+def _enclosure_catalog_spec(
+    n_rows: int,
+    mpr: int,
+    spare_pct: float,
+    busbar_req_a: int,
+    *,
+    is_panelboard_61439_2: bool = False,
+    is_commercial: bool = False,
+    is_outdoor_ip65: bool = False,
+    per_phase_layout: bool = False,
+    protection_mode: Literal["rcbo", "rccb_mcb"] = "rcbo",
+) -> tuple[str, str, float, str, str, int, str]:
+    """Return (enclosure_spec, dims_mm, max_diss_w, ip_rating, std_ref, busbar_a, term_bars)."""
+    cap = n_rows * mpr
+    if is_outdoor_ip65:
+        busbar_a = 63
+        dims = "310 x 440 x 155 mm" if cap <= 24 else "380 x 560 x 170 mm"
+        max_diss = 48.0 if cap <= 24 else 72.0
+        ip = "IP65 / IK08"
+        std_ref = "IEC 61439-3 / BS 7671 Sec. 702 (Outdoor Pool Plant)"
+        enc = (
+            f"Weatherproof UV-Stabilized GRP/Polycarbonate Enclosure, "
+            f"{n_rows}x{mpr}M ({cap}M total, {spare_pct:.0f}% spare), IP65/IK08"
+        )
+        bars = (
+            "63A 3P+N Comb Busbar + Brass N/PE Bars + BS 7671 Sec. 702 "
+            "Supplementary Equipotential Bonding Bar (6mm² Cu)"
+        )
+        return enc, dims, max_diss, ip, std_ref, busbar_a, bars
+
+    if is_panelboard_61439_2:
+        busbar_a = 400 if busbar_req_a > 250 else 250
+        dims = "800 x 1200 x 250 mm" if busbar_a <= 250 else "800 x 1600 x 300 mm"
+        max_diss = 260.0 if busbar_a <= 250 else 360.0
+        ip = "IP41 / IK09"
+        std_ref = "IEC 61439-2 Form 2b MCCB Panelboard"
+        enc = (
+            f"Powder-Coated Steel MCCB Panelboard (IEC 61439-2 Form 2b, {busbar_a}A Cu Busbars), "
+            f"{n_rows}x{mpr}M ({cap}M equiv, {spare_pct:.0f}% spare), IP41"
+        )
+        bars = (
+            f"{busbar_a}A Tin-Plated 3P+N Copper Busbar Stack (Icw 25kA/1s) + "
+            f"Full-Rated Cu Neutral & Earth Bars"
+        )
+        return enc, dims, max_diss, ip, std_ref, busbar_a, bars
+
+    busbar_a = 160 if busbar_req_a > 125 else (125 if busbar_req_a > 80 else 100)
+    if mpr <= 18:
+        dims_map = {
+            2: ("420 x 380 x 120 mm", 62.0),
+            3: ("420 x 520 x 120 mm", 86.0),
+            4: ("420 x 660 x 120 mm", 112.0),
+            5: ("420 x 800 x 120 mm", 138.0),
+        }
+        dims, max_diss = dims_map.get(n_rows, (f"420 x {160 + n_rows * 130} x 120 mm", 155.0))
+    else:
+        dims_map24 = {
+            2: ("540 x 420 x 140 mm", 90.0),
+            3: ("540 x 560 x 140 mm", 122.0),
+            4: ("540 x 700 x 140 mm", 155.0),
+            5: ("540 x 850 x 140 mm", 190.0),
+            6: ("540 x 990 x 140 mm", 225.0),
+        }
+        dims, max_diss = dims_map24.get(n_rows, (f"540 x {160 + n_rows * 140} x 140 mm", 240.0))
+
+    if is_commercial:
+        ip = "IP40 / IK08"
+        std_ref = "IEC 61439-3 Commercial Steel Distribution Board"
+        enc = (
+            f"Commercial Steel Flush/Surface Distribution Board (IEC 61439-3), "
+            f"{n_rows}x{mpr}M ({cap}M total, {spare_pct:.0f}% spare), IP40"
+        )
+    else:
+        ip = "IP40 / IK07"
+        std_ref = "IEC 61439-3 / BS 7671 Reg 421.1.201"
+        enc = (
+            f"Non-Combustible Steel Enclosure (Reg 421.1.201), "
+            f"{n_rows}x{mpr}M ({cap}M total, {spare_pct:.0f}% spare), IP40"
+        )
+    ways = max(12, cap // 2)
+    if per_phase_layout and protection_mode == "rccb_mcb":
+        bars = (
+            f"{busbar_a}A 3P+N Distribution Block + 3× Phase-Grouped 1P Comb Busbars "
+            f"(Q-L1/L2/L3 Isolators + F-L1/L2/L3 30mA RCCB) + 3× Split Neutral & {ways}-Way PE Bars"
+        )
+    elif per_phase_layout:
+        bars = (
+            f"{busbar_a}A 3P+N Distribution Block + 3× Dedicated L1/L2/L3 1P+N Comb Busbars "
+            f"(Q-L1/L2/L3 Phase Isolators) + {ways}-Way Brass N/PE Bars"
+        )
+    else:
+        bars = (
+            f"{busbar_a}A Insulated 3P+N Fork/Pin Comb Busbars + "
+            f"{ways}-Way Brass Neutral & Earth Terminal Bars"
+        )
+    return enc, dims, max_diss, ip, std_ref, busbar_a, bars
+
+
+def _build_door_legend(
+    rows: list[DinRailRow],
+    circuits_by_id: dict[str, SolvedCircuit],
+    extra_entries: dict[str, tuple[str, str, str]],
+) -> list[BoardCircuitLegendRow]:
+    """Generate BS 7671 Reg 514.9.1 Inside-Door Circuit Directory for every active way."""
+    legend: list[BoardCircuitLegendRow] = []
+    way = 1
+    for row in rows:
+        for sl in row.slots:
+            if sl.kind == "spare":
+                continue
+            way_ref = ""
+            if sl.circuit_id and sl.circuit_id in circuits_by_id:
+                c = circuits_by_id[sl.circuit_id]
+                if sl.kind == "mcb":
+                    dev_spec = (
+                        f"{c.breaker_in_a}A {c.breaker_curve.value} MCB "
+                        f"(via F-{c.phase.value} 30mA RCCB)"
+                    )
+                else:
+                    rcd_tag = f" / {c.spec.rcd_idn_ma}mA" if c.spec.rcd_protected else ""
+                    dev_spec = f"{c.breaker_in_a}A {c.breaker_curve.value} RCBO{rcd_tag}"
+                cable_spec = f"{c.cable_mm2:g}/{c.cpc_mm2:g} mm² Cu"
+                desc = c.spec.description
+                way_ref = c.board_way_ref
+            elif sl.code in extra_entries:
+                dev_spec, cable_spec, desc = extra_entries[sl.code]
+            else:
+                dev_spec = sl.label
+                cable_spec = "Internal Busbar"
+                desc = sl.code
+            legend.append(
+                BoardCircuitLegendRow(
+                    way_no=way,
+                    rail_no=row.row_no,
+                    circuit_id=sl.circuit_id or sl.code,
+                    way_ref=way_ref,
+                    phase=sl.phase,
+                    device_spec=dev_spec,
+                    cable_spec=cable_spec,
+                    description=desc,
+                )
+            )
+            way += 1
+    return legend
+
+
+def _meter_tails_spec(main_in_a: int, is_3p: bool) -> str:
+    from cyelec.solver.eac_compliance import eac_main_feeder_spec
+
+    _, spec = eac_main_feeder_spec(
+        main_in_a,
+        3 if is_3p else 1,
+        ct_metering=main_in_a > 100,
+    )
+    return spec
+
+
+def _finalize_board(
+    *,
+    board_id: str,
+    floor: str,
+    board_role: Literal[
+        "main",
+        "secondary_floor",
+        "secondary_pool",
+        "secondary_eps",
+        "secondary_functional",
+    ],
+    parent_board_id: str | None,
+    raw_slots: list[tuple[str, BoardModuleSlot]],
+    circuits: list[SolvedCircuit],
+    extra_legend: dict[str, tuple[str, str, str]],
+    incoming_supply_spec: str,
+    incoming_ipf_ka: float,
+    min_device_icu_ka: float,
+    selectivity_pass: bool,
+    selectivity_note: str,
+    busbar_req_a: int,
+    is_panelboard_61439_2: bool = False,
+    is_commercial: bool = False,
+    is_outdoor_ip65: bool = False,
+    modules_per_row: int = 18,
+    min_rows: int = 2,
+    per_phase_circuits: list[SolvedCircuit] | None = None,
+    aux_slots: list[tuple[str, BoardModuleSlot]] | None = None,
+    protection_mode: Literal["rcbo", "rccb_mcb"] = "rcbo",
+    is_three_phase_board: bool = True,
+) -> DinRailBoardLayout:
+    legend_copy = dict(extra_legend)
+    use_per_phase = bool(
+        per_phase_circuits
+        and not is_panelboard_61439_2
+        and not is_outdoor_ip65
+        and any(not c.spec.is_three_phase for c in per_phase_circuits)
+    )
+    if use_per_phase and per_phase_circuits is not None:
+        groups = _build_per_phase_groups(
+            raw_slots,
+            per_phase_circuits,
+            protection_mode=protection_mode,
+            phase_switch_in_a=busbar_req_a,
+            is_three_phase_board=is_three_phase_board,
+            extra_legend=legend_copy,
+            aux_slots=aux_slots,
+        )
+        rows, used, spare, cap, loss_w = _pack_per_phase_din_slots(
+            groups, modules_per_row=modules_per_row, min_rows=min_rows
+        )
+    else:
+        combined_slots = list(raw_slots)
+        if per_phase_circuits:
+            for c in per_phase_circuits:
+                combined_slots.append(_circuit_slot(c, protection_mode=protection_mode))
+        if aux_slots:
+            combined_slots.extend(aux_slots)
+        rows, used, spare, cap, loss_w = _pack_din_slots(
+            combined_slots,
+            modules_per_row=modules_per_row,
+            min_rows=min_rows,
+            default_rail_label="MAIN / 3P" if is_three_phase_board else "MAIN",
+            default_rail_phase="3P" if is_three_phase_board else "L1",
+        )
+        groups = []
+
+    mpr = rows[0].modules_capacity if rows else modules_per_row
+    spare_pct = round(100.0 * spare / max(cap, 1), 1)
+    enc, dims, max_diss, ip, std_ref, busbar_a, bars = _enclosure_catalog_spec(
+        len(rows),
+        mpr,
+        spare_pct,
+        busbar_req_a,
+        is_panelboard_61439_2=is_panelboard_61439_2,
+        is_commercial=is_commercial,
+        is_outdoor_ip65=is_outdoor_ip65,
+        per_phase_layout=use_per_phase and is_three_phase_board,
+        protection_mode=protection_mode,
+    )
+    # Bump enclosure size by 1 spare rail if IEC 60890 thermal budget exceeded
+    if loss_w > max_diss and not is_panelboard_61439_2:
+        if use_per_phase and groups:
+            rows, used, spare, cap, loss_w = _pack_per_phase_din_slots(
+                groups, modules_per_row=max(mpr, 24), min_rows=len(rows) + 1
+            )
+        else:
+            combined_retry = list(raw_slots)
+            if per_phase_circuits:
+                for c in per_phase_circuits:
+                    combined_retry.append(_circuit_slot(c, protection_mode=protection_mode))
+            if aux_slots:
+                combined_retry.extend(aux_slots)
+            rows, used, spare, cap, loss_w = _pack_din_slots(
+                combined_retry, modules_per_row=max(mpr, 24), min_rows=len(rows) + 1
+            )
+        mpr = rows[0].modules_capacity
+        spare_pct = round(100.0 * spare / max(cap, 1), 1)
+        enc, dims, max_diss, ip, std_ref, busbar_a, bars = _enclosure_catalog_spec(
+            len(rows),
+            mpr,
+            spare_pct,
+            busbar_req_a,
+            is_panelboard_61439_2=is_panelboard_61439_2,
+            is_commercial=is_commercial,
+            is_outdoor_ip65=is_outdoor_ip65,
+            per_phase_layout=use_per_phase and is_three_phase_board,
+            protection_mode=protection_mode,
+        )
+
+    if board_role == "secondary_eps":
+        std_ref = f"{std_ref} / EAC 2026 Storage EPS"
+    c_by_id = {c.spec.circuit_id: c for c in circuits}
+    door_legend = _build_door_legend(rows, c_by_id, legend_copy)
+    return DinRailBoardLayout(
+        board_id=board_id,
+        floor=floor,
+        board_role=board_role,
+        parent_board_id=parent_board_id,
+        standard_ref=std_ref,
+        ip_rating=ip,
+        busbar_rating_a=busbar_a,
+        incoming_supply_spec=incoming_supply_spec,
+        enclosure_dims_mm=dims,
+        terminal_bars_spec=bars,
+        power_dissipation_w=loss_w,
+        max_enclosure_dissipation_w=max_diss,
+        thermal_pass=loss_w <= max_diss + 1e-9,
+        phase_loads_a=_board_phase_loads_a(circuits),
+        total_modules_used=used,
+        spare_modules=spare,
+        total_modules_capacity=cap,
+        spare_pct=spare_pct,
+        enclosure_spec=enc,
+        rows=rows,
+        door_legend=door_legend,
+        incoming_ipf_ka=round(incoming_ipf_ka, 2),
+        min_device_icu_ka=min_device_icu_ka,
+        selectivity_pass=selectivity_pass,
+        selectivity_note=selectivity_note,
+    )
+
+
+def is_spd_type12_required(design: ElectricalDesignResult) -> bool:
+    """Return True when SPD Type 1+2 is mandatory (IEC 62305 LPS or EAC HMY 58.18-1 overhead)."""
+    lps_req = bool(design.lightning_risk is not None and design.lightning_risk.lps_required)
+    is_overhead = bool(
+        design.eac_metadata is not None and design.eac_metadata.supply_connection_type == "overhead"
+    )
+    return lps_req or is_overhead
+
+
+@dataclass(frozen=True)
+class _DinBoardContext:
+    """Shared supply and fault context for IEC 61439 main & secondary board builders."""
+
+    design: ElectricalDesignResult
+    is_3p: bool
+    brief: ResidentialSystemsBrief
+    ipf_origin: float
+    min_icu: float
+    is_commercial: bool
+    supply_in: int
+    main_in: int
+    spd_txt: str
+    spd_lbl: str
+    incomer_ph: _SlotPhase
+    poles_lbl: str
+    w_main: int

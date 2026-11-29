@@ -160,9 +160,10 @@ def compute_revision_diff(
                 )
             )
         elif ca is not None and cb is not None:
-            change: Literal[
-                "cable_changed", "breaker_changed", "phase_changed", "length_changed"
-            ] | None = None
+            change: (
+                Literal["cable_changed", "breaker_changed", "phase_changed", "length_changed"]
+                | None
+            ) = None
             if ca.cable_mm2 != cb.cable_mm2 or ca.cpc_mm2 != cb.cpc_mm2:
                 change = "cable_changed"
             elif ca.breaker_in_a != cb.breaker_in_a or ca.breaker_curve != cb.breaker_curve:

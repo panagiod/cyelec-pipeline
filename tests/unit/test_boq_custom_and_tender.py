@@ -43,12 +43,8 @@ def test_custom_boq_rate_overrides_and_reduced_vat() -> None:
 
     # Verify individual overridden unit rates took effect
     rates_by_desc = {it.description_en: it.unit_rate_eur for it in boq.items}
-    assert any(
-        "2.5 mm²" in desc and rate == 5.00 for desc, rate in rates_by_desc.items()
-    )
-    assert any(
-        "RCBO 1P+N 30 mA" in desc and rate == 55.00 for desc, rate in rates_by_desc.items()
-    )
+    assert any("2.5 mm²" in desc and rate == 5.00 for desc, rate in rates_by_desc.items())
+    assert any("RCBO 1P+N 30 mA" in desc and rate == 55.00 for desc, rate in rates_by_desc.items())
     assert any(
         "Twin 13 A Switched Socket" in desc and rate == 40.00
         for desc, rate in rates_by_desc.items()

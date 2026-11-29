@@ -29,22 +29,24 @@ def test_brand_asset_routes_and_workbench_og_thumbnails(tmp_path: Path) -> None:
         assert "max-age=86400" in resp.headers.get("cache-control", "")
         assert resp.content.startswith(magic)
 
-    # 2. Workbench HTML embeds favicons, absolute HTTPS og:image, and navbar logo
-    ui = client.get(
+    # 2. Workbench SPA embeds favicons, absolute HTTPS og:image, and navbar logo
+    from tests.spa_helpers import fetch_spa_bundle
+
+    spa = fetch_spa_bundle(
+        client,
         "/",
         headers={
             "X-Forwarded-Proto": "https",
             "X-Forwarded-Host": "cyelec-prod.example.run.app",
         },
     )
-    assert ui.status_code == 200
-    assert 'rel="icon" type="image/svg+xml" href="/favicon.svg"' in ui.text
-    assert 'rel="icon" type="image/x-icon" href="/favicon.ico"' in ui.text
+    assert 'rel="icon" type="image/svg+xml" href="/favicon.svg"' in spa.html
+    assert 'rel="icon" type="image/x-icon" href="/favicon.ico"' in spa.html
     assert (
         'property="og:image" content="https://cyelec-prod.example.run.app/og-thumbnail.jpg"'
-        in ui.text
+        in spa.html
     )
-    assert 'class="brand-logo"' in ui.text
+    assert "wb-brand" in spa.js
     assert get_logo_svg_data_uri().startswith("data:image/svg+xml;base64,")
     assert get_logo_png_data_uri().startswith("data:image/png;base64,")
     assert len(get_asset_bytes("og_thumbnail.jpg")) > 20_000
@@ -64,6 +66,8 @@ def test_html_reports_embed_offline_favicon_and_logo(tmp_path: Path) -> None:
 
 
 def test_user_guide_and_know_how_pages(tmp_path: Path) -> None:
+    from tests.spa_helpers import fetch_spa_bundle
+
     client = TestClient(create_app(db_path=tmp_path / "guide.db"))
 
     # 1. Standalone searchable /guide portal with logo, OG thumbnail & Cyprus BS 7671 know-how
@@ -86,10 +90,8 @@ def test_user_guide_and_know_how_pages(tmp_path: Path) -> None:
     assert "Unpriced Tender BOQ" in guide.text
     assert "filterGuide" in guide.text
 
-    # 2. Main Workbench (GET /) links to /guide AND includes inline Guide & Know-How tab
-    ui = client.get("/")
-    assert ui.status_code == 200
-    assert 'href="/guide"' in ui.text
-    assert 'id="tabGuide"' in ui.text
-    assert "Guide &amp; Know-How" in ui.text
-
+    # 2. Main Workbench (GET /) embeds Guide tab HTML and links to /guide in React SPA bundle
+    spa = fetch_spa_bundle(client, "/")
+    assert "/guide" in spa.js
+    assert "Guide & Know-How" in spa.js
+    assert len(str(spa.config.get("guideTabHtml", ""))) > 100

@@ -66,16 +66,16 @@ def test_2storey_floorplan_svg_renders_sub_board_markers() -> None:
 def test_workbench_ui_and_api_visual_override_roundtrip() -> None:
     client = TestClient(create_app())
 
-    # 1. Workbench UI contains all Pillar 4 visual & BOQ widgets, zero external CDNs
-    ui_resp = client.get("/")
-    assert ui_resp.status_code == 200
-    html_text = ui_resp.text
-    assert "Relocate DB1 on Floorplan" in html_text
-    assert "DXF Layer Mapping Wizard" in html_text
-    assert "Bill of Quantities (EUR)" in html_text
-    assert "villa_2storey" in html_text
-    assert "escapeHtml" in html_text
-    assert "https://cdn" not in html_text
+    from tests.spa_helpers import fetch_spa_bundle
+
+    # 1. Workbench React SPA contains visual & BOQ widgets, zero external CDNs
+    spa = fetch_spa_bundle(client, "/")
+    assert "Relocate DB1 on Floorplan" in spa.js
+    assert "CAD Layer Mapping Wizard" in spa.js
+    assert "Bill of Quantities (EUR)" in spa.js
+    assert "villa_2storey" in spa.js
+    assert "https://cdn" not in spa.html
+    assert "https://cdn" not in spa.js
 
     # 2. API preview accepts room_type_overrides, db_location_override_mm, branding & language
     ov = DesignOverrides(

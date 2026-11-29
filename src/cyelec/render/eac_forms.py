@@ -273,11 +273,7 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
             "Σύστημα Γείωσης & Αντίσταση",
             (
                 f"{d.earthing_system.value} ({d.ze_or_ra_ohm:.2f} Ω)"
-                + (
-                    " — Private MV/LV Substation Only"
-                    if d.earthing_system.value == "TN-S"
-                    else ""
-                )
+                + (" — Private MV/LV Substation Only" if d.earthing_system.value == "TN-S" else "")
             ),
         ),
         (
@@ -475,13 +471,9 @@ def _render_commissioning_boxes(
     if ir_val is not None:
         comm_items.append(f"IR={ir_val:.1f} MΩ ({'PASS ≥1MΩ' if ir_pass else 'FAIL <1MΩ'})")
     if rcd1_val is not None:
-        comm_items.append(
-            f"RCD 1×IΔn={rcd1_val:.0f} ms ({'PASS ≤200ms' if rcd1_pass else 'FAIL'})"
-        )
+        comm_items.append(f"RCD 1×IΔn={rcd1_val:.0f} ms ({'PASS ≤200ms' if rcd1_pass else 'FAIL'})")
     if rcd5_val is not None:
-        comm_items.append(
-            f"RCD 5×IΔn={rcd5_val:.0f} ms ({'PASS ≤40ms' if rcd5_pass else 'FAIL'})"
-        )
+        comm_items.append(f"RCD 5×IΔn={rcd5_val:.0f} ms ({'PASS ≤40ms' if rcd5_pass else 'FAIL'})")
     comm_summary_row = ""
     if comm_items or insp_date_val:
         dt_part = (
@@ -545,9 +537,7 @@ def _render_per_board_table_a_html(
     for c in d.circuits:
         by_board.setdefault(c.spec.board_id, []).append(c)
 
-    board_layouts: dict[str, DinRailBoardLayout] = {
-        bd.board_id: bd for bd in d.din_rail_boards
-    }
+    board_layouts: dict[str, DinRailBoardLayout] = {bd.board_id: bd for bd in d.din_rail_boards}
     sub_by_id = {sm.board_id: sm for sm in d.sub_mains}
     ordered_bids: list[str] = []
     for bd in d.din_rail_boards:
@@ -571,9 +561,7 @@ def _render_per_board_table_a_html(
         is_3p_brd = sm.is_three_phase if sm is not None else (eac.supply_phases == 3)
         phase_volt = "3Φ + N (400 / 230 V)" if is_3p_brd else "1Φ + N (230 V)"
         fed_from = (
-            f"{sm.parent_board_id} ({sm.device_label})"
-            if sm is not None
-            else "Ερμάριο Μετρητή ΑΗΚ"
+            f"{sm.parent_board_id} ({sm.device_label})" if sm is not None else "Ερμάριο Μετρητή ΑΗΚ"
         )
         incomer_slot = (
             next(
@@ -891,21 +879,15 @@ def render_eac_application_form_html(result: Phase2DesignResult) -> str:
     incomer_a = iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
     incomer_kind = "MCCB" if (eac.ct_metering_required or incomer_a > 100) else "Main Isolator"
     main_incomer_lbl = (
-        f"{incomer_a} A {poles_lbl} {incomer_kind} "
-        f"(Supply: {eac.recommended_main_breaker_a} A)"
+        f"{incomer_a} A {poles_lbl} {incomer_kind} (Supply: {eac.recommended_main_breaker_a} A)"
     )
     origin_rcd_lbl = (
         f"{incomer_a} A {poles_lbl} 100 mA Type-S (130–500 ms)"
         if d.earthing_system.value == "TT"
         else "N/A (TN-C-S — 30 mA RCBOs at DB)"
     )
-    earthing_note = (
-        f"{d.earthing_system.value} (Design Ze/Ra = {d.ze_or_ra_ohm:.2f} Ω)"
-        + (
-            " · Private MV/LV Substation Only"
-            if d.earthing_system.value == "TN-S"
-            else ""
-        )
+    earthing_note = f"{d.earthing_system.value} (Design Ze/Ra = {d.ze_or_ra_ohm:.2f} Ω)" + (
+        " · Private MV/LV Substation Only" if d.earthing_system.value == "TN-S" else ""
     )
     return render_template(
         "eac_application_form.html",

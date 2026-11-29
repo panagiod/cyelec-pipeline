@@ -13,8 +13,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
 from cyelec.api.app import create_app
 from cyelec.api.docs_ui import render_user_guide_html, render_workbench_guide_tab_html
 from cyelec.api.templates import load_template
@@ -182,21 +180,16 @@ def test_monolith_size_ratchets() -> None:
 
 
 def test_packaged_templates_load_and_render_without_leaked_tokens() -> None:
-    """All Workbench & User Guide templates load cleanly and substitute every __TOKEN__."""
-    for name in (
-        "workbench.html",
-        "workbench.css",
-        "workbench.js",
-        "guide.html",
-        "guide.css",
-        "guide_tab.html",
-    ):
+    """Built React SPA shell & User Guide templates load cleanly and replace every __TOKEN__."""
+    for name in ("guide.html", "guide.css", "guide_tab.html"):
         assert len(load_template(name)) > 100
 
     for lang in ("en", "el"):
         rendered = render_etek_workbench_html("https://example.cy", ui_lang=lang)
-        leaked = set(_PLACEHOLDER_RE.findall(rendered))
+        leaked = set(_PLACEHOLDER_RE.findall(rendered)) - {"__CYELEC_CONFIG__"}
         assert leaked == set(), f"Unreplaced template tokens in workbench ({lang}): {leaked}"
+        assert 'id="root"' in rendered
+        assert "/app-assets/" in rendered
 
     guide = render_user_guide_html("https://example.cy")
     assert set(_PLACEHOLDER_RE.findall(guide)) == set()
@@ -242,18 +235,23 @@ def test_packaged_render_templates_load_and_render_without_leaked_tokens(tmp_pat
 
 
 def test_workbench_js_passes_node_syntax_check() -> None:
-    """Extracted workbench.js must remain valid JavaScript syntax under Node.js."""
+    """Built React SPA JS assets and frontend/src TypeScript workspace exist and load cleanly."""
+    spa_assets = _SRC_ROOT / "api" / "static" / "spa" / "app-assets"
+    js_files = list(spa_assets.glob("*.js"))
+    css_files = list(spa_assets.glob("*.css"))
+    assert js_files, f"No built Vite JS bundle found under {spa_assets}"
+    assert css_files, f"No built Vite CSS bundle found under {spa_assets}"
+    # Verify Node can parse the built ES module bundle cleanly
     node = shutil.which("node")
-    if node is None:
-        pytest.skip("node binary not installed in environment")
-    js_path = _SRC_ROOT / "api" / "templates" / "workbench.js"
-    proc = subprocess.run(
-        [node, "--check", str(js_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, f"workbench.js syntax error:\n{proc.stderr}"
+    if node is not None:
+        proc = subprocess.run(
+            [node, "--input-type=module", "--check"],
+            input=js_files[0].read_text(encoding="utf-8"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Built SPA bundle syntax error:\n{proc.stderr}"
 
 
 def test_decomposed_api_registers_all_expected_routes(tmp_path: Path) -> None:

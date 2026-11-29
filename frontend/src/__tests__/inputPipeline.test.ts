@@ -1,0 +1,164 @@
+import { describe, expect, it } from 'vitest'
+import {
+  buildFloorsFromAutoDetect,
+  buildTraceExportPayload,
+  resolvePrimaryAction,
+  type InputStage,
+} from '../state/inputPipeline'
+import type { AutoDetectedBlueprintResponse, PdfPreflightResult } from '../types/cyelec'
+
+const SAMPLE_PREFLIGHT: PdfPreflightResult = {
+  filename: 'Villa-Avyana-achitectural-drawings.pdf',
+  page_count: 11,
+  inspected_pages: 11,
+  classification: 'scanned_raster',
+  vector_floor_pages: [],
+  scanned_floor_pages: [11, 2, 3],
+  ocr_available: true,
+  pages: [
+    {
+      page_no: 2,
+      width_pt: 1735,
+      height_pt: 1185,
+      vector_segments: 0,
+      text_words: 0,
+      is_vector: false,
+      detected_scale: 100,
+      title_hint: 'Page 2 (Ground Floor GF)',
+      suggested_role: 'floor_plan',
+      suggested_floor: 'GF',
+      thumbnail_data_url: 'data:image/jpeg;base64,abc',
+    },
+    {
+      page_no: 3,
+      width_pt: 1735,
+      height_pt: 1185,
+      vector_segments: 0,
+      text_words: 0,
+      is_vector: false,
+      detected_scale: 100,
+      title_hint: 'Page 3 (First Floor 1F)',
+      suggested_role: 'floor_plan',
+      suggested_floor: '1F',
+      thumbnail_data_url: 'data:image/jpeg;base64,def',
+    },
+  ],
+  recommended_action: 'Scanned architectural PDF',
+}
+
+const SAMPLE_AUTO: AutoDetectedBlueprintResponse = {
+  ocr_available: true,
+  summary: 'Auto-detected 2 floor plans and 2 rooms',
+  detected_floors: [
+    {
+      page_no: 2,
+      floor: 'GF',
+      title_hint: 'Page 2 (Ground Floor GF)',
+      submain_m: 10,
+      detected_scale: 100,
+      mm_per_px: 34.0,
+      image_width_px: 1800,
+      image_height_px: 1230,
+      db_px: [520, 420],
+      rooms: [
+        {
+          label: 'LIVING ROOM',
+          room_type: 'living_room',
+          x0_px: 400,
+          y0_px: 300,
+          x1_px: 600,
+          y1_px: 450,
+          area_m2: 34.6,
+          confidence: 0.91,
+        },
+      ],
+    },
+    {
+      page_no: 3,
+      floor: '1F',
+      title_hint: 'Page 3 (First Floor 1F)',
+      submain_m: 16,
+      detected_scale: 100,
+      mm_per_px: 34.0,
+      image_width_px: 1800,
+      image_height_px: 1230,
+      db_px: [500, 410],
+      rooms: [
+        {
+          label: 'MASTER BEDROOM',
+          room_type: 'master_bedroom',
+          x0_px: 420,
+          y0_px: 310,
+          x1_px: 610,
+          y1_px: 450,
+          area_m2: 30.7,
+          confidence: 0.93,
+        },
+      ],
+    },
+  ],
+}
+
+describe('Input Pipeline State Machine', () => {
+  it('blocks premature solve clicks while PDF preflight or OCR auto-detect is in flight', () => {
+    const file = new File(['%PDF'], 'Villa-Avyana.pdf', { type: 'application/pdf' })
+    const inspecting: InputStage = { kind: 'inspecting_pdf', file }
+    const detecting: InputStage = {
+      kind: 'pdf_scanned_auto_detecting',
+      file,
+      preflight: SAMPLE_PREFLIGHT,
+    }
+
+    expect(resolvePrimaryAction(inspecting, false)).toEqual({
+      action: 'busy_wait',
+      disabled: true,
+      labelKey: 'inspectingPdfBtn',
+    })
+    expect(resolvePrimaryAction(detecting, false)).toEqual({
+      action: 'busy_wait',
+      disabled: true,
+      labelKey: 'autoDetectingPdfBtn',
+    })
+  })
+
+  it('NEVER routes scanned PDFs to raw CAD solve — routes to Blueprint Review or Confirmed Blueprint Solve', () => {
+    const file = new File(['%PDF'], 'Villa-Avyana.pdf', { type: 'application/pdf' })
+
+    // No rooms yet -> opens Blueprint Review modal
+    const emptyFloors = buildFloorsFromAutoDetect(SAMPLE_PREFLIGHT, {
+      ocr_available: false,
+      detected_floors: [],
+      summary: '',
+    })
+    const emptyStage: InputStage = {
+      kind: 'pdf_scanned_review',
+      file,
+      preflight: SAMPLE_PREFLIGHT,
+      floors: emptyFloors.floors,
+      activePageNo: emptyFloors.activePageNo,
+      summary: '',
+      ocrAvailable: false,
+    }
+    expect(resolvePrimaryAction(emptyStage, false).action).toBe('open_blueprint_review')
+
+    // OCR-detected rooms ready -> exports traced DXFs and solves cleanly
+    const autoFloors = buildFloorsFromAutoDetect(SAMPLE_PREFLIGHT, SAMPLE_AUTO)
+    const readyStage: InputStage = {
+      kind: 'pdf_scanned_review',
+      file,
+      preflight: SAMPLE_PREFLIGHT,
+      floors: autoFloors.floors,
+      activePageNo: autoFloors.activePageNo,
+      summary: SAMPLE_AUTO.summary,
+      ocrAvailable: true,
+    }
+    const action = resolvePrimaryAction(readyStage, false)
+    expect(action.action).toBe('solve_confirmed_blueprint')
+    expect(action.roomCount).toBe(2)
+
+    const payload = buildTraceExportPayload(file.name, autoFloors.floors)
+    expect(payload).not.toBeNull()
+    expect(payload?.floors.map((f) => f.floor)).toEqual(['GF', '1F'])
+    expect(payload?.floors[0].rooms[0].label).toBe('LIVING ROOM')
+  })
+})

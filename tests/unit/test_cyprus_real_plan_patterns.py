@@ -9,7 +9,6 @@ import pytest
 from ezdxf.filemanagement import new as new_dxf
 from shapely.geometry import Point, Polygon
 
-from cyelec.api.ui import render_etek_workbench_html
 from cyelec.ingest.dxf_ingest import ingest_dxf
 from cyelec.models.building import BuildingType, Room, RoomType
 from cyelec.models.electrical import (
@@ -305,20 +304,23 @@ def test_dc_pv_stringing_bess_eps_decorative_sconces_and_hmy_commissioning(
 
 
 def test_workbench_ui_exposes_cad_contract_bess_sconces_and_commissioning_fields() -> None:
-    """Workbench HTML exposes CAD input contract, 422 preflight alert, headroom, BESS & HMY."""
-    html = render_etek_workbench_html()
-    for token in (
-        "Native CAD contract:",
-        'id="cadPreflightAlert"',
-        'id="supplyHeadroomSel"',
-        'id="briefBatteryKwh"',
-        'id="briefWallSconces"',
-        'id="briefEpsBackup"',
-        'id="eacPremisesNo"',
-        'id="eacSupplyConn"',
-        'id="measMainBond"',
-        'id="measRcd5x"',
-        "CAD Preflight Rejected (HTTP 422)",
-    ):
-        assert token in html, f"Workbench HTML missing expected control/contract token: {token}"
+    """React SPA exposes CAD/PDF preflight, headroom, BESS, sconces & HMY commissioning fields."""
+    from fastapi.testclient import TestClient
+    from tests.spa_helpers import fetch_spa_bundle
 
+    from cyelec.api.app import create_app
+
+    spa = fetch_spa_bundle(TestClient(create_app()), "/")
+    for token in (
+        "cadPreflightAlert",
+        "supplyHeadroomSel",
+        "briefBatteryKwh",
+        "briefWallSconces",
+        "briefEpsBackup",
+        "eacPremisesNo",
+        "eacSupplyConn",
+        "measMainBond",
+        "measRcd5x",
+        "/v1/pdf/preflight",
+    ):
+        assert token in spa.js, f"React SPA bundle missing expected control/contract token: {token}"

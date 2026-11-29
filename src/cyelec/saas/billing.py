@@ -378,9 +378,7 @@ def process_stripe_event(
         resolved_plan: str | None = plan_id_meta if plan_id_meta in PLAN_CATALOG else None
         if resolved_plan is None:
             items_data = (
-                obj.get("items", {}).get("data", [])
-                if isinstance(obj.get("items"), dict)
-                else []
+                obj.get("items", {}).get("data", []) if isinstance(obj.get("items"), dict) else []
             )
             if items_data and isinstance(items_data[0], dict):
                 price_obj = items_data[0].get("price", {})

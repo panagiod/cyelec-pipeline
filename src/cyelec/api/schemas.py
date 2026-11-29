@@ -28,6 +28,7 @@ class HealthResponse(BaseModel):
     qelectrotech_available: bool
     ifc_available: bool = False
     dwg_available: bool = False
+    ocr_available: bool = False
     pdf_export_available: bool = False
     stripe_configured: bool = False
     google_sso_configured: bool = False

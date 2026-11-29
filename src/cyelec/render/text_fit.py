@@ -68,9 +68,7 @@ def _hard_split(token: str, max_w: float, font_px: float, bold: bool) -> list[st
     return pieces
 
 
-def wrap_text_to_width(
-    text: str, max_w: float, font_px: float, *, bold: bool = False
-) -> list[str]:
+def wrap_text_to_width(text: str, max_w: float, font_px: float, *, bold: bool = False) -> list[str]:
     """Word-wrap `text` into lines no wider than `max_w` px. Never drops a character."""
     text = " ".join(str(text).split())
     if not text:

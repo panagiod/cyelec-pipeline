@@ -1,0 +1,183 @@
+"""DXF layer role classification, furniture hint matching & recursive INSERT explosion."""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Literal
+
+from ezdxf.entities.dxfgfx import DXFGraphic
+from ezdxf.entities.insert import Insert
+from ezdxf.filemanagement import readfile as read_dxf
+
+from cyelec.models.building import (
+    DxfLayerInfo,
+    DxfLayerMapping,
+)
+
+_logger = logging.getLogger(__name__)
+
+_FurnitureKind = Literal[
+    "bed",
+    "tv",
+    "sofa",
+    "wardrobe",
+    "dining_table",
+    "kitchen_counter",
+    "stove",
+    "fridge",
+]
+
+_FURNITURE_TOKENS: tuple[tuple[_FurnitureKind, tuple[str, ...]], ...] = (
+    ("bed", ("BED", "KING", "QUEEN", "ΚΡΕΒΑΤ")),
+    ("tv", ("TV", "TELEVISION", "MEDIA", "ΤΗΛΕΟΡ")),
+    ("sofa", ("SOFA", "COUCH", "LOUNGE_SEAT", "ΚΑΝΑΠ")),
+    ("wardrobe", ("WARDROBE", "CLOSET", "CUPBOARD", "ΝΤΟΥΛΑΠ")),
+    ("dining_table", ("DINING", "TABLE", "ΤΡΑΠΕΖ")),
+    ("stove", ("STOVE", "COOKER", "COOKTOP", "CKTOP", "HOB", "RANGE", "ΚΟΥΖΙΝΑ_ΕΣΤ")),
+    ("fridge", ("FRIDGE", "REFRIG", "SNGREF", "DBLREF", "FREEZER", "ΨΥΓΕΙ")),
+    ("kitchen_counter", ("COUNTER", "ISLAND", "WORKTOP", "CABINET", "ΠΑΓΚ")),
+)
+
+# Short Cyprus/Greek architectural appliance callout letters (Ψ=fridge, ΠΛ=washer/dishwasher)
+_APPLIANCE_CALLOUT_TOKENS: frozenset[str] = frozenset(
+    {"ψ", "πλ", "θ", "η/σ", "wm", "dw", "w/m", "d/w"}
+)
+_FRIDGE_CALLOUT_TOKENS: frozenset[str] = frozenset({"ψ", "ψυγ", "fr"})
+
+
+def _classify_furniture_hint(layer: str, block_hint: str | None) -> _FurnitureKind | None:
+    """Detect architectural furniture/joinery blocks from block name or furniture layer."""
+    combined = f"{layer} {block_hint or ''}".upper()
+    if not combined.strip():
+        return None
+    for fkind, tokens in _FURNITURE_TOKENS:
+        if any(tok in combined for tok in tokens):
+            return fkind
+    return None
+
+
+_INSUNITS_TO_MM: dict[int, float] = {
+    1: 25.4,  # Inches
+    2: 304.8,  # Feet
+    4: 1.0,  # Millimeters
+    5: 10.0,  # Centimeters
+    6: 1000.0,  # Meters
+}
+
+_ROOM_LAYER_TOKENS = ("A-ROOM", "ROOM", "SPACE", "AREA", "ZONE")
+_WALL_LAYER_TOKENS = ("A-WALL", "WALL", "ΤΟΙΧ")
+_DOOR_LAYER_TOKENS = ("A-DOOR", "DOOR", "OPENING", "ΠΟΡΤ")
+_WIND_LAYER_TOKENS = ("A-WIND", "WIND", "GLAZ", "ΠΑΡΑΘ")
+_FIXT_LAYER_TOKENS = ("A-FIXT", "FIXT", "SANIT", "PLUMB", "BATH", "ΕΙΔΗ")
+_TEXT_LAYER_TOKENS = ("A-TEXT", "TEXT", "LABEL", "ANNO", "NOTE", "ROOM-TXT", "NAME", "IDEN")
+_DB_LAYER_TOKENS = ("A-DB", "E-DB", "E-BOARD", "BOARD", "DB", "PANEL", "ΠΙΝΑΚ")
+
+_LayerRole = Literal["rooms", "walls", "doors", "windows", "fixtures", "text", "db", "unknown"]
+
+
+def _layer_matches(layer: str, tokens: tuple[str, ...]) -> bool:
+    up = layer.upper()
+    return any(tok in up for tok in tokens)
+
+
+def _infer_layer_role(layer: str) -> _LayerRole:
+    if _layer_matches(layer, _ROOM_LAYER_TOKENS):
+        return "rooms"
+    if _layer_matches(layer, _WALL_LAYER_TOKENS):
+        return "walls"
+    if _layer_matches(layer, _DOOR_LAYER_TOKENS):
+        return "doors"
+    if _layer_matches(layer, _WIND_LAYER_TOKENS):
+        return "windows"
+    if _layer_matches(layer, _FIXT_LAYER_TOKENS):
+        return "fixtures"
+    if _layer_matches(layer, _DB_LAYER_TOKENS):
+        return "db"
+    if _layer_matches(layer, _TEXT_LAYER_TOKENS):
+        return "text"
+    return "unknown"
+
+
+def _role_matches(
+    layer: str,
+    role: _LayerRole,
+    mapping: DxfLayerMapping | None,
+) -> bool:
+    """Match a layer name using explicit DxfLayerMapping when provided, else token heuristics."""
+    if mapping is not None:
+        explicit: list[str] = getattr(mapping, role, [])
+        if explicit:
+            norm = layer.strip().casefold()
+            return any(norm == item.strip().casefold() for item in explicit)
+
+    token_map: dict[str, tuple[str, ...]] = {
+        "rooms": _ROOM_LAYER_TOKENS,
+        "walls": _WALL_LAYER_TOKENS,
+        "doors": _DOOR_LAYER_TOKENS,
+        "windows": _WIND_LAYER_TOKENS,
+        "fixtures": _FIXT_LAYER_TOKENS,
+        "text": _TEXT_LAYER_TOKENS,
+        "db": _DB_LAYER_TOKENS,
+    }
+    tokens = token_map.get(role)
+    return _layer_matches(layer, tokens) if tokens else False
+
+
+def _iter_resolved_entities(
+    entities: list[DXFGraphic],
+    *,
+    parent_layer: str | None = None,
+    block_hint: str | None = None,
+    depth: int = 0,
+    max_depth: int = 4,
+) -> Iterator[tuple[DXFGraphic, str, str | None]]:
+    """Yield primitives, recursively exploding AutoCAD INSERT blocks with Layer-0 inheritance."""
+    for ent in entities:
+        raw_layer = str(ent.dxf.layer)
+        eff_layer = (
+            parent_layer if (parent_layer is not None and raw_layer in ("0", "")) else raw_layer
+        )
+        if isinstance(ent, Insert) and depth < max_depth:
+            bname = str(ent.dxf.name)
+            try:
+                virtual = list(ent.virtual_entities())
+            except Exception:
+                _logger.debug("Skipping non-explodable DXF INSERT block '%s'.", bname)
+                continue
+            yield from _iter_resolved_entities(
+                virtual,
+                parent_layer=eff_layer,
+                block_hint=bname,
+                depth=depth + 1,
+                max_depth=max_depth,
+            )
+        else:
+            yield ent, eff_layer, block_hint
+
+
+def inspect_dxf_layers(dxf_path: Path) -> list[DxfLayerInfo]:
+    """Inspect all layers in a DXF file with entity counts and inferred architectural roles."""
+    if not dxf_path.is_file():
+        raise FileNotFoundError(f"DXF file not found: {dxf_path}")
+    doc = read_dxf(str(dxf_path))
+    msp = doc.modelspace()
+
+    counts_by_layer: dict[str, Counter[str]] = defaultdict(Counter)
+    for ent, eff_layer, _hint in _iter_resolved_entities(list(msp)):
+        counts_by_layer[eff_layer][ent.dxftype()] += 1
+
+    infos: list[DxfLayerInfo] = []
+    for layer_name in sorted(counts_by_layer):
+        type_counts = dict(sorted(counts_by_layer[layer_name].items()))
+        infos.append(
+            DxfLayerInfo(
+                layer_name=layer_name,
+                entity_count=sum(type_counts.values()),
+                entity_types=type_counts,
+                inferred_role=_infer_layer_role(layer_name),
+            )
+        )
+    return infos

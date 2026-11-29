@@ -25,13 +25,13 @@ from cyelec.synth._geom import rect_area_m2 as _rect_area_m2
 from cyelec.synth._geom import rect_poly as _rect_poly
 
 STANDARD_LAYERS: dict[str, int] = {
-    "A-WALL": 7,   # White / Black
-    "A-ROOM": 8,   # Grey closed room polygons
-    "A-DOOR": 3,   # Green doors & swing arcs
-    "A-WIND": 4,   # Cyan windows
-    "A-FIXT": 5,   # Blue plumbing fixtures (bathtub, shower tray, etc.)
-    "A-TEXT": 2,   # Yellow bilingual Greek + English labels
-    "A-DB": 1,     # Red main distribution board anchor (DB1)
+    "A-WALL": 7,  # White / Black
+    "A-ROOM": 8,  # Grey closed room polygons
+    "A-DOOR": 3,  # Green doors & swing arcs
+    "A-WIND": 4,  # Cyan windows
+    "A-FIXT": 5,  # Blue plumbing fixtures (bathtub, shower tray, etc.)
+    "A-TEXT": 2,  # Yellow bilingual Greek + English labels
+    "A-DB": 1,  # Red main distribution board anchor (DB1)
 }
 
 

@@ -236,12 +236,54 @@ def test_traced_3level_luxury_villa_residential_scope_pool_panelboard_and_knx() 
 
 
 def test_workbench_en_and_el_render_blueprint_tracer_modal() -> None:
-    """Verify EN and EL workbench pages include the Blueprint Scale & Room Tracer UI."""
+    """Verify EN and EL React SPA bundles include the OCR Blueprint Review & Room Digitizer."""
+    from tests.spa_helpers import fetch_spa_bundle
+
     client = TestClient(create_app())
-    en_html = client.get("/").text
-    el_html = client.get("/el").text
-    assert 'id="pdfTracerModal"' in en_html
-    assert 'id="tracerCanvas"' in en_html
-    assert "Blueprint Scale &amp; Room Tracer" in en_html
-    assert "Εργαλείο Κλίμακας &amp; Ιχνηλάτησης Κάτοψης" in el_html
-    assert "Δημιουργία CAD .DXF &amp; Επίλυση Τώρα" in el_html
+    en_spa = fetch_spa_bundle(client, "/")
+    el_spa = fetch_spa_bundle(client, "/el")
+    assert en_spa.config["uiLang"] == "en"
+    assert el_spa.config["uiLang"] == "el"
+    for token in (
+        "pdfTracerModal",
+        "tracerCanvas",
+        "Blueprint OCR Review, Scale & Room Digitizer",
+        "Εργαλείο Κλίμακας, Αυτόματου OCR & Ιχνηλάτησης Κάτοψης",
+        "Δημιουργία CAD .DXF & Επίλυση Τώρα",
+        "/v1/pdf/auto-detect",
+    ):
+        assert token in en_spa.js
+
+
+def test_pdf_auto_detect_endpoint_and_ocr_title_classifier(tmp_path: Path) -> None:
+    """Verify OCR title classification and POST /v1/pdf/auto-detect on scanned PDFs."""
+    from PIL import Image, ImageDraw
+
+    from cyelec.ingest.ocr_blueprint import classify_ocr_title_text
+
+    hint, role, floor, scale = classify_ocr_title_text("GROUND FLOOR PLAN SCALE 1:100", 2)
+    assert role == "floor_plan" and floor == "GF" and scale == 100 and "Ground Floor" in hint
+
+    _, role_el, _, _ = classify_ocr_title_text("NORTH ELEVATION", 4)
+    assert role_el == "elevation_section"
+
+    _, role_b1, floor_b1, _ = classify_ocr_title_text("ΚΑΤΟΨΗ ΥΠΟΓΕΙΟΥ BASEMENT PLAN", 11)
+    assert role_b1 == "floor_plan" and floor_b1 == "B1"
+
+    # Build a synthetic scanned floor plan image PDF with clean wall rectangle + printed room text
+    img = Image.new("RGB", (1200, 820), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([120, 120, 760, 560], outline="black", width=8)
+    draw.line([440, 120, 440, 560], fill="black", width=8)
+    pdf_p = tmp_path / "scanned_ocr_plan.pdf"
+    img.save(str(pdf_p), format="PDF", resolution=100.0)
+
+    client = TestClient(create_app())
+    resp = client.post(
+        "/v1/pdf/auto-detect",
+        files={"file": (pdf_p.name, pdf_p.read_bytes(), "application/pdf")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "ocr_available" in body
+    assert isinstance(body["detected_floors"], list)

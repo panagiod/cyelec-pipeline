@@ -76,9 +76,7 @@ def test_single_phase_allowed_for_1bed_low_load_and_small_pv() -> None:
     building = _make_building(BuildingType.APARTMENT_1BED, pv_kva=4.5)
     circuits = [_dummy_solved_circuit("C1", 6000.0)]
 
-    res = evaluate_eac_compliance(
-        building, circuits, standards, eac_profile=EacProfile.EAC_17TH_A3
-    )
+    res = evaluate_eac_compliance(building, circuits, standards, eac_profile=EacProfile.EAC_17TH_A3)
     assert res.supply_phases == 1
     assert res.mandatory_three_phase is False
     assert res.bathroom_socket_exclusion_m == pytest.approx(3.0)
@@ -91,9 +89,7 @@ def test_pv_above_5kva_forces_three_phase() -> None:
     building = _make_building(BuildingType.APARTMENT_1BED, pv_kva=6.0)
     circuits = [_dummy_solved_circuit("C1", 6000.0)]
 
-    res = evaluate_eac_compliance(
-        building, circuits, standards, eac_profile=EacProfile.EAC_18TH_A2
-    )
+    res = evaluate_eac_compliance(building, circuits, standards, eac_profile=EacProfile.EAC_18TH_A2)
     assert res.supply_phases == 3
     assert res.mandatory_three_phase is True
     assert res.bathroom_socket_exclusion_m == pytest.approx(2.5)

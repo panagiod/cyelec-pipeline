@@ -1,0 +1,751 @@
+"""Per-room luminaire and light-switch placement (door-side, bedside & wet zones)."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from shapely.geometry import Point, Polygon
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import nearest_points
+
+from cyelec.models.building import (
+    BuildingModel,
+    DoorOpening,
+    FurnitureItem,
+    Point2D,
+    Room,
+    RoomType,
+)
+from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
+from cyelec.models.spatial import DeviceType, PlacedDevice, RoomWetZones
+from cyelec.solver.photometrics import evaluate_room_photometrics_2d
+from cyelec.spatial.placing.walls import (
+    _extract_linestrings,
+    _has_separated_doors,
+    _offset_along_wall,
+    _place_ceiling_luminaires,
+    _plan_uniformity_fill_points,
+    _snap_to_room_edge,
+    _WallSegmentCandidate,
+)
+from cyelec.spatial.wet_zones import classify_point_wet_zone
+
+
+def _place_room_switch(
+    room: Room,
+    room_doors: list[DoorOpening],
+    valid_walls: list[_WallSegmentCandidate],
+    wet_zone: RoomWetZones | None,
+    *,
+    indoor_union: BaseGeometry | None = None,
+) -> tuple[Point2D, float]:
+    """Place light switch on latch side of entry door (outside wet rooms; indoors for verandas)."""
+    poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    boundary = poly.exterior
+
+    if room_doors:
+        door = room_doors[0]
+        hx, hy = door.hinge.x_mm, door.hinge.y_mm
+        rad = math.radians(door.angle_deg)
+        # Latch side sits 180 mm past door width along the wall line
+        dist = door.width_mm + 180.0
+        sx = hx + dist * math.cos(rad)
+        sy = hy + dist * math.sin(rad)
+
+        # For wet rooms & outdoor verandas with a doorway, offset 120 mm into the indoor side
+        if room.is_wet_room or room.is_outdoor:
+            nx, ny = -math.sin(rad), math.cos(rad)
+            cand_a = Point(sx + 120.0 * nx, sy + 120.0 * ny)
+            cand_b = Point(sx - 120.0 * nx, sy - 120.0 * ny)
+            if indoor_union is not None and not indoor_union.is_empty:
+                a_in = indoor_union.contains(cand_a)
+                b_in = indoor_union.contains(cand_b)
+                if a_in and not b_in:
+                    chosen = cand_a
+                elif b_in and not a_in:
+                    chosen = cand_b
+                else:
+                    chosen = (
+                        cand_a
+                        if float(indoor_union.distance(cand_a))
+                        <= float(indoor_union.distance(cand_b))
+                        else cand_b
+                    )
+            else:
+                chosen = cand_a if not poly.contains(cand_a) else cand_b
+            return (
+                Point2D(x_mm=round(float(chosen.x), 1), y_mm=round(float(chosen.y), 1)),
+                round(door.angle_deg % 360.0, 1),
+            )
+
+        # Guard against corner overshoot: latch-side switch must remain on the room boundary
+        cand_shapely = Point(sx, sy)
+        cand_pt = Point2D(x_mm=round(sx, 1), y_mm=round(sy, 1))
+        if (
+            float(boundary.distance(cand_shapely)) <= 120.0
+            and classify_point_wet_zone(cand_pt, wet_zone) == "outside"
+        ):
+            return cand_pt, round(door.angle_deg % 360.0, 1)
+
+    # For outdoor verandas without a hinged door symbol (e.g. sliding terrace doors),
+    # anchor the switch strictly indoors on the shared wall with the adjacent indoor room!
+    if room.is_outdoor and indoor_union is not None and not indoor_union.is_empty:
+        shared = boundary.intersection(indoor_union.buffer(80.0))
+        shared_lines = _extract_linestrings(shared)
+        if shared_lines:
+            best_seg = max(shared_lines, key=lambda ls: ls.length)
+            c0 = best_seg.coords[0]
+            c1 = best_seg.coords[-1]
+            seg_ang = round(math.degrees(math.atan2(c1[1] - c0[1], c1[0] - c0[0])) % 360.0, 1)
+            mid = best_seg.interpolate(0.35, normalized=True)
+            rad = math.radians(seg_ang)
+            nx, ny = -math.sin(rad), math.cos(rad)
+            cand_a = Point(mid.x + 140.0 * nx, mid.y + 140.0 * ny)
+            cand_b = Point(mid.x - 140.0 * nx, mid.y - 140.0 * ny)
+            chosen = (
+                cand_a
+                if float(indoor_union.distance(cand_a)) <= float(indoor_union.distance(cand_b))
+                else cand_b
+            )
+            return (
+                Point2D(x_mm=round(float(chosen.x), 1), y_mm=round(float(chosen.y), 1)),
+                seg_ang,
+            )
+
+    if valid_walls:
+        # Prefer interior partition walls over exterior window/railing walls when no door is matched
+        interior_walls = [w for w in valid_walls if not w.is_exterior]
+        chosen_wall = interior_walls[0] if interior_walls else valid_walls[0]
+        pt = chosen_wall.line.interpolate(0.18, normalized=True)
+        return (
+            Point2D(x_mm=round(float(pt.x), 1), y_mm=round(float(pt.y), 1)),
+            chosen_wall.angle_deg,
+        )
+
+    c = room.centroid_mm()
+    return c, 0.0
+
+
+@dataclass(frozen=True)
+class _RoomLightingOutcome:
+    """Intermediate per-room luminaire & wet-accessory IDs consumed by switch placement."""
+
+    is_large_split: bool
+    room_lum_ids: list[str]
+    room_lum_group_a: list[str]
+    mirror_id: str | None
+    fan_id: str | None
+
+
+def _place_room_luminaires(
+    room: Room,
+    rpoly: Polygon,
+    room_wz: RoomWetZones | None,
+    valid_walls: list[_WallSegmentCandidate],
+    req_lum_count: int,
+    lum_w: float,
+    lum_lm: int,
+    target_lux: int,
+    brief: ResidentialSystemsBrief | None,
+    _next_dev: Callable[[str], str],
+    devices: list[PlacedDevice],
+    flags: list[ReviewFlag],
+) -> _RoomLightingOutcome:
+    """Place ceiling luminaires, uniformity fills, pendants, sconces, mirror lights & fans."""
+    # 1. Ceiling Luminaires (+ Lumen Method sizing, fixture types & dining pendant snapping)
+    lum_pts = _place_ceiling_luminaires(room, req_lum_count)
+    is_large_split = (
+        room.area_m2 >= 22.0
+        and len(lum_pts) >= 2
+        and room.normalized_type
+        in (
+            RoomType.LIVING_ROOM,
+            RoomType.KITCHEN_LIVING,
+            RoomType.OPEN_OFFICE,
+            RoomType.RETAIL_FLOOR,
+        )
+    )
+    room_lum_ids: list[str] = []
+    room_lum_group_a: list[str] = []
+    room_lum_group_b: list[str] = []
+    split_idx = max(1, len(lum_pts) // 2)
+
+    for idx, lpt in enumerate(lum_pts, start=1):
+        zone = classify_point_wet_zone(lpt, room_wz)
+        if room.is_outdoor:
+            ip = "IP65"
+            fix_type = "IP65 LED Outdoor Bulkhead"
+        elif zone in ("zone_0", "zone_1", "zone_2") or room.is_wet_room:
+            ip = "IP44"
+            fix_type = "IP44 Recessed LED Downlight"
+        elif room.normalized_type in (RoomType.OPEN_OFFICE, RoomType.RETAIL_FLOOR):
+            ip = "IP20"
+            fix_type = "600x600 LED Panel (UGR<19)"
+        elif room.normalized_type in (RoomType.KITCHEN, RoomType.UTILITY):
+            ip = "IP20"
+            fix_type = "4000K Recessed LED Downlight"
+        else:
+            ip = "IP20"
+            fix_type = "3000K Recessed LED Downlight"
+
+        grp = "b" if (is_large_split and idx > split_idx) else "a"
+        lid = _next_dev("L")
+        room_lum_ids.append(lid)
+        if grp == "b":
+            room_lum_group_b.append(lid)
+        else:
+            room_lum_group_a.append(lid)
+
+        devices.append(
+            PlacedDevice(
+                device_id=lid,
+                room_id=room.id,
+                device_type=DeviceType.LUMINAIRE,
+                label=f"Luminaire {idx} ({room.raw_label})",
+                location_mm=lpt,
+                mounting_height_mm=room.ceiling_height_mm,
+                ip_rating=ip,
+                switch_group=grp,
+                luminaire_wattage_w=lum_w,
+                luminaire_fixture_type=fix_type,
+                lumens=lum_lm,
+                target_lux=target_lux,
+            )
+        )
+
+    # Closed-loop BS EN 12464-1 uniformity refinement: if the 2D grid shows a dark corner /
+    # L-shaped leg (U0 = E_min/E_avg below target), add fill downlights at the darkest
+    # working-plane points. U0 is flux-invariant, so the lumen calibration below then
+    # rescales the whole room package (up OR down) to land E_avg on target.
+    room_ceils = [d for d in devices if d.device_id in room_lum_ids]
+    n_u0_fills = 0
+    if room_ceils:
+        max_fill = min(8, max(2, len(room_ceils) // 2))
+        fill_pts, u0_before, u0_after = _plan_uniformity_fill_points(
+            room, room_ceils, max_extra=max_fill
+        )
+        for fpt in fill_pts:
+            n_u0_fills += 1
+            f_zone = classify_point_wet_zone(fpt, room_wz)
+            f_tmpl = room_ceils[0]
+            f_ip = f_tmpl.ip_rating
+            f_type = f_tmpl.luminaire_fixture_type
+            if not room.is_outdoor and (
+                f_zone in ("zone_0", "zone_1", "zone_2") or room.is_wet_room
+            ):
+                f_ip, f_type = "IP44", "IP44 Recessed LED Downlight"
+            nearest = min(
+                room_ceils,
+                key=lambda d: math.hypot(
+                    d.location_mm.x_mm - fpt.x_mm, d.location_mm.y_mm - fpt.y_mm
+                ),
+            )
+            f_grp = nearest.switch_group or "a"
+            fid = _next_dev("L")
+            room_lum_ids.append(fid)
+            (room_lum_group_b if f_grp == "b" else room_lum_group_a).append(fid)
+            devices.append(
+                PlacedDevice(
+                    device_id=fid,
+                    room_id=room.id,
+                    device_type=DeviceType.LUMINAIRE,
+                    label=f"Luminaire {len(lum_pts) + n_u0_fills} ({room.raw_label})",
+                    location_mm=fpt,
+                    mounting_height_mm=room.ceiling_height_mm,
+                    ip_rating=f_ip,
+                    switch_group=f_grp,
+                    luminaire_wattage_w=lum_w,
+                    luminaire_fixture_type=f_type,
+                    lumens=lum_lm,
+                    target_lux=target_lux,
+                )
+            )
+        if n_u0_fills:
+            flags.append(
+                ReviewFlag(
+                    code="PHOTOMETRIC_UNIFORMITY_FILL_ADDED",
+                    severity=ReviewSeverity.INFO,
+                    category="geometry",
+                    regulation_ref="BS EN 12464-1 (Illuminance Uniformity U0 = Emin/Eavg)",
+                    message=(
+                        f"Room '{room.raw_label}' ({room.area_m2:.1f} m²): added "
+                        f"{n_u0_fills} fill downlight(s) at darkest 2D grid points; "
+                        f"ceiling-only U0 {u0_before:.2f} -> {u0_after:.2f} "
+                        "(lumen package re-calibrated to target E_avg)."
+                    ),
+                    requires_etek_signoff=False,
+                )
+            )
+
+    # Closed-loop 2D working-plane photometric calibration (DIALux-style):
+    # verify the placed ceiling luminaires achieve target_lux under true 2D point-by-point
+    # inverse-square cosine-cubed + cavity inter-reflection physics, stepping up fixture
+    # lumen package cleanly (105 lm/W LED) if direct geometry under-illuminates the plane.
+    room_ceils = [d for d in devices if d.device_id in room_lum_ids]
+    if room_ceils:
+        grid_chk = evaluate_room_photometrics_2d(room, room_ceils, grid_step_mm=350.0)
+        scale_req = 1.0
+        if 0.0 < grid_chk.avg_lux < target_lux * 0.98:
+            scale_req = min(3.2, (target_lux * 1.04) / grid_chk.avg_lux)
+        elif n_u0_fills and grid_chk.avg_lux > target_lux * 1.10:
+            # Fill fixtures raised E_avg; trim the per-fixture package back to target
+            # (never below 300 lm) so uniformity is fixed without wasted circuit load.
+            scale_req = max(300.0 / lum_lm, (target_lux * 1.04) / grid_chk.avg_lux)
+        if abs(scale_req - 1.0) > 1e-6:
+            new_lm = int(math.ceil((lum_lm * scale_req) / 50.0) * 50)
+            new_w = round(new_lm / 105.0, 1)
+            for idx_d, dev in enumerate(devices):
+                if dev.device_id in room_lum_ids:
+                    devices[idx_d] = dev.model_copy(
+                        update={"lumens": new_lm, "luminaire_wattage_w": new_w}
+                    )
+
+    # Furniture-aware Feature Pendant snapped over detected dining table
+    dining_furn = next((fn for fn in room.furniture if fn.furniture_type == "dining_table"), None)
+    if dining_furn is not None:
+        pid = _next_dev("PD")
+        room_lum_ids.append(pid)
+        room_lum_group_b.append(pid)
+        devices.append(
+            PlacedDevice(
+                device_id=pid,
+                room_id=room.id,
+                device_type=DeviceType.PENDANT_LIGHT,
+                label=f"Dining Feature Pendant ({room.raw_label})",
+                location_mm=dining_furn.centroid_mm,
+                mounting_height_mm=room.ceiling_height_mm,
+                ip_rating="IP20",
+                switch_group="b",
+                luminaire_wattage_w=18.0,
+                luminaire_fixture_type="3000K Feature Pendant",
+                lumens=1900,
+                target_lux=target_lux,
+            )
+        )
+
+    # Opt-in Cyprus decorative wall sconces (φωτιστικά τοίχου) for bedrooms & living/dining
+    if (
+        brief is not None
+        and brief.include_decorative_wall_sconces
+        and not room.is_wet_room
+        and not room.is_outdoor
+    ):
+        bed_for_ws = next((fn for fn in room.furniture if fn.furniture_type == "bed"), None)
+        if room.normalized_type in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM):
+            ws_pts: list[tuple[Point2D, float]] = []
+            if bed_for_ws is not None:
+                b_pt, b_ang, _ = _snap_to_room_edge(room, bed_for_ws.centroid_mm)
+                for sign in (-1.0, 1.0):
+                    raw_ws = _offset_along_wall(b_pt, b_ang, sign * 750.0)
+                    s_pt, s_ang, _ = _snap_to_room_edge(room, raw_ws)
+                    ws_pts.append((s_pt, s_ang))
+            elif valid_walls:
+                best_w = max(valid_walls, key=lambda c: c.line.length)
+                if best_w.line.length >= 1600.0:
+                    for frac in (0.32, 0.68):
+                        p = best_w.line.interpolate(frac, normalized=True)
+                        ws_pts.append(
+                            (
+                                Point2D(x_mm=round(float(p.x), 1), y_mm=round(float(p.y), 1)),
+                                best_w.angle_deg,
+                            )
+                        )
+            for ws_idx, (ws_pt, ws_ang) in enumerate(ws_pts, start=1):
+                ws_id = _next_dev("WS")
+                room_lum_ids.append(ws_id)
+                room_lum_group_b.append(ws_id)
+                devices.append(
+                    PlacedDevice(
+                        device_id=ws_id,
+                        room_id=room.id,
+                        device_type=DeviceType.WALL_SCONCE,
+                        label=f"Decorative Wall Sconce {ws_idx} ({room.raw_label})",
+                        location_mm=ws_pt,
+                        mounting_height_mm=1600.0,
+                        wall_angle_deg=ws_ang,
+                        ip_rating="IP20",
+                        switch_group="b",
+                        luminaire_wattage_w=8.0,
+                        luminaire_fixture_type="3000K Decorative Wall Sconce",
+                        lumens=700,
+                        target_lux=target_lux,
+                    )
+                )
+        elif (
+            room.normalized_type in (RoomType.LIVING_ROOM, RoomType.KITCHEN_LIVING) and valid_walls
+        ):
+            best_w = max(valid_walls, key=lambda c: c.line.length)
+            if best_w.line.length >= 1800.0:
+                for ws_idx, frac in enumerate((0.30, 0.70), start=1):
+                    p = best_w.line.interpolate(frac, normalized=True)
+                    ws_id = _next_dev("WS")
+                    room_lum_ids.append(ws_id)
+                    room_lum_group_b.append(ws_id)
+                    devices.append(
+                        PlacedDevice(
+                            device_id=ws_id,
+                            room_id=room.id,
+                            device_type=DeviceType.WALL_SCONCE,
+                            label=f"Decorative Wall Sconce {ws_idx} ({room.raw_label})",
+                            location_mm=Point2D(
+                                x_mm=round(float(p.x), 1), y_mm=round(float(p.y), 1)
+                            ),
+                            mounting_height_mm=1800.0,
+                            wall_angle_deg=best_w.angle_deg,
+                            ip_rating="IP20",
+                            switch_group="b",
+                            luminaire_wattage_w=10.0,
+                            luminaire_fixture_type="3000K Decorative Wall Sconce",
+                            lumens=900,
+                            target_lux=target_lux,
+                        )
+                    )
+
+    # 1b. Wet-room Cyprus accessories: IP44 Vanity Mirror Light + Exhaust Fan + 3P Fan Isolator
+    mirror_id: str | None = None
+    fan_id: str | None = None
+    if room.is_wet_room:
+        # Mirror light near washbasin if present, else room boundary midpoint outside Zone 1
+        basins = [f for f in room.fixtures if str(f.fixture_type) == "basin"]
+        if basins:
+            bpt = Polygon([(p.x_mm, p.y_mm) for p in basins[0].polygon_mm]).centroid
+            wall_pt = nearest_points(rpoly.exterior, bpt)[0]
+            ml_loc = Point2D(x_mm=round(float(wall_pt.x), 1), y_mm=round(float(wall_pt.y), 1))
+        else:
+            wp = rpoly.exterior.interpolate(0.25, normalized=True)
+            ml_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
+        mirror_id = _next_dev("ML")
+        devices.append(
+            PlacedDevice(
+                device_id=mirror_id,
+                room_id=room.id,
+                device_type=DeviceType.MIRROR_LIGHT,
+                label=f"IP44 Vanity Mirror Light ({room.raw_label})",
+                location_mm=ml_loc,
+                mounting_height_mm=2000.0,
+                ip_rating="IP44",
+                switch_group="b",
+                luminaire_wattage_w=10.0,
+                target_lux=200,
+            )
+        )
+
+        # Exhaust fan inside wet room near exterior wall (or upper corner)
+        minx, miny, maxx, maxy = rpoly.bounds
+        fan_cand = Point(minx + 0.80 * (maxx - minx), miny + 0.80 * (maxy - miny))
+        if not rpoly.contains(fan_cand):
+            fan_cand = rpoly.representative_point()
+        fan_id = _next_dev("EF")
+        devices.append(
+            PlacedDevice(
+                device_id=fan_id,
+                room_id=room.id,
+                device_type=DeviceType.EXHAUST_FAN,
+                label=f"Bathroom Exhaust Fan ({room.raw_label})",
+                location_mm=Point2D(
+                    x_mm=round(float(fan_cand.x), 1), y_mm=round(float(fan_cand.y), 1)
+                ),
+                mounting_height_mm=2400.0,
+                ip_rating="IP44",
+                switch_group="a",
+                luminaire_wattage_w=20.0,
+            )
+        )
+
+    return _RoomLightingOutcome(
+        is_large_split=is_large_split,
+        room_lum_ids=room_lum_ids,
+        room_lum_group_a=room_lum_group_a,
+        mirror_id=mirror_id,
+        fan_id=fan_id,
+    )
+
+
+def _place_room_switches(
+    building: BuildingModel,
+    room: Room,
+    rpoly: Polygon,
+    room_doors: list[DoorOpening],
+    room_wz: RoomWetZones | None,
+    valid_walls: list[_WallSegmentCandidate],
+    indoor_union: BaseGeometry,
+    lighting: _RoomLightingOutcome,
+    _next_dev: Callable[[str], str],
+    devices: list[PlacedDevice],
+) -> FurnitureItem | None:
+    """Place 1G1W / 2G1W / 1G2W room switches, bedside 2-way switches & 3P fan isolators."""
+    is_large_split = lighting.is_large_split
+    room_lum_ids = lighting.room_lum_ids
+    room_lum_group_a = lighting.room_lum_group_a
+    mirror_id = lighting.mirror_id
+    fan_id = lighting.fan_id
+    # 2. Room Light Switch(es) with deterministic 1G1W / 2G1W / 1G2W (2-way αλέ-ρετούρ)
+    sw_pt, sw_ang = _place_room_switch(
+        room, room_doors, valid_walls, room_wz, indoor_union=indoor_union
+    )
+    sw_is_indoors = (
+        not indoor_union.is_empty
+        and float(indoor_union.distance(Point(sw_pt.x_mm, sw_pt.y_mm))) <= 180.0
+    )
+    sw_ip = (
+        "IP20"
+        if (room.is_outdoor and (room_doors or sw_is_indoors))
+        else ("IP65" if room.is_outdoor else "IP20")
+    )
+
+    bed_furn = next((fn for fn in room.furniture if fn.furniture_type == "bed"), None)
+    is_master_bed = room.normalized_type == RoomType.MASTER_BEDROOM or (
+        room.normalized_type == RoomType.BEDROOM
+        and any(tok in room.raw_label.lower() for tok in ("master", "κυριο", "κύριο", "main"))
+    )
+    # Cyprus MOEC practice: bedrooms with beds (or master bedrooms) get 2-way αλέ-ρετούρ
+    is_two_way_bedroom = is_master_bed or (
+        room.normalized_type == RoomType.BEDROOM and bed_furn is not None
+    )
+    rminx, rminy, rmaxx, rmaxy = rpoly.bounds
+    room_span_mm = max(rmaxx - rminx, rmaxy - rminy)
+    is_two_way_circulation = room.normalized_type in (
+        RoomType.CORRIDOR,
+        RoomType.STAIRWELL,
+    ) and (room_span_mm >= 3500.0 or len(room_doors) >= 2)
+    is_two_way_multi_entry = room.normalized_type in (
+        RoomType.KITCHEN,
+        RoomType.LIVING_ROOM,
+        RoomType.KITCHEN_LIVING,
+    ) and _has_separated_doors(room_doors, min_sep_mm=1800.0)
+
+    if room.is_wet_room:
+        ctrl_ids = (
+            room_lum_group_a + ([fan_id] if fan_id else []) + ([mirror_id] if mirror_id else [])
+        )
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("SW"),
+                room_id=room.id,
+                device_type=DeviceType.SWITCH,
+                label=f"2G1W Light/Mirror Switch ({room.raw_label})",
+                location_mm=sw_pt,
+                mounting_height_mm=1200.0,
+                wall_angle_deg=sw_ang,
+                ip_rating=sw_ip,
+                switch_group="a,b",
+                switch_type="2G1W",
+                controlled_device_ids=ctrl_ids,
+            )
+        )
+        # 3-Pole Fan Isolator outside wet room beside switch at H=+2200mm (clear of DB1)
+        if fan_id is not None:
+            db_loc = building.db_anchor.location_mm
+            fi_pos = _offset_along_wall(sw_pt, sw_ang, 320.0)
+            fi_neg = _offset_along_wall(sw_pt, sw_ang, -320.0)
+            pos_ok = not rpoly.contains(Point(fi_pos.x_mm, fi_pos.y_mm))
+            neg_ok = not rpoly.contains(Point(fi_neg.x_mm, fi_neg.y_mm))
+            d_pos = math.hypot(fi_pos.x_mm - db_loc.x_mm, fi_pos.y_mm - db_loc.y_mm)
+            d_neg = math.hypot(fi_neg.x_mm - db_loc.x_mm, fi_neg.y_mm - db_loc.y_mm)
+            if pos_ok and neg_ok:
+                fi_cand = fi_pos if d_pos >= d_neg else fi_neg
+            elif pos_ok:
+                fi_cand = fi_pos
+            else:
+                fi_cand = fi_neg
+            devices.append(
+                PlacedDevice(
+                    device_id=_next_dev("FI"),
+                    room_id=room.id,
+                    device_type=DeviceType.FAN_ISOLATOR_3P,
+                    label=f"3-Pole Fan Isolator ({room.raw_label})",
+                    location_mm=fi_cand,
+                    mounting_height_mm=2200.0,
+                    wall_angle_deg=sw_ang,
+                    ip_rating="IP20",
+                    switch_group="a",
+                    switch_type="3P-ISOL",
+                    controlled_device_ids=[fan_id],
+                )
+            )
+    elif is_large_split:
+        is_dimmable_living = room.normalized_type in (
+            RoomType.LIVING_ROOM,
+            RoomType.KITCHEN_LIVING,
+        )
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("DIM" if is_dimmable_living else "SW"),
+                room_id=room.id,
+                device_type=(DeviceType.DIMMER_SWITCH if is_dimmable_living else DeviceType.SWITCH),
+                label=(
+                    f"2G1W LED Dimmer/Zone Switch ({room.raw_label})"
+                    if is_dimmable_living
+                    else f"2G1W Zone Switch ({room.raw_label})"
+                ),
+                location_mm=sw_pt,
+                mounting_height_mm=1200.0,
+                wall_angle_deg=sw_ang,
+                ip_rating=sw_ip,
+                switch_group="a,b",
+                switch_type="2G1W",
+                controlled_device_ids=room_lum_ids,
+            )
+        )
+        # Add secondary 2-way (αλέ-ρετούρ) switch in large/multi-entry open rooms
+        need_far_sw = room.area_m2 >= 30.0 or len(room_doors) >= 3 or is_two_way_multi_entry
+        if need_far_sw and (len(room_doors) >= 2 or valid_walls):
+            if len(room_doors) >= 2:
+                far_door = max(
+                    room_doors[1:],
+                    key=lambda d: math.hypot(d.hinge.x_mm - sw_pt.x_mm, d.hinge.y_mm - sw_pt.y_mm),
+                )
+                far_loc, far_ang = _place_room_switch(
+                    room, [far_door], valid_walls, room_wz, indoor_union=indoor_union
+                )
+            else:
+                interior_cands = [c for c in valid_walls if not c.is_exterior]
+                pool = interior_cands if interior_cands else valid_walls
+                far_cand = max(
+                    pool,
+                    key=lambda c: Point(sw_pt.x_mm, sw_pt.y_mm).distance(
+                        c.line.interpolate(0.5, normalized=True)
+                    ),
+                )
+                far_pt = far_cand.line.interpolate(0.5, normalized=True)
+                far_loc = Point2D(x_mm=round(float(far_pt.x), 1), y_mm=round(float(far_pt.y), 1))
+                far_ang = far_cand.angle_deg
+            devices.append(
+                PlacedDevice(
+                    device_id=_next_dev("SW"),
+                    room_id=room.id,
+                    device_type=DeviceType.SWITCH,
+                    label=f"1G2W Secondary 2-Way Switch ({room.raw_label})",
+                    location_mm=far_loc,
+                    mounting_height_mm=1200.0,
+                    wall_angle_deg=far_ang,
+                    ip_rating=sw_ip,
+                    switch_group="a",
+                    switch_type="1G2W",
+                    controlled_device_ids=room_lum_group_a or room_lum_ids,
+                )
+            )
+    elif is_two_way_circulation or is_two_way_bedroom or is_two_way_multi_entry:
+        # Primary 2-way (αλέ-ρετούρ) switch at room entry door
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("SW"),
+                room_id=room.id,
+                device_type=DeviceType.SWITCH,
+                label=f"1G2W Entry Switch ({room.raw_label})",
+                location_mm=sw_pt,
+                mounting_height_mm=1200.0,
+                wall_angle_deg=sw_ang,
+                ip_rating=sw_ip,
+                switch_group="a",
+                switch_type="1G2W",
+                controlled_device_ids=room_lum_ids,
+            )
+        )
+        # Secondary 2-way switch snapped to bed headboard wall, second doorway, or interior wall
+        if is_two_way_bedroom and bed_furn is not None:
+            # Snap to nearest valid solid wall segment beside the bed (never over a window!)
+            bed_pt_sh = Point(bed_furn.centroid_mm.x_mm, bed_furn.centroid_mm.y_mm)
+            if valid_walls:
+                best_vw = min(valid_walls, key=lambda c: float(c.line.distance(bed_pt_sh)))
+                proj_pt = best_vw.line.interpolate(best_vw.line.project(bed_pt_sh))
+                sw2_loc = Point2D(x_mm=round(float(proj_pt.x), 1), y_mm=round(float(proj_pt.y), 1))
+                sw2_ang = best_vw.angle_deg
+            else:
+                b_loc, b_ang, _bed_edge = _snap_to_room_edge(room, bed_furn.centroid_mm)
+                sw2_loc = b_loc
+                sw2_ang = b_ang
+        elif is_two_way_multi_entry and len(room_doors) >= 2:
+            far_door = max(
+                room_doors[1:],
+                key=lambda d: math.hypot(d.hinge.x_mm - sw_pt.x_mm, d.hinge.y_mm - sw_pt.y_mm),
+            )
+            sw2_loc, sw2_ang = _place_room_switch(
+                room, [far_door], valid_walls, room_wz, indoor_union=indoor_union
+            )
+        elif valid_walls:
+            if is_two_way_bedroom:
+                # Prefer solid interior headboard wall over distant exterior window walls
+                int_walls = [c for c in valid_walls if not c.is_exterior and c.line.length >= 900.0]
+                pool = int_walls if int_walls else valid_walls
+                bed_wall = max(pool, key=lambda c: c.line.length)
+                bed_pt = bed_wall.line.interpolate(0.45, normalized=True)
+                sw2_loc = Point2D(x_mm=round(float(bed_pt.x), 1), y_mm=round(float(bed_pt.y), 1))
+                sw2_ang = bed_wall.angle_deg
+            else:
+                far_cand = max(
+                    valid_walls,
+                    key=lambda c: Point(sw_pt.x_mm, sw_pt.y_mm).distance(
+                        c.line.interpolate(0.5, normalized=True)
+                    ),
+                )
+                far_pt = far_cand.line.interpolate(0.5, normalized=True)
+                sw2_loc = Point2D(x_mm=round(float(far_pt.x), 1), y_mm=round(float(far_pt.y), 1))
+                sw2_ang = far_cand.angle_deg
+        else:
+            sw2_loc = _offset_along_wall(sw_pt, sw_ang, 1200.0)
+            sw2_ang = sw_ang
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("SW"),
+                room_id=room.id,
+                device_type=DeviceType.SWITCH,
+                label=(
+                    f"1G2W Bedside Switch ({room.raw_label})"
+                    if is_two_way_bedroom
+                    else f"1G2W Far-End Switch ({room.raw_label})"
+                ),
+                location_mm=sw2_loc,
+                mounting_height_mm=750.0 if is_two_way_bedroom else 1200.0,
+                wall_angle_deg=sw2_ang,
+                ip_rating=sw_ip,
+                switch_group="a",
+                switch_type="1G2W",
+                controlled_device_ids=room_lum_ids,
+            )
+        )
+        if is_two_way_circulation and len(room_doors) >= 3 and len(valid_walls) >= 2:
+            mid_cand = valid_walls[len(valid_walls) // 2]
+            mid_pt = mid_cand.line.interpolate(0.5, normalized=True)
+            devices.append(
+                PlacedDevice(
+                    device_id=_next_dev("SW"),
+                    room_id=room.id,
+                    device_type=DeviceType.SWITCH,
+                    label=f"1G-INT 3-Way Intermediate Switch ({room.raw_label})",
+                    location_mm=Point2D(
+                        x_mm=round(float(mid_pt.x), 1), y_mm=round(float(mid_pt.y), 1)
+                    ),
+                    mounting_height_mm=1200.0,
+                    wall_angle_deg=mid_cand.angle_deg,
+                    ip_rating=sw_ip,
+                    switch_group="a",
+                    switch_type="1G2W",
+                    controlled_device_ids=room_lum_ids,
+                )
+            )
+    else:
+        use_dimmer = room.normalized_type == RoomType.LIVING_ROOM
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("DIM" if use_dimmer else "SW"),
+                room_id=room.id,
+                device_type=DeviceType.DIMMER_SWITCH if use_dimmer else DeviceType.SWITCH,
+                label=(
+                    f"1G-DIM LED Dimmer Switch ({room.raw_label})"
+                    if use_dimmer
+                    else f"1G1W Light Switch ({room.raw_label})"
+                ),
+                location_mm=sw_pt,
+                mounting_height_mm=1200.0,
+                wall_angle_deg=sw_ang,
+                ip_rating=sw_ip,
+                switch_group="a",
+                switch_type="1G1W",
+                controlled_device_ids=room_lum_ids,
+            )
+        )
+
+    return bed_furn

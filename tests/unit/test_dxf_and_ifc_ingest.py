@@ -80,9 +80,9 @@ def test_dxf_ingest_meters_and_unitless_scaling(tmp_path: Path) -> None:
         close=True,
         dxfattribs={"layer": "A-ROOM"},
     )
-    msp_u.add_text(
-        "Kitchen", dxfattribs={"layer": "A-TEXT", "height": 0.25}
-    ).set_placement((3.0, 2.5))
+    msp_u.add_text("Kitchen", dxfattribs={"layer": "A-TEXT", "height": 0.25}).set_placement(
+        (3.0, 2.5)
+    )
     u_path = tmp_path / "unitless.dxf"
     doc_u.saveas(str(u_path))
 

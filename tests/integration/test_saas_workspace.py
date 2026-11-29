@@ -65,9 +65,7 @@ def test_strict_cross_tenant_isolation_and_branding_inheritance(tmp_path: Path) 
     # 3. Tenant B MUST NOT see or access Tenant A's project or revisions (strict 404 isolation)
     assert client.get("/v1/projects", headers=headers_b).json() == []
     assert client.get(f"/v1/projects/{project_id}", headers=headers_b).status_code == 404
-    assert (
-        client.get(f"/v1/projects/{project_id}/revisions", headers=headers_b).status_code == 404
-    )
+    assert client.get(f"/v1/projects/{project_id}/revisions", headers=headers_b).status_code == 404
     assert (
         client.get(f"/v1/projects/{project_id}/revisions/1", headers=headers_b).status_code == 404
     )
@@ -245,9 +243,10 @@ def test_admin_key_provisioning_prefix_auth_and_full_route_metering(
     assert usage["counts_by_event_type"]["dxf_layer_inspect"] == 1
 
     # Workbench UI includes session-only API key input
-    ui = client.get("/")
-    assert ui.status_code == 200
-    assert 'id="apiKeyInput"' in ui.text
+    from tests.spa_helpers import fetch_spa_bundle
+
+    spa = fetch_spa_bundle(client, "/")
+    assert "apiKeyInput" in spa.js
 
 
 def test_gdpr_lifecycle_delete_export_and_store_protocol(
@@ -347,5 +346,3 @@ def test_gdpr_lifecycle_delete_export_and_store_protocol(
 
     # Tenant B remains 100% untouched
     assert client.get(f"/v1/projects/{pb}", headers=headers_b).status_code == 200
-
-

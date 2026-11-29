@@ -112,9 +112,7 @@ def test_w1_switching_legs_mounting_heights_and_cyprus_fixed_accessories(
     assert len(pits) == 1 and pits[0].mounting_height_mm == 0.0
 
     # 4. Site-verification advisory flag raised for EAC Meter Cabinet & Earth Pit
-    assert any(
-        f.code == "EAC_METER_AND_EARTH_PIT_SITE_VERIFY" for f in p2.design.review_flags
-    )
+    assert any(f.code == "EAC_METER_AND_EARTH_PIT_SITE_VERIFY" for f in p2.design.review_flags)
 
 
 # ---------------------------------------------------------------------------
@@ -196,9 +194,7 @@ def test_w2_separate_discipline_dxfs_details_sheet_and_pdfs(tmp_path: Path) -> N
     assert "E-LITE" not in e102_layers
     assert "E-SWIT-LEG" not in e102_layers
     assert _count_electrical_text_overlaps(e102_doc) == 0
-    e102_tab = next(
-        lyt.name for lyt in e102_doc.layouts if lyt.name.startswith("E102-PWR-A3-1-50")
-    )
+    e102_tab = next(lyt.name for lyt in e102_doc.layouts if lyt.name.startswith("E102-PWR-A3-1-50"))
     vp102 = list(e102_doc.layouts.get(e102_tab).query("VIEWPORT"))[-1]
     assert vp102.dxf.view_height / vp102.dxf.height == pytest.approx(50.0, rel=1e-4)
 
@@ -372,7 +368,9 @@ def test_w5_api_stage4_preview_bundle_and_ui_controls(tmp_path: Path) -> None:
     client = TestClient(app)
 
     # 1. Web UI exposes Stage 4 controls & Drawing Set switcher
-    ui_html = client.get("/").text
+    from tests.spa_helpers import fetch_spa_bundle
+
+    spa = fetch_spa_bundle(client, "/")
     for token in (
         "ttMainRcdChk",
         "eacMetaBox",
@@ -380,9 +378,8 @@ def test_w5_api_stage4_preview_bundle_and_ui_controls(tmp_path: Path) -> None:
         "btnSheetLighting",
         "btnSheetPower",
         "tabDetails",
-        "selectDrawingSheet",
     ):
-        assert token in ui_html
+        assert token in spa.js, f"Missing Stage 4 token in SPA bundle: {token}"
 
     # 2. Preview endpoint returns all 5 vector SVGs
     prev = client.post("/v1/solve/benchmark/apartment_3bed", json={})
@@ -554,7 +551,4 @@ def test_w6_real_world_dwg_underlay_preservation_aliases_and_fallback_door_arcs(
         assert out_doc.dxfversion == "AC1032"
         assert len(out_doc.audit().errors) == 0
         layers_in_msp = {e.dxf.layer for e in out_doc.modelspace()}
-        assert "A-CUSTOM-DWG-STAIRS" in layers_in_msp, (
-            f"Architect DWG underlay lost in {dxf_name}!"
-        )
-
+        assert "A-CUSTOM-DWG-STAIRS" in layers_in_msp, f"Architect DWG underlay lost in {dxf_name}!"

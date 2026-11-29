@@ -814,9 +814,7 @@ def run_phase2_pipeline(
         )
 
     # 4c. Solve distributed multi-node radial tree & Kirchhoff ring final network metrics
-    specs = enrich_specs_with_distributed_network(
-        building, specs, bound_devices, routed_circuits
-    )
+    specs = enrich_specs_with_distributed_network(building, specs, bound_devices, routed_circuits)
 
     # 5. Feed true NetworkX routed lengths and precomputed specs into Phase 1 solvers
     design = run_phase1_pipeline(

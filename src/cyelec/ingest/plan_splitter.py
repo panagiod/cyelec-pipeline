@@ -83,9 +83,7 @@ _NON_FLOOR_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"\b(?:front|rear|back|left|right|north|south|east|west|side|main)?\s*elevations?\b"
     ),
-    re.compile(
-        r"\b(?:cross|longitudinal|typical|building|wall)?\s*sections?(?:\s+[a-z0-9\-]+)?\b"
-    ),
+    re.compile(r"\b(?:cross|longitudinal|typical|building|wall)?\s*sections?(?:\s+[a-z0-9\-]+)?\b"),
     re.compile(
         r"\b(?:site|plot|location|key|block|master|foundation|footing|framing|"
         r"structural|drainage|plumbing|hvac|reflected\s+ceiling)\s+plan\b"
@@ -95,9 +93,7 @@ _NON_FLOOR_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:κατοψη\s+)?δωμα(?:τοσ)?\b"),
     re.compile(r"\b(?:κατοψη\s+)?στεγησ?\b"),
     re.compile(r"^ταρατσα(?:\s+κατοψη)?$"),
-    re.compile(
-        r"\b(?:προσ|πισω|πλαινη|βορια|νοτια|ανατολικη|δυτικη|κυρια)?\s*οψ(?:η|εισ)\b"
-    ),
+    re.compile(r"\b(?:προσ|πισω|πλαινη|βορια|νοτια|ανατολικη|δυτικη|κυρια)?\s*οψ(?:η|εισ)\b"),
     re.compile(r"\bτομ(?:η|εσ)(?:\s+[α-ωa-z0-9\-]+)?\b"),
     re.compile(r"\bτοπογραφικο\b"),
     re.compile(r"\bδιαγραμμα\s+καλυψησ\b"),
@@ -486,9 +482,7 @@ def _merge_tiny_stray_clusters(
     major_indices = [
         i
         for i, c in enumerate(clusters)
-        if c.area_m2 >= STRAY_FRAGMENT_MAX_AREA_M2
-        or len(c.room_indices) >= 2
-        or i in prelim_titles
+        if c.area_m2 >= STRAY_FRAGMENT_MAX_AREA_M2 or len(c.room_indices) >= 2 or i in prelim_titles
     ]
     if not major_indices or len(major_indices) == len(clusters):
         return clusters
@@ -644,9 +638,7 @@ def split_side_by_side_plans(
                 for c in kept_clusters
                 if len(c.room_indices) >= UNTITLED_MIN_ROOMS
                 and c.area_m2 >= UNTITLED_MIN_AREA_M2
-                and any(
-                    rooms[i].normalized_type in _CORE_FLOOR_TYPES for i in c.room_indices
-                )
+                and any(rooms[i].normalized_type in _CORE_FLOOR_TYPES for i in c.room_indices)
             ]
             if len(major_untitled) >= 2:
                 areas = [c.area_m2 for c in major_untitled]
@@ -802,9 +794,7 @@ def split_side_by_side_plans(
                 is_three_phase=True,
             )
         )
-        floor_summaries.append(
-            f"{floor_code} ({len(floor_rooms)} rooms, {cluster.area_m2:.1f} m²)"
-        )
+        floor_summaries.append(f"{floor_code} ({len(floor_rooms)} rooms, {cluster.area_m2:.1f} m²)")
 
     # Primary floor for MDB placement: prefer GF, else first floor in logical order
     primary_sb = next((sb for sb in sub_boards if sb.floor == "GF"), sub_boards[0])

@@ -68,8 +68,26 @@ def test_load_standards_is_cached_and_sub_millisecond() -> None:
 def test_fast_three_phase_balancer_22_circuits_under_300ms() -> None:
     specs: list[CircuitSpec] = []
     loads_a = [
-        4.2, 3.8, 13.5, 12.0, 14.2, 8.9, 9.1, 7.6, 6.4, 15.8,
-        11.3, 18.0, 13.0, 9.5, 5.2, 6.8, 10.4, 8.2, 16.5, 7.1,
+        4.2,
+        3.8,
+        13.5,
+        12.0,
+        14.2,
+        8.9,
+        9.1,
+        7.6,
+        6.4,
+        15.8,
+        11.3,
+        18.0,
+        13.0,
+        9.5,
+        5.2,
+        6.8,
+        10.4,
+        8.2,
+        16.5,
+        7.1,
     ]
     for idx, ib in enumerate(loads_a, start=1):
         specs.append(
@@ -148,9 +166,7 @@ def test_layout_dxf_preserves_original_architect_underlay_and_meter_units(tmp_pa
     assert len(custom_furn) == 1
 
     e_inserts = [
-        e
-        for e in out_msp
-        if e.dxf.layer in ("E-LITE", "E-SWIT") and e.dxftype() == "INSERT"
+        e for e in out_msp if e.dxf.layer in ("E-LITE", "E-SWIT") and e.dxftype() == "INSERT"
     ]
     assert len(e_inserts) >= 2
     # Coordinates & IEC block radii must be scaled back into meters (~0..8 m), NOT raw mm (0..8000)
@@ -171,11 +187,12 @@ def test_prod_ui_hides_docs_and_multifloor_bundle_returns_zip(
     app = create_app(db_path=tmp_path / "stage1.db")
     client = TestClient(app)
 
-    home = client.get("/")
-    assert home.status_code == 200
-    assert 'href="/docs"' not in home.text
-    assert "open_office" in home.text
-    assert "lift_shaft" in home.text
+    from tests.spa_helpers import fetch_spa_bundle
+
+    spa = fetch_spa_bundle(client, "/")
+    assert spa.config["showApiDocs"] is False
+    assert "open_office" in spa.js
+    assert "lift_shaft" in spa.js
 
     guide = client.get("/guide")
     assert guide.status_code == 200

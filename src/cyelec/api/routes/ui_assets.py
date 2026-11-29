@@ -1,22 +1,24 @@
-"""Workbench UI, User Guide, packaged brand assets, /health & /v1/standards routes."""
+"""Workbench SPA, static app assets, User Guide, brand assets, /health & /v1/standards routes."""
 
 from __future__ import annotations
 
+import mimetypes
 import os
 from typing import Literal
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 
 from cyelec import __version__
 from cyelec.api.context import AppContext
 from cyelec.api.docs_ui import render_user_guide_html
 from cyelec.api.schemas import HealthResponse
-from cyelec.api.ui import render_etek_workbench_html
+from cyelec.api.ui import STATIC_ASSETS_DIR, render_etek_workbench_html
 from cyelec.api.ui_i18n import render_user_guide_el_html
 from cyelec.api.workers import is_auth_required_env, is_ifc_available, safe_base_url
 from cyelec.assets import get_asset_bytes, get_asset_media_type
 from cyelec.ingest.dwg_bridge import is_dwg_converter_available
+from cyelec.ingest.ocr_blueprint import is_ocr_available
 from cyelec.render.pdf_export import is_weasyprint_available
 from cyelec.render.qet_bridge import is_qelectrotech_available
 from cyelec.saas.billing import is_stripe_configured
@@ -32,7 +34,7 @@ def _asset_response(filename: str) -> Response:
 
 
 def build_ui_assets_router(ctx: AppContext) -> APIRouter:
-    """Register Workbench HTML, User Guide HTML, static brand assets, /health & /v1/standards."""
+    """Register Workbench SPA, hashed static assets, User Guide, /health & /v1/standards."""
     router = APIRouter()
 
     def _render_workbench(request: Request, ui_lang: Literal["en", "el"]) -> HTMLResponse:
@@ -43,6 +45,7 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
                 show_api_docs=not ctx.disable_openapi,
                 ifc_available=is_ifc_available(),
                 dwg_available=is_dwg_converter_available(),
+                ocr_available=is_ocr_available(),
                 auth_required=is_auth_required_env(),
                 invite_code_required=invite_req,
                 ui_lang=ui_lang,
@@ -58,6 +61,19 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
     @router.get("/el", response_class=HTMLResponse)
     def workbench_ui_el(request: Request) -> HTMLResponse:
         return _render_workbench(request, "el")
+
+    @router.get("/app-assets/{asset_path:path}", include_in_schema=False)
+    def spa_static_asset(asset_path: str) -> Response:
+        base_dir = STATIC_ASSETS_DIR.resolve()
+        candidate = (base_dir / asset_path).resolve()
+        if not candidate.is_relative_to(base_dir) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Static asset not found.")
+        media_type, _ = mimetypes.guess_type(candidate.name)
+        return Response(
+            content=candidate.read_bytes(),
+            media_type=media_type or "application/octet-stream",
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
 
     @router.get("/guide", response_class=HTMLResponse)
     def user_guide_ui(request: Request) -> HTMLResponse:
@@ -105,6 +121,7 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
             qelectrotech_available=is_qelectrotech_available(),
             ifc_available=is_ifc_available(),
             dwg_available=is_dwg_converter_available(),
+            ocr_available=is_ocr_available(),
             pdf_export_available=is_weasyprint_available(),
             stripe_configured=is_stripe_configured(),
             google_sso_configured=bool(os.environ.get("CYELEC_GOOGLE_CLIENT_ID", "").strip()),

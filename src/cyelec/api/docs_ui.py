@@ -25,9 +25,7 @@ def render_user_guide_html(base_url: str = "", *, show_api_docs: bool = True) ->
     prefix = base_url.rstrip("/")
     og_img = html.escape(f"{prefix}/og-thumbnail.jpg", quote=True)
     logo_url = html.escape(f"{prefix}/logo.png", quote=True)
-    docs_nav_link = (
-        '<a class="nav-btn" href="/docs">OpenAPI (/docs)</a>' if show_api_docs else ""
-    )
+    docs_nav_link = '<a class="nav-btn" href="/docs">OpenAPI (/docs)</a>' if show_api_docs else ""
     return render_template(
         "guide.html",
         {

@@ -202,8 +202,7 @@ def evaluate_fault_and_selectivity(
         if disc_is_ka >= ik3_ka - 1e-6:
             sel_type = "total"
             note = (
-                f"Total discrimination up to Ik3={ik3_ka:.2f} kA "
-                f"(Is={disc_is_ka:.1f} kA >= Ik3)."
+                f"Total discrimination up to Ik3={ik3_ka:.2f} kA (Is={disc_is_ka:.1f} kA >= Ik3)."
             )
         elif disc_is_ka >= ik1_ka * 0.6:
             sel_type = "partial"

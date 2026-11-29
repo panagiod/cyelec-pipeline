@@ -306,8 +306,7 @@ def _select_protective_device(
     elif eff_spec.rcd_protected and eff_spec.rcd_idn_ma is not None:
         if eff_spec.category == CircuitCategory.EV_CHARGER:
             device_label = (
-                f"{breaker_in_a}A Type {curve.value} RCBO {eff_spec.rcd_idn_ma}mA "
-                "(Type A + 6mA DC)"
+                f"{breaker_in_a}A Type {curve.value} RCBO {eff_spec.rcd_idn_ma}mA (Type A + 6mA DC)"
             )
         else:
             device_label = f"{breaker_in_a}A Type {curve.value} RCBO {eff_spec.rcd_idn_ma}mA"
@@ -705,9 +704,7 @@ def solve_circuit(
         "TT_RCD" if earthing_system == EarthingSystem.TT else "TN_ZS"
     )
     assigned_phase = (
-        PhaseAssignment.THREE_PHASE
-        if eff_spec.is_three_phase
-        else (eff_spec.fixed_phase or phase)
+        PhaseAssignment.THREE_PHASE if eff_spec.is_three_phase else (eff_spec.fixed_phase or phase)
     )
     containment = size_conduit_or_tray(
         chosen.cable_mm2,

@@ -343,8 +343,7 @@ def _write_minimal_pdf(out_pdf: Path, stream_body: str) -> None:
         buf.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
     buf.extend(
         (
-            f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\n"
-            f"startxref\n{xref_pos}\n%%EOF\n"
+            f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
         ).encode("latin-1")
     )
     out_pdf.write_bytes(bytes(buf))
@@ -558,9 +557,9 @@ def test_uniformity_fill_downlights_refine_l_shaped_room_and_noop_when_compliant
     )
     p2 = run_phase2_pipeline(model)
     assert all(c.overall_pass for c in p2.design.circuits)
-    assert any(
-        f.code == "PHOTOMETRIC_UNIFORMITY_FILL_ADDED" for f in p2.design.review_flags
-    ), "Expected PHOTOMETRIC_UNIFORMITY_FILL_ADDED INFO flag"
+    assert any(f.code == "PHOTOMETRIC_UNIFORMITY_FILL_ADDED" for f in p2.design.review_flags), (
+        "Expected PHOTOMETRIC_UNIFORMITY_FILL_ADDED INFO flag"
+    )
     chk = next(lc for lc in p2.design.lumen_checks if lc.room_id == "R_LOPEN")
     assert chk.u0_compliant is True, f"Expected refined L-shape U0 compliant, got {chk}"
     assert chk.achieved_lux >= chk.target_lux * 0.90
@@ -666,31 +665,29 @@ def test_main_and_secondary_board_designs_e204_and_e202_riser(tmp_path: Path) ->
 
 def test_greek_workbench_and_guide_routes(tmp_path: Path) -> None:
     """Verify Greek UI (/el, /?lang=el) & Guide (/el/guide, /guide?lang=el) and EN switcher."""
+    from tests.spa_helpers import fetch_spa_bundle
+
     app = create_app(db_path=tmp_path / "i18n_api.db")
     client = TestClient(app)
 
     # English default at / stays untouched with EN|ΕΛ switcher
-    en_resp = client.get("/")
-    assert en_resp.status_code == 200
-    assert '<html lang="en">' in en_resp.text
-    assert 'href="/el"' in en_resp.text
-    assert "Run Deterministic Solve" in en_resp.text
-    assert '<option value="el" selected>' not in en_resp.text
+    en_spa = fetch_spa_bundle(client, "/")
+    assert '<html lang="en">' in en_spa.html
+    assert en_spa.config["uiLang"] == "en"
+    assert "/el" in en_spa.js
+    assert "Run Deterministic Solve" in en_spa.js
 
     # Greek Workbench at /el and /?lang=el
     for path in ("/el", "/?lang=el"):
-        el_resp = client.get(path)
-        assert el_resp.status_code == 200
-        assert "Content-Security-Policy" in el_resp.headers
-        assert '<html lang="el">' in el_resp.text
-        assert 'const UI_LANG = "el";' in el_resp.text
-        assert "Πλατφόρμα Μελετών" in el_resp.text
-        assert "Εκτέλεση Επίλυσης" in el_resp.text
-        assert "Σχέδια Πινάκων (E-204)" in el_resp.text
-        assert "ΕΝΟΤΗΤΑ 01 — Ηλεκτρικοί Πίνακες" in el_resp.text
-        assert '<option value="el" selected>Ελληνικά (EL)</option>' in el_resp.text
-        assert 'href="/el/guide"' in el_resp.text
-        assert 'href="/"' in el_resp.text
+        el_spa = fetch_spa_bundle(client, path)
+        assert "Content-Security-Policy" in el_spa.headers
+        assert '<html lang="el">' in el_spa.html
+        assert el_spa.config["uiLang"] == "el"
+        assert "Πλατφόρμα Μελετών" in el_spa.js
+        assert "Εκτέλεση Επίλυσης" in el_spa.js
+        assert "Σχέδια Πινάκων (E-204)" in el_spa.js
+        assert "ΕΝΟΤΗΤΑ 01 — Ηλεκτρικοί Πίνακες" in el_spa.js
+        assert "/el/guide" in el_spa.js
 
     # Greek User Guide at /el/guide and /guide?lang=el
     for path in ("/el/guide", "/guide?lang=el"):
@@ -754,6 +751,3 @@ def test_overhead_eac_supply_escalates_spd_type12_everywhere(tmp_path: Path) -> 
     assert "SPD TYPE 1+2" in render_sld_svg(p2_oh.design)
     assert "TYPE 1+2 SPD" not in render_details_notes_svg(p2_ug)
     assert "TYPE 1+2 SPD" in render_details_notes_svg(p2_oh)
-
-
-

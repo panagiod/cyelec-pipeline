@@ -62,9 +62,7 @@ def suggested_eac_tariff(
     is_industrial = btype in _INDUSTRIAL_TARIFF_TYPES
     if is_commercial or is_industrial:
         over_70kva = (
-            ct_metering
-            or main_breaker_a > 100
-            or (supply_phases == 3 and diversified_kva > 70.0)
+            ct_metering or main_breaker_a > 100 or (supply_phases == 3 and diversified_kva > 70.0)
         )
         if over_70kva:
             return (
@@ -149,10 +147,9 @@ def hmy_circuit_wiring_code(
     if is_armoured_swa_circuit(category, description, cable_mm2):
         return "G"
     desc_l = description.lower()
-    if (
-        any(tok in desc_l for tok in ("external", "garden", "gate", "pool", "outdoor"))
-        or category in (CircuitCategory.GATE_GARAGE, CircuitCategory.POOL)
-    ):
+    if any(
+        tok in desc_l for tok in ("external", "garden", "gate", "pool", "outdoor")
+    ) or category in (CircuitCategory.GATE_GARAGE, CircuitCategory.POOL):
         return "F"
     return "C"
 
@@ -231,9 +228,8 @@ def evaluate_eac_compliance(
         if phase_balance is not None:
             max_phase_demand_a = phase_balance.max_phase_current_a
         else:
-            max_phase_demand_a = (
-                (total_diversified_kva * 1000.0)
-                / (math.sqrt(3.0) * eac_rules.system_nominal.ul_v)
+            max_phase_demand_a = (total_diversified_kva * 1000.0) / (
+                math.sqrt(3.0) * eac_rules.system_nominal.ul_v
             )
     else:
         max_phase_demand_a = sum(c.spec.design_current_ib_a for c in circuits)

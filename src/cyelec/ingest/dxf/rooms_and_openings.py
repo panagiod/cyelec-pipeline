@@ -1,0 +1,693 @@
+"""DXF room classification, leader text resolution, fixture attachment & openings builder."""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections import defaultdict
+from dataclasses import replace
+from pathlib import Path
+from typing import Literal
+
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
+
+from cyelec.ingest.dxf.geometry import (
+    _classify_fixture_type,
+    _find_containing_room,
+    _polygonize_rooms_from_walls,
+)
+from cyelec.ingest.dxf.scanner import _DxfScanResult
+from cyelec.ingest.messy_cad_recovery import (
+    extract_parallel_double_wall_lines,
+    score_room_detection_confidence,
+)
+from cyelec.ingest.room_classifier import (
+    RoomClassifierFallback,
+    classify_room_label,
+    clean_room_label,
+)
+from cyelec.models.building import (
+    DistributionBoardAnchor,
+    DoorOpening,
+    FurnitureItem,
+    PlumbingFixture,
+    Point2D,
+    Room,
+    RoomType,
+    WallSegment,
+    WindowOpening,
+)
+from cyelec.models.electrical import ReviewFlag, ReviewSeverity
+from cyelec.standards_loader import StandardsBundle
+
+_logger = logging.getLogger(__name__)
+
+
+def _resolve_leader_and_near_room_texts(
+    room_raw_polys: list[Polygon],
+    text_labels: list[tuple[str, Point, str]],
+    leader_arrows: list[tuple[Point, Point]],
+    std: StandardsBundle,
+) -> dict[int, list[str]]:
+    """Map external DXF LEADER arrows and near-boundary veranda labels to room indices."""
+    tmpl_std = std.room_templates
+    outside_text_indices: list[int] = [
+        ti
+        for ti, (_t, pt, _l) in enumerate(text_labels)
+        if not any(p.contains(pt) or p.touches(pt) for p in room_raw_polys)
+    ]
+    leader_texts_by_room_idx: dict[int, list[str]] = defaultdict(list)
+    consumed_outside_text: set[int] = set()
+    for tip_pt, tail_pt in leader_arrows:
+        pointed_idx = next(
+            (
+                i
+                for i, p in enumerate(room_raw_polys)
+                if p.contains(tip_pt) or p.distance(tip_pt) <= 120.0
+            ),
+            None,
+        )
+        if pointed_idx is None:
+            continue
+        best_ti: int | None = None
+        best_d = 2500.0
+        for ti in outside_text_indices:
+            if ti in consumed_outside_text:
+                continue
+            d = float(tail_pt.distance(text_labels[ti][1]))
+            if d < best_d:
+                best_d = d
+                best_ti = ti
+        if best_ti is not None:
+            consumed_outside_text.add(best_ti)
+            leader_texts_by_room_idx[pointed_idx].append(text_labels[best_ti][0])
+
+    unlabelled_room_indices = [
+        i
+        for i, p in enumerate(room_raw_polys)
+        if not leader_texts_by_room_idx.get(i)
+        and not any(p.contains(pt) or p.touches(pt) for _t, pt, _l in text_labels)
+    ]
+    for ti in outside_text_indices:
+        if ti in consumed_outside_text:
+            continue
+        txt_val, txt_pt, _ = text_labels[ti]
+        cls_probe = classify_room_label(clean_room_label(txt_val), tmpl_std)
+        if cls_probe.confidence < 0.90 or cls_probe.normalized_type not in (
+            RoomType.VERANDA,
+            RoomType.CORRIDOR,
+        ):
+            continue
+        best_ri: int | None = None
+        best_d = 1800.0
+        for ri in unlabelled_room_indices:
+            if leader_texts_by_room_idx.get(ri):
+                continue
+            d = float(room_raw_polys[ri].distance(txt_pt))
+            if d < best_d:
+                best_d = d
+                best_ri = ri
+        if best_ri is not None:
+            consumed_outside_text.add(ti)
+            leader_texts_by_room_idx[best_ri].append(txt_val)
+    return leader_texts_by_room_idx
+
+
+def _classify_single_room_polygon(
+    idx: int,
+    rid: str,
+    poly: Polygon,
+    inside_texts: list[str],
+    std: StandardsBundle,
+    tier2_fallback: RoomClassifierFallback | None,
+    flags: list[ReviewFlag],
+    room_flags_by_id: dict[str, list[ReviewFlag]],
+) -> Room:
+    """Resolve best label/classification for one room polygon and construct its Room model."""
+    tmpl_std = std.room_templates
+    if inside_texts:
+        best_label = clean_room_label(inside_texts[0])
+        best_cls = classify_room_label(
+            best_label, tmpl_std, room_id=rid, tier2_fallback=tier2_fallback
+        )
+        if len(inside_texts) > 1:
+            candidates = [
+                (
+                    clean_room_label(t),
+                    classify_room_label(
+                        clean_room_label(t),
+                        tmpl_std,
+                        room_id=rid,
+                        tier2_fallback=tier2_fallback,
+                    ),
+                )
+                for t in inside_texts
+            ]
+            joined_lbl = " ".join(c[0] for c in candidates if c[0] and not c[0][0].isdigit())
+            if joined_lbl:
+                candidates.append(
+                    (
+                        joined_lbl,
+                        classify_room_label(
+                            joined_lbl,
+                            tmpl_std,
+                            room_id=rid,
+                            tier2_fallback=tier2_fallback,
+                        ),
+                    )
+                )
+            matched_types = {c[1].normalized_type for c in candidates if c[1].confidence >= 0.90}
+            area_m2_est = float(poly.area) / 1_000_000.0
+
+            if RoomType.KITCHEN in matched_types and RoomType.LIVING_ROOM in matched_types:
+                best_label = " / ".join(
+                    dict.fromkeys(
+                        c[0] for c in candidates if c[1].confidence >= 0.90 and c[0] != joined_lbl
+                    )
+                )
+                kl_cls = classify_room_label(
+                    "kitchen/living", tmpl_std, room_id=rid, tier2_fallback=tier2_fallback
+                )
+                best_cls = replace(kl_cls, cleaned_label=best_label or kl_cls.cleaned_label)
+            elif (
+                RoomType.UTILITY in matched_types
+                and RoomType.STORAGE in matched_types
+                and RoomType.KITCHEN not in matched_types
+            ):
+                best_label, best_cls = next(
+                    c for c in candidates if c[1].normalized_type == RoomType.UTILITY
+                )
+            elif (
+                area_m2_est > 12.0
+                and (RoomType.MASTER_BEDROOM in matched_types or RoomType.BEDROOM in matched_types)
+                and (RoomType.ENSUITE in matched_types or RoomType.BATHROOM in matched_types)
+            ):
+                pref = (
+                    RoomType.MASTER_BEDROOM
+                    if RoomType.MASTER_BEDROOM in matched_types
+                    else RoomType.BEDROOM
+                )
+                best_label, best_cls = next(c for c in candidates if c[1].normalized_type == pref)
+                room_flags_by_id[rid].append(
+                    ReviewFlag(
+                        code="OPEN_PLAN_MULTI_LABEL_ROOM",
+                        severity=ReviewSeverity.INFO,
+                        category="geometry",
+                        message=(
+                            f"Room {rid} ({area_m2_est:.1f} m²) contains multiple labels "
+                            f"({', '.join(t.value for t in sorted(matched_types))}); "
+                            f"classified as '{pref.value}'. Verify archway/partition."
+                        ),
+                    )
+                )
+            else:
+                high_conf_singles = [
+                    c for c in candidates if c[1].confidence >= 0.90 and c[0] != joined_lbl
+                ]
+                if (
+                    len(matched_types) == 1
+                    and len({c[0].lower() for c in high_conf_singles}) >= 2
+                    and RoomType.LIVING_ROOM in matched_types
+                ):
+                    best_label = " / ".join(dict.fromkeys(c[0] for c in high_conf_singles))
+                    best_cls = replace(high_conf_singles[0][1], cleaned_label=best_label)
+                else:
+                    candidates.sort(
+                        key=lambda item: (item[1].confidence, len(item[1].matched_alias or "")),
+                        reverse=True,
+                    )
+                    best_label, best_cls = candidates[0]
+        raw_label = best_label
+        cls_res = best_cls
+    else:
+        raw_label = f"Unnamed Room {idx}"
+        room_flags_by_id[rid].append(
+            ReviewFlag(
+                code="ROOM_LABEL_MISSING",
+                severity=ReviewSeverity.WARNING,
+                category="geometry",
+                message=(
+                    f"Room {rid} ({poly.area / 1e6:.2f} m²) has no enclosing DXF text label; "
+                    "defaulted conservatively to 'storage'."
+                ),
+            )
+        )
+        cls_res = classify_room_label(
+            raw_label, tmpl_std, room_id=rid, tier2_fallback=tier2_fallback
+        )
+
+    if cls_res.flag is not None and inside_texts:
+        room_flags_by_id[rid].append(cls_res.flag)
+
+    rt = tmpl_std.rooms[cls_res.normalized_type]
+    ring_coords = list(poly.exterior.coords)[:-1]
+    poly_pts = [Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in ring_coords]
+    used_wall_poly = any(f.code == "ROOMS_POLYGONIZED_FROM_WALLS" for f in flags)
+    det_conf = score_room_detection_confidence(
+        poly,
+        has_matched_text_label=bool(inside_texts),
+        from_explicit_room_layer=not used_wall_poly,
+        from_pdf_vector=False,
+    )
+    return Room(
+        id=rid,
+        raw_label=cls_res.cleaned_label or raw_label,
+        normalized_type=cls_res.normalized_type,
+        polygon_mm=poly_pts,
+        area_m2=round(float(poly.area) / 1_000_000.0, 4),
+        is_wet_room=rt.is_wet_room,
+        is_outdoor=rt.is_outdoor,
+        ambient_temp_c=(std.eac_rules.ambient_defaults_c.roof_outdoor_c if rt.is_outdoor else None),
+        fixtures=[],
+        detection_confidence=det_conf,
+    )
+
+
+def _build_and_classify_rooms(
+    scan: _DxfScanResult,
+    dxf_path: Path,
+    std: StandardsBundle,
+    tier2_fallback: RoomClassifierFallback | None,
+    flags: list[ReviewFlag],
+) -> tuple[list[Room], list[tuple[str, Polygon]], dict[str, list[ReviewFlag]]]:
+    """Pass 2: polygonize walls if needed, filter outer shells & classify room labels."""
+    room_raw_polys = scan.room_raw_polys
+    wall_lines = scan.wall_lines
+    layer0_lines = scan.layer0_lines
+    door_arcs = scan.door_arcs
+    fallback_door_arcs = scan.fallback_door_arcs
+    door_leaves = scan.door_leaves
+    window_lines = scan.window_lines
+    text_labels = scan.text_labels
+    leader_arrows = scan.leader_arrows
+
+    if not room_raw_polys and not wall_lines and layer0_lines:
+        if len(layer0_lines) >= 80:
+            paired_walls = extract_parallel_double_wall_lines(layer0_lines)
+            wall_lines = paired_walls if len(paired_walls) >= 16 else layer0_lines
+        else:
+            wall_lines = layer0_lines
+        flags.append(
+            ReviewFlag(
+                code="WALLS_INFERRED_FROM_LAYER_0",
+                severity=ReviewSeverity.WARNING,
+                category="geometry",
+                message=(
+                    f"No dedicated wall or room layer found; inferred {len(wall_lines)} wall "
+                    "segment(s) from default layer '0'. Verify room geometry or supply "
+                    "DxfLayerMapping."
+                ),
+            )
+        )
+
+    if not door_arcs and fallback_door_arcs:
+        door_arcs = fallback_door_arcs
+
+    if not room_raw_polys and wall_lines:
+        room_raw_polys = _polygonize_rooms_from_walls(
+            wall_lines, door_arcs, window_lines, door_leaves=door_leaves, flags=flags
+        )
+        if room_raw_polys:
+            flags.append(
+                ReviewFlag(
+                    code="ROOMS_POLYGONIZED_FROM_WALLS",
+                    severity=ReviewSeverity.INFO,
+                    category="geometry",
+                    message=(
+                        f"No closed room polylines found; automatically derived "
+                        f"{len(room_raw_polys)} room polygon(s) from wall/door geometry. "
+                        "Verify room boundaries."
+                    ),
+                )
+            )
+    elif room_raw_polys and wall_lines:
+        wall_derived = _polygonize_rooms_from_walls(
+            wall_lines, door_arcs, window_lines, door_leaves=door_leaves, flags=flags
+        )
+        existing_union = unary_union(room_raw_polys)
+        added_hybrid = 0
+        for cand in wall_derived:
+            if cand.area < 1_000_000.0:
+                continue
+            if (cand.intersection(existing_union).area / max(cand.area, 1.0)) >= 0.25:
+                continue
+            room_raw_polys.append(cand)
+            existing_union = unary_union([existing_union, cand])
+            added_hybrid += 1
+        if added_hybrid > 0:
+            flags.append(
+                ReviewFlag(
+                    code="ROOMS_HYBRID_AUGMENTED_FROM_WALLS",
+                    severity=ReviewSeverity.INFO,
+                    category="geometry",
+                    message=(
+                        f"Augmented {len(room_raw_polys) - added_hybrid} explicit room "
+                        f"polyline(s) with {added_hybrid} additional wall-enclosed room(s) "
+                        "lacking A-ROOM outlines."
+                    ),
+                )
+            )
+
+    if len(room_raw_polys) >= 3:
+        deduped_rooms: list[Polygon] = []
+        for i, cand in enumerate(room_raw_polys):
+            contained = sum(
+                1
+                for j, other in enumerate(room_raw_polys)
+                if i != j
+                and cand.area > other.area * 1.15
+                and cand.contains(other.representative_point())
+            )
+            if contained < 2:
+                deduped_rooms.append(cand)
+        if deduped_rooms:
+            room_raw_polys = deduped_rooms
+
+    if not room_raw_polys:
+        raise ValueError(
+            f"No closed room polygons (>= 0.5 m²) or polygonizable wall loops found in "
+            f"DXF '{dxf_path}'. Use DxfLayerMapping to map custom architect layers."
+        )
+
+    room_raw_polys.sort(key=lambda p: (-round(p.centroid.y, 1), round(p.centroid.x, 1)))
+    leader_texts_by_room_idx = _resolve_leader_and_near_room_texts(
+        room_raw_polys, text_labels, leader_arrows, std
+    )
+
+    rooms: list[Room] = []
+    room_poly_pairs: list[tuple[str, Polygon]] = []
+    room_flags_by_id: dict[str, list[ReviewFlag]] = defaultdict(list)
+
+    for idx, poly in enumerate(room_raw_polys, start=1):
+        rid = f"R{idx}"
+        room_poly_pairs.append((rid, poly))
+        inside_texts = [t for t, pt, _ in text_labels if poly.contains(pt) or poly.touches(pt)]
+        if not inside_texts and leader_texts_by_room_idx.get(idx - 1):
+            inside_texts = list(leader_texts_by_room_idx[idx - 1])
+        rooms.append(
+            _classify_single_room_polygon(
+                idx, rid, poly, inside_texts, std, tier2_fallback, flags, room_flags_by_id
+            )
+        )
+
+    used_layer0_fallback = any(f.code == "WALLS_INFERRED_FROM_LAYER_0" for f in flags)
+    unlabelled_count = sum(1 for r in rooms if r.raw_label.startswith("Unnamed Room"))
+    if used_layer0_fallback and len(rooms) > 40 and unlabelled_count == len(rooms):
+        raise ValueError(
+            f"Input DXF '{dxf_path.name}' appears to be an unlayered raw vector/PDF export "
+            f"({len(rooms)} unlabelled cells on layer '0' and 0 readable DXF room text labels). "
+            "Export a native layered AutoCAD/BIM DXF/DWG with TEXT/MTEXT room labels (e.g. "
+            "A-WALL, A-ROOM, A-DOOR) or supply DxfLayerMapping."
+        )
+
+    scan.room_raw_polys = room_raw_polys
+    scan.wall_lines = wall_lines
+    scan.door_arcs = door_arcs
+    return rooms, room_poly_pairs, room_flags_by_id
+
+
+def _attach_fixtures_and_furniture(
+    scan: _DxfScanResult,
+    rooms: list[Room],
+    rooms_by_id: dict[str, Room],
+    room_poly_pairs: list[tuple[str, Polygon]],
+    flags: list[ReviewFlag],
+) -> None:
+    """Pass 3: attach sanitary fixtures (with wet-room life-safety promotion) and furniture."""
+    fixture_polys = scan.fixture_polys
+    fixture_texts = scan.fixture_texts
+    furniture_polys = scan.furniture_polys
+    # Attach plumbing fixtures (using block-name hint or nearby text label)
+    for f_idx, (fpoly, f_hint) in enumerate(fixture_polys, start=1):
+        target_rid = _find_containing_room(
+            fpoly.centroid, room_poly_pairs, max_fallback_dist_mm=500.0
+        )
+        if target_rid is None:
+            continue
+        room_obj = rooms_by_id[target_rid]
+        matched_label: str | None = f_hint
+        if not matched_label:
+            for ftxt, fpt in fixture_texts:
+                if fpoly.contains(fpt) or fpoly.distance(fpt) < 400.0:
+                    matched_label = ftxt
+                    break
+        ftype = _classify_fixture_type(matched_label, fpoly, room_obj.is_wet_room)
+        fcoords = list(fpoly.exterior.coords)[:-1]
+        fixt = PlumbingFixture(
+            id=f"FIXT-{f_idx}",
+            room_id=target_rid,
+            fixture_type=ftype,
+            polygon_mm=[
+                Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in fcoords
+            ],
+        )
+        room_obj.fixtures.append(fixt)
+        if ftype in ("bathtub", "shower_tray") and not room_obj.is_wet_room:
+            room_obj.is_wet_room = True
+
+    # P0 Life-Safety Promotion: unlabelled rooms containing bathtub/shower/WC MUST NOT stay STORAGE!
+    for room_obj in rooms:
+        if (
+            room_obj.normalized_type == RoomType.STORAGE
+            and room_obj.raw_label.startswith("Unnamed Room")
+            and room_obj.fixtures
+        ):
+            ftypes = {str(fx.fixture_type) for fx in room_obj.fixtures}
+            promoted_type: RoomType | None = None
+            promoted_lbl: str | None = None
+            if "bathtub" in ftypes or "shower_tray" in ftypes:
+                promoted_type = RoomType.BATHROOM
+                promoted_lbl = "Bathroom (inferred)"
+            elif "wc" in ftypes:
+                promoted_type = RoomType.WC
+                promoted_lbl = "WC (inferred)"
+            if promoted_type is not None and promoted_lbl is not None:
+                room_obj.normalized_type = promoted_type
+                room_obj.is_wet_room = True
+                room_obj.raw_label = promoted_lbl
+                flags[:] = [
+                    f
+                    for f in flags
+                    if not (f.code == "ROOM_LABEL_MISSING" and f"Room {room_obj.id} " in f.message)
+                ]
+                flags.append(
+                    ReviewFlag(
+                        code="WET_ROOM_INFERRED_FROM_FIXTURES",
+                        severity=ReviewSeverity.INFO,
+                        category="bs7671",
+                        message=(
+                            f"Unlabelled room {room_obj.id} ({room_obj.area_m2:.2f} m²) contains "
+                            f"sanitary fixtures ({', '.join(sorted(ftypes))}); automatically "
+                            f"promoted to '{promoted_type.value}' with full BS 7671 Sec. 701 "
+                            "wet-zone safety rules."
+                        ),
+                    )
+                )
+
+    # Attach detected furniture/joinery items for furniture-aware electrical placement
+    for furn_idx, (furn_poly, furn_kind) in enumerate(furniture_polys, start=1):
+        target_rid = _find_containing_room(
+            furn_poly.centroid, room_poly_pairs, max_fallback_dist_mm=300.0
+        )
+        if target_rid is None:
+            continue
+        room_obj = rooms_by_id[target_rid]
+        fc = list(furn_poly.exterior.coords)[:-1]
+        if len(fc) < 3:
+            continue
+        cent = furn_poly.centroid
+        room_obj.furniture.append(
+            FurnitureItem(
+                id=f"FURN-{furn_idx}",
+                room_id=target_rid,
+                furniture_type=furn_kind,
+                polygon_mm=[
+                    Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in fc
+                ],
+                centroid_mm=Point2D(x_mm=round(float(cent.x), 2), y_mm=round(float(cent.y), 2)),
+            )
+        )
+
+
+def _build_walls_openings_and_db(
+    scan: _DxfScanResult,
+    rooms: list[Room],
+    room_poly_pairs: list[tuple[str, Polygon]],
+    auto_split_db_anchor: DistributionBoardAnchor | None,
+    flags: list[ReviewFlag],
+) -> tuple[
+    list[WallSegment],
+    list[DoorOpening],
+    list[WindowOpening],
+    DistributionBoardAnchor,
+]:
+    """Pass 4: build exterior/interior walls, doors, windows & resolve/infer DB1 anchor."""
+    room_raw_polys = scan.room_raw_polys
+    wall_lines = scan.wall_lines
+    door_arcs = scan.door_arcs
+    door_leaves = scan.door_leaves
+    window_lines = scan.window_lines
+    db_points = scan.db_points
+    # Build WallSegments (exact exterior perimeter via room-union boundary)
+    outer_ring = unary_union(room_raw_polys).boundary
+
+    walls: list[WallSegment] = []
+    for w_idx, (p0, p1) in enumerate(wall_lines, start=1):
+        if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) < 10.0:
+            continue
+        seg = LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
+        is_ext = float(outer_ring.distance(seg.interpolate(0.5, normalized=True))) < 50.0
+        walls.append(
+            WallSegment(
+                id=f"W-{w_idx}",
+                start=Point2D(x_mm=round(p0.x_mm, 2), y_mm=round(p0.y_mm, 2)),
+                end=Point2D(x_mm=round(p1.x_mm, 2), y_mm=round(p1.y_mm, 2)),
+                thickness_mm=250.0 if is_ext else 150.0,
+                is_exterior=is_ext,
+            )
+        )
+
+    # Build DoorOpenings from DXF swing arcs + matching leaf lines
+    doors: list[DoorOpening] = []
+    for d_idx, (center, radius, start_ang, end_ang) in enumerate(door_arcs, start=1):
+        mid_rad = math.radians((start_ang + ((end_ang - start_ang) % 360.0) / 2.0) % 360.0)
+        probe = Point(
+            center.x_mm + 0.5 * radius * math.cos(mid_rad),
+            center.y_mm + 0.5 * radius * math.sin(mid_rad),
+        )
+        target_rid = _find_containing_room(probe, room_poly_pairs) or rooms[0].id
+
+        swing_dir: Literal["cw", "ccw"] = "ccw"
+        angle_deg = start_ang % 360.0
+        for ls, le in door_leaves:
+            if math.hypot(ls.x_mm - center.x_mm, ls.y_mm - center.y_mm) < 25.0:
+                leaf_ang = math.degrees(math.atan2(le.y_mm - ls.y_mm, le.x_mm - ls.x_mm)) % 360.0
+                if abs(((leaf_ang - start_ang + 180.0) % 360.0) - 180.0) < 15.0:
+                    swing_dir = "cw"
+                    angle_deg = end_ang % 360.0
+                break
+            if math.hypot(le.x_mm - center.x_mm, le.y_mm - center.y_mm) < 25.0:
+                leaf_ang = math.degrees(math.atan2(ls.y_mm - le.y_mm, ls.x_mm - le.x_mm)) % 360.0
+                if abs(((leaf_ang - start_ang + 180.0) % 360.0) - 180.0) < 15.0:
+                    swing_dir = "cw"
+                    angle_deg = end_ang % 360.0
+                break
+
+        doors.append(
+            DoorOpening(
+                id=f"D-{d_idx}",
+                room_id=target_rid,
+                hinge=Point2D(x_mm=round(center.x_mm, 2), y_mm=round(center.y_mm, 2)),
+                width_mm=round(radius, 2),
+                angle_deg=round(angle_deg, 2),
+                swing_dir=swing_dir,
+            )
+        )
+
+    # Promote unlabelled compact circulation hubs (>= 3 doors touching boundary, <= 16 m²)
+    poly_by_rid = dict(room_poly_pairs)
+    for room_obj in rooms:
+        if (
+            room_obj.normalized_type == RoomType.STORAGE
+            and room_obj.raw_label.startswith("Unnamed Room")
+            and not room_obj.is_wet_room
+            and not room_obj.is_outdoor
+            and room_obj.area_m2 <= 16.0
+        ):
+            rpoly = poly_by_rid.get(room_obj.id)
+            if rpoly is None:
+                continue
+            touching_doors = sum(
+                1
+                for d in doors
+                if d.room_id == room_obj.id
+                or float(rpoly.exterior.distance(Point(d.hinge.x_mm, d.hinge.y_mm))) <= 150.0
+            )
+            if touching_doors >= 3:
+                room_obj.normalized_type = RoomType.CORRIDOR
+                room_obj.raw_label = "Corridor / Hall (inferred)"
+                flags[:] = [
+                    f
+                    for f in flags
+                    if not (f.code == "ROOM_LABEL_MISSING" and f"Room {room_obj.id} " in f.message)
+                ]
+                flags.append(
+                    ReviewFlag(
+                        code="CORRIDOR_INFERRED_FROM_DOORS",
+                        severity=ReviewSeverity.INFO,
+                        category="geometry",
+                        message=(
+                            f"Unlabelled room {room_obj.id} ({room_obj.area_m2:.2f} m²) serves "
+                            f"{touching_doors} doorways; promoted to 'corridor' for 2-way "
+                            "circulation switching and DB placement."
+                        ),
+                    )
+                )
+
+    # Build WindowOpenings
+    windows: list[WindowOpening] = []
+    for win_idx, (p0, p1) in enumerate(window_lines, start=1):
+        mid = Point((p0.x_mm + p1.x_mm) / 2.0, (p0.y_mm + p1.y_mm) / 2.0)
+        target_rid = _find_containing_room(mid, room_poly_pairs) or rooms[0].id
+        windows.append(
+            WindowOpening(
+                id=f"WIN-{win_idx}",
+                room_id=target_rid,
+                start=Point2D(x_mm=round(p0.x_mm, 2), y_mm=round(p0.y_mm, 2)),
+                end=Point2D(x_mm=round(p1.x_mm, 2), y_mm=round(p1.y_mm, 2)),
+            )
+        )
+
+    # Distribution Board Anchor
+    if auto_split_db_anchor is not None:
+        db_anchor = auto_split_db_anchor
+    elif db_points:
+        db_id = "DB1"
+        for label, _ in db_points:
+            if label and label != "DB1":
+                db_id = label
+                break
+        db_anchor = DistributionBoardAnchor(
+            id=db_id,
+            location_mm=Point2D(
+                x_mm=round(db_points[0][1].x_mm, 2),
+                y_mm=round(db_points[0][1].y_mm, 2),
+            ),
+        )
+    else:
+        # BS 7671 Section 701: NEVER place an inferred DB1 inside a wet room or outdoors!
+        dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
+        pref_order = (
+            RoomType.PLANT_ROOM,
+            RoomType.CORRIDOR,
+            RoomType.UTILITY,
+            RoomType.STORAGE,
+            RoomType.STAIRWELL,
+            RoomType.OPEN_OFFICE,
+            RoomType.LIVING_ROOM,
+            RoomType.KITCHEN_LIVING,
+        )
+        host_room: Room | None = None
+        for rtype in pref_order:
+            host_room = next((r for r in dry_indoor if r.normalized_type == rtype), None)
+            if host_room is not None:
+                break
+        if host_room is None:
+            host_room = dry_indoor[0] if dry_indoor else rooms[0]
+        c_pt = host_room.centroid_mm()
+        db_anchor = DistributionBoardAnchor(id="DB1", location_mm=c_pt)
+        flags.append(
+            ReviewFlag(
+                code="DB_ANCHOR_INFERRED",
+                severity=ReviewSeverity.WARNING,
+                category="geometry",
+                message=(
+                    f"No DB anchor found on layer A-DB; placed DB1 in dry indoor space "
+                    f"'{host_room.raw_label}' ({c_pt.x_mm:.0f}, {c_pt.y_mm:.0f} mm). "
+                    "Confirm DB location on plan."
+                ),
+            )
+        )
+
+    return walls, doors, windows, db_anchor

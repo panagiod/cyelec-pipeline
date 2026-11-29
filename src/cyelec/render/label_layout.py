@@ -52,10 +52,7 @@ def estimate_text_size(text: str, font_px: float, *, bold: bool = False) -> tupl
 def bboxes_overlap(a: BBox, b: BBox, pad: float = 0.5) -> bool:
     """Return True if two axis-aligned boxes overlap (with optional safety padding)."""
     return not (
-        a[2] + pad <= b[0]
-        or b[2] + pad <= a[0]
-        or a[3] + pad <= b[1]
-        or b[3] + pad <= a[1]
+        a[2] + pad <= b[0] or b[2] + pad <= a[0] or a[3] + pad <= b[1] or b[3] + pad <= a[1]
     )
 
 
@@ -372,8 +369,10 @@ class LabelLayoutEngine:
 def _extract_font_px(elem: ET.Element) -> tuple[float, bool]:
     style = elem.attrib.get("style", "")
     cls_str = elem.attrib.get("class", "")
-    bold = "700" in style or "bold" in style or any(
-        c in cls_str for c in ("fp-title", "dev-tag", "leg-hdr", "room-lbl", "badge-txt")
+    bold = (
+        "700" in style
+        or "bold" in style
+        or any(c in cls_str for c in ("fp-title", "dev-tag", "leg-hdr", "room-lbl", "badge-txt"))
     )
     m = _STYLE_FS_RE.search(style)
     if m:

@@ -349,9 +349,7 @@ def render_site_plan_dxf(result: Phase2DesignResult) -> Drawing:
     return doc
 
 
-def _wrap_svg_bullet(
-    text: str, max_w: float, font_px: float, *, bold: bool = False
-) -> list[str]:
+def _wrap_svg_bullet(text: str, max_w: float, font_px: float, *, bold: bool = False) -> list[str]:
     """Wrap a bullet to `max_w` px (real glyph metrics); continuation lines are indented."""
     first = wrap_text_to_width(text, max_w, font_px, bold=bold)
     if len(first) == 1:
@@ -406,8 +404,8 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
     hdr_extra = (len(title_lines) - 1) * 18.0 + (len(sub_lines) - 1) * 13.0
 
     plot_hdr = t_pair(
-        f'PLOT BOUNDARY ({info["plot_w"]}m x {info["plot_l"]}m) — VERIFY ON SITE PLAN',
-        f'ΟΡΙΑ ΟΙΚΟΠΕΔΟΥ ({info["plot_w"]}m × {info["plot_l"]}m) — ΕΠΑΛΗΘΕΥΣΗ ΣΕ ΚΤΗΜΑΤΟΛΟΓΙΚΟ',
+        f"PLOT BOUNDARY ({info['plot_w']}m x {info['plot_l']}m) — VERIFY ON SITE PLAN",
+        f"ΟΡΙΑ ΟΙΚΟΠΕΔΟΥ ({info['plot_w']}m × {info['plot_l']}m) — ΕΠΑΛΗΘΕΥΣΗ ΣΕ ΚΤΗΜΑΤΟΛΟΓΙΚΟ",
         lang,
     )
     bldg_hdr = f"{t('e104_bldg', lang)} ({b.total_floor_area_m2:.1f} m²)"
@@ -417,8 +415,8 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         lang,
     )
     duct_cyta_txt = t_pair(
-        f'2xØ32mm Fiber Duct ({info["trench_m"]}m)',
-        f'2×Ø32mm Οπτική Ίνα ({info["trench_m"]}m)',
+        f"2xØ32mm Fiber Duct ({info['trench_m']}m)",
+        f"2×Ø32mm Οπτική Ίνα ({info['trench_m']}m)",
         lang,
     )
 
@@ -501,8 +499,7 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             'stroke="#c53030" stroke-width="4" stroke-dasharray="8,4" />'
         ),
         *[
-            f'  <text x="242" y="{500 + k * 12}" class="lbl" style="fill:#c53030;">'
-            f"{esc(ln)}</text>"
+            f'  <text x="242" y="{500 + k * 12}" class="lbl" style="fill:#c53030;">{esc(ln)}</text>'
             for k, ln in enumerate(wrap_text_to_width(duct_eac_txt, 120.0, 9.5, bold=True))
         ],
         '  <circle cx="146" cy="605" r="16" fill="#c6f6d5" stroke="#2f855a" stroke-width="2" />',
@@ -592,9 +589,7 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             ):
                 if k:
                     ly_cur += 14.0
-                parts.append(
-                    f'  <text x="700" y="{ly_cur:.0f}" class="{cls}"{st}>{esc(ln)}</text>'
-                )
+                parts.append(f'  <text x="700" y="{ly_cur:.0f}" class="{cls}"{st}>{esc(ln)}</text>')
 
     bullets(
         [
@@ -748,7 +743,6 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         .replace("__SVG_H__", str(svg_h))
         .replace("__FRAME_H__", str(svg_h - 28))
     )
-
 
 
 def export_site_plan_deliverables(

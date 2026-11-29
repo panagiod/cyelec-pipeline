@@ -40,15 +40,27 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_zero_legacy_or_non_eac_strings_in_codebase() -> None:
-    """Lock out repealed/erroneous terms across src/cyelec and standards/."""
+    """Lock out repealed/erroneous terms across src/cyelec, frontend/src, and standards/."""
     forbidden = re.compile(
         r"CYS HD 384|PVS-S-1\.2|Net-Meter|Net-Billing|Class A\b|HMY CLASS|\bAHK\b|"
         r"EAC-MTR|TT-EARTH|FCU-AC|Πρίζ|Απαγωγός|Ισοδυναμικές Συνδ|Κιβώτιο Μετρητή"
     )
     hits: list[str] = []
-    for root in (REPO_ROOT / "src" / "cyelec", REPO_ROOT / "standards"):
+    for root in (
+        REPO_ROOT / "src" / "cyelec",
+        REPO_ROOT / "frontend" / "src",
+        REPO_ROOT / "standards",
+    ):
         for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.suffix not in {".py", ".yaml", ".html", ".js"}:
+            if not path.is_file() or path.suffix not in {
+                ".py",
+                ".yaml",
+                ".html",
+                ".js",
+                ".ts",
+                ".tsx",
+                ".json",
+            }:
                 continue
             text = path.read_text(encoding="utf-8")
             for idx, line in enumerate(text.splitlines(), 1):
@@ -197,9 +209,7 @@ def test_pv_ev_2026_res_nomenclature_and_tag_unification() -> None:
 def test_tns_without_substation_emits_eac_info_flag() -> None:
     """TN-S without a private MV/LV substation emits explicit EAC clarification flag."""
     bldg = generate_benchmark_dxf(BenchmarkTemplate.APARTMENT_3BED)
-    d = run_phase1_pipeline(
-        bldg, overrides=DesignOverrides(earthing_system=EarthingSystem.TN_S)
-    )
+    d = run_phase1_pipeline(bldg, overrides=DesignOverrides(earthing_system=EarthingSystem.TN_S))
     codes = {f.code for f in d.review_flags}
     assert "EAC_TNS_PRIVATE_SUBSTATION_ONLY" in codes
 
@@ -233,15 +243,18 @@ def test_greek_el_drawing_localization_and_zero_overlaps(template: BenchmarkTemp
 
 
 def test_workbench_en_and_el_default_to_statutory_17th_ed_and_hmy_scope() -> None:
-    """Verify web UI defaults to statutory 17th Ed. (Κ.Δ.Π. 168/2017) & HMY kVA scope."""
-    client = TestClient(create_app())
-    en_html = client.get("/").text
-    assert '<option value="cyprus_eac_17th_a3" selected>' in en_html
-    assert "Κ.Δ.Π. 168/2017" in en_html
-    assert "Class A" not in en_html
+    """Verify React SPA defaults to statutory 17th Ed. (Κ.Δ.Π. 168/2017) & official EAC terms."""
+    from tests.spa_helpers import fetch_spa_bundle
 
-    el_html = client.get("/el").text
-    assert '<option value="cyprus_eac_17th_a3" selected>' in el_html
-    assert "Νομοθετικό" in el_html
-    assert "Αδειούχος Εγκαταστάτης Η.Μ.Υ." in el_html
-    assert "Τάξης Α" not in el_html
+    client = TestClient(create_app())
+    en_spa = fetch_spa_bundle(client, "/")
+    assert en_spa.config["uiLang"] == "en"
+    assert "cyprus_eac_17th_a3" in en_spa.js
+    assert "Κ.Δ.Π. 168/2017" in en_spa.js
+    assert "Class A" not in en_spa.js
+
+    el_spa = fetch_spa_bundle(client, "/el")
+    assert el_spa.config["uiLang"] == "el"
+    assert "Υποχρεωτικό ΑΗΚ" in el_spa.js
+    assert "Η.Μ.Υ. 58.18-1" in el_spa.js
+    assert "Τάξης Α" not in el_spa.js

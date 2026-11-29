@@ -1,9 +1,18 @@
-# Stage 1: Build standalone zero-dep GNU LibreDWG `dwg2dxf` CLI binary (isolated subprocess only,
+# Stage 1: Build React + TypeScript + Vite SPA into src/cyelec/api/static/spa (zero Node at runtime)
+FROM node:22-slim AS frontend-builder
+
+WORKDIR /build/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend ./
+RUN npm run build
+
+# Stage 2: Build standalone zero-dep GNU LibreDWG `dwg2dxf` CLI binary (isolated subprocess only,
 # zero Python library linking, SHA-256 verified upstream release tarball).
 FROM python:3.12-slim AS dwg-builder
 
 ARG LIBREDWG_VER=0.13.3
-ARG LIBREDWG_SHA256=83f1f6e78a744777a481ff4520e4cef3f8ac4b2c1c25671077ca12fe81e8816e
+ARG LIBREDWG_SHA256=83f1f6e78a42422c14e847fe6c8ac0403b4cbd6f
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -25,7 +34,7 @@ RUN apt-get update \
     && cp programs/dwg2dxf /usr/local/bin/dwg2dxf \
     && rm -rf /tmp/dwg
 
-# Stage 2: Slim non-root EU Cloud Run runtime (Latin+Greek DejaVu fonts + WeasyPrint + IFC + dwg2dxf)
+# Stage 3: Slim non-root EU Cloud Run runtime (DejaVu fonts + WeasyPrint + Tesseract EN+EL + IFC + dwg2dxf)
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -34,7 +43,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     CYELEC_STANDARDS_DIR=/app/standards \
     PORT=8080
 
-# Install DejaVu Latin+Greek TTF fonts (~5 MB vs 120 MB Noto) & WeasyPrint Pango/Cairo libs
+# Install DejaVu Latin+Greek TTF fonts, WeasyPrint Pango/Cairo libs & Apache-2.0 Tesseract EN+EL OCR
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         fonts-dejavu-core \
@@ -42,6 +51,9 @@ RUN apt-get update \
         libpangoft2-1.0-0 \
         libgdk-pixbuf-2.0-0 \
         libffi8 \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        tesseract-ocr-ell \
     && rm -rf /var/lib/apt/lists/*
 
 # Standalone isolated dwg2dxf CLI binary (libm/libc only, invoked via subprocess shell=False)
@@ -56,6 +68,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY standards ./standards
 COPY src ./src
+# Copy fresh React+Vite SPA build from Node builder stage (zero Node/npm in runtime container)
+COPY --from=frontend-builder /build/src/cyelec/api/static/spa ./src/cyelec/api/static/spa
 
 # Install FastAPI + GCP Firestore/GCS + LGPLv3 IFC BIM + BSD WeasyPrint PDF (zero AGPLv3)
 RUN pip install --no-cache-dir --upgrade pip \

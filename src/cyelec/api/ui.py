@@ -1,18 +1,39 @@
-"""Zero-dependency, GDPR-safe Interactive ETEK Engineer Review & Visual Pass-2 Workbench UI."""
+"""React + TypeScript + Vite SPA shell bootstrapper for the CyElec ETEK Workbench."""
 
 from __future__ import annotations
 
 import html
+import json
+from functools import lru_cache
+from pathlib import Path
 
 from cyelec import __version__
 from cyelec.api.docs_ui import render_workbench_guide_tab_html
-from cyelec.api.templates import load_template, render_template
-from cyelec.api.ui_i18n import (
-    UiLang,
-    get_js_i18n_json,
-    localize_workbench_html_to_el,
-    render_workbench_guide_tab_el_html,
-)
+from cyelec.api.ui_i18n import UiLang, render_workbench_guide_tab_el_html
+
+STATIC_DIST_DIR = Path(__file__).resolve().parent / "static" / "spa"
+STATIC_ASSETS_DIR = STATIC_DIST_DIR / "app-assets"
+
+
+@lru_cache(maxsize=2)
+def _load_spa_index_template() -> str:
+    index_path = STATIC_DIST_DIR / "index.html"
+    if not index_path.is_file():
+        raise FileNotFoundError(
+            f"Built React SPA entrypoint missing at {index_path}. "
+            "Run `cd frontend && npm ci && npm run build`."
+        )
+    return index_path.read_text(encoding="utf-8")
+
+
+def _safe_inline_json(payload: dict[str, object]) -> str:
+    """Serialize JSON safely for inline <script> embedding (neutralizes </script> breakouts)."""
+    return (
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 def render_etek_workbench_html(
@@ -21,11 +42,12 @@ def render_etek_workbench_html(
     show_api_docs: bool = True,
     ifc_available: bool = False,
     dwg_available: bool = False,
+    ocr_available: bool = False,
     auth_required: bool = False,
     invite_code_required: bool = False,
     ui_lang: UiLang = "en",
 ) -> str:
-    """Return self-contained HTML/CSS/JS ETEK Engineer Review Dashboard (EN at / or EL at /el)."""
+    """Return the versioned React + TypeScript ETEK Workbench SPA shell (EN at / or EL at /el)."""
     prefix = base_url.rstrip("/")
     og_img = html.escape(f"{prefix}/og-thumbnail.jpg", quote=True)
     logo_url = html.escape(f"{prefix}/logo.png", quote=True)
@@ -34,65 +56,38 @@ def render_etek_workbench_html(
         if ui_lang == "el"
         else render_workbench_guide_tab_html(show_api_docs=show_api_docs)
     )
-    api_docs_link = (
-        '<a class="hdr-link" href="/docs" target="_blank" rel="noopener">API Docs</a>'
-        if show_api_docs
-        else ""
-    )
-    exts = [".dxf"]
-    if dwg_available:
-        exts.append(".dwg")
-    if ifc_available:
-        exts.append(".ifc")
-    exts.append(".pdf")
-    upload_accept = ",".join(exts)
-    fmt_list = " / ".join(exts)
-    mf_exts = ".dxf/.dwg" if dwg_available else ".dxf"
-    upload_label = (
-        f"Ή Ανεβάστε Αρχιτεκτονική Κάτοψη ({fmt_list} — επιλέξτε 2+ {mf_exts} για πολυώροφο)"
+    page_title = (
+        "CyElec — Πλατφόρμα Μελετών & Ελέγχου Ηλεκτρολόγου Μηχανικού ΕΤΕΚ"
         if ui_lang == "el"
-        else (
-            f"Or Upload Architectural Floorplan(s) ({fmt_list} — "
-            f"select 2+ {mf_exts} for multi-floor)"
-        )
+        else "CyElec — ETEK Engineer Review & Visual Pass-2 Workbench"
     )
-    en_cls = "active" if ui_lang == "en" else ""
-    el_cls = "active" if ui_lang == "el" else ""
-    lang_switch_html = (
-        '<div id="langSwitch" class="lang-switch" role="group" aria-label="Language">'
-        f'<a href="/" class="{en_cls}" title="English">EN</a>'
-        f'<a href="/el" class="{el_cls}" title="Ελληνικά">ΕΛ</a>'
-        "</div>"
+    og_title = (
+        "CyElec — Πλατφόρμα Μελετών ΕΤΕΚ / ΑΗΚ"
+        if ui_lang == "el"
+        else "CyElec — ETEK Electrical Engineering & EAC Workbench"
     )
-    js_i18n_json = get_js_i18n_json(ui_lang)
-    auth_req_js = "true" if auth_required else "false"
-    invite_req_js = "true" if invite_code_required else "false"
-    invite_disp = "block" if invite_code_required else "none"
+    bootstrap_cfg: dict[str, object] = {
+        "uiLang": ui_lang,
+        "version": __version__,
+        "showApiDocs": show_api_docs,
+        "ifcAvailable": ifc_available,
+        "dwgAvailable": dwg_available,
+        "ocrAvailable": ocr_available,
+        "authRequired": auth_required,
+        "inviteCodeRequired": invite_code_required,
+        "guideTabHtml": guide_tab_html,
+    }
 
-    workbench_js = render_template(
-        "workbench.js",
-        {
-            "__UI_LANG__": ui_lang,
-            "__JS_I18N_JSON__": js_i18n_json,
-            "__AUTH_REQ_JS__": auth_req_js,
-            "__INVITE_REQ_JS__": invite_req_js,
-        },
-    )
-    html_out = render_template(
-        "workbench.html",
-        {
-            "__WORKBENCH_CSS__": load_template("workbench.css"),
-            "__WORKBENCH_JS__": workbench_js,
-            "__PDF_TRACER_JS__": load_template("pdf_tracer.js"),
-            "__OG_IMG__": og_img,
-            "__LOGO_URL__": logo_url,
-            "__INVITE_DISP__": invite_disp,
-            "__LANG_SWITCH_HTML__": lang_switch_html,
-            "__API_DOCS_LINK__": api_docs_link,
-            "__VERSION__": __version__,
-            "__UPLOAD_LABEL__": upload_label,
-            "__UPLOAD_ACCEPT__": upload_accept,
-            "__GUIDE_TAB_HTML__": guide_tab_html,
-        },
-    )
-    return localize_workbench_html_to_el(html_out) if ui_lang == "el" else html_out
+    template = _load_spa_index_template()
+    replacements = {
+        "__UI_LANG__": ui_lang,
+        "__PAGE_TITLE__": html.escape(page_title, quote=True),
+        "__OG_TITLE__": html.escape(og_title, quote=True),
+        "__OG_IMG__": og_img,
+        "__LOGO_URL__": logo_url,
+        "__CYELEC_CONFIG_JSON__": _safe_inline_json(bootstrap_cfg),
+    }
+    out = template
+    for token, value in replacements.items():
+        out = out.replace(token, value)
+    return out

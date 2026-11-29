@@ -300,9 +300,7 @@ def render_preview_envelope_sync(tenant_id: str, p2: Phase2DesignResult) -> Solv
         floorplan_svg=render_floorplan_svg(p2, discipline="combined"),
         sld_svg=render_sld_svg(p2.design),
         lighting_svg=render_floorplan_svg(p2, discipline="lighting"),
-        lighting_heatmap_svg=render_floorplan_svg(
-            p2, discipline="lighting", show_lux_heatmap=True
-        ),
+        lighting_heatmap_svg=render_floorplan_svg(p2, discipline="lighting", show_lux_heatmap=True),
         power_svg=render_floorplan_svg(p2, discipline="power"),
         elv_svg=render_floorplan_svg(p2, discipline="elv"),
         site_svg=render_site_plan_svg(p2),

@@ -171,9 +171,7 @@ def detect_loose_door_swings(
         if not (72.0 <= sweep <= 108.0):
             continue
         # Deduplicate double-line door swing arcs sharing the same hinge
-        if any(
-            math.hypot(center.x_mm - hx, center.y_mm - hy) < 120.0 for hx, hy in seen_hinges
-        ):
+        if any(math.hypot(center.x_mm - hx, center.y_mm - hy) < 120.0 for hx, hy in seen_hinges):
             continue
 
         # Check if a matching radial leaf line originates near the arc center with ~radius length

@@ -138,8 +138,7 @@ def solve_submain(
     breaker_kind = "MCCB" if use_mccb else f"Type {curve.value} MCB/MCCB"
     if rcd_selective_type_s:
         device_label = (
-            f"{breaker_in_a}A {poles} {breaker_kind} + "
-            f"{rcd_idn_ma}mA Type S Selective RCD"
+            f"{breaker_in_a}A {poles} {breaker_kind} + {rcd_idn_ma}mA Type S Selective RCD"
         )
     else:
         device_label = f"{breaker_in_a}A {poles} {breaker_kind}"

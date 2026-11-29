@@ -58,9 +58,7 @@ def export_svg_sheet_to_pdf(
             code="PDF_EXPORT_SKIPPED",
             severity=ReviewSeverity.INFO,
             category="governance",
-            message=(
-                f"Optional WeasyPrint PDF extra not installed; skipped '{pdf_path.name}'."
-            ),
+            message=(f"Optional WeasyPrint PDF extra not installed; skipped '{pdf_path.name}'."),
             requires_etek_signoff=False,
         )
     try:

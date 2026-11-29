@@ -62,6 +62,8 @@ class PdfPreflightResult(BaseModel):
     inspected_pages: int = Field(ge=1)
     classification: Literal["vector_single", "vector_multipage", "scanned_raster"]
     vector_floor_pages: list[int] = Field(default_factory=list)
+    scanned_floor_pages: list[int] = Field(default_factory=list)
+    ocr_available: bool = False
     pages: list[PdfPagePreflight] = Field(default_factory=list)
     recommended_action: str = ""
 
@@ -199,14 +201,42 @@ def inspect_pdf_document(
                 )
             )
 
+    from cyelec.ingest.ocr_blueprint import is_ocr_available, ocr_classify_scanned_pages
+
+    ocr_ok = is_ocr_available()
+    scanned_floor_pages: list[int] = []
     any_vector = any(p.is_vector for p in pages_out)
     if not any_vector:
         classification: Literal["vector_single", "vector_multipage", "scanned_raster"] = (
             "scanned_raster"
         )
-        action = (
-            "Scanned raster PDF detected (0 CAD vectors). Request the architect's native "
-            ".dwg/.dxf export OR open the Interactive Blueprint Scale & Room Tracer below."
+        if ocr_ok:
+            ocr_titles = ocr_classify_scanned_pages(pdf_path, total_pages, max_pages=max_pages)
+            enriched: list[PdfPagePreflight] = []
+            for p in pages_out:
+                updated_page = p
+                if p.page_no in ocr_titles:
+                    hint, role, fl_lbl, det_sc = ocr_titles[p.page_no]
+                    updated_page = p.model_copy(
+                        update={
+                            "title_hint": hint,
+                            "suggested_role": role,
+                            "suggested_floor": fl_lbl,
+                            "detected_scale": det_sc or p.detected_scale,
+                        }
+                    )
+                if updated_page.suggested_role == "floor_plan":
+                    scanned_floor_pages.append(updated_page.page_no)
+                enriched.append(updated_page)
+            pages_out = enriched
+            order_rank = {"B2": 0, "B1": 1, "GF": 2, "1F": 3, "2F": 4, "3F": 5}
+            fl_by_pno = {p.page_no: p.suggested_floor for p in pages_out}
+            scanned_floor_pages.sort(key=lambda pn: (order_rank.get(fl_by_pno.get(pn, ""), 9), pn))
+        action = f"Scanned architectural PDF ({total_pages} pages, 0 CAD vectors). " + (
+            f"OCR detected {len(scanned_floor_pages)} floor plan page(s) — "
+            "open Blueprint Review to auto-detect rooms & solve."
+            if scanned_floor_pages
+            else "Open Blueprint Review to auto-detect or trace rooms & solve."
         )
     elif len(vector_pages) >= 2:
         classification = "vector_multipage"
@@ -224,6 +254,8 @@ def inspect_pdf_document(
         inspected_pages=len(pages_out),
         classification=classification,
         vector_floor_pages=vector_pages,
+        scanned_floor_pages=scanned_floor_pages,
+        ocr_available=ocr_ok,
         pages=pages_out,
         recommended_action=action,
     )

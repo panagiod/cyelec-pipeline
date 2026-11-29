@@ -141,9 +141,7 @@ def test_bug03_zero_stacked_wall_or_ceiling_devices(
         BenchmarkTemplate.COMMERCIAL_OFFICE,
     ],
 )
-def test_bug04_all_rooms_meet_cibse_target_lux(
-    tmp_path: Path, tmpl: BenchmarkTemplate
-) -> None:
+def test_bug04_all_rooms_meet_cibse_target_lux(tmp_path: Path, tmpl: BenchmarkTemplate) -> None:
     """Bug #4: Luminaire sizing & lumen_checks share one formula so 100% of rooms pass lux."""
     _, res = _solve_benchmark(tmp_path, tmpl)
     assert len(res.design.lumen_checks) > 0
@@ -167,9 +165,7 @@ def test_bug05_ring_final_cable_lengths_realistic(tmp_path: Path) -> None:
 def test_bug06_lps_required_consistent_type12_spd_everywhere(tmp_path: Path) -> None:
     """Bug #6: When IEC 62305-2 requires LPS, SLD, E-301, and BOQ all specify Type 1+2 SPD."""
     brief = ResidentialSystemsBrief(building_height_m=14.0, include_pool=True)
-    _, res = _solve_benchmark(
-        tmp_path, BenchmarkTemplate.VILLA_2STOREY, brief=brief, pv_kva=6.0
-    )
+    _, res = _solve_benchmark(tmp_path, BenchmarkTemplate.VILLA_2STOREY, brief=brief, pv_kva=6.0)
     assert res.design.lightning_risk is not None
     assert res.design.lightning_risk.lps_required is True
 
@@ -244,9 +240,7 @@ def test_bug07_e301_scoped_css_white_headers_no_column_overflow(tmp_path: Path) 
 def test_bug08_sld_contiguous_subboards_no_overlap(tmp_path: Path) -> None:
     """Bug #8: Multi-board SLD groups circuits contiguously so sub-board headers never collide."""
     brief = ResidentialSystemsBrief(include_pool=True, include_knx=True, ev_charger_kw=11.0)
-    _, res = _solve_benchmark(
-        tmp_path, BenchmarkTemplate.VILLA_2STOREY, brief=brief, pv_kva=6.0
-    )
+    _, res = _solve_benchmark(tmp_path, BenchmarkTemplate.VILLA_2STOREY, brief=brief, pv_kva=6.0)
     svg = render_sld_svg(res.design)
     assert 'class="cy-e201"' in svg
     assert not re.search(r"^\s*text\s*\{", svg, flags=re.MULTILINE)
@@ -294,9 +288,7 @@ def test_bug09_no_interfloor_arcs_on_multi_storey_svg(tmp_path: Path) -> None:
         ns = "{http://www.w3.org/2000/svg}"
         for path in root.iter(f"{ns}path"):
             d = path.attrib.get("d", "")
-            m = re.match(
-                r"M\s+([0-9.\-]+),([0-9.\-]+)\s+Q\s+[0-9.\-]+,[0-9.\-]+\s+([0-9.\-]+),", d
-            )
+            m = re.match(r"M\s+([0-9.\-]+),([0-9.\-]+)\s+Q\s+[0-9.\-]+,[0-9.\-]+\s+([0-9.\-]+),", d)
             if m:
                 x1, x2 = float(m.group(1)), float(m.group(3))
                 # GF sits on the left half (<520px) and 1F on the right half (>600px)
@@ -307,9 +299,7 @@ def test_bug09_no_interfloor_arcs_on_multi_storey_svg(tmp_path: Path) -> None:
 def test_bug11_riser_and_site_scoped_css_and_clean_meter_label(tmp_path: Path) -> None:
     """Bug #11: E-202 fixes truncated meter label & scoped CSS; E-104 wraps LPS & scopes CSS."""
     brief = ResidentialSystemsBrief(building_height_m=14.0, include_pool=True)
-    _, res = _solve_benchmark(
-        tmp_path, BenchmarkTemplate.VILLA_2STOREY, brief=brief, pv_kva=6.0
-    )
+    _, res = _solve_benchmark(tmp_path, BenchmarkTemplate.VILLA_2STOREY, brief=brief, pv_kva=6.0)
     riser_svg = render_riser_and_db_svg(res)
     assert 'class="cy-e202"' in riser_svg
     assert not re.search(r"^\s*text\s*\{", riser_svg, flags=re.MULTILINE)
@@ -368,58 +358,43 @@ def test_bug12_dxf_text_seeded_against_underlay_labels(tmp_path: Path) -> None:
 
 
 def test_bugs14_to_20_workbench_ui_markup_and_invariants() -> None:
-    """Bugs #14-#20: Workbench UI includes responsive CSS, zoom, Clear File, Stage 5 & BOQ."""
+    """Bugs #14-#20: React SPA ships responsive CSS, zoom, Clear File, Stage 5 & 10-section BOQ."""
+    from tests.spa_helpers import fetch_spa_bundle
+
     app = create_app()
     client = TestClient(app)
-    resp = client.get("/")
-    assert resp.status_code == 200
-    html = resp.text
+    spa = fetch_spa_bundle(client, "/")
 
-    # Preserved existing test invariants
-    assert "Relocate DB1 on Floorplan" in html
-    assert "briefBox" in html
-    assert "btnSheetElv" in html
-    assert "anchorTargetSel" in html
+    # Responsive grid & breakpoints in built Vite CSS
+    assert ".row2{" in spa.css or ".row2 {" in spa.css
+    assert "820px" in spa.css and "@media" in spa.css
+    assert "480px" in spa.css
+    assert "wb-sidebar-actions" in spa.css
 
-    # Bug #14: .row2 grid & responsive breakpoints
-    assert ".row2 {" in html
-    assert "@media (max-width: 820px)" in html
-    assert "@media (max-width: 480px)" in html
-
-    # Bug #15: Clear uploaded file & override reset
-    assert 'id="btnClearFiles"' in html
-    assert "function clearUploadedFiles(" in html
-    assert "function clearDesignOverrides(" in html
-
-    # Bug #16: Sticky sidebar actions & inline status
-    assert "sidebar-actions" in html
-    assert 'id="btnRunSolve"' in html
-    assert 'id="btnDownloadZip"' in html
-    assert "function setStatus(" in html
-
-    # Bug #17: SVG zoom / fit / fullscreen / Save SVG toolbars on all 5 sheets
-    assert "function zoomSvg(" in html
-    assert 'id="fsModal"' in html
-    for box_id in ("floorplanSvg", "siteSvg", "sldSvg", "riserSvg", "detailsSvg"):
-        assert f"zoomSvg('{box_id}'" in html
-        assert f"openFullscreenSvg('{box_id}'" in html
-
-    # Bug #18: Pending circuit edits bar & dynamic flags badge
-    assert 'id="pendingEditsBar"' in html
-    assert 'id="tabBtnFlags"' in html
-
-    # Bug #19: Stage 5 engineering summary & 10-section grouped BOQ
-    assert 'id="stage5EngSummary"' in html
-    assert "function renderStage5EngineeringSummary(" in html
-    assert "boq-sec-row" in html
-    assert "SEC 01 — Switchgear" in html
-    assert "luminaire_count" in html
-    assert "is_tender_blank_rates" in html
-
-    # Bug #20: Auth Enter-key, gate banner, safe team reset delegation
-    assert 'id="authGateBanner"' in html
-    assert "data-reset-uid=" in html
-    assert "t.boq_rate_overrides.vat_rate" in html
+    # Core interactive controls & Stage 5 / BOQ / Auth features in built React JS bundle
+    for token in (
+        "Relocate DB1 on Floorplan",
+        "briefBox",
+        "btnSheetElv",
+        "anchorTargetSel",
+        "btnClearFiles",
+        "btnRunSolve",
+        "btnDownloadZip",
+        "fsModal",
+        "floorplanSvg",
+        "siteSvg",
+        "sldSvg",
+        "riserSvg",
+        "detailsSvg",
+        "pendingEditsBar",
+        "tabBtnFlags",
+        "stage5EngSummary",
+        "boq-sec-row",
+        "SEC 01 — Switchgear",
+        "authGateBanner",
+        "vat_rate",
+    ):
+        assert token in spa.js, f"Missing expected React SPA token: {token}"
 
 
 def test_e2e_bug22_carry_forward_preserves_all_stage4_stage5_overrides() -> None:
@@ -468,4 +443,3 @@ def test_e2e_bug22_carry_forward_preserves_all_stage4_stage5_overrides() -> None
     assert merged.residential_brief.include_pool is True
     assert merged.residential_brief.include_knx is True
     assert merged.residential_brief.ev_charger_kw == 11.0
-

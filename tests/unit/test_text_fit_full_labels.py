@@ -207,7 +207,5 @@ def test_dxf_sheets_audit_clean_with_long_names(lang: ReportLanguage) -> None:
         render_electrical_layout_dxf(p2),
     ):
         assert len(doc.audit().errors) == 0
-        texts = [
-            str(e.dxf.text) for e in doc.modelspace() if e.dxftype() in {"TEXT", "MTEXT"}
-        ]
+        texts = [str(e.dxf.text) for e in doc.modelspace() if e.dxftype() in {"TEXT", "MTEXT"}]
         assert not any("\u2026" in t for t in texts)

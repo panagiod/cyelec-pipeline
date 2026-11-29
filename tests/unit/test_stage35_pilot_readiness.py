@@ -141,11 +141,7 @@ def test_ws1_dwg_layers_multifloor_and_underlay_preservation(
     # Original per-floor architectural blocks imported via ezdxf Importer
     arch_blocks = [b.name for b in doc.blocks if b.name.startswith("ARCH_FLOOR_")]
     assert len(arch_blocks) == 2
-    all_blk_layers = {
-        e.dxf.layer
-        for bname in arch_blocks
-        for e in doc.blocks.get(bname)
-    }
+    all_blk_layers = {e.dxf.layer for bname in arch_blocks for e in doc.blocks.get(bname)}
     assert "A-CUSTOM-GF-SOFA" in all_blk_layers
     assert "A-CUSTOM-1F-BED" in all_blk_layers
 
@@ -187,9 +183,7 @@ def test_ws2_stampable_cad_blocks_exact_scale_zero_overlaps_and_sld_sheet(
     assert len(rotated) >= 10
 
     # 2. Split conduit layers (Lighting / Power / Dedicated) populated with parallel routes
-    cond_layers = {
-        e.dxf.layer for e in msp.query("LINE") if e.dxf.layer.startswith("E-COND-")
-    }
+    cond_layers = {e.dxf.layer for e in msp.query("LINE") if e.dxf.layer.startswith("E-COND-")}
     assert cond_layers == {"E-COND-LITE", "E-COND-PWR", "E-COND-DED"}
 
     # 3. Zero overlapping electrical TEXT label bounding boxes
@@ -212,9 +206,7 @@ def test_ws2_stampable_cad_blocks_exact_scale_zero_overlaps_and_sld_sheet(
     assert overlaps == 0
 
     # 4. Paper-Space-only sheet border/titleblock when real architect underlay preserved
-    assert not any(
-        e.dxftype() == "LWPOLYLINE" and e.dxf.layer == "E-TITLE" for e in msp
-    )
+    assert not any(e.dxftype() == "LWPOLYLINE" and e.dxf.layer == "E-TITLE" for e in msp)
 
     # 5. Exact true-scale 1:50.0000 viewport on EAC-A3-1-50 (0.00% distortion)
     assert "EAC-A3-1-50" in doc.layouts
@@ -336,12 +328,13 @@ def test_ws4_pilot_invite_gate_login_first_ui_and_password_recovery(
     assert health["auth_required"] is True
     assert health["invite_code_required"] is True
 
-    home = client.get("/")
-    assert home.status_code == 200
-    assert "const AUTH_REQUIRED = true;" in home.text
-    assert "const INVITE_CODE_REQUIRED = true;" in home.text
-    assert 'id="authModal"' in home.text
-    assert 'href="/docs"' not in home.text
+    from tests.spa_helpers import fetch_spa_bundle
+
+    spa = fetch_spa_bundle(client, "/")
+    assert spa.config["authRequired"] is True
+    assert spa.config["inviteCodeRequired"] is True
+    assert spa.config["showApiDocs"] is False
+    assert "authModal" in spa.js
 
     # 2. Invite code gate rejects missing/wrong invite code (403)
     bad_reg = client.post(
@@ -513,8 +506,7 @@ def test_ws4_firestore_store_update_user_password_parity() -> None:
     }
     mock_user_doc.get.return_value = mock_snap
     (
-        mock_client.collection.return_value.document.return_value
-        .collection.return_value.document.return_value
+        mock_client.collection.return_value.document.return_value.collection.return_value.document.return_value
     ) = mock_user_doc
 
     store = FirestoreWorkspaceStore(firestore_client=mock_client, blob_store=MagicMock())
@@ -546,12 +538,8 @@ def test_ws5_corridor_cg_grouping_warning_and_derating_propagation() -> None:
         rc.max_parallel_circuits_on_trunk for rc in baseline.spatial.routed_circuits
     )
     assert peak_corridor >= 4
-    assert any(
-        f.code == "CONDUIT_CORRIDOR_GROUPING_CHECK" for f in baseline.design.review_flags
-    )
-    assert any(
-        f.code == "CORRIDOR_CG_GROUPING_APPLIED" for f in grouped.design.review_flags
-    )
+    assert any(f.code == "CONDUIT_CORRIDOR_GROUPING_CHECK" for f in baseline.design.review_flags)
+    assert any(f.code == "CORRIDOR_CG_GROUPING_APPLIED" for f in grouped.design.review_flags)
 
     # Co-routed circuits receive BS 7671 Table 4C1 Cg < 1.0 and remain thermally compliant
     base_by_id = {c.spec.circuit_id: c for c in baseline.design.circuits}

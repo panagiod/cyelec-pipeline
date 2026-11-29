@@ -228,9 +228,7 @@ def evaluate_against_reference(
                 "UNDERSIZED_SAFETY_FAIL",
                 "MISSING_CATEGORY",
             ] = "UNDERSIZED_SAFETY_FAIL"
-            note = (
-                f"Cable undersized vs reference ({min_csa:g} mm² < {rspec.cable_mm2:g} mm²)."
-            )
+            note = f"Cable undersized vs reference ({min_csa:g} mm² < {rspec.cable_mm2:g} mm²)."
             safety_failures.append(f"{rspec.category.value}: {note}")
         elif min_in < rspec.breaker_in_a:
             status = "UNDERSIZED_SAFETY_FAIL"
@@ -355,9 +353,7 @@ def render_evaluation_md(report: EvaluationReport) -> str:
     brk_str = "ADEQUATE" if report.main_breaker_adequate else "LOWER"
     max_a_delta = _pct_delta(report.max_phase_a_actual, report.max_phase_a_ref)
     imb_str = (
-        f"{report.imbalance_pct_actual:.2f}%"
-        if report.imbalance_pct_actual is not None
-        else "1P"
+        f"{report.imbalance_pct_actual:.2f}%" if report.imbalance_pct_actual is not None else "1P"
     )
     cond_ref = f"{report.conduit_ref_m:.1f}" if report.conduit_ref_m else "-"
     boq_ref = f"€{report.boq_ref_eur:,.2f}" if report.boq_ref_eur else "-"
@@ -452,9 +448,7 @@ def render_evaluation_html(report: EvaluationReport) -> str:
             f"<td>{esc(r.note)}</td></tr>"
         )
     cat_rows_html = "".join(cat_parts)
-    obs_html = (
-        "".join(f"<li>{esc(o)}</li>" for o in report.review_observations) or "<li>None</li>"
-    )
+    obs_html = "".join(f"<li>{esc(o)}</li>" for o in report.review_observations) or "<li>None</li>"
     fail_html = (
         "".join(f"<li><strong>{esc(s)}</strong></li>" for s in report.safety_failures)
         or "<li>None — zero safety regressions</li>"

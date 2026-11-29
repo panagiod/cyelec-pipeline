@@ -32,9 +32,7 @@ def _dxf_box_text(
     lh = h * 1.35
     y0 = mid_y - h / 2 + (len(lines) - 1) * lh / 2
     for i, ln in enumerate(lines):
-        msp.add_text(ln, dxfattribs={"layer": layer, "height": h}).set_placement(
-            (x, y0 - i * lh)
-        )
+        msp.add_text(ln, dxfattribs={"layer": layer, "height": h}).set_placement((x, y0 - i * lh))
 
 
 def _dxf_card_lines(brd: DinRailBoardLayout) -> _CardText:
@@ -297,9 +295,7 @@ def _box_lines(
     text: str, box_w: float, font_px: float, *, min_font_px: float, bold: bool = True
 ) -> tuple[list[str], float]:
     """Fit a riser box label into <= 2 lines of `box_w` (font stepped down, never truncated)."""
-    return fit_text_lines(
-        text, box_w, font_px, max_lines=2, min_font_px=min_font_px, bold=bold
-    )
+    return fit_text_lines(text, box_w, font_px, max_lines=2, min_font_px=min_font_px, bold=bold)
 
 
 def _svg_box_text(
@@ -319,9 +315,7 @@ def _svg_box_text(
     ]
 
 
-def _row_label(
-    row_no: int, used: int, cap: int, items: list[str], rail_label: str = ""
-) -> str:
+def _row_label(row_no: int, used: int, cap: int, items: list[str], rail_label: str = "") -> str:
     """Full DIN-rail row label listing EVERY circuit item (wrapped by the caller)."""
     tag = f" [{rail_label}]" if rail_label else ""
     return f"Row {row_no}{tag} ({used}/{cap}M): " + ", ".join(items)
@@ -360,9 +354,7 @@ def _card_layout(brd: DinRailBoardLayout) -> _CardText:
     return head_lines, encl_lines, sel_lines, row_lines
 
 
-def _card_height(
-    head: list[str], encl: list[str], sel: list[str], rows: list[list[str]]
-) -> float:
+def _card_height(head: list[str], encl: list[str], sel: list[str], rows: list[list[str]]) -> float:
     h = 19.0 + (len(head) - 1) * 15.0 + len(encl) * 12.0 + 4.0 + len(sel) * 14.0 + 2.0
     for rl in rows:
         h += len(rl) * 11.0 + 3.0 + 9.0 + 9.0
@@ -487,9 +479,7 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
         'stroke="#2f855a" stroke-width="2.5" />'
     )
 
-    def box(
-        cx: float, ly: float, w: float, h: float, fill: str, stroke: str, sw: float
-    ) -> str:
+    def box(cx: float, ly: float, w: float, h: float, fill: str, stroke: str, sw: float) -> str:
         stroke_attr = f' stroke="{stroke}" stroke-width="{sw}"' if stroke else ""
         return (
             f'  <rect x="{cx - w / 2:g}" y="{ly - h - 2:g}" width="{w:g}" height="{h:g}" '

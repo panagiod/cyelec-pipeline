@@ -284,9 +284,7 @@ def test_firm_auth_rbac_matrix_and_instant_revocation(
 # ----------------------------------------------------------------------
 # 3. Demo-Lock Guard & Mocked Google OIDC SSO
 # ----------------------------------------------------------------------
-def test_demo_lock_and_google_oidc_sso(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_demo_lock_and_google_oidc_sso(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CYELEC_AUTH_REQUIRED", "0")
     monkeypatch.setenv("CYELEC_DEMO_LOCK_TENANT_MUTATIONS", "1")
     monkeypatch.delenv("CYELEC_GOOGLE_CLIENT_ID", raising=False)

@@ -53,9 +53,7 @@ def compute_room_wet_zones(
     exclusion_radius_m: float,
 ) -> RoomWetZones | None:
     """Compute BS 7671 Section 701 Zone 0/1/2 and EAC socket exclusion polygons for one room."""
-    wet_fixtures = [
-        f for f in room.fixtures if f.fixture_type in ("bathtub", "shower_tray")
-    ]
+    wet_fixtures = [f for f in room.fixtures if f.fixture_type in ("bathtub", "shower_tray")]
     if not wet_fixtures:
         return None
 

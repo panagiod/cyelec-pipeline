@@ -44,10 +44,7 @@ GENERAL_NOTES_CYPRUS: list[str] = [
         "6. EQUIPOTENTIAL BONDING: 10MM2 CU MAIN BONDING TO INCOMING WATER, "
         "GAS & EXTRANEOUS METALWORK."
     ),
-    (
-        "7. WET ROOMS (SEC. 701): NO 13A SOCKETS WITHIN EAC 3.0M EXCLUSION; "
-        "MIN IP44 LIGHTS & FAN."
-    ),
+    ("7. WET ROOMS (SEC. 701): NO 13A SOCKETS WITHIN EAC 3.0M EXCLUSION; MIN IP44 LIGHTS & FAN."),
     "8. DISTRIBUTION BOARD: NON-COMBUSTIBLE ENCLOSURE (REG 421.1.201) WITH MIN 20% SPARE WAYS.",
     (
         "9. VERIFY EXACT EAC METER CABINET (EAC-MC) & EARTH PIT (EP) LOCATION "
@@ -568,8 +565,7 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
         bar_extra = 0
         y0 = 47 if len(side_lines) == 1 else 40
         sub_svg = "\n".join(
-            f'  <text x="1286" y="{y0 + k * 14}" text-anchor="end" class="wsub">'
-            f"{escape(ln)}</text>"
+            f'  <text x="1286" y="{y0 + k * 14}" text-anchor="end" class="wsub">{escape(ln)}</text>'
             for k, ln in enumerate(side_lines)
         )
     else:

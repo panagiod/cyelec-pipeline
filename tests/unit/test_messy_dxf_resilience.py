@@ -171,9 +171,7 @@ def test_cyprus_greeklish_and_abbreviated_room_labels() -> None:
     ]
     for raw, expected in cases:
         res = classify_room_label(raw, std.room_templates, room_id="R1")
-        assert res.normalized_type == expected, (
-            f"Failed for '{raw}': got {res.normalized_type}"
-        )
+        assert res.normalized_type == expected, f"Failed for '{raw}': got {res.normalized_type}"
         assert res.method in ("tier1_exact", "tier1_substring")
 
 

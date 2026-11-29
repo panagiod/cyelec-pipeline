@@ -216,11 +216,7 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
                 (fn for fn in first_kitchen.furniture if fn.furniture_type == "stove"), None
             )
             counter_furn = next(
-                (
-                    fn
-                    for fn in first_kitchen.furniture
-                    if fn.furniture_type == "kitchen_counter"
-                ),
+                (fn for fn in first_kitchen.furniture if fn.furniture_type == "kitchen_counter"),
                 None,
             )
             fcu_specs = [
@@ -300,8 +296,7 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
                     r
                     for r in building.rooms
                     if r.floor == flr
-                    and r.normalized_type
-                    in (RoomType.CORRIDOR, RoomType.UTILITY, RoomType.STORAGE)
+                    and r.normalized_type in (RoomType.CORRIDOR, RoomType.UTILITY, RoomType.STORAGE)
                 ),
                 next(r for r in building.rooms if r.floor == flr),
             )

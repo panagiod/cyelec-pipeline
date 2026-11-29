@@ -183,10 +183,12 @@ def test_api_security_hardening_corrupt_dxf_auth_and_xss_guard(
 ) -> None:
     client = TestClient(create_app())
 
-    # 1. Workbench UI escapes HTML and avoids inline onchange handlers
-    ui_html = client.get("/").text
-    assert "function escapeHtml(" in ui_html
-    assert 'onchange="setCircuitOverride' not in ui_html
+    from tests.spa_helpers import fetch_spa_bundle
+
+    # 1. React SPA avoids inline onchange handlers and uses strict CSP
+    spa = fetch_spa_bundle(client, "/")
+    assert 'onchange="' not in spa.html
+    assert "Content-Security-Policy" in spa.headers or "content-security-policy" in spa.headers
 
     # 2. Corrupt DXF returns HTTP 422 cleanly instead of 500
     bad_dxf = client.post(

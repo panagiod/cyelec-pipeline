@@ -109,9 +109,7 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
         lt = math.log10(max(0.01, min(1000.0, t_s)))
         return py1 - ((lt - log_t_min) / (log_t_max - log_t_min)) * ph
 
-    def poly_band(
-        lo: list[tuple[float, float]], hi: list[tuple[float, float]]
-    ) -> str:
+    def poly_band(lo: list[tuple[float, float]], hi: list[tuple[float, float]]) -> str:
         pts = [(map_x(i), map_y(t)) for i, t in lo] + [
             (map_x(i), map_y(t)) for i, t in reversed(hi)
         ]
@@ -560,8 +558,7 @@ def _render_selectivity_board_table(
                     ],
                     f'  <text x="372" y="{row_y:.1f}" class="t-xs">'
                     f"{b.ik3_max_ka:.2f} / {b.ik1_min_ka:.2f}</text>",
-                    f'  <text x="468" y="{row_y:.1f}" class="t-xs">'
-                    f"{b.device_icu_ka:g} kA</text>",
+                    f'  <text x="468" y="{row_y:.1f}" class="t-xs">{b.device_icu_ka:g} kA</text>',
                     f'  <text x="536" y="{row_y:.1f}" class="t-xs">'
                     f"{b.discrimination_limit_is_ka:.1f} kA</text>",
                     *[
@@ -596,9 +593,7 @@ def export_selectivity_deliverables(
     if export_pdf:
         # NOTE: the exporters return (pdf_path | None, ReviewFlag | None); a None flag means
         # success. Register the sheet whenever a PDF path is returned.
-        pdf_path, _flag = export_svg_sheet_to_pdf(
-            svg_path, out_dir / "E203_selectivity_curves.pdf"
-        )
+        pdf_path, _flag = export_svg_sheet_to_pdf(svg_path, out_dir / "E203_selectivity_curves.pdf")
         if pdf_path is not None and pdf_path.exists():
             out["e203_selectivity_pdf"] = pdf_path
     return out

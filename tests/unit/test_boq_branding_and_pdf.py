@@ -62,9 +62,7 @@ def test_cyprus_boq_excel_formulas_and_vat_math(tmp_path: Path) -> None:
     ws3 = wb["Bill of Quantities"]
     # First line item formula =ROUND(F5*G5,2)
     assert str(ws3["H5"].value) == "=ROUND(F5*G5,2)"
-    formulas_col_h = [
-        str(ws3.cell(row=r, column=8).value or "") for r in range(1, ws3.max_row + 1)
-    ]
+    formulas_col_h = [str(ws3.cell(row=r, column=8).value or "") for r in range(1, ws3.max_row + 1)]
     assert any(f.startswith("=SUM(H5:") for f in formulas_col_h)
     assert any("*0.19,2)" in f for f in formulas_col_h)
 
