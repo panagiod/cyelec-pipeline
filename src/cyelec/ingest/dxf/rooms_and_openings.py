@@ -9,9 +9,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon
+from shapely.geometry import box as shapely_box
 from shapely.ops import unary_union
 
+from cyelec.ingest.arch_symbols import ArchitecturalSign, detect_room_vector_signs
+from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understanding
 from cyelec.ingest.dxf.geometry import (
     _classify_fixture_type,
     _find_containing_room,
@@ -26,6 +29,8 @@ from cyelec.ingest.room_classifier import (
     RoomClassifierFallback,
     classify_room_label,
     clean_room_label,
+    is_architectural_note_or_titleblock,
+    is_non_habitable_void_label,
 )
 from cyelec.models.building import (
     DistributionBoardAnchor,
@@ -44,13 +49,148 @@ from cyelec.standards_loader import StandardsBundle
 _logger = logging.getLogger(__name__)
 
 
+def _split_polygon_orthogonally(
+    poly: Polygon,
+    anchors: list[tuple[Point, str, RoomType]],
+) -> list[Polygon]:
+    """Recursively partition a merged multi-label CAD room polygon via orthogonal axis cuts."""
+    if len(anchors) <= 1:
+        return [poly]
+
+    xs = [float(pt.x) for pt, _, _ in anchors]
+    ys = [float(pt.y) for pt, _, _ in anchors]
+    minx, miny, maxx, maxy = poly.bounds
+    pad = 100.0
+
+    if (max(xs) - min(xs)) >= (max(ys) - min(ys)):
+        ordered = sorted(anchors, key=lambda item: float(item[0].x))
+        gaps = [
+            (float(ordered[i + 1][0].x) - float(ordered[i][0].x), i)
+            for i in range(len(ordered) - 1)
+        ]
+        max_gap, idx = max(gaps)
+        if max_gap < 400.0:
+            return [poly]
+        cut = (float(ordered[idx][0].x) + float(ordered[idx + 1][0].x)) * 0.5
+        box_a = shapely_box(minx - pad, miny - pad, cut, maxy + pad)
+        box_b = shapely_box(cut, miny - pad, maxx + pad, maxy + pad)
+    else:
+        ordered = sorted(anchors, key=lambda item: float(item[0].y))
+        gaps = [
+            (float(ordered[i + 1][0].y) - float(ordered[i][0].y), i)
+            for i in range(len(ordered) - 1)
+        ]
+        max_gap, idx = max(gaps)
+        if max_gap < 400.0:
+            return [poly]
+        cut = (float(ordered[idx][0].y) + float(ordered[idx + 1][0].y)) * 0.5
+        box_a = shapely_box(minx - pad, miny - pad, maxx + pad, cut)
+        box_b = shapely_box(minx - pad, cut, maxx + pad, maxy + pad)
+
+    def _largest_poly(geom: object) -> Polygon | None:
+        if isinstance(geom, Polygon) and not geom.is_empty:
+            return geom
+        if isinstance(geom, MultiPolygon):
+            parts = [g for g in geom.geoms if isinstance(g, Polygon) and not g.is_empty]
+            return max(parts, key=lambda g: g.area) if parts else None
+        return None
+
+    part_a = _largest_poly(poly.intersection(box_a))
+    part_b = _largest_poly(poly.intersection(box_b))
+    if part_a is None or part_b is None or part_a.area < 1_000_000.0 or part_b.area < 1_000_000.0:
+        return [poly]
+
+    return _split_polygon_orthogonally(part_a, ordered[: idx + 1]) + _split_polygon_orthogonally(
+        part_b, ordered[idx + 1 :]
+    )
+
+
+def _split_merged_multi_label_polygons(
+    room_raw_polys: list[Polygon],
+    text_labels: list[tuple[str, Point, str]],
+    std: StandardsBundle,
+    flags: list[ReviewFlag],
+) -> list[Polygon]:
+    """Split polygons where unbridged interior doorways merged distinct labelled rooms."""
+    tmpl_std = std.room_templates
+    out_polys: list[Polygon] = []
+    split_count = 0
+
+    for poly in room_raw_polys:
+        anchors: list[tuple[Point, str, RoomType]] = []
+        for raw_t, pt, _lay in text_labels:
+            if not (poly.contains(pt) or poly.touches(pt)):
+                continue
+            if is_architectural_note_or_titleblock(raw_t) or is_non_habitable_void_label(raw_t):
+                continue
+            cleaned = clean_room_label(raw_t)
+            if not cleaned:
+                continue
+            cls = classify_room_label(cleaned, tmpl_std)
+            if cls.confidence < 0.90:
+                continue
+            # Deduplicate nearby identical/stacked texts (< 900 mm apart)
+            if any(pt.distance(ept) < 900.0 for ept, _, _ in anchors):
+                continue
+            anchors.append((pt, cleaned, cls.normalized_type))
+
+        if len(anchors) < 2:
+            out_polys.append(poly)
+            continue
+
+        types = {rt for _, _, rt in anchors}
+        # Preserve single open-plan Kitchen/Dining/Living spaces and Utility/Storage combos
+        if len(anchors) <= 3 and types <= {
+            RoomType.KITCHEN,
+            RoomType.LIVING_ROOM,
+            RoomType.KITCHEN_LIVING,
+        }:
+            out_polys.append(poly)
+            continue
+        if len(anchors) == 2 and types == {RoomType.UTILITY, RoomType.STORAGE}:
+            out_polys.append(poly)
+            continue
+
+        # Only split when anchors are clearly separated rooms (>= 1200 mm apart)
+        max_sep = max(
+            anchors[i][0].distance(anchors[j][0])
+            for i in range(len(anchors))
+            for j in range(i + 1, len(anchors))
+        )
+        if max_sep < 1200.0:
+            out_polys.append(poly)
+            continue
+
+        pieces = _split_polygon_orthogonally(poly, anchors)
+        if len(pieces) > 1:
+            split_count += len(pieces) - 1
+            out_polys.extend(pieces)
+        else:
+            out_polys.append(poly)
+
+    if split_count > 0:
+        flags.append(
+            ReviewFlag(
+                code="OPEN_PLAN_MULTI_LABEL_SPLIT",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Separated {split_count} merged multi-label room boundary(ies) via "
+                    "orthogonal architectural partitioning to preserve distinct room circuits."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
+    return out_polys
+
+
 def _resolve_leader_and_near_room_texts(
     room_raw_polys: list[Polygon],
     text_labels: list[tuple[str, Point, str]],
     leader_arrows: list[tuple[Point, Point]],
     std: StandardsBundle,
 ) -> dict[int, list[str]]:
-    """Map external DXF LEADER arrows and near-boundary veranda labels to room indices."""
+    """Map external DXF LEADER arrows and near-boundary architectural room labels to rooms."""
     tmpl_std = std.room_templates
     outside_text_indices: list[int] = [
         ti
@@ -87,30 +227,42 @@ def _resolve_leader_and_near_room_texts(
         i
         for i, p in enumerate(room_raw_polys)
         if not leader_texts_by_room_idx.get(i)
-        and not any(p.contains(pt) or p.touches(pt) for _t, pt, _l in text_labels)
+        and not any(
+            (p.contains(pt) or p.touches(pt)) and not is_architectural_note_or_titleblock(t)
+            for t, pt, _l in text_labels
+        )
     ]
+    # Snap near-boundary architectural room labels whose MTEXT origin sits just outside a wall
+    snap_candidates: list[tuple[float, int, int, str]] = []
     for ti in outside_text_indices:
         if ti in consumed_outside_text:
             continue
         txt_val, txt_pt, _ = text_labels[ti]
-        cls_probe = classify_room_label(clean_room_label(txt_val), tmpl_std)
-        if cls_probe.confidence < 0.90 or cls_probe.normalized_type not in (
-            RoomType.VERANDA,
-            RoomType.CORRIDOR,
-        ):
+        if is_architectural_note_or_titleblock(txt_val) or is_non_habitable_void_label(txt_val):
             continue
+        cls_probe = classify_room_label(clean_room_label(txt_val), tmpl_std)
+        if cls_probe.confidence < 0.90:
+            continue
+        max_snap_mm = (
+            1800.0 if cls_probe.normalized_type in (RoomType.VERANDA, RoomType.CORRIDOR) else 950.0
+        )
         best_ri: int | None = None
-        best_d = 1800.0
+        best_d = max_snap_mm
         for ri in unlabelled_room_indices:
-            if leader_texts_by_room_idx.get(ri):
-                continue
             d = float(room_raw_polys[ri].distance(txt_pt))
             if d < best_d:
                 best_d = d
                 best_ri = ri
         if best_ri is not None:
-            consumed_outside_text.add(ti)
-            leader_texts_by_room_idx[best_ri].append(txt_val)
+            snap_candidates.append((best_d, ti, best_ri, txt_val))
+
+    snap_candidates.sort(key=lambda item: item[0])
+    for _dist, ti, ri, txt_val in snap_candidates:
+        if ti in consumed_outside_text or leader_texts_by_room_idx.get(ri):
+            continue
+        consumed_outside_text.add(ti)
+        leader_texts_by_room_idx[ri].append(txt_val)
+
     return leader_texts_by_room_idx
 
 
@@ -123,15 +275,17 @@ def _classify_single_room_polygon(
     tier2_fallback: RoomClassifierFallback | None,
     flags: list[ReviewFlag],
     room_flags_by_id: dict[str, list[ReviewFlag]],
-) -> Room:
-    """Resolve best label/classification for one room polygon and construct its Room model."""
+) -> tuple[Room, bool]:
+    """Resolve best label/classification for one room polygon; returns (Room, is_locked)."""
     tmpl_std = std.room_templates
-    if inside_texts:
-        best_label = clean_room_label(inside_texts[0])
+    filtered_texts = [t for t in inside_texts if not is_architectural_note_or_titleblock(t)]
+    effective_texts = filtered_texts
+    if effective_texts:
+        best_label = clean_room_label(effective_texts[0])
         best_cls = classify_room_label(
             best_label, tmpl_std, room_id=rid, tier2_fallback=tier2_fallback
         )
-        if len(inside_texts) > 1:
+        if len(effective_texts) > 1:
             candidates = [
                 (
                     clean_room_label(t),
@@ -142,7 +296,7 @@ def _classify_single_room_polygon(
                         tier2_fallback=tier2_fallback,
                     ),
                 )
-                for t in inside_texts
+                for t in effective_texts
             ]
             joined_lbl = " ".join(c[0] for c in candidates if c[0] and not c[0][0].isdigit())
             if joined_lbl:
@@ -237,30 +391,79 @@ def _classify_single_room_polygon(
             raw_label, tmpl_std, room_id=rid, tier2_fallback=tier2_fallback
         )
 
-    if cls_res.flag is not None and inside_texts:
+    if cls_res.flag is not None and effective_texts:
         room_flags_by_id[rid].append(cls_res.flag)
 
+    is_locked = bool(effective_texts) and cls_res.confidence >= 0.75
     rt = tmpl_std.rooms[cls_res.normalized_type]
     ring_coords = list(poly.exterior.coords)[:-1]
     poly_pts = [Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in ring_coords]
     used_wall_poly = any(f.code == "ROOMS_POLYGONIZED_FROM_WALLS" for f in flags)
     det_conf = score_room_detection_confidence(
         poly,
-        has_matched_text_label=bool(inside_texts),
+        has_matched_text_label=is_locked,
         from_explicit_room_layer=not used_wall_poly,
         from_pdf_vector=False,
     )
-    return Room(
-        id=rid,
-        raw_label=cls_res.cleaned_label or raw_label,
-        normalized_type=cls_res.normalized_type,
-        polygon_mm=poly_pts,
-        area_m2=round(float(poly.area) / 1_000_000.0, 4),
-        is_wet_room=rt.is_wet_room,
-        is_outdoor=rt.is_outdoor,
-        ambient_temp_c=(std.eac_rules.ambient_defaults_c.roof_outdoor_c if rt.is_outdoor else None),
-        fixtures=[],
-        detection_confidence=det_conf,
+    return (
+        Room(
+            id=rid,
+            raw_label=cls_res.cleaned_label or raw_label,
+            normalized_type=cls_res.normalized_type,
+            polygon_mm=poly_pts,
+            area_m2=round(float(poly.area) / 1_000_000.0, 4),
+            is_wet_room=rt.is_wet_room,
+            is_outdoor=rt.is_outdoor,
+            ambient_temp_c=(
+                std.eac_rules.ambient_defaults_c.roof_outdoor_c if rt.is_outdoor else None
+            ),
+            fixtures=[],
+            detection_confidence=det_conf,
+        ),
+        is_locked,
+    )
+
+
+def _is_titleblock_or_void_cell(
+    poly: Polygon,
+    inside_texts: list[str],
+    std: StandardsBundle,
+) -> bool:
+    """Return True if a CAD cell is a pure titleblock box or a non-habitable void (O.T.S./VOID)."""
+    if not inside_texts:
+        return False
+    if all(
+        is_non_habitable_void_label(t) or is_architectural_note_or_titleblock(t)
+        for t in inside_texts
+    ):
+        if any(is_non_habitable_void_label(t) for t in inside_texts):
+            return True
+        if (poly.area / 1_000_000.0) <= 12.0 and any(
+            any(
+                kw in t.lower()
+                for kw in (
+                    "designer",
+                    "college",
+                    "foundation",
+                    "project title",
+                    "sheet no",
+                    "checked by",
+                    "drawn by",
+                    "date:",
+                )
+            )
+            for t in inside_texts
+        ):
+            return True
+    # Also exclude a compact box whose ONLY non-note text is a pure void label
+    non_notes = [t for t in inside_texts if not is_architectural_note_or_titleblock(t)]
+    return bool(
+        non_notes
+        and all(is_non_habitable_void_label(t) for t in non_notes)
+        and not any(
+            classify_room_label(clean_room_label(t), std.room_templates).confidence >= 0.90
+            for t in non_notes
+        )
     )
 
 
@@ -270,8 +473,8 @@ def _build_and_classify_rooms(
     std: StandardsBundle,
     tier2_fallback: RoomClassifierFallback | None,
     flags: list[ReviewFlag],
-) -> tuple[list[Room], list[tuple[str, Polygon]], dict[str, list[ReviewFlag]]]:
-    """Pass 2: polygonize walls if needed, filter outer shells & classify room labels."""
+) -> tuple[list[Room], list[tuple[str, Polygon]], dict[str, list[ReviewFlag]], set[str]]:
+    """Pass 2: polygonize walls if needed, filter outer shells/voids & classify room labels."""
     room_raw_polys = scan.room_raw_polys
     wall_lines = scan.wall_lines
     layer0_lines = scan.layer0_lines
@@ -397,6 +600,33 @@ def _build_and_classify_rooms(
             f"DXF '{dxf_path}'. Use DxfLayerMapping to map custom architect layers."
         )
 
+    # Split merged multi-label polygons (e.g. open doorways joining BEDROOM + TOILET + DINING)
+    room_raw_polys = _split_merged_multi_label_polygons(room_raw_polys, text_labels, std, flags)
+
+    # Exclude non-habitable voids (O.T.S./OPEN TO BELOW) and titleblock cells when real rooms exist
+    non_void_polys = [
+        p
+        for p in room_raw_polys
+        if not _is_titleblock_or_void_cell(
+            p, [t for t, pt, _ in text_labels if p.contains(pt) or p.touches(pt)], std
+        )
+    ]
+    if non_void_polys and len(non_void_polys) < len(room_raw_polys):
+        excluded_n = len(room_raw_polys) - len(non_void_polys)
+        room_raw_polys = non_void_polys
+        flags.append(
+            ReviewFlag(
+                code="DXF_VOIDS_AND_TITLEBLOCKS_EXCLUDED",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Excluded {excluded_n} non-habitable void / O.T.S. / titleblock cell(s) "
+                    "from electrical room scheduling."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
+
     room_raw_polys.sort(key=lambda p: (-round(p.centroid.y, 1), round(p.centroid.x, 1)))
     leader_texts_by_room_idx = _resolve_leader_and_near_room_texts(
         room_raw_polys, text_labels, leader_arrows, std
@@ -405,22 +635,30 @@ def _build_and_classify_rooms(
     rooms: list[Room] = []
     room_poly_pairs: list[tuple[str, Polygon]] = []
     room_flags_by_id: dict[str, list[ReviewFlag]] = defaultdict(list)
+    locked_room_ids: set[str] = set()
 
     for idx, poly in enumerate(room_raw_polys, start=1):
         rid = f"R{idx}"
         room_poly_pairs.append((rid, poly))
         inside_texts = [t for t, pt, _ in text_labels if poly.contains(pt) or poly.touches(pt)]
-        if not inside_texts and leader_texts_by_room_idx.get(idx - 1):
+        valid_inside = [t for t in inside_texts if not is_architectural_note_or_titleblock(t)]
+        if not valid_inside and leader_texts_by_room_idx.get(idx - 1):
             inside_texts = list(leader_texts_by_room_idx[idx - 1])
-        rooms.append(
-            _classify_single_room_polygon(
-                idx, rid, poly, inside_texts, std, tier2_fallback, flags, room_flags_by_id
-            )
+        room_obj, is_locked = _classify_single_room_polygon(
+            idx, rid, poly, inside_texts, std, tier2_fallback, flags, room_flags_by_id
         )
+        rooms.append(room_obj)
+        if is_locked:
+            locked_room_ids.add(rid)
 
     used_layer0_fallback = any(f.code == "WALLS_INFERRED_FROM_LAYER_0" for f in flags)
     unlabelled_count = sum(1 for r in rooms if r.raw_label.startswith("Unnamed Room"))
-    if used_layer0_fallback and len(rooms) > 40 and unlabelled_count == len(rooms):
+    if (
+        used_layer0_fallback
+        and len(rooms) > 40
+        and unlabelled_count == len(rooms)
+        and not text_labels
+    ):
         raise ValueError(
             f"Input DXF '{dxf_path.name}' appears to be an unlayered raw vector/PDF export "
             f"({len(rooms)} unlabelled cells on layer '0' and 0 readable DXF room text labels). "
@@ -431,7 +669,7 @@ def _build_and_classify_rooms(
     scan.room_raw_polys = room_raw_polys
     scan.wall_lines = wall_lines
     scan.door_arcs = door_arcs
-    return rooms, room_poly_pairs, room_flags_by_id
+    return rooms, room_poly_pairs, room_flags_by_id, locked_room_ids
 
 
 def _attach_fixtures_and_furniture(
@@ -718,3 +956,68 @@ def _build_walls_openings_and_db(
         )
 
     return walls, doors, windows, db_anchor
+
+
+def _enhance_dxf_rooms_architecturally(
+    scan: _DxfScanResult,
+    rooms: list[Room],
+    room_poly_pairs: list[tuple[str, Polygon]],
+    doors: list[DoorOpening],
+    windows: list[WindowOpening],
+    locked_room_ids: set[str],
+    std: StandardsBundle,
+    flags: list[ReviewFlag],
+    *,
+    source_hint: str = "",
+) -> None:
+    """Pass 5: fuse DXF block signs, raw vector geometric signs & spatial topology reasoning."""
+    poly_by_rid = dict(room_poly_pairs)
+    signs_by_room: dict[str, list[ArchitecturalSign]] = defaultdict(list)
+
+    # 1. Attach INSERT block signs to their enclosing or nearest room (<= 550 mm)
+    for bsign in scan.block_signs:
+        pt = Point(bsign.centroid_mm.x_mm, bsign.centroid_mm.y_mm)
+        target_rid = _find_containing_room(pt, room_poly_pairs, max_fallback_dist_mm=550.0)
+        if target_rid is not None:
+            signs_by_room[target_rid].append(bsign)
+
+    # 2. Pure geometric vector sign detection inside unlocked rooms (stairs, lift X, hob, bed...)
+    has_sym_geom = bool(scan.symbol_lines or scan.symbol_arcs or scan.symbol_circles)
+    if has_sym_geom:
+        for r in rooms:
+            if r.id in locked_room_ids:
+                continue
+            rpoly = poly_by_rid.get(r.id)
+            if rpoly is None:
+                continue
+            vec_signs = detect_room_vector_signs(
+                rpoly,
+                lines=scan.symbol_lines,
+                arcs=scan.symbol_arcs,
+                circles=scan.symbol_circles,
+            )
+            if vec_signs:
+                signs_by_room[r.id].extend(vec_signs)
+
+    # 3. Also treat rooms already promoted earlier by fixtures/doors as locked only if already named
+    effective_locked = set(locked_room_ids)
+    for r in rooms:
+        if (
+            r.id not in effective_locked
+            and not r.raw_label.lower().startswith("unnamed room")
+            and r.normalized_type != RoomType.STORAGE
+        ):
+            effective_locked.add(r.id)
+
+    enhance_rooms_with_arch_understanding(
+        rooms=rooms,
+        room_polys=poly_by_rid,
+        doors=doors,
+        windows=windows,
+        signs_by_room=signs_by_room,
+        locked_room_ids=effective_locked,
+        std=std,
+        flags=flags,
+        source_hint=source_hint,
+        allow_topology_inference=True,
+    )

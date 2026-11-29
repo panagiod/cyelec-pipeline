@@ -7,6 +7,7 @@ import math
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
+from shapely.prepared import prep
 
 from cyelec.models.building import (
     BuildingModel,
@@ -102,36 +103,13 @@ def _local_wall_angle(room: Room, x_mm: float, y_mm: float) -> float:
     return round(best_ang, 1)
 
 
-def _decollide_placed_devices(
-    building: BuildingModel,
-    devices: list[PlacedDevice],
-    wet_zones: list[RoomWetZones],
-    *,
-    meter_override: Point2D | None = None,
-    earth_pit_override: Point2D | None = None,
-    telecom_override: Point2D | None = None,
-) -> list[PlacedDevice]:
-    """Deterministically separate colliding ceiling, wall & exterior devices while keeping rules."""
-    if not devices or not building.rooms:
-        return devices
-
-    rooms_by_id = {r.id: r for r in building.rooms}
-    rpoly_by_id = {r.id: Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in building.rooms}
-    wz_by_room = {w.room_id: w for w in wet_zones}
-
-    win_parts = [
-        LineString([(w.start.x_mm, w.start.y_mm), (w.end.x_mm, w.end.y_mm)]).buffer(120.0)
-        for w in building.windows
-    ]
-    all_window_buf: BaseGeometry = unary_union(win_parts) if win_parts else Polygon()
-    door_parts = [_door_forbidden_geometry(d) for d in building.doors]
-    all_door_buf: BaseGeometry = unary_union(door_parts) if door_parts else Polygon()
-
-    updated: list[PlacedDevice] = list(devices)
-
-    # Pass A: Ceiling devices (separate exhaust fans, smoke/heat & Wi-Fi APs from luminaires)
+def _decollide_ceiling_devices(
+    updated: list[PlacedDevice],
+    rooms_by_id: dict[str, Room],
+    rpoly_by_id: dict[str, Polygon],
+) -> None:
+    """Pass A: Separate exhaust fans, smoke/heat detectors & Wi-Fi APs from luminaires."""
     accepted_ceiling: list[tuple[float, float, str]] = []
-    # Accept primary luminaires & pendants first
     ceiling_indices = [i for i, d in enumerate(updated) if d.device_type in _CEILING_DEVICE_TYPES]
     ceiling_indices.sort(
         key=lambda i: (
@@ -208,7 +186,27 @@ def _decollide_placed_devices(
             x0, y0 = best_xy
         accepted_ceiling.append((x0, y0, flr))
 
-    # Pass B: Wall-mounted devices (stagger same-room & back-to-back partition wall devices)
+
+def _decollide_wall_devices(
+    building: BuildingModel,
+    updated: list[PlacedDevice],
+    rooms_by_id: dict[str, Room],
+    rpoly_by_id: dict[str, Polygon],
+    wz_by_room: dict[str, RoomWetZones],
+    *,
+    telecom_override: Point2D | None,
+) -> None:
+    """Pass B: Stagger same-room & back-to-back partition wall devices."""
+    win_parts = [
+        LineString([(w.start.x_mm, w.start.y_mm), (w.end.x_mm, w.end.y_mm)]).buffer(120.0)
+        for w in building.windows
+    ]
+    all_window_buf: BaseGeometry = unary_union(win_parts) if win_parts else Polygon()
+    prep_window_buf = prep(all_window_buf) if not all_window_buf.is_empty else None
+    door_parts = [_door_forbidden_geometry(d) for d in building.doors]
+    all_door_buf: BaseGeometry = unary_union(door_parts) if door_parts else Polygon()
+    prep_door_buf = prep(all_door_buf) if not all_door_buf.is_empty else None
+
     wall_indices = [
         i
         for i, d in enumerate(updated)
@@ -249,6 +247,50 @@ def _decollide_placed_devices(
             return 220.0
         return 290.0
 
+    def _violates(
+        cx: float,
+        cy: float,
+        dt: DeviceType,
+        peers: list[tuple[float, float, DeviceType]],
+    ) -> bool:
+        return any(math.hypot(cx - ax, cy - ay) < _pair_min_sep(dt, at) for ax, ay, at in peers)
+
+    def _min_peer_d(
+        cx: float,
+        cy: float,
+        peers: list[tuple[float, float, DeviceType]],
+    ) -> float:
+        if not peers:
+            return 9999.0
+        return min(math.hypot(cx - ax, cy - ay) for ax, ay, _ in peers)
+
+    offsets = (
+        340.0,
+        -340.0,
+        520.0,
+        -520.0,
+        740.0,
+        -740.0,
+        980.0,
+        -980.0,
+        1260.0,
+        -1260.0,
+        1580.0,
+        -1580.0,
+        1950.0,
+        -1950.0,
+        2400.0,
+        -2400.0,
+        2900.0,
+        -2900.0,
+        3500.0,
+        -3500.0,
+        4200.0,
+        -4200.0,
+        5000.0,
+        -5000.0,
+    )
+
     for idx in wall_indices:
         dev = updated[idx]
         room = rooms_by_id.get(dev.room_id)
@@ -266,23 +308,6 @@ def _decollide_placed_devices(
         )
         same_flr_wall = [(ax, ay, at) for ax, ay, af, at in accepted_wall if af == flr]
 
-        def _violates(
-            cx: float,
-            cy: float,
-            dt: DeviceType,
-            peers: list[tuple[float, float, DeviceType]],
-        ) -> bool:
-            return any(math.hypot(cx - ax, cy - ay) < _pair_min_sep(dt, at) for ax, ay, at in peers)
-
-        def _min_peer_d(
-            cx: float,
-            cy: float,
-            peers: list[tuple[float, float, DeviceType]],
-        ) -> float:
-            if not peers:
-                return 9999.0
-            return min(math.hypot(cx - ax, cy - ay) for ax, ay, _ in peers)
-
         if (not is_locked) and _violates(x0, y0, dev.device_type, same_flr_wall):
             rpoly = rpoly_by_id[room.id]
             boundary = rpoly.exterior
@@ -290,32 +315,6 @@ def _decollide_placed_devices(
             room_wz = wz_by_room.get(room.id)
             if perim > 400.0:
                 s0 = float(boundary.project(Point(x0, y0)))
-                offsets = (
-                    340.0,
-                    -340.0,
-                    520.0,
-                    -520.0,
-                    740.0,
-                    -740.0,
-                    980.0,
-                    -980.0,
-                    1260.0,
-                    -1260.0,
-                    1580.0,
-                    -1580.0,
-                    1950.0,
-                    -1950.0,
-                    2400.0,
-                    -2400.0,
-                    2900.0,
-                    -2900.0,
-                    3500.0,
-                    -3500.0,
-                    4200.0,
-                    -4200.0,
-                    5000.0,
-                    -5000.0,
-                )
                 best_xy = (x0, y0)
                 best_d = _min_peer_d(x0, y0, same_flr_wall)
                 found_clear = False
@@ -324,16 +323,16 @@ def _decollide_placed_devices(
                     cx, cy = float(pt.x), float(pt.y)
                     cand_p2d = Point2D(x_mm=round(cx, 1), y_mm=round(cy, 1))
                     if dev.device_type == DeviceType.SOCKET_TWIN:
-                        if (not all_window_buf.is_empty) and all_window_buf.contains(pt):
+                        if prep_window_buf is not None and prep_window_buf.contains(pt):
                             continue
-                        if (not all_door_buf.is_empty) and all_door_buf.contains(pt):
+                        if prep_door_buf is not None and prep_door_buf.contains(pt):
                             continue
                         if is_point_in_socket_exclusion(cand_p2d, room_wz):
                             continue
                     elif (
                         dev.device_type != DeviceType.SHUTTER_SWITCH
-                        and (not all_window_buf.is_empty)
-                        and all_window_buf.contains(pt)
+                        and prep_window_buf is not None
+                        and prep_window_buf.contains(pt)
                     ):
                         continue
                     if not _violates(cx, cy, dev.device_type, same_flr_wall):
@@ -359,7 +358,14 @@ def _decollide_placed_devices(
 
         accepted_wall.append((x0, y0, flr, dev.device_type))
 
-    # Pass C: Exterior site devices (prevent overlapping exterior markers)
+
+def _decollide_exterior_devices(
+    updated: list[PlacedDevice],
+    *,
+    meter_override: Point2D | None,
+    earth_pit_override: Point2D | None,
+) -> None:
+    """Pass C: Prevent overlapping exterior site markers."""
     ext_indices = [i for i, d in enumerate(updated) if d.device_type in _EXTERIOR_DEVICE_TYPES]
     accepted_ext: list[tuple[float, float]] = []
     for idx in ext_indices:
@@ -387,6 +393,39 @@ def _decollide_placed_devices(
                     break
         accepted_ext.append((x0, y0))
 
+
+def _decollide_placed_devices(
+    building: BuildingModel,
+    devices: list[PlacedDevice],
+    wet_zones: list[RoomWetZones],
+    *,
+    meter_override: Point2D | None = None,
+    earth_pit_override: Point2D | None = None,
+    telecom_override: Point2D | None = None,
+) -> list[PlacedDevice]:
+    """Deterministically separate colliding ceiling, wall & exterior devices while keeping rules."""
+    if not devices or not building.rooms:
+        return devices
+
+    rooms_by_id = {r.id: r for r in building.rooms}
+    rpoly_by_id = {r.id: Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in building.rooms}
+    wz_by_room = {w.room_id: w for w in wet_zones}
+    updated: list[PlacedDevice] = list(devices)
+
+    _decollide_ceiling_devices(updated, rooms_by_id, rpoly_by_id)
+    _decollide_wall_devices(
+        building,
+        updated,
+        rooms_by_id,
+        rpoly_by_id,
+        wz_by_room,
+        telecom_override=telecom_override,
+    )
+    _decollide_exterior_devices(
+        updated,
+        meter_override=meter_override,
+        earth_pit_override=earth_pit_override,
+    )
     return updated
 
 

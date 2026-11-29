@@ -8,10 +8,12 @@ from dataclasses import dataclass
 
 from ezdxf.document import Drawing
 from ezdxf.entities.dxfgfx import DXFGraphic
+from ezdxf.entities.insert import Insert
 from ezdxf.entities.lwpolyline import LWPolyline
 from ezdxf.entities.spline import Spline
 from shapely.geometry import Point, Polygon
 
+from cyelec.ingest.arch_symbols import ArchitecturalSign, classify_arch_block_or_element
 from cyelec.ingest.dxf.geometry import (
     _extract_poly_coords,
     _extract_text_item,
@@ -23,6 +25,7 @@ from cyelec.ingest.dxf.layers import (
     _FRIDGE_CALLOUT_TOKENS,
     _classify_furniture_hint,
     _FurnitureKind,
+    _is_door_block_hint,
     _role_matches,
 )
 from cyelec.ingest.room_classifier import (
@@ -36,6 +39,23 @@ from cyelec.models.electrical import ReviewFlag
 from cyelec.standards_loader import normalize_label
 
 _logger = logging.getLogger(__name__)
+
+_ROOM_ATTRIB_TAGS: frozenset[str] = frozenset(
+    {
+        "NAME",
+        "ROOM",
+        "ROOM_NAME",
+        "ROOMNAME",
+        "RM_NAME",
+        "ROOM_TITLE",
+        "SPACE",
+        "SPACE_NAME",
+        "LABEL",
+        "TITLE",
+        "DESC",
+        "DESCRIPTION",
+    }
+)
 
 
 @dataclass
@@ -57,6 +77,10 @@ class _DxfScanResult:
     door_leaves: list[tuple[Point2D, Point2D]]
     window_lines: list[tuple[Point2D, Point2D]]
     db_points: list[tuple[str, Point2D]]
+    block_signs: list[ArchitecturalSign]
+    symbol_lines: list[tuple[Point2D, Point2D]]
+    symbol_arcs: list[tuple[Point2D, float, float, float]]
+    symbol_circles: list[tuple[Point2D, float]]
 
 
 _NON_STRUCTURAL_LAYER_TOKENS: tuple[str, ...] = (
@@ -313,6 +337,102 @@ def _record_dxf_text_or_appliance(
         text_labels.append((txt[0], Point(txt[1]), layer))
 
 
+def _compute_insert_bbox_mm(raw_ent: Insert, scale: float) -> tuple[float, float, float, float]:
+    """Compute world-space 2D bounding box (mm) of an AutoCAD INSERT block safely."""
+    xs: list[float] = []
+    ys: list[float] = []
+    try:
+        for ve in raw_ent.virtual_entities():
+            vt = ve.dxftype()
+            if vt == "LINE":
+                xs.extend((float(ve.dxf.start.x) * scale, float(ve.dxf.end.x) * scale))
+                ys.extend((float(ve.dxf.start.y) * scale, float(ve.dxf.end.y) * scale))
+            elif isinstance(ve, LWPolyline):
+                for px, py in ve.get_points("xy"):
+                    xs.append(float(px) * scale)
+                    ys.append(float(py) * scale)
+            elif vt in ("ARC", "CIRCLE"):
+                cx = float(ve.dxf.center.x) * scale
+                cy = float(ve.dxf.center.y) * scale
+                r = float(ve.dxf.radius) * scale
+                xs.extend((cx - r, cx + r))
+                ys.extend((cy - r, cy + r))
+            if len(xs) >= 120:
+                break
+    except Exception:
+        _logger.debug("Using INSERT origin fallback for block bbox.")
+    if xs and ys:
+        minx, maxx = min(xs), max(xs)
+        miny, maxy = min(ys), max(ys)
+        if (maxx - minx) < 200.0:
+            cx = (minx + maxx) * 0.5
+            minx, maxx = cx - 200.0, cx + 200.0
+        if (maxy - miny) < 200.0:
+            cy = (miny + maxy) * 0.5
+            miny, maxy = cy - 200.0, cy + 200.0
+        return (minx, miny, maxx, maxy)
+    ins = raw_ent.dxf.insert
+    cx = float(ins.x) * scale
+    cy = float(ins.y) * scale
+    return (cx - 250.0, cy - 250.0, cx + 250.0, cy + 250.0)
+
+
+def _scan_insert_blocks(
+    doc: Drawing,
+    scale: float,
+    text_labels: list[tuple[str, Point, str]],
+    block_signs: list[ArchitecturalSign],
+    fixture_polys: list[tuple[Polygon, str | None]],
+    furniture_polys: list[tuple[Polygon, _FurnitureKind]],
+) -> None:
+    """Extract room-tag ATTRIBs and ArchitecturalSigns from all modelspace INSERT blocks."""
+    for raw_ent in doc.modelspace():
+        if not isinstance(raw_ent, Insert):
+            continue
+        raw_layer = str(getattr(raw_ent.dxf, "layer", "0") or "0")
+        bname = str(getattr(raw_ent.dxf, "name", "") or "").strip()
+
+        for att in getattr(raw_ent, "attribs", None) or []:
+            tag_up = str(getattr(att.dxf, "tag", "") or "").upper()
+            val = str(getattr(att.dxf, "text", "") or "").strip()
+            if val and tag_up in _ROOM_ATTRIB_TAGS:
+                ins = getattr(att.dxf, "insert", None) or raw_ent.dxf.insert
+                text_labels.append(
+                    (val, Point(float(ins.x) * scale, float(ins.y) * scale), raw_layer)
+                )
+
+        if not bname or bname.startswith("*"):
+            continue
+        ins = raw_ent.dxf.insert
+        probe_pt = Point2D(x_mm=round(float(ins.x) * scale, 1), y_mm=round(float(ins.y) * scale, 1))
+        sign_probe = classify_arch_block_or_element(bname, probe_pt, layer=raw_layer)
+        if sign_probe is None:
+            continue
+        minx, miny, maxx, maxy = _compute_insert_bbox_mm(raw_ent, scale)
+        # Skip huge sheet-wide blocks (> 12 m span) mistaken for fixtures/furniture
+        if (maxx - minx) > 12_000.0 or (maxy - miny) > 12_000.0:
+            continue
+        cx, cy = round((minx + maxx) * 0.5, 1), round((miny + maxy) * 0.5, 1)
+        cent = Point2D(x_mm=cx, y_mm=cy)
+        block_signs.append(
+            ArchitecturalSign(
+                sign_type=sign_probe.sign_type,
+                room_vote=sign_probe.room_vote,
+                weight=sign_probe.weight,
+                centroid_mm=cent,
+                evidence=sign_probe.evidence,
+                fixture_hint=sign_probe.fixture_hint,
+                furniture_hint=sign_probe.furniture_hint,
+            )
+        )
+        bpoly = Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])
+        if bpoly.is_valid and 40_000.0 <= bpoly.area <= 15_000_000.0:
+            if sign_probe.fixture_hint is not None:
+                fixture_polys.append((bpoly, bname))
+            elif sign_probe.furniture_hint is not None:
+                furniture_polys.append((bpoly, sign_probe.furniture_hint))
+
+
 def _scan_dxf_entities(
     doc: Drawing,
     resolved_entities: list[tuple[DXFGraphic, str, str | None]],
@@ -320,7 +440,6 @@ def _scan_dxf_entities(
     flags: list[ReviewFlag],
 ) -> _DxfScanResult:
     """Pass 1: infer metric scale and extract rooms, walls, openings, fixtures & annotations."""
-    msp = doc.modelspace()
     scale = _compute_dxf_scale(doc, resolved_entities, layer_mapping, flags)
 
     room_raw_polys: list[Polygon] = []
@@ -339,14 +458,18 @@ def _scan_dxf_entities(
     door_leaves: list[tuple[Point2D, Point2D]] = []
     window_lines: list[tuple[Point2D, Point2D]] = []
     db_points: list[tuple[str, Point2D]] = []
+    block_signs: list[ArchitecturalSign] = []
+    symbol_lines: list[tuple[Point2D, Point2D]] = []
+    symbol_arcs: list[tuple[Point2D, float, float, float]] = []
+    symbol_circles: list[tuple[Point2D, float]] = []
 
     def _maybe_record_fallback_door_arc(arc_ent: DXFGraphic) -> None:
         r_mm = float(arc_ent.dxf.radius) * scale
-        if not (600.0 <= r_mm <= 1250.0):
+        if not (550.0 <= r_mm <= 1300.0):
             return
         sa = float(arc_ent.dxf.start_angle)
         ea = float(arc_ent.dxf.end_angle)
-        if 75.0 <= ((ea - sa) % 360.0) <= 105.0:
+        if 70.0 <= ((ea - sa) % 360.0) <= 110.0:
             fallback_door_arcs.append(
                 (
                     Point2D(
@@ -359,18 +482,7 @@ def _scan_dxf_entities(
                 )
             )
 
-    for raw_ent in msp:
-        if raw_ent.dxftype() == "INSERT":
-            raw_layer = str(getattr(raw_ent.dxf, "layer", "0") or "0")
-            if _role_matches(raw_layer, "text", layer_mapping):
-                for att in getattr(raw_ent, "attribs", None) or []:
-                    tag_up = str(getattr(att.dxf, "tag", "") or "").upper()
-                    val = str(getattr(att.dxf, "text", "") or "").strip()
-                    if val and tag_up in ("NAME", "ROOM", "ROOM_NAME", "LABEL", "TITLE"):
-                        ins = raw_ent.dxf.insert
-                        text_labels.append(
-                            (val, Point(float(ins.x) * scale, float(ins.y) * scale), raw_layer)
-                        )
+    _scan_insert_blocks(doc, scale, text_labels, block_signs, fixture_polys, furniture_polys)
 
     for ent, layer, block_hint in resolved_entities:
         if _extract_leader_entity(ent, layer, scale, leader_arrows, text_labels):
@@ -379,6 +491,43 @@ def _scan_dxf_entities(
         dtype = ent.dxftype()
         hint_up = (block_hint or "").upper()
         layer_up = layer.upper()
+
+        # Record raw geometric primitives for architectural symbol detection (bounded for speed)
+        if dtype == "CIRCLE" and len(symbol_circles) < 2500:
+            r_mm = float(ent.dxf.radius) * scale
+            if 20.0 <= r_mm <= 650.0:
+                symbol_circles.append(
+                    (
+                        Point2D(
+                            x_mm=float(ent.dxf.center.x) * scale,
+                            y_mm=float(ent.dxf.center.y) * scale,
+                        ),
+                        r_mm,
+                    )
+                )
+        elif dtype == "ARC":
+            r_mm = float(ent.dxf.radius) * scale
+            if len(symbol_arcs) < 2500 and 20.0 <= r_mm <= 650.0:
+                symbol_arcs.append(
+                    (
+                        Point2D(
+                            x_mm=float(ent.dxf.center.x) * scale,
+                            y_mm=float(ent.dxf.center.y) * scale,
+                        ),
+                        r_mm,
+                        float(ent.dxf.start_angle),
+                        float(ent.dxf.end_angle),
+                    )
+                )
+        elif (
+            dtype in ("LINE", "LWPOLYLINE")
+            and len(symbol_lines) < 8000
+            and not _role_matches(layer, "walls", layer_mapping)
+            and not any(
+                tok in layer_up for tok in ("DIM", "GRID", "AXIS", "TITLE", "BORDER", "HATCH")
+            )
+        ):
+            _append_entity_segments(ent, scale, symbol_lines)
 
         if _role_matches(layer, "rooms", layer_mapping):
             coords = _extract_poly_coords(ent, scale)
@@ -394,7 +543,7 @@ def _scan_dxf_entities(
                     room_raw_polys.append(poly)
         elif _role_matches(layer, "walls", layer_mapping):
             _append_entity_segments(ent, scale, wall_lines, include_spline=True)
-        elif _role_matches(layer, "doors", layer_mapping) or "DOOR" in hint_up:
+        elif _role_matches(layer, "doors", layer_mapping) or _is_door_block_hint(hint_up):
             if dtype == "ARC":
                 center = Point2D(
                     x_mm=float(ent.dxf.center.x) * scale,
@@ -474,6 +623,8 @@ def _scan_dxf_entities(
                 _maybe_record_fallback_door_arc(ent)
             else:
                 _append_entity_segments(ent, scale, unmatched_lines, include_spline=True)
+        elif dtype == "ARC":
+            _maybe_record_fallback_door_arc(ent)
 
         _record_dxf_text_or_appliance(
             ent, layer, layer_up, scale, layer_mapping, furniture_polys, text_labels
@@ -503,4 +654,8 @@ def _scan_dxf_entities(
         door_leaves=door_leaves,
         window_lines=window_lines,
         db_points=db_points,
+        block_signs=block_signs,
+        symbol_lines=symbol_lines,
+        symbol_arcs=symbol_arcs,
+        symbol_circles=symbol_circles,
     )

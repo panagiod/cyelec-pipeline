@@ -13,13 +13,16 @@ from shapely import GEOSException, make_valid, set_precision
 from shapely.geometry import MultiPoint, MultiPolygon, Polygon
 from shapely.ops import unary_union
 
-from cyelec.models.building import Point2D
+from cyelec.ingest.arch_symbols import ArchitecturalSign, classify_arch_block_or_element
+from cyelec.ingest.room_classifier import is_non_habitable_void_label
+from cyelec.models.building import Point2D, RoomType
 from cyelec.standards_loader import normalize_label
 
 _logger = logging.getLogger(__name__)
 
 _SANITARY_HINT_RE = re.compile(
-    r"bath|shower|basin|lavatory|sink|wc|toilet|urinal|bidet|sanitar|dusche|wanne|waschbeck",
+    r"bath|shower|basin|lavatory|sink|wc|toilet|urinal|bidet|sanitar|dusche|wanne|"
+    r"waschbeck|grab\s*bar",
     flags=re.IGNORECASE,
 )
 
@@ -49,6 +52,8 @@ def safe_ifc_by_type(ifc_file: Any, *type_names: str) -> list[Any]:
 
 def is_non_habitable_ifc_space(label: str) -> bool:
     """Return True for non-room BIM spaces (roof volumes, air shafts, double-height voids)."""
+    if is_non_habitable_void_label(label):
+        return True
     norm = normalize_label(label)
     if not norm:
         return False
@@ -339,3 +344,146 @@ def extract_ifc_wall_segments_by_storey(
             _logger.debug("Skipping IFC wall with unreadable geometry during wall fallback.")
             continue
     return dict(by_storey)
+
+
+def extract_ifc_element_xy_mm(elem: Any, to_mm: float) -> Point2D | None:
+    """Fast world-space 2D XY placement extraction (microseconds, no 3D mesh required)."""
+    placement = getattr(elem, "ObjectPlacement", None)
+    if placement is None:
+        return None
+    try:
+        import ifcopenshell.util.placement
+
+        mat = ifcopenshell.util.placement.get_local_placement(placement)
+        return Point2D(
+            x_mm=round(float(mat[0][3]) * to_mm, 1),
+            y_mm=round(float(mat[1][3]) * to_mm, 1),
+        )
+    except Exception:
+        rel = getattr(placement, "RelativePlacement", None)
+        loc = getattr(rel, "Location", None)
+        coords = getattr(loc, "Coordinates", None)
+        if coords and len(coords) >= 2:
+            return Point2D(
+                x_mm=round(float(coords[0]) * to_mm, 1),
+                y_mm=round(float(coords[1]) * to_mm, 1),
+            )
+    return None
+
+
+def _ifc_elem_label(elem: Any) -> str:
+    return " ".join(
+        str(getattr(elem, attr, "") or "") for attr in ("Name", "ObjectType", "PredefinedType")
+    ).strip()
+
+
+def extract_ifc_semantic_elements(
+    ifc_file: Any,
+    storey_codes_by_id: dict[int, str],
+    to_mm: float,
+) -> tuple[
+    list[tuple[str, ArchitecturalSign]],
+    list[tuple[str, Point2D, float]],
+    list[tuple[str, Point2D]],
+]:
+    """Extract architectural signs (furniture/stairs/lifts/sanitary), doors & windows from IFC."""
+    signs: list[tuple[str, ArchitecturalSign]] = []
+    doors: list[tuple[str, Point2D, float]] = []
+    windows: list[tuple[str, Point2D]] = []
+
+    elem_to_floor: dict[int, str] = {}
+    for rel in safe_ifc_by_type(ifc_file, "IfcRelContainedInSpatialStructure"):
+        st = getattr(rel, "RelatingStructure", None)
+        if st is None:
+            continue
+        fl_code = storey_codes_by_id.get(int(st.id()))
+        if not fl_code:
+            continue
+        for rel_el in getattr(rel, "RelatedElements", ()) or ():
+            elem_to_floor[int(rel_el.id())] = fl_code
+
+    def _floor_for(elem: Any) -> str:
+        eid = int(elem.id())
+        if eid in elem_to_floor:
+            return elem_to_floor[eid]
+        st = get_ifc_storey(elem)
+        return storey_codes_by_id.get(int(st.id()), "GF") if st is not None else "GF"
+
+    # 1. Stairs & StairFlights -> STAIRWELL
+    for st_ent in safe_ifc_by_type(ifc_file, "IfcStair", "IfcStairFlight")[:200]:
+        pt = extract_ifc_element_xy_mm(st_ent, to_mm)
+        if pt is None:
+            continue
+        signs.append(
+            (
+                _floor_for(st_ent),
+                ArchitecturalSign(
+                    sign_type="ifc_stair",
+                    room_vote=RoomType.STAIRWELL,
+                    weight=4.6,
+                    centroid_mm=pt,
+                    evidence=f"IFC {st_ent.is_a()} '{_ifc_elem_label(st_ent)[:36]}'",
+                ),
+            )
+        )
+
+    # 2. Transport elements (Elevators/Lifts) -> LIFT_SHAFT
+    for tr_ent in safe_ifc_by_type(ifc_file, "IfcTransportElement")[:100]:
+        pt = extract_ifc_element_xy_mm(tr_ent, to_mm)
+        if pt is None:
+            continue
+        signs.append(
+            (
+                _floor_for(tr_ent),
+                ArchitecturalSign(
+                    sign_type="ifc_lift",
+                    room_vote=RoomType.LIFT_SHAFT,
+                    weight=4.8,
+                    centroid_mm=pt,
+                    evidence=f"IFC transport '{_ifc_elem_label(tr_ent)[:36]}'",
+                ),
+            )
+        )
+
+    # 3. Furnishing & FlowTerminal elements -> Desks, Beds, Sofas, Sanitary, Elevators, Kitchens
+    for ent in safe_ifc_by_type(
+        ifc_file, "IfcFurnishingElement", "IfcFurniture", "IfcFlowTerminal", "IfcSanitaryTerminal"
+    )[:1200]:
+        pt = extract_ifc_element_xy_mm(ent, to_mm)
+        if pt is None:
+            continue
+        lbl = _ifc_elem_label(ent)
+        if not lbl:
+            continue
+        s = classify_arch_block_or_element(lbl, pt)
+        if s is not None:
+            signs.append((_floor_for(ent), s))
+
+    # 4. Doors (+ toilet partition doors as WC signs!)
+    for d_ent in safe_ifc_by_type(ifc_file, "IfcDoor")[:800]:
+        pt = extract_ifc_element_xy_mm(d_ent, to_mm)
+        if pt is None:
+            continue
+        fl = _floor_for(d_ent)
+        raw_w = getattr(d_ent, "OverallWidth", None)
+        w_mm = float(raw_w) * to_mm if isinstance(raw_w, (int, float)) and raw_w > 0 else 900.0
+        w_mm = max(550.0, min(2400.0, w_mm))
+        doors.append((fl, pt, round(w_mm, 1)))
+        lbl = _ifc_elem_label(d_ent)
+        if lbl:
+            s = classify_arch_block_or_element(lbl, pt)
+            if s is not None and s.room_vote in (
+                RoomType.WC,
+                RoomType.LIFT_SHAFT,
+                RoomType.WAREHOUSE,
+            ):
+                signs.append((fl, s))
+
+    # 5. Windows (daylight indicator)
+    for w_ent in safe_ifc_by_type(ifc_file, "IfcWindow")[:800]:
+        pt = extract_ifc_element_xy_mm(w_ent, to_mm)
+        if pt is None:
+            continue
+        windows.append((_floor_for(w_ent), pt))
+
+    return signs, doors, windows

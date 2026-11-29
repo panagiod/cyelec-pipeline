@@ -714,11 +714,14 @@ def _infer_unlabeled_chamber(
     area_m2: float,
     w_m: float,
     h_m: float,
-    texture: Literal["plain", "veranda_hatch", "stair"],
+    texture: Literal["plain", "veranda_hatch", "stair", "lift_x"],
     touches_outer: bool,
+    is_commercial: bool = False,
 ) -> tuple[str, RoomType]:
     """Infer room label & type for a wall-enclosed chamber whose text was obscured."""
     aspect = max(w_m, h_m) / max(min(w_m, h_m), 0.1)
+    if texture == "lift_x":
+        return ("Lift Shaft", RoomType.LIFT_SHAFT)
     if texture == "veranda_hatch":
         return ("Covered Veranda", RoomType.VERANDA)
     if texture == "stair":
@@ -727,6 +730,10 @@ def _infer_unlabeled_chamber(
         return ("WC / Utility", RoomType.WC)
     if aspect >= 2.25 and min(w_m, h_m) <= 2.35:
         return ("Corridor / Hall", RoomType.CORRIDOR)
+    if is_commercial:
+        if area_m2 >= 7.5:
+            return (f"Office / Commercial Zone ({area_m2:.0f} m²)", RoomType.OPEN_OFFICE)
+        return (f"Utility / Store ({area_m2:.0f} m²)", RoomType.STORAGE)
     if floor_label.upper().startswith("B"):
         if touches_outer and area_m2 <= 9.0:
             return ("External Walkway", RoomType.VERANDA)
@@ -1035,6 +1042,17 @@ def _build_rooms_from_chambers(
     voids_area_m2 = 0.0
     semiopen_garage_anchors: list[OcrRoomLabel] = []
     px_area_m2 = (mm_per_px / 1000.0) ** 2
+    commercial_types = {
+        RoomType.OPEN_OFFICE,
+        RoomType.MEETING_ROOM,
+        RoomType.RETAIL_FLOOR,
+        RoomType.WAREHOUSE,
+        RoomType.SERVER_ROOM,
+    }
+    res_types = {RoomType.BEDROOM, RoomType.MASTER_BEDROOM, RoomType.KITCHEN_LIVING}
+    comm_hits = sum(1 for lb in all_labels if lb["rtype"] in commercial_types)
+    res_hits = sum(1 for lb in all_labels if lb["rtype"] in res_types)
+    is_commercial = comm_hits > 0 and res_hits == 0
 
     for ch in seg.chambers:
         room_lbs = [lb for lb in ch.labels if lb["kind"] == "room" and lb["rtype"] is not None]
@@ -1080,6 +1098,7 @@ def _build_rooms_from_chambers(
                 h_m=h_m,
                 texture=ch.texture,
                 touches_outer=ch.touches_outer_perimeter,
+                is_commercial=is_commercial,
             )
             poly = mask_to_orthogonal_polygon(ch.mask)
             built_rooms.append(

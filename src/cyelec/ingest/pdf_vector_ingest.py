@@ -20,6 +20,8 @@ from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, P
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
+from cyelec.ingest.arch_symbols import ArchitecturalSign, detect_room_vector_signs
+from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understanding
 from cyelec.ingest.dxf.geometry import _infer_building_type
 from cyelec.ingest.messy_cad_recovery import (
     bridge_nearby_wall_endpoints,
@@ -32,7 +34,13 @@ from cyelec.ingest.pdf_pdfium_extract import (
     extract_pdfium_words,
     inspect_pdfium_page,
 )
-from cyelec.ingest.room_classifier import classify_room_label, clean_room_label
+from cyelec.ingest.room_classifier import (
+    classify_room_label,
+    clean_room_label,
+    is_architectural_note_or_titleblock,
+    is_non_habitable_void_label,
+    repair_split_kerning,
+)
 from cyelec.models.building import (
     BuildingModel,
     BuildingType,
@@ -128,7 +136,6 @@ _ROOM_HINT_STEMS = (
     "reception",
     "waiting",
     "exam",
-    "consult",
     "treatment",
     "surgery",
     "pharmacy",
@@ -155,6 +162,15 @@ _ROOM_HINT_STEMS = (
     "toilet",
     "ensuite",
     "study",
+    "tco",
+    "ldu",
+    "cbct",
+    "breakout",
+    "phone room",
+    "grab room",
+    "meeting pod",
+    "open plan desk",
+    "multi-working",
     "kuche",
     "kueche",
     "flur",
@@ -174,12 +190,16 @@ _ROOM_HINT_STEMS = (
 
 def _clean_pdf_word(raw: str) -> str:
     no_cid = _CID_RE.sub("", raw)
-    return strip_mtext_formatting(no_cid).strip(" ,;:")
+    return repair_split_kerning(strip_mtext_formatting(no_cid)).strip(" ,;:")
 
 
 def _is_room_hint_word(word: str) -> bool:
-    norm = normalize_label(word)
-    if len(norm) < 2:
+    if is_architectural_note_or_titleblock(word) or is_non_habitable_void_label(word):
+        return False
+    norm = normalize_label(repair_split_kerning(word))
+    if len(norm) < 2 or len(norm.split()) > 6:
+        return False
+    if "consultant" in norm or "workshop drawing" in norm:
         return False
     return any(stem in norm for stem in _ROOM_HINT_STEMS)
 
@@ -351,6 +371,8 @@ def _merge_room_words(
                 prev["bot"] = max(prev["bot"], it["bot"])
                 continue
         merged_h.append(dict(it))
+    for entry in merged_h:
+        entry["text"] = repair_split_kerning(str(entry["text"]))
 
     # Merge vertically stacked 2-line modifier + noun pairs (e.g. 'καλυμμένη' over 'βεράντα')
     used = [False] * len(merged_h)
@@ -374,7 +396,7 @@ def _merge_room_words(
                 and _is_room_hint_word(b["text"])
                 and not _is_room_hint_word(a["text"])
             ):
-                txt = f"{a['text']} {b['text']}"
+                txt = repair_split_kerning(f"{a['text']} {b['text']}")
                 cx_pt = (a["cx"] + b["cx"]) * 0.5
                 cy_pt = (a["cy"] + b["cy"]) * 0.5
                 used[j] = True
@@ -734,8 +756,12 @@ def _build_pdf_rooms_and_walls(
     raw_polys: list[Polygon],
     labels: list[tuple[str, Point2D, bool]],
     std: StandardsBundle,
+    *,
+    all_segs_mm: list[tuple[Point2D, Point2D, float]] | None = None,
+    flags: list[ReviewFlag] | None = None,
+    source_hint: str = "",
 ) -> tuple[list[Room], list[WallSegment], list[str]]:
-    """Shift PDF room cavities to (0, 0), match text labels, infer cavities & derive walls."""
+    """Shift PDF room cavities to (0, 0), match text labels, run sign+topology reasoning & walls."""
     all_x = [c[0] for p in raw_polys for c in p.exterior.coords]
     all_y = [c[1] for p in raw_polys for c in p.exterior.coords]
     ox, oy = min(all_x), min(all_y)
@@ -765,33 +791,26 @@ def _build_pdf_rooms_and_walls(
                 poly_labels[idx_near].append(txt)
 
     rooms: list[Room] = []
-    low_conf_rooms: list[str] = []
+    room_polys_map: dict[str, Polygon] = {}
+    locked_room_ids: set[str] = set()
     for idx, poly in enumerate(shifted_polys, start=1):
         coords = list(poly.exterior.coords)[:-1]
         if len(coords) < 3:
             continue
+        rid = f"R{idx}"
         pts_mm = [Point2D(x_mm=round(x, 1), y_mm=round(y, 1)) for x, y in coords]
         area_m2 = poly.area / 1_000_000.0
         matched = poly_labels.get(idx - 1, [])
         if matched:
             raw_lbl = clean_room_label(" / ".join(matched))
-            norm_type = classify_room_label(raw_lbl, std.room_templates).normalized_type
-            has_text = True
+            cls = classify_room_label(raw_lbl, std.room_templates, room_id=rid)
+            norm_type = cls.normalized_type
+            has_text = cls.confidence >= 0.75
+            if has_text:
+                locked_room_ids.add(rid)
         else:
-            bx0, by0, bx1, by1 = poly.bounds
-            aspect = max(bx1 - bx0, by1 - by0) / max(min(bx1 - bx0, by1 - by0), 1.0)
-            if area_m2 <= 4.5 and aspect >= 1.9:
-                raw_lbl = f"Corridor (Inferred {idx})"
-                norm_type = RoomType.CORRIDOR
-            elif 2.5 <= area_m2 <= 8.0:
-                raw_lbl = f"Bathroom / Wet Room (Inferred {idx})"
-                norm_type = RoomType.BATHROOM
-            elif area_m2 >= 9.0:
-                raw_lbl = f"Room {idx} (Unlabelled)"
-                norm_type = RoomType.BEDROOM
-            else:
-                raw_lbl = f"Storage / Utility (Inferred {idx})"
-                norm_type = RoomType.STORAGE
+            raw_lbl = f"Room {idx} (Unlabelled)"
+            norm_type = RoomType.STORAGE
             has_text = False
 
         conf: Literal["high", "medium", "low"] = score_room_detection_confidence(
@@ -800,13 +819,10 @@ def _build_pdf_rooms_and_walls(
             from_explicit_room_layer=False,
             from_pdf_vector=True,
         )
-        if conf == "low":
-            low_conf_rooms.append(raw_lbl)
-
         rt = std.room_templates.rooms[norm_type]
         rooms.append(
             Room(
-                id=f"R{idx}",
+                id=rid,
                 raw_label=raw_lbl,
                 normalized_type=norm_type,
                 polygon_mm=pts_mm,
@@ -821,9 +837,47 @@ def _build_pdf_rooms_and_walls(
                 detection_confidence=conf,
             )
         )
+        room_polys_map[rid] = poly
 
     if not rooms:
         raise ValueError("Vector PDF ingestion recovered zero valid rooms after polygon cleanup.")
+
+    # Detect geometric architectural signs (stair treads, lift X, tubs, beds, desks, tables)
+    signs_by_room: dict[str, list[ArchitecturalSign]] = {}
+    if all_segs_mm and len(locked_room_ids) < len(rooms):
+        shifted_segs: list[tuple[Point2D, Point2D]] = [
+            (
+                Point2D(x_mm=round(p0.x_mm - ox, 1), y_mm=round(p0.y_mm - oy, 1)),
+                Point2D(x_mm=round(p1.x_mm - ox, 1), y_mm=round(p1.y_mm - oy, 1)),
+            )
+            for p0, p1, _lw in all_segs_mm[:8000]
+        ]
+        for r in rooms:
+            if r.id in locked_room_ids:
+                continue
+            rpoly = room_polys_map.get(r.id)
+            if rpoly is None:
+                continue
+            vsigns = detect_room_vector_signs(rpoly, lines=shifted_segs)
+            if vsigns:
+                signs_by_room[r.id] = vsigns
+
+    # Unified context-aware architectural sign & spatial topology reasoning
+    local_flags: list[ReviewFlag] = flags if flags is not None else []
+    enhance_rooms_with_arch_understanding(
+        rooms=rooms,
+        room_polys=room_polys_map,
+        doors=[],
+        windows=[],
+        signs_by_room=signs_by_room,
+        locked_room_ids=locked_room_ids,
+        std=std,
+        flags=local_flags,
+        source_hint=source_hint,
+        allow_topology_inference=True,
+    )
+
+    low_conf_rooms = [r.raw_label for r in rooms if r.detection_confidence == "low"]
 
     outer_ring = unary_union(shifted_polys).boundary
     walls: list[WallSegment] = []
@@ -851,7 +905,12 @@ def _extract_at_scale(
     page_h_pt: float,
     page_idx: int,
     scale_n: int,
-) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], str]:
+) -> tuple[
+    list[Polygon],
+    list[tuple[str, Point2D, bool]],
+    str,
+    list[tuple[Point2D, Point2D, float]],
+]:
     mm_per_pt = (25.4 / 72.0) * float(scale_n)
     all_segs_mm: list[tuple[Point2D, Point2D, float]] = [
         (
@@ -863,9 +922,98 @@ def _extract_at_scale(
     ]
     labels = _merge_room_words(words, page_h_pt, mm_per_pt)
     room_hint_pts = [Point(pt.x_mm, pt.y_mm) for _txt, pt, is_hint in labels if is_hint]
-    return _extract_pdf_wall_cavities(
+    polys, flabels, method = _extract_pdf_wall_cavities(
         all_segs_mm, labels, room_hint_pts, page_idx=page_idx, scale_n=scale_n
     )
+    return polys, flabels, method, all_segs_mm
+
+
+def _ocr_outlined_vector_words(
+    pg: Any,
+    w_pt: float,
+    h_pt: float,
+) -> list[dict[str, Any]]:
+    """Rescue CAD SHX-outlined Greek/English room labels & scale via isolated Tesseract TSV."""
+    from cyelec.ingest.ocr_blueprint import _run_tesseract_pil, is_ocr_available
+
+    if not is_ocr_available() or w_pt <= 1.0 or h_pt <= 1.0:
+        return []
+    render_scale = min(2.4, 1800.0 / max(w_pt, h_pt, 1.0))
+    try:
+        pil_img = pg.render(scale=render_scale).to_pil()
+    except Exception:
+        return []
+    tsv = _run_tesseract_pil(pil_img, psm="11", tsv=True)
+    if not tsv:
+        return []
+    inv = 1.0 / render_scale
+    ocr_words: list[dict[str, Any]] = []
+    for line in tsv.splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) < 12:
+            continue
+        txt = parts[11].strip()
+        if len(txt) < 2:
+            continue
+        try:
+            conf = float(parts[10])
+            left = float(parts[6])
+            top = float(parts[7])
+            width = float(parts[8])
+            height = float(parts[9])
+        except ValueError:
+            continue
+        if conf < 28.0 or width <= 1.0 or height <= 1.0:
+            continue
+        ocr_words.append(
+            {
+                "text": txt,
+                "x0": left * inv,
+                "x1": (left + width) * inv,
+                "top": top * inv,
+                "bottom": (top + height) * inv,
+            }
+        )
+    return ocr_words
+
+
+def _maybe_rescue_outlined_words(
+    pg: Any,
+    w_pt: float,
+    h_pt: float,
+    words: list[dict[str, Any]],
+    raw_segs_pt: list[tuple[tuple[float, float], tuple[float, float], float]],
+    flags: list[ReviewFlag],
+) -> list[dict[str, Any]]:
+    """Run SHX-outlined OCR rescue only when CAD vector PDF has zero embedded room-hint text."""
+    if len(raw_segs_pt) < 20:
+        return words
+    embedded_hints = sum(
+        1 for w in words if _is_room_hint_word(_clean_pdf_word(str(w.get("text", ""))))
+    )
+    if embedded_hints > 0:
+        return words
+    rescued = _ocr_outlined_vector_words(pg, w_pt, h_pt)
+    if not rescued:
+        return words
+    rescued_hints = sum(
+        1 for w in rescued if _is_room_hint_word(_clean_pdf_word(str(w.get("text", ""))))
+    )
+    if rescued_hints == 0 and not _detect_pdf_scale(rescued)[1]:
+        return words
+    flags.append(
+        ReviewFlag(
+            code="PDF_SHX_OUTLINED_TEXT_OCR_RESCUED",
+            severity=ReviewSeverity.INFO,
+            category="geometry",
+            message=(
+                f"Vector PDF contained outlined/SHX CAD fonts with 0 embedded room labels; "
+                f"rescued {rescued_hints} architectural room text hint(s) via OCR overlay."
+            ),
+            requires_etek_signoff=False,
+        )
+    )
+    return [*words, *rescued]
 
 
 def ingest_vector_pdf(
@@ -898,19 +1046,25 @@ def ingest_vector_pdf(
                 page_idx = page_index
                 pg = doc[page_idx]
                 try:
-                    _w_pt, h_pt = pg.get_size()
+                    w_pt, h_pt = pg.get_size()
                     page_h_pt = float(h_pt)
                     words = extract_pdfium_words(pg)
                     raw_segs_pt = _extract_page_segments_pt(pg)
+                    words = _maybe_rescue_outlined_words(
+                        pg, float(w_pt), page_h_pt, words, raw_segs_pt, flags
+                    )
                 finally:
                     pg.close()
             else:
                 page_idx, words, _ = _select_best_floorplan_page(doc)
                 pg = doc[page_idx]
                 try:
-                    _w_pt, h_pt = pg.get_size()
+                    w_pt, h_pt = pg.get_size()
                     page_h_pt = float(h_pt)
                     raw_segs_pt = _extract_page_segments_pt(pg)
+                    words = _maybe_rescue_outlined_words(
+                        pg, float(w_pt), page_h_pt, words, raw_segs_pt, flags
+                    )
                 finally:
                     pg.close()
         finally:
@@ -932,18 +1086,33 @@ def ingest_vector_pdf(
     raw_polys: list[Polygon] = []
     labels: list[tuple[str, Point2D, bool]] = []
     wall_method = ""
-    candidate_scales = [scale_n] if scale_detected else [100, 200, 50]
+    chosen_segs_mm: list[tuple[Point2D, Point2D, float]] = []
+    candidate_scales = [scale_n] if scale_detected else [100, 200, 250, 50]
     last_err: ValueError | None = None
+    best_score = -1.0
     for cand_sc in candidate_scales:
         try:
-            cand_polys, cand_labels, cand_method = _extract_at_scale(
+            cand_polys, cand_labels, cand_method, cand_segs = _extract_at_scale(
                 raw_segs_pt, words, page_h_pt, page_idx, cand_sc
             )
             tot_m2 = sum(p.area for p in cand_polys) / 1_000_000.0
-            if not raw_polys or (tot_m2 >= 12.0 and len(cand_polys) >= len(raw_polys)):
-                raw_polys, labels, wall_method = cand_polys, cand_labels, cand_method
+            max_m2 = max((p.area / 1_000_000.0 for p in cand_polys), default=0.0)
+            habitable_ok = len(cand_polys) < 4 or max_m2 >= 7.5
+            cand_score = (
+                (1000.0 if (tot_m2 >= 12.0 and habitable_ok) else 0.0)
+                + len(cand_polys) * 10.0
+                + min(tot_m2, 500.0) * 0.1
+            )
+            if not raw_polys or cand_score > best_score:
+                raw_polys, labels, wall_method, chosen_segs_mm = (
+                    cand_polys,
+                    cand_labels,
+                    cand_method,
+                    cand_segs,
+                )
                 scale_n = cand_sc
-            if tot_m2 >= 12.0:
+                best_score = cand_score
+            if tot_m2 >= 12.0 and habitable_ok:
                 break
         except ValueError as exc:
             last_err = exc
@@ -969,7 +1138,15 @@ def ingest_vector_pdf(
             )
         )
 
-    rooms, walls, low_conf_rooms = _build_pdf_rooms_and_walls(raw_polys, labels, std)
+    proj = project_name or pdf_path.stem.replace("_", " ").title()
+    rooms, walls, low_conf_rooms = _build_pdf_rooms_and_walls(
+        raw_polys,
+        labels,
+        std,
+        all_segs_mm=chosen_segs_mm,
+        flags=flags,
+        source_hint=f"{proj} {pdf_path.stem}",
+    )
 
     dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
     corridor = next((r for r in dry_indoor if r.normalized_type == RoomType.CORRIDOR), None)
@@ -988,7 +1165,7 @@ def ingest_vector_pdf(
                 f"Direct vector PDF ingestion (page {page_idx + 1}, scale 1:{scale_n}, "
                 f"{wall_method}): recovered {len(rooms)} room(s) "
                 f"({sum(r.area_m2 for r in rooms):.1f} m² total; "
-                f"{high_or_med}/{len(rooms)} matched to CAD text labels). "
+                f"{high_or_med}/{len(rooms)} matched/inferred via signs & topology). "
                 + (
                     f"Low-confidence unlabelled cavities requiring ETEK check: "
                     f"{', '.join(low_conf_rooms[:4])}."
@@ -1000,7 +1177,6 @@ def ingest_vector_pdf(
         )
     )
 
-    proj = project_name or pdf_path.stem.replace("_", " ").title()
     model = BuildingModel(
         project_name=proj,
         building_type=inferred_bt,

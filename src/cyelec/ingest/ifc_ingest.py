@@ -11,10 +11,13 @@ from typing import Any, Literal
 
 from shapely.geometry import Point, Polygon
 
+from cyelec.ingest.arch_symbols import ArchitecturalSign
+from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understanding
 from cyelec.ingest.dxf.geometry import _infer_building_type, _polygonize_rooms_from_walls
 from cyelec.ingest.ifc_geometry import (
     build_ifc_storey_codes,
     extract_ifc_mesh_footprint_mm,
+    extract_ifc_semantic_elements,
     extract_ifc_wall_segments_by_storey,
     find_ifc_sanitary_entities,
     get_ifc_storey,
@@ -26,12 +29,14 @@ from cyelec.models.building import (
     BuildingModel,
     BuildingType,
     DistributionBoardAnchor,
+    DoorOpening,
     PlumbingFixture,
     Point2D,
     Room,
     RoomType,
     SubBoardSpec,
     WallSegment,
+    WindowOpening,
 )
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.standards_loader import StandardsBundle, load_standards
@@ -164,10 +169,39 @@ def _derive_ifc_walls(rooms: list[Room]) -> list[WallSegment]:
     return walls
 
 
+def _map_ifc_point_to_room(
+    pt: Point,
+    floor: str,
+    room_polys: list[tuple[str, str, Polygon]],
+    *,
+    is_multistorey: bool,
+    max_dist_mm: float = 650.0,
+) -> str | None:
+    best_rid: str | None = None
+    best_d = max_dist_mm
+    px, py = pt.x, pt.y
+    for rid, rfl, rpoly in room_polys:
+        if is_multistorey and rfl != floor:
+            continue
+        bx0, by0, bx1, by1 = rpoly.bounds
+        if px < bx0 - best_d or px > bx1 + best_d or py < by0 - best_d or py > by1 + best_d:
+            continue
+        if rpoly.contains(pt) or rpoly.touches(pt):
+            return rid
+        d = float(rpoly.distance(pt))
+        if d < best_d:
+            best_d = d
+            best_rid = rid
+    return best_rid
+
+
 def build_model_from_ifc_records(
     *,
     spaces: list[IfcSpaceRecord],
     fixtures: list[IfcFixtureRecord] | None = None,
+    element_signs: list[tuple[str, ArchitecturalSign]] | None = None,
+    ifc_doors: list[tuple[str, Point2D, float]] | None = None,
+    ifc_windows: list[tuple[str, Point2D]] | None = None,
     db_location_mm: Point2D | None = None,
     project_name: str = "IFC Architectural Model",
     building_type: BuildingType | None = None,
@@ -178,7 +212,7 @@ def build_model_from_ifc_records(
     tier2_fallback: RoomClassifierFallback | None = None,
     extra_flags: list[ReviewFlag] | None = None,
 ) -> tuple[BuildingModel, list[ReviewFlag]]:
-    """Convert extracted IFC space & sanitary records into a validated BuildingModel."""
+    """Convert extracted IFC space, sanitary & architectural element records into BuildingModel."""
     if not spaces:
         raise ValueError("IFC model contains no IfcSpace records.")
 
@@ -208,6 +242,7 @@ def build_model_from_ifc_records(
     rooms: list[Room] = []
     room_polys: list[tuple[str, str, Polygon]] = []
     floor_rooms_map: dict[str, list[Room]] = defaultdict(list)
+    locked_room_ids: set[str] = set()
 
     for idx, sp in enumerate(active_spaces, start=1):
         fl = sp.floor or "GF"
@@ -229,6 +264,8 @@ def build_model_from_ifc_records(
         )
         if cls_res.flag is not None:
             flags.append(cls_res.flag)
+        if cls_res.confidence >= 0.75:
+            locked_room_ids.add(rid)
 
         rt = tmpl_std.rooms[cls_res.normalized_type]
         room = Room(
@@ -260,14 +297,9 @@ def build_model_from_ifc_records(
         dx, dy = floor_offsets.get(fl, (0.0, 0.0))
         fpts = _shift_pts(fixt_rec.polygon_mm, dx, dy) if is_multistorey else fixt_rec.polygon_mm
         fpoly = Polygon([(p.x_mm, p.y_mm) for p in fpts])
-        c: Point = fpoly.centroid
-        target_rid: str | None = None
-        for rid, rfl, rpoly in room_polys:
-            if is_multistorey and rfl != fl:
-                continue
-            if rpoly.contains(c) or rpoly.touches(c):
-                target_rid = rid
-                break
+        target_rid = _map_ifc_point_to_room(
+            fpoly.centroid, fl, room_polys, is_multistorey=is_multistorey, max_dist_mm=500.0
+        )
         if target_rid is None:
             continue
         ftype = _map_ifc_sanitary_type(fixt_rec.predefined_type)
@@ -282,6 +314,92 @@ def build_model_from_ifc_records(
         )
         if ftype in ("bathtub", "shower_tray"):
             room_obj.is_wet_room = True
+
+    # Build shifted IFC DoorOpening and WindowOpening models
+    doors: list[DoorOpening] = []
+    for d_idx, (fl, d_pt, w_mm) in enumerate(ifc_doors or [], start=1):
+        dx, dy = floor_offsets.get(fl, (0.0, 0.0))
+        shifted_pt = Point2D(x_mm=round(d_pt.x_mm + dx, 1), y_mm=round(d_pt.y_mm + dy, 1))
+        target_rid = _map_ifc_point_to_room(
+            Point(shifted_pt.x_mm, shifted_pt.y_mm),
+            fl,
+            room_polys,
+            is_multistorey=is_multistorey,
+            max_dist_mm=650.0,
+        )
+        if target_rid is None:
+            continue
+        doors.append(
+            DoorOpening(
+                id=f"IFC-D{d_idx}",
+                room_id=target_rid,
+                hinge=shifted_pt,
+                width_mm=w_mm,
+                angle_deg=0.0,
+            )
+        )
+
+    windows: list[WindowOpening] = []
+    for w_idx, (fl, w_pt) in enumerate(ifc_windows or [], start=1):
+        dx, dy = floor_offsets.get(fl, (0.0, 0.0))
+        wx, wy = round(w_pt.x_mm + dx, 1), round(w_pt.y_mm + dy, 1)
+        target_rid = _map_ifc_point_to_room(
+            Point(wx, wy),
+            fl,
+            room_polys,
+            is_multistorey=is_multistorey,
+            max_dist_mm=750.0,
+        )
+        if target_rid is None:
+            continue
+        windows.append(
+            WindowOpening(
+                id=f"IFC-WIN{w_idx}",
+                room_id=target_rid,
+                start=Point2D(x_mm=wx - 450.0, y_mm=wy),
+                end=Point2D(x_mm=wx + 450.0, y_mm=wy),
+            )
+        )
+
+    # Map IFC architectural element signs (furniture, stairs, lifts, sanitary) into rooms
+    signs_by_room: dict[str, list[ArchitecturalSign]] = defaultdict(list)
+    for fl, sign in element_signs or []:
+        dx, dy = floor_offsets.get(fl, (0.0, 0.0))
+        sx = round(sign.centroid_mm.x_mm + dx, 1)
+        sy = round(sign.centroid_mm.y_mm + dy, 1)
+        target_rid = _map_ifc_point_to_room(
+            Point(sx, sy),
+            fl,
+            room_polys,
+            is_multistorey=is_multistorey,
+            max_dist_mm=700.0,
+        )
+        if target_rid is not None:
+            signs_by_room[target_rid].append(
+                ArchitecturalSign(
+                    sign_type=sign.sign_type,
+                    room_vote=sign.room_vote,
+                    weight=sign.weight,
+                    centroid_mm=Point2D(x_mm=sx, y_mm=sy),
+                    evidence=sign.evidence,
+                    fixture_hint=sign.fixture_hint,
+                    furniture_hint=sign.furniture_hint,
+                )
+            )
+
+    if len(locked_room_ids) < len(rooms) or signs_by_room:
+        enhance_rooms_with_arch_understanding(
+            rooms=rooms,
+            room_polys={rid: poly for rid, _fl, poly in room_polys},
+            doors=doors,
+            windows=windows,
+            signs_by_room=signs_by_room,
+            locked_room_ids=locked_room_ids,
+            std=std,
+            flags=flags,
+            source_hint=project_name,
+            allow_topology_inference=bool(element_signs is not None or ifc_doors is not None),
+        )
 
     sub_boards: list[SubBoardSpec] = []
     active_floors = [fl for fl in ordered_floors if floor_rooms_map.get(fl)]
@@ -353,6 +471,8 @@ def build_model_from_ifc_records(
         total_floor_area_m2=round(sum(r.area_m2 for r in rooms), 4),
         rooms=rooms,
         walls=_derive_ifc_walls(rooms),
+        doors=doors,
+        windows=windows,
         db_anchor=db_anchor,
         sub_boards=sub_boards,
         pv_capacity_kva=pv_capacity_kva,
@@ -408,7 +528,12 @@ def ingest_ifc(
 
     spaces: list[IfcSpaceRecord] = []
     for sp in safe_ifc_by_type(ifc_file, "IfcSpace"):
-        label = str(getattr(sp, "LongName", None) or getattr(sp, "Name", None) or sp.GlobalId)
+        label = str(
+            getattr(sp, "LongName", None)
+            or getattr(sp, "Description", None)
+            or getattr(sp, "Name", None)
+            or sp.GlobalId
+        )
         st = get_ifc_storey(sp)
         floor_code = storey_codes_by_id.get(int(st.id()), "GF") if st is not None else "GF"
         try:
@@ -499,6 +624,10 @@ def ingest_ifc(
             _logger.debug("Skipping IFC sanitary terminal with unreadable geometry.", exc_info=True)
             continue
 
+    element_signs, ifc_doors, ifc_windows = extract_ifc_semantic_elements(
+        ifc_file, storey_codes_by_id, to_mm
+    )
+
     db_loc: Point2D | None = None
     for board in safe_ifc_by_type(
         ifc_file, "IfcElectricDistributionBoard", "IfcElectricDistributionPoint"
@@ -517,6 +646,9 @@ def ingest_ifc(
     return build_model_from_ifc_records(
         spaces=spaces,
         fixtures=fixtures,
+        element_signs=element_signs,
+        ifc_doors=ifc_doors,
+        ifc_windows=ifc_windows,
         db_location_mm=db_loc,
         project_name=project_name or ifc_path.stem.replace("_", " ").title(),
         building_type=building_type,

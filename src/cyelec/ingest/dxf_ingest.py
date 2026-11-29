@@ -15,6 +15,7 @@ from cyelec.ingest.dxf.rooms_and_openings import (
     _attach_fixtures_and_furniture,
     _build_and_classify_rooms,
     _build_walls_openings_and_db,
+    _enhance_dxf_rooms_architecturally,
 )
 from cyelec.ingest.dxf.scanner import _scan_dxf_entities
 from cyelec.ingest.dxf_sanitize import read_dxf_resilient
@@ -33,6 +34,7 @@ from cyelec.models.building import (
     PlumbingFixture,
     Point2D,
     Room,
+    RoomType,
     SubBoardSpec,
     WallSegment,
     WindowOpening,
@@ -121,7 +123,7 @@ def ingest_dxf(
 
     scan = _scan_dxf_entities(doc, resolved_entities, layer_mapping, flags)
     scale = scan.scale
-    rooms, room_poly_pairs, room_flags_by_id = _build_and_classify_rooms(
+    rooms, room_poly_pairs, room_flags_by_id, locked_room_ids = _build_and_classify_rooms(
         scan, dxf_path, std, tier2_fallback, flags
     )
     room_raw_polys = scan.room_raw_polys
@@ -191,6 +193,11 @@ def ingest_dxf(
     if auto_split_multi_plan:
         flags.extend(split_res.flags)
 
+    remapped_locked = {
+        room_id_remap.get(old_id, old_id)
+        for old_id in locked_room_ids
+        if old_id not in excluded_room_ids
+    }
     rooms_by_id = {r.id: r for r in rooms}
 
     scan.room_raw_polys = room_raw_polys
@@ -201,6 +208,44 @@ def ingest_dxf(
     walls, doors, windows, db_anchor = _build_walls_openings_and_db(
         scan, rooms, room_poly_pairs, auto_split_db_anchor, flags
     )
+    _enhance_dxf_rooms_architecturally(
+        scan,
+        rooms,
+        room_poly_pairs,
+        doors,
+        windows,
+        remapped_locked,
+        std,
+        flags,
+        source_hint=project_name or dxf_path.stem,
+    )
+    # Keep inferred DB1 strictly outside wet/outdoor spaces after architectural promotion
+    if auto_split_db_anchor is None and not db_points:
+        db_pt = Point(db_anchor.location_mm.x_mm, db_anchor.location_mm.y_mm)
+        in_unsafe = any(
+            (r.is_wet_room or r.is_outdoor) and poly.contains(db_pt)
+            for r, (_rid, poly) in zip(rooms, room_poly_pairs, strict=True)
+        )
+        if in_unsafe:
+            dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
+            host = next(
+                (
+                    r
+                    for pref in (
+                        RoomType.PLANT_ROOM,
+                        RoomType.CORRIDOR,
+                        RoomType.UTILITY,
+                        RoomType.STORAGE,
+                        RoomType.OPEN_OFFICE,
+                        RoomType.LIVING_ROOM,
+                    )
+                    for r in dry_indoor
+                    if r.normalized_type == pref
+                ),
+                dry_indoor[0] if dry_indoor else rooms[0],
+            )
+            db_anchor = DistributionBoardAnchor(id=db_anchor.id, location_mm=host.centroid_mm())
+
     inferred_type = _infer_building_type(rooms)
     if building_type is not None:
         resolved_type = building_type

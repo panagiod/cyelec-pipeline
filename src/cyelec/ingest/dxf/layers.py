@@ -71,6 +71,10 @@ _ROOM_LAYER_TOKENS = ("A-ROOM", "ROOM", "SPACE", "AREA", "ZONE")
 _WALL_LAYER_TOKENS = (
     "A-WALL",
     "WALL",
+    "A-CORE",
+    "CORE",
+    "PART",
+    "PARTITION",
     "ΤΟΙΧ",
     "MUR",
     "CLOISON",
@@ -91,6 +95,19 @@ _DOOR_LAYER_TOKENS = (
     "KAPI",
     "DEUR",
 )
+
+
+def _is_door_block_hint(hint_up: str) -> bool:
+    """Return True if an AutoCAD INSERT block name represents an architectural door."""
+    if not hint_up:
+        return False
+    return (
+        "DOOR" in hint_up
+        or hint_up.startswith(("DR_", "DR-", "D0", "D1", "D2", "D3", "D4"))
+        or "_DR" in hint_up
+    )
+
+
 _WIND_LAYER_TOKENS = (
     "A-WIND",
     "WIND",

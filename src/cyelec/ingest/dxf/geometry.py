@@ -137,6 +137,27 @@ def _infer_unit_scale(
                 )
                 return 1.0
 
+        # AutoCAD drawings in inches/mm occasionally leave $INSUNITS=2 (feet), inflating a 25 m
+        # building into >500 m (>1600 ft). Auto-correct using door arc radii or span.
+        if insunits == 2 and raw_extents_max > 1800.0:
+            if 18.0 <= median_arc <= 48.0 or raw_extents_max <= 12_000.0:
+                corr_scale, corr_name = 25.4, "inches"
+            else:
+                corr_scale, corr_name = 1.0, "millimetres"
+            flags.append(
+                ReviewFlag(
+                    code="DXF_SCALE_AUTO_CORRECTED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"DXF declared $INSUNITS=2 (feet) but span is {raw_extents_max:.0f} units "
+                        f"(>{raw_extents_max * 0.3048:.0f} m); auto-corrected to {corr_name} "
+                        f"({corr_scale:g} mm/unit). Verify drawing scale."
+                    ),
+                )
+            )
+            return corr_scale
+
         # AutoCAD drawings in metres are occasionally saved with $INSUNITS=5 (cm), collapsing a
         # 20 m building to 200 mm. Correct to metres (1000 mm/unit) when scaled span < 1.5 m.
         if insunits == 5 and 0.0 < raw_extents_max < 150.0:
@@ -237,14 +258,22 @@ def _infer_building_type(rooms: list[Room]) -> BuildingType:
     types = [r.normalized_type for r in rooms]
     bed_count = sum(1 for t in types if t in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM))
     if bed_count == 0:
-        if any(t in (RoomType.WAREHOUSE, RoomType.PLANT_ROOM) for t in types):
+        office_count = sum(
+            1
+            for t in types
+            if t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM)
+        )
+        retail_count = sum(1 for t in types if t == RoomType.RETAIL_FLOOR)
+        warehouse_count = sum(1 for t in types if t == RoomType.WAREHOUSE)
+        plant_count = sum(1 for t in types if t == RoomType.PLANT_ROOM)
+        if warehouse_count > 0 and warehouse_count >= office_count:
             return BuildingType.WORKSHOP
-        if any(t == RoomType.RETAIL_FLOOR for t in types):
+        if retail_count > 0 and retail_count >= office_count:
             return BuildingType.SHOP
-        if any(
-            t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM) for t in types
-        ):
+        if office_count > 0:
             return BuildingType.OFFICE
+        if plant_count > 0:
+            return BuildingType.WORKSHOP
 
     if bed_count >= 3:
         return BuildingType.APARTMENT_3BED_PLUS
@@ -330,6 +359,46 @@ def _extract_wall_cavities(
     return cavities
 
 
+def _is_wall_cavity_sliver(poly: Polygon) -> bool:
+    """Return True if a polygon is a hollow double-line wall cavity (<=560 mm thick everywhere).
+
+    Eroding by 280 mm completely erases 150-550 mm masonry wall strips and hollow perimeter rings
+    while preserving every real architectural room (even a narrow 0.85 m WC or 0.90 m corridor).
+    """
+    try:
+        core = poly.buffer(-280.0, quad_segs=1, join_style="mitre")
+    except GEOSException:
+        core = make_valid(set_precision(poly, 10.0)).buffer(-280.0, quad_segs=1, join_style="bevel")
+    if core.is_empty:
+        return True
+    return float(core.area) < 120_000.0
+
+
+def _dedup_dense_lines(lines: list[LineString], max_lines: int = 2400) -> list[LineString]:
+    """Deduplicate overlapping CAD strokes on a 25 mm grid and retain longest structural walls."""
+    seen: set[tuple[int, int, int, int]] = set()
+    kept: list[LineString] = []
+    for ln in lines:
+        if ln.length < 120.0:
+            continue
+        coords = list(ln.coords)
+        if len(coords) < 2:
+            continue
+        q0 = (round(coords[0][0] / 25.0), round(coords[0][1] / 25.0))
+        q1 = (round(coords[-1][0] / 25.0), round(coords[-1][1] / 25.0))
+        if q0 == q1:
+            continue
+        key = (q0[0], q0[1], q1[0], q1[1]) if q0 <= q1 else (q1[0], q1[1], q0[0], q0[1])
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(ln)
+    if len(kept) > max_lines:
+        kept.sort(key=lambda seg: seg.length, reverse=True)
+        kept = kept[:max_lines]
+    return kept
+
+
 def _polygonize_rooms_from_walls(
     wall_lines: list[tuple[Point2D, Point2D]],
     door_arcs: list[tuple[Point2D, float, float, float]],
@@ -349,13 +418,17 @@ def _polygonize_rooms_from_walls(
     for p0, p1 in door_leaves or []:
         if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 10.0:
             lines.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
-    # Seal doorway wall openings along both start and end rays of each swing arc
+    # Seal doorway wall openings along both start and end rays of each swing arc, extending
+    # 160 mm past hinge/strike jambs so rays reliably bridge 150-250 mm double-wall cavities.
     for center, radius, start_ang, end_ang in door_arcs:
         for ang in (start_ang, end_ang):
             rad = math.radians(ang)
-            end_x = center.x_mm + radius * math.cos(rad)
-            end_y = center.y_mm + radius * math.sin(rad)
-            lines.append(LineString([(center.x_mm, center.y_mm), (end_x, end_y)]))
+            cos_a, sin_a = math.cos(rad), math.sin(rad)
+            start_x = center.x_mm - 160.0 * cos_a
+            start_y = center.y_mm - 160.0 * sin_a
+            end_x = center.x_mm + (radius + 160.0) * cos_a
+            end_y = center.y_mm + (radius + 160.0) * sin_a
+            lines.append(LineString([(start_x, start_y), (end_x, end_y)]))
 
     if not lines:
         return []
@@ -364,12 +437,12 @@ def _polygonize_rooms_from_walls(
     dense_raw = len(lines) > 600
     if dense_raw:
         orig_count = len(lines)
-        long_lines = [ln for ln in lines if ln.length >= 150.0]
-        if len(long_lines) >= 30:
-            lines = long_lines
-        if len(lines) > 1200:
+        deduped = _dedup_dense_lines(lines, max_lines=2400)
+        if len(deduped) >= 30:
+            lines = deduped
+        elif len(lines) > 2400:
             lines.sort(key=lambda ln: ln.length, reverse=True)
-            lines = lines[:1200]
+            lines = lines[:2400]
         if flags is not None and len(lines) < orig_count:
             flags.append(
                 ReviewFlag(
@@ -378,7 +451,7 @@ def _polygonize_rooms_from_walls(
                     category="geometry",
                     message=(
                         f"Dense unlayered CAD/PDF vector input ({orig_count} segments) filtered "
-                        f"to {len(lines)} structural wall candidates (>=150 mm) to prevent "
+                        f"to {len(lines)} structural wall candidates (>=120 mm) to prevent "
                         "polygonization timeout. Prefer clean layered AutoCAD DXF/DWG input."
                     ),
                 )
@@ -395,10 +468,16 @@ def _polygonize_rooms_from_walls(
         noded = unary_union([set_precision(ln, 25.0) for ln in lines])
 
     raw_polys = [
-        p for p in polygonize(noded) if isinstance(p, Polygon) and 1_200_000.0 <= p.area <= 5e8
+        p
+        for p in polygonize(noded)
+        if isinstance(p, Polygon) and 1_200_000.0 <= p.area <= 5e8 and not _is_wall_cavity_sliver(p)
     ]
-    if len(raw_polys) < 2 and len(lines) <= 2200:
-        cavities = _extract_wall_cavities(lines, buffer_mm=140.0)
+    if len(raw_polys) < 2 and len(lines) <= 2600:
+        cavities = [
+            p
+            for p in _extract_wall_cavities(lines, buffer_mm=140.0)
+            if not _is_wall_cavity_sliver(p)
+        ]
         if len(cavities) > len(raw_polys):
             raw_polys = cavities
 
@@ -406,9 +485,13 @@ def _polygonize_rooms_from_walls(
     # geometry OR walls severely under-segmented due to open/unbridged interior doorways.
     # Skip when 40+ polygons (or 12+ on dense raw vector soups) are already closed.
     has_doors = bool(door_arcs or door_leaves)
-    allow_door_bridge = len(lines) <= 2200 and len(raw_polys) < (12 if dense_raw else 40)
-    if allow_door_bridge and ((not has_doors) or (len(raw_polys) <= 4 and len(wall_lines) >= 20)):
-        bridged = _extract_wall_cavities(lines, buffer_mm=480.0, subtract_thin_mm=80.0)
+    allow_door_bridge = len(lines) <= 2600 and len(raw_polys) < (12 if dense_raw else 40)
+    if allow_door_bridge and ((not has_doors) or (len(raw_polys) <= 6 and len(wall_lines) >= 20)):
+        bridged = [
+            p
+            for p in _extract_wall_cavities(lines, buffer_mm=480.0, subtract_thin_mm=80.0)
+            if not _is_wall_cavity_sliver(p)
+        ]
         raw_area = sum(p.area for p in raw_polys)
         bridged_area = sum(p.area for p in bridged)
         improved_count = len(bridged) > len(raw_polys) and (
@@ -436,11 +519,15 @@ def _polygonize_rooms_from_walls(
     # Secondary wide-doorway closing pass (<= 1160 mm) ONLY when standard closing still left <=1
     # room or tiny area on a genuine multi-segment floorplan (e.g. wide imperial/archway openings).
     if (
-        len(lines) <= 2200
+        len(lines) <= 2600
         and len(wall_lines) >= 15
         and (len(raw_polys) <= 1 or sum(p.area for p in raw_polys) < 8_000_000.0)
     ):
-        wide_bridged = _extract_wall_cavities(lines, buffer_mm=580.0, subtract_thin_mm=80.0)
+        wide_bridged = [
+            p
+            for p in _extract_wall_cavities(lines, buffer_mm=580.0, subtract_thin_mm=80.0)
+            if not _is_wall_cavity_sliver(p)
+        ]
         if len(wide_bridged) > len(raw_polys) or (
             wide_bridged
             and sum(p.area for p in wide_bridged) > sum(p.area for p in raw_polys) * 1.5

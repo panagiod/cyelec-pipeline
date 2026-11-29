@@ -19,17 +19,50 @@ _DXF_GROUP_CODE_RE = re.compile(r"^\s*-?\d{1,5}\s*$")
 _STREAM_BYPASS_SIZE_BYTES = 14_000_000
 
 
+def _repair_latin1_gbk_text(text: str) -> str:
+    """Repair LibreDWG double-encoded GB18030 bytes stored as UTF-8 Latin-1 codepoints."""
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        if any(0x80 <= ord(ch) <= 0xFF for ch in line):
+            try:
+                fixed = line.encode("latin-1").decode("gb18030")
+                if any("\u4e00" <= ch <= "\u9fff" for ch in fixed):
+                    out_lines.append(fixed)
+                    continue
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
 def _decode_dxf_bytes(raw: bytes) -> tuple[str, bool]:
     """Decode ASCII/UTF-8/legacy-codepage DXF bytes safely without UnicodeDecodeError."""
-    if b"ANSI_936" in raw[:4096]:
+    header = raw[:4096]
+    is_gbk = b"ANSI_936" in header
+    try:
+        utf_text = raw.decode("utf-8")
+        if is_gbk and any(0x80 <= ord(ch) <= 0xFF for ch in utf_text[:32768]):
+            repaired = _repair_latin1_gbk_text(utf_text)
+            if repaired != utf_text:
+                return repaired, True
+        return utf_text, False
+    except UnicodeDecodeError:
+        pass
+    if is_gbk:
         try:
             return raw.decode("gb18030"), True
         except UnicodeDecodeError:
             pass
-    try:
-        return raw.decode("utf-8"), False
-    except UnicodeDecodeError:
-        pass
+    if b"ANSI_1253" in header:
+        try:
+            return raw.decode("cp1253"), True
+        except UnicodeDecodeError:
+            pass
+    if b"ANSI_1251" in header:
+        try:
+            return raw.decode("cp1251"), True
+        except UnicodeDecodeError:
+            pass
     for enc in ("gb18030", "cp1252", "latin-1"):
         try:
             return raw.decode(enc), True

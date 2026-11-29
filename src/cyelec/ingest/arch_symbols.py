@@ -1,0 +1,833 @@
+"""Format-agnostic architectural sign & symbol recognition (CAD blocks, BIM families & vectors).
+
+Recognizes universal architectural plan signs without ML weights or network calls:
+1. Named CAD INSERT blocks & IFC BIM families across EN/EL/DE/FR/IT/ES/NL/TR/ZH.
+2. Pure geometric vector symbols drawn from raw LINE / ARC / CIRCLE primitives:
+   - Staircases (parallel equidistant tread runs)
+   - Lift / elevator shafts (corner-to-corner diagonal X cross)
+   - Kitchen hobs (3-5 burner circle clusters) & worktop counters
+   - Beds with pillow rectangles
+   - Bathtubs, shower trays (square + X / drain), and WC cistern + bowl pairs
+   - Office desk grids & conference/dining tables with chair arrays
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Literal
+
+from shapely.geometry import Point, Polygon
+
+from cyelec.models.building import Point2D, RoomType
+from cyelec.standards_loader import normalize_label
+
+FixtureHint = Literal["bathtub", "shower_tray", "basin", "wc", "sink"]
+FurnitureHint = Literal[
+    "bed",
+    "tv",
+    "sofa",
+    "wardrobe",
+    "dining_table",
+    "kitchen_counter",
+    "stove",
+    "fridge",
+]
+
+
+@dataclass(frozen=True)
+class ArchitecturalSign:
+    """One recognized architectural symbol/sign anchored in millimetre plan coordinates."""
+
+    sign_type: str
+    room_vote: RoomType
+    weight: float
+    centroid_mm: Point2D
+    evidence: str
+    fixture_hint: FixtureHint | None = None
+    furniture_hint: FurnitureHint | None = None
+
+
+@dataclass(frozen=True)
+class _Rect2D:
+    """Axis-aligned rectangle recovered from raw CAD/PDF vector line segments."""
+
+    minx: float
+    miny: float
+    maxx: float
+    maxy: float
+
+    @property
+    def width(self) -> float:
+        return self.maxx - self.minx
+
+    @property
+    def height(self) -> float:
+        return self.maxy - self.miny
+
+    @property
+    def short(self) -> float:
+        return min(self.width, self.height)
+
+    @property
+    def long(self) -> float:
+        return max(self.width, self.height)
+
+    @property
+    def cx(self) -> float:
+        return (self.minx + self.maxx) * 0.5
+
+    @property
+    def cy(self) -> float:
+        return (self.miny + self.maxy) * 0.5
+
+    def contains_center(self, other: _Rect2D, margin: float = 40.0) -> bool:
+        return (self.minx - margin) <= other.cx <= (self.maxx + margin) and (
+            self.miny - margin
+        ) <= other.cy <= (self.maxy + margin)
+
+
+# Ordered specific -> general rules for CAD block names & IFC family/object types
+_BLOCK_SIGN_RULES: tuple[
+    tuple[
+        tuple[str, ...],
+        str,
+        RoomType,
+        float,
+        FixtureHint | None,
+        FurnitureHint | None,
+    ],
+    ...,
+] = (
+    # Vertical circulation signs
+    (
+        ("elev dr", "elevator", "elevater", "aufzug", "ascenseur", "lift", "evtr"),
+        "block_lift",
+        RoomType.LIFT_SHAFT,
+        4.6,
+        None,
+        None,
+    ),
+    (
+        ("stair", "treppe", "trappen", "trapbordes", "escalier", "railing", "handrail"),
+        "block_stair",
+        RoomType.STAIRWELL,
+        4.2,
+        None,
+        None,
+    ),
+    # Sanitary signs (wet rooms - BS 7671 Section 701 life safety)
+    (
+        ("bathtub", "bath tub", "badewanne", "wanne", "baignoire", "μπανιερ"),
+        "block_bathtub",
+        RoomType.BATHROOM,
+        4.4,
+        "bathtub",
+        None,
+    ),
+    (
+        ("shower", "dusche", "douche", "ada shower", "ντουσ", "ντουζ"),
+        "block_shower",
+        RoomType.BATHROOM,
+        4.2,
+        "shower_tray",
+        None,
+    ),
+    (
+        (
+            "toilet",
+            "commode",
+            "urinal",
+            "bidet",
+            "grab bar",
+            "toilet partition",
+            "wc",
+            "lvtry",
+            "λεκαν",
+        ),
+        "block_wc",
+        RoomType.WC,
+        3.8,
+        "wc",
+        None,
+    ),
+    (
+        (
+            "washbasin",
+            "cornerbasin",
+            "basin",
+            "lavatory",
+            "waschbecken",
+            "lavabo",
+            "vanity",
+            "faucet - bathroom",
+            "νιπτηρ",
+        ),
+        "block_basin",
+        RoomType.BATHROOM,
+        2.6,
+        "basin",
+        None,
+    ),
+    # Kitchen signs
+    (
+        (
+            "cooktop",
+            "cktop",
+            "cooker",
+            "stove",
+            "hob",
+            "burner",
+            "gas",
+            "range",
+            "oven",
+            "κουζινα_εστ",
+        ),
+        "block_stove",
+        RoomType.KITCHEN,
+        4.2,
+        None,
+        "stove",
+    ),
+    (
+        ("fridge", "refrig", "sngref", "dblref", "freezer", "dishwasher", "ψυγει"),
+        "block_fridge",
+        RoomType.KITCHEN,
+        3.4,
+        None,
+        "fridge",
+    ),
+    (
+        ("kitchen sink", "double sink", "counter top w sink", "sink", "νεροχυτ"),
+        "block_sink",
+        RoomType.KITCHEN,
+        2.0,
+        "sink",
+        None,
+    ),
+    (
+        ("counter top", "base cabinet", "kitchen_counter", "worktop", "island", "παγκ"),
+        "block_counter",
+        RoomType.KITCHEN,
+        1.8,
+        None,
+        "kitchen_counter",
+    ),
+    # Bedroom signs
+    (
+        (
+            "doublebed",
+            "singlebed",
+            "bed -",
+            "queen",
+            "king",
+            "twin bed",
+            "bunk",
+            "bett",
+            "yatak",
+            "κρεβατ",
+            "bed",
+        ),
+        "block_bed",
+        RoomType.BEDROOM,
+        4.2,
+        None,
+        "bed",
+    ),
+    # Commercial office / reception / clinical signs
+    (
+        ("empfang", "reception", "front desk"),
+        "block_reception",
+        RoomType.OPEN_OFFICE,
+        3.8,
+        None,
+        None,
+    ),
+    (
+        ("conference", "boardroom", "meeting table"),
+        "block_conference",
+        RoomType.MEETING_ROOM,
+        3.8,
+        None,
+        "dining_table",
+    ),
+    (
+        (
+            "schreibtisch",
+            "drehstuhl",
+            "workstation",
+            "desk -",
+            "chair - desk",
+            "office chair",
+            "file cabinet",
+            "filing",
+            "dental chair",
+            "exam table",
+            "desk",
+        ),
+        "block_office_desk",
+        RoomType.OPEN_OFFICE,
+        3.2,
+        None,
+        None,
+    ),
+    # Workshop / garage / loading bay signs (before sofa so Overhead-Sectional never hits sofa)
+    (
+        ("overhead-sectional", "overhead sectional", "workbench", "lathe", "welder", "pallet rack"),
+        "block_workshop",
+        RoomType.WAREHOUSE,
+        3.8,
+        None,
+        None,
+    ),
+    # Living / dining signs
+    (
+        (
+            "sofa",
+            "couch",
+            "loveseat",
+            "sectional sofa",
+            "armchair",
+            "entertainment center",
+            "tv",
+            "television",
+            "καναπ",
+            "τηλεορ",
+        ),
+        "block_sofa_tv",
+        RoomType.LIVING_ROOM,
+        3.2,
+        None,
+        "sofa",
+    ),
+    (
+        ("dining set", "dining", "τραπεζ"),
+        "block_dining",
+        RoomType.LIVING_ROOM,
+        2.8,
+        None,
+        "dining_table",
+    ),
+    (
+        ("washer", "washing machine", "dryer", "laundry"),
+        "block_laundry",
+        RoomType.UTILITY,
+        3.6,
+        None,
+        None,
+    ),
+    (
+        ("boiler", "chiller", "ahu", "generator", "transformer", "switchgear"),
+        "block_mep_plant",
+        RoomType.PLANT_ROOM,
+        3.8,
+        None,
+        None,
+    ),
+    (
+        ("server", "rack", "ups"),
+        "block_server_rack",
+        RoomType.SERVER_ROOM,
+        3.8,
+        None,
+        None,
+    ),
+    (
+        ("wardrobe", "closet", "ντουλαπ"),
+        "block_wardrobe",
+        RoomType.BEDROOM,
+        1.2,
+        None,
+        "wardrobe",
+    ),
+)
+
+
+def classify_arch_block_or_element(
+    name: str,
+    centroid_mm: Point2D,
+    *,
+    layer: str = "",
+) -> ArchitecturalSign | None:
+    """Classify a CAD INSERT block name or IFC element family into an ArchitecturalSign."""
+    raw = f"{name} {layer}".strip()
+    if not raw:
+        return None
+    norm = normalize_label(raw.replace("_", " "))
+    if not norm:
+        return None
+    tokens = set(norm.split())
+
+    for keywords, sign_type, room_vote, weight, fixt_hint, furn_hint in _BLOCK_SIGN_RULES:
+        for kw in keywords:
+            if len(kw) <= 3:
+                if kw in tokens:
+                    return ArchitecturalSign(
+                        sign_type=sign_type,
+                        room_vote=room_vote,
+                        weight=weight,
+                        centroid_mm=centroid_mm,
+                        evidence=f"block/element '{name}'",
+                        fixture_hint=fixt_hint,
+                        furniture_hint=furn_hint,
+                    )
+            elif kw in norm:
+                return ArchitecturalSign(
+                    sign_type=sign_type,
+                    room_vote=room_vote,
+                    weight=weight,
+                    centroid_mm=centroid_mm,
+                    evidence=f"block/element '{name}'",
+                    fixture_hint=fixt_hint,
+                    furniture_hint=furn_hint,
+                )
+    return None
+
+
+def _detect_stair_treads(
+    segs: list[tuple[float, float, float, float]],
+    room_poly: Polygon,
+) -> ArchitecturalSign | None:
+    """Detect >=5 parallel equidistant tread lines (170-380 mm pitch, >=550 mm wide)."""
+    if len(segs) < 5:
+        return None
+    # Group candidate tread lines by orientation bucket (5 deg)
+    buckets: dict[int, list[tuple[float, float, float, float, float]]] = {}
+    for x0, y0, x1, y1 in segs:
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy)
+        if not (550.0 <= length <= 2900.0):
+            continue
+        ang = math.degrees(math.atan2(dy, dx)) % 180.0
+        b = round(ang / 5.0) % 36
+        rad = math.radians(b * 5.0)
+        ux, uy = math.cos(rad), math.sin(rad)
+        nx, ny = -uy, ux
+        p_along0 = x0 * ux + y0 * uy
+        p_along1 = x1 * ux + y1 * uy
+        lo_a, hi_a = (p_along0, p_along1) if p_along0 <= p_along1 else (p_along1, p_along0)
+        perp = 0.5 * ((x0 + x1) * nx + (y0 + y1) * ny)
+        buckets.setdefault(b, []).append((perp, lo_a, hi_a, length, (x0 + x1) * 0.5))
+
+    for group in buckets.values():
+        if len(group) < 5:
+            continue
+        group.sort(key=lambda item: item[0])
+        # Deduplicate near-identical double lines (< 60 mm apart)
+        dedup: list[tuple[float, float, float, float, float]] = [group[0]]
+        for item in group[1:]:
+            if item[0] - dedup[-1][0] >= 60.0:
+                dedup.append(item)
+        if len(dedup) < 5:
+            continue
+
+        # Sliding window for >=5 aligned equidistant treads
+        run: list[tuple[float, float, float, float, float]] = [dedup[0]]
+        gaps: list[float] = []
+        for item in dedup[1:]:
+            prev = run[-1]
+            gap = item[0] - prev[0]
+            ov = min(item[2], prev[2]) - max(item[1], prev[1])
+            min_len = min(item[3], prev[3])
+            if 170.0 <= gap <= 385.0 and ov >= 0.55 * min_len:
+                run.append(item)
+                gaps.append(gap)
+                if len(run) >= 5:
+                    mean_g = sum(gaps) / len(gaps)
+                    var_g = sum((g - mean_g) ** 2 for g in gaps) / len(gaps)
+                    if mean_g > 0.0 and (math.sqrt(var_g) / mean_g) <= 0.30:
+                        c = room_poly.centroid
+                        return ArchitecturalSign(
+                            sign_type="stair_treads",
+                            room_vote=RoomType.STAIRWELL,
+                            weight=4.5,
+                            centroid_mm=Point2D(x_mm=round(c.x, 1), y_mm=round(c.y, 1)),
+                            evidence=f"{len(run)} parallel treads @ {mean_g:.0f} mm pitch",
+                        )
+            else:
+                run = [item]
+                gaps = []
+    return None
+
+
+def _detect_lift_shaft_x(
+    segs: list[tuple[float, float, float, float]],
+    room_poly: Polygon,
+) -> ArchitecturalSign | None:
+    """Detect universal elevator-shaft diagonal X cross inside a compact shaft enclosure."""
+    area_m2 = room_poly.area / 1_000_000.0
+    if not (1.4 <= area_m2 <= 9.5):
+        return None
+    minx, miny, maxx, maxy = room_poly.bounds
+    bw, bh = maxx - minx, maxy - miny
+    if min(bw, bh) < 950.0 or (max(bw, bh) / max(min(bw, bh), 1.0)) > 1.85:
+        return None
+    diag_len = math.hypot(bw, bh)
+    cx, cy = (minx + maxx) * 0.5, (miny + maxy) * 0.5
+
+    diags: list[tuple[float, float, float, float, float]] = []
+    for x0, y0, x1, y1 in segs:
+        dx, dy = x1 - x0, y1 - y0
+        seg_len = math.hypot(dx, dy)
+        if seg_len < 0.55 * diag_len:
+            continue
+        ang = math.degrees(math.atan2(dy, dx)) % 180.0
+        # Must be genuinely diagonal (not axis-aligned wall edge)
+        if ang < 18.0 or ang > 162.0 or (72.0 <= ang <= 108.0):
+            continue
+        mx, my = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        if math.hypot(mx - cx, my - cy) <= 0.28 * diag_len:
+            diags.append((x0, y0, x1, y1, ang))
+
+    for i in range(len(diags)):
+        for j in range(i + 1, len(diags)):
+            diff = abs(diags[i][4] - diags[j][4])
+            ang_between = min(diff, 180.0 - diff)
+            if 38.0 <= ang_between <= 142.0:
+                return ArchitecturalSign(
+                    sign_type="lift_shaft_x",
+                    room_vote=RoomType.LIFT_SHAFT,
+                    weight=4.6,
+                    centroid_mm=Point2D(x_mm=round(cx, 1), y_mm=round(cy, 1)),
+                    evidence="diagonal shaft X symbol",
+                )
+    return None
+
+
+def _detect_kitchen_hob(
+    circles: list[tuple[float, float, float]],
+) -> ArchitecturalSign | None:
+    """Detect 3-5 burner circles (r=40-150 mm) clustered inside a 420-980 mm cooktop box."""
+    burners = [(x, y, r) for x, y, r in circles if 40.0 <= r <= 150.0]
+    if len(burners) < 3:
+        return None
+    used: set[int] = set()
+    for i, (x0, y0, _r0) in enumerate(burners):
+        if i in used:
+            continue
+        cluster = [
+            j
+            for j, (xj, yj, _rj) in enumerate(burners)
+            if abs(xj - x0) <= 680.0 and abs(yj - y0) <= 680.0
+        ]
+        if 3 <= len(cluster) <= 6:
+            xs = [burners[j][0] for j in cluster]
+            ys = [burners[j][1] for j in cluster]
+            span_x = max(xs) - min(xs)
+            span_y = max(ys) - min(ys)
+            if 150.0 <= max(span_x, span_y) <= 820.0 and min(span_x, span_y) >= 120.0:
+                used.update(cluster)
+                cx = sum(xs) / len(xs)
+                cy = sum(ys) / len(ys)
+                return ArchitecturalSign(
+                    sign_type="kitchen_hob",
+                    room_vote=RoomType.KITCHEN,
+                    weight=4.3,
+                    centroid_mm=Point2D(x_mm=round(cx, 1), y_mm=round(cy, 1)),
+                    evidence=f"{len(cluster)}-burner hob circle cluster",
+                    furniture_hint="stove",
+                )
+    return None
+
+
+def _extract_axis_rectangles(
+    segs: list[tuple[float, float, float, float]],
+    *,
+    tol_mm: float = 45.0,
+) -> list[_Rect2D]:
+    """Recover orthogonal axis-aligned fixture/furniture rectangles from raw line segments."""
+    horz: list[tuple[float, float, float]] = []  # (y, x0, x1)
+    vert: list[tuple[float, float, float]] = []  # (x, y0, y1)
+    for x0, y0, x1, y1 in segs:
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if dx >= 120.0 and dy <= 15.0:
+            horz.append(((y0 + y1) * 0.5, min(x0, x1), max(x0, x1)))
+        elif dy >= 120.0 and dx <= 15.0:
+            vert.append(((x0 + x1) * 0.5, min(y0, y1), max(y0, y1)))
+
+    if len(horz) < 2 or len(vert) < 2 or len(horz) > 250 or len(vert) > 250:
+        return []
+
+    rects: list[_Rect2D] = []
+    seen: set[tuple[int, int, int, int]] = set()
+    for i in range(len(horz)):
+        y1, xa0, xa1 = horz[i]
+        for j in range(i + 1, len(horz)):
+            y2, xb0, xb1 = horz[j]
+            h = abs(y2 - y1)
+            if not (120.0 <= h <= 3500.0):
+                continue
+            if abs(xa0 - xb0) > tol_mm or abs(xa1 - xb1) > tol_mm:
+                continue
+            lo_y, hi_y = (y1, y2) if y1 < y2 else (y2, y1)
+            lo_x = (xa0 + xb0) * 0.5
+            hi_x = (xa1 + xb1) * 0.5
+            if not (120.0 <= (hi_x - lo_x) <= 4500.0):
+                continue
+            has_left = any(
+                abs(vx - lo_x) <= tol_mm and vy0 <= lo_y + tol_mm and vy1 >= hi_y - tol_mm
+                for vx, vy0, vy1 in vert
+            )
+            if not has_left:
+                continue
+            has_right = any(
+                abs(vx - hi_x) <= tol_mm and vy0 <= lo_y + tol_mm and vy1 >= hi_y - tol_mm
+                for vx, vy0, vy1 in vert
+            )
+            if not has_right:
+                continue
+            key = (round(lo_x / 60), round(lo_y / 60), round(hi_x / 60), round(hi_y / 60))
+            if key not in seen:
+                seen.add(key)
+                rects.append(_Rect2D(lo_x, lo_y, hi_x, hi_y))
+                if len(rects) >= 60:
+                    return rects
+    return rects
+
+
+def _detect_rect_based_signs(
+    rects: list[_Rect2D],
+    segs: list[tuple[float, float, float, float]],
+    circles: list[tuple[float, float, float]],
+    arcs: list[tuple[float, float, float]],
+    room_poly: Polygon,
+) -> list[ArchitecturalSign]:
+    """Detect beds, tubs, showers, WCs, office desk grids, conference/dining tables & counters."""
+    signs: list[ArchitecturalSign] = []
+    area_m2 = room_poly.area / 1_000_000.0
+
+    # 1. Bed + pillow(s) symbol
+    if area_m2 >= 6.0:
+        for outer in rects:
+            if not (820.0 <= outer.short <= 2300.0 and 1720.0 <= outer.long <= 2380.0):
+                continue
+            pillows = [
+                r
+                for r in rects
+                if r is not outer
+                and outer.contains_center(r, margin=20.0)
+                and 200.0 <= r.short <= 580.0
+                and 320.0 <= r.long <= 920.0
+                and r.long < outer.long * 0.55
+            ]
+            if 1 <= len(pillows) <= 3:
+                signs.append(
+                    ArchitecturalSign(
+                        sign_type="bed_pillows",
+                        room_vote=RoomType.BEDROOM,
+                        weight=4.0,
+                        centroid_mm=Point2D(x_mm=round(outer.cx, 1), y_mm=round(outer.cy, 1)),
+                        evidence=(
+                            f"bed ({outer.short:.0f}x{outer.long:.0f}mm) + {len(pillows)} pillow(s)"
+                        ),
+                        furniture_hint="bed",
+                    )
+                )
+                break
+
+    # 2. Wet-room sanitary symbols (shower tray X / drain, bathtub, WC cistern+bowl)
+    if area_m2 <= 18.0:
+        for r in rects:
+            # Shower tray: 680-1280 mm square with diagonal X or drain circle
+            if 680.0 <= r.short <= 1280.0 and 680.0 <= r.long <= 1350.0:
+                diag_cnt = sum(
+                    1
+                    for x0, y0, x1, y1 in segs
+                    if r.minx - 30 <= (x0 + x1) * 0.5 <= r.maxx + 30
+                    and r.miny - 30 <= (y0 + y1) * 0.5 <= r.maxy + 30
+                    and abs(x1 - x0) >= 350.0
+                    and abs(y1 - y0) >= 350.0
+                )
+                has_drain = any(
+                    r.minx <= cx <= r.maxx and r.miny <= cy <= r.maxy and 20.0 <= cr <= 95.0
+                    for cx, cy, cr in circles
+                )
+                if diag_cnt >= 2 or has_drain:
+                    signs.append(
+                        ArchitecturalSign(
+                            sign_type="shower_tray_x",
+                            room_vote=RoomType.BATHROOM,
+                            weight=3.9,
+                            centroid_mm=Point2D(x_mm=round(r.cx, 1), y_mm=round(r.cy, 1)),
+                            evidence="shower tray symbol",
+                            fixture_hint="shower_tray",
+                        )
+                    )
+                    break
+
+        for r in rects:
+            # Bathtub: 1380-1980 x 600-980 mm with inner rounded contour or end arc
+            if 600.0 <= r.short <= 980.0 and 1380.0 <= r.long <= 1980.0:
+                has_inner = any(
+                    inner is not r
+                    and r.contains_center(inner, margin=10.0)
+                    and inner.long >= r.long * 0.65
+                    and inner.short >= r.short * 0.55
+                    and inner.long < r.long - 40.0
+                    for inner in rects
+                )
+                has_end_arc = any(
+                    r.minx <= ax <= r.maxx and r.miny <= ay <= r.maxy and 200.0 <= ar <= 480.0
+                    for ax, ay, ar in arcs
+                )
+                if has_inner or has_end_arc:
+                    signs.append(
+                        ArchitecturalSign(
+                            sign_type="bathtub_symbol",
+                            room_vote=RoomType.BATHROOM,
+                            weight=4.0,
+                            centroid_mm=Point2D(x_mm=round(r.cx, 1), y_mm=round(r.cy, 1)),
+                            evidence="bathtub contour symbol",
+                            fixture_hint="bathtub",
+                        )
+                    )
+                    break
+
+        # WC cistern + bowl pair
+        bowls = [(x, y, rad) for x, y, rad in (*circles, *arcs) if 120.0 <= rad <= 265.0]
+        cisterns = [r for r in rects if 100.0 <= r.short <= 280.0 and 280.0 <= r.long <= 580.0]
+        for cist in cisterns:
+            if any(math.hypot(bx - cist.cx, by - cist.cy) <= 420.0 for bx, by, _ in bowls):
+                signs.append(
+                    ArchitecturalSign(
+                        sign_type="wc_symbol",
+                        room_vote=RoomType.WC,
+                        weight=3.7,
+                        centroid_mm=Point2D(x_mm=round(cist.cx, 1), y_mm=round(cist.cy, 1)),
+                        evidence="WC cistern + bowl symbol",
+                        fixture_hint="wc",
+                    )
+                )
+                break
+
+    # 3. Office workstation desk grid (>= 3 similar desk rects)
+    if area_m2 >= 12.0:
+        desks = [r for r in rects if 550.0 <= r.short <= 960.0 and 1050.0 <= r.long <= 2050.0]
+        if len(desks) >= 3:
+            c = room_poly.centroid
+            signs.append(
+                ArchitecturalSign(
+                    sign_type="office_desk_array",
+                    room_vote=RoomType.OPEN_OFFICE,
+                    weight=3.5,
+                    centroid_mm=Point2D(x_mm=round(c.x, 1), y_mm=round(c.y, 1)),
+                    evidence=f"{len(desks)} workstation desks",
+                )
+            )
+
+    # 4. Conference / dining table flanked by >=4 chairs
+    chairs = [r for r in rects if 300.0 <= r.short <= 580.0 and 300.0 <= r.long <= 620.0]
+    if len(chairs) >= 4:
+        for tbl in rects:
+            if not (720.0 <= tbl.short <= 1850.0 and 1600.0 <= tbl.long <= 6500.0):
+                continue
+            near_chairs = sum(
+                1
+                for ch in chairs
+                if ch is not tbl
+                and not tbl.contains_center(ch, margin=-40.0)
+                and (tbl.minx - 750.0) <= ch.cx <= (tbl.maxx + 750.0)
+                and (tbl.miny - 750.0) <= ch.cy <= (tbl.maxy + 750.0)
+            )
+            if near_chairs >= 6:
+                signs.append(
+                    ArchitecturalSign(
+                        sign_type="conference_table",
+                        room_vote=RoomType.MEETING_ROOM,
+                        weight=3.4,
+                        centroid_mm=Point2D(x_mm=round(tbl.cx, 1), y_mm=round(tbl.cy, 1)),
+                        evidence=f"conference table + {near_chairs} chairs",
+                        furniture_hint="dining_table",
+                    )
+                )
+                break
+            if near_chairs >= 4:
+                signs.append(
+                    ArchitecturalSign(
+                        sign_type="dining_table",
+                        room_vote=RoomType.LIVING_ROOM,
+                        weight=2.7,
+                        centroid_mm=Point2D(x_mm=round(tbl.cx, 1), y_mm=round(tbl.cy, 1)),
+                        evidence=f"dining table + {near_chairs} chairs",
+                        furniture_hint="dining_table",
+                    )
+                )
+                break
+
+    # 5. Kitchen counter / worktop strip along room perimeter wall
+    if 4.5 <= area_m2 <= 32.0:
+        for r in rects:
+            if 500.0 <= r.short <= 720.0 and r.long >= 1750.0:
+                dist_wall = float(room_poly.exterior.distance(Point(r.cx, r.cy)))
+                if dist_wall <= r.short * 0.85:
+                    signs.append(
+                        ArchitecturalSign(
+                            sign_type="kitchen_counter",
+                            room_vote=RoomType.KITCHEN,
+                            weight=2.1,
+                            centroid_mm=Point2D(x_mm=round(r.cx, 1), y_mm=round(r.cy, 1)),
+                            evidence=f"perimeter worktop ({r.long:.0f}x{r.short:.0f}mm)",
+                            furniture_hint="kitchen_counter",
+                        )
+                    )
+                    break
+
+    return signs
+
+
+def detect_room_vector_signs(
+    room_poly: Polygon,
+    *,
+    lines: list[tuple[Point2D, Point2D]],
+    arcs: list[tuple[Point2D, float, float, float]] | None = None,
+    circles: list[tuple[Point2D, float]] | None = None,
+) -> list[ArchitecturalSign]:
+    """Run all geometric architectural sign detectors on primitives inside one room polygon."""
+    minx, miny, maxx, maxy = room_poly.bounds
+    pad = 120.0
+    in_segs: list[tuple[float, float, float, float]] = []
+    for p0, p1 in lines:
+        mx = (p0.x_mm + p1.x_mm) * 0.5
+        my = (p0.y_mm + p1.y_mm) * 0.5
+        if not (minx - pad <= mx <= maxx + pad and miny - pad <= my <= maxy + pad):
+            continue
+        if room_poly.contains(Point(mx, my)):
+            in_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm))
+            if len(in_segs) >= 450:
+                break
+
+    in_circles: list[tuple[float, float, float]] = []
+    for c_pt, rad in circles or ():
+        if (
+            minx - pad <= c_pt.x_mm <= maxx + pad
+            and miny - pad <= c_pt.y_mm <= maxy + pad
+            and room_poly.contains(Point(c_pt.x_mm, c_pt.y_mm))
+        ):
+            in_circles.append((c_pt.x_mm, c_pt.y_mm, rad))
+
+    in_arcs: list[tuple[float, float, float]] = []
+    for a_pt, rad, _sa, _ea in arcs or ():
+        if (
+            minx - pad <= a_pt.x_mm <= maxx + pad
+            and miny - pad <= a_pt.y_mm <= maxy + pad
+            and room_poly.contains(Point(a_pt.x_mm, a_pt.y_mm))
+        ):
+            in_arcs.append((a_pt.x_mm, a_pt.y_mm, rad))
+
+    signs: list[ArchitecturalSign] = []
+    stair_sign = _detect_stair_treads(in_segs, room_poly)
+    if stair_sign is not None:
+        signs.append(stair_sign)
+    lift_sign = _detect_lift_shaft_x(in_segs, room_poly)
+    if lift_sign is not None:
+        signs.append(lift_sign)
+    hob_sign = _detect_kitchen_hob(in_circles)
+    if hob_sign is not None:
+        signs.append(hob_sign)
+
+    if len(in_segs) >= 4:
+        rects = _extract_axis_rectangles(in_segs)
+        if rects:
+            signs.extend(_detect_rect_based_signs(rects, in_segs, in_circles, in_arcs, room_poly))
+
+    return signs

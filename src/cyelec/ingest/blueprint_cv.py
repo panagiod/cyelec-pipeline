@@ -76,7 +76,7 @@ class SegmentedChamber:
     mask: np.ndarray
     area_m2: float
     box: tuple[int, int, int, int]
-    texture: Literal["plain", "veranda_hatch", "stair"]
+    texture: Literal["plain", "veranda_hatch", "stair", "lift_x"]
     touches_outer_perimeter: bool = False
     labels: list[OcrRoomLabel] = field(default_factory=list)
 
@@ -120,15 +120,89 @@ def detect_drawing_bounds(gray_arr: np.ndarray) -> tuple[int, int, int, int]:
     return (margin_x, margin_y, draw_x1, draw_y1)
 
 
+def _has_periodic_stair_treads(sub: np.ndarray, mm_per_px: float) -> bool:
+    """Detect >=5 evenly spaced parallel stair tread lines (170-390 mm pitch) on raster patch."""
+    if mm_per_px <= 0.0 or sub.shape[0] < 16 or sub.shape[1] < 16:
+        return False
+    min_gap_px = max(2, round(160.0 / mm_per_px))
+    max_gap_px = max(min_gap_px + 2, round(400.0 / mm_per_px))
+    for axis in (0, 1):
+        profile = sub.mean(axis=axis)
+        if profile.size < 12:
+            continue
+        peaks: list[int] = []
+        thresh = max(0.32, float(profile.mean()) + 0.14)
+        i = 1
+        while i < profile.size - 1:
+            is_local_peak = (
+                profile[i] >= thresh
+                and profile[i] >= profile[i - 1]
+                and profile[i] >= profile[i + 1]
+            )
+            if is_local_peak and (not peaks or (i - peaks[-1]) >= min_gap_px):
+                peaks.append(i)
+            i += 1
+        if len(peaks) < 5:
+            continue
+        gaps = [peaks[k + 1] - peaks[k] for k in range(len(peaks) - 1)]
+        valid = [g for g in gaps if min_gap_px <= g <= max_gap_px]
+        if len(valid) >= 4:
+            mean_g = sum(valid) / len(valid)
+            var_g = sum((g - mean_g) ** 2 for g in valid) / len(valid)
+            if mean_g > 0.0 and (float(np.sqrt(var_g)) / mean_g) <= 0.34:
+                return True
+    return False
+
+
+def _has_lift_diagonal_cross(sub: np.ndarray, area_m2: float) -> bool:
+    """Detect universal elevator shaft diagonal X cross inside a compact chamber."""
+    if not (1.5 <= area_m2 <= 8.0):
+        return False
+    h, w = sub.shape
+    if min(h, w) < 16 or (max(h, w) / max(min(h, w), 1)) > 1.8:
+        return False
+    overall_ink = float(sub.mean())
+    if overall_ink < 0.04 or overall_ink > 0.36:
+        return False
+    # Sample 24 interior steps along both main diagonals (avoiding outer 12% wall edges)
+    n_steps = 24
+    hits_d1 = 0
+    hits_d2 = 0
+    for k in range(3, n_steps - 2):
+        t = k / float(n_steps)
+        x = int(t * (w - 1))
+        y1 = int(t * (h - 1))
+        y2 = int((1.0 - t) * (h - 1))
+        patch1 = sub[max(0, y1 - 2) : min(h, y1 + 3), max(0, x - 2) : min(w, x + 3)]
+        patch2 = sub[max(0, y2 - 2) : min(h, y2 + 3), max(0, x - 2) : min(w, x + 3)]
+        if bool((patch1 > 0.5).any()):
+            hits_d1 += 1
+        if bool((patch2 > 0.5).any()):
+            hits_d2 += 1
+    total = n_steps - 5
+    return (hits_d1 / total) >= 0.58 and (hits_d2 / total) >= 0.58
+
+
 def _classify_chamber_texture(
-    roi: np.ndarray, mask: np.ndarray, box: tuple[int, int, int, int]
-) -> Literal["plain", "veranda_hatch", "stair"]:
-    """Distinguish diagonal 45-deg veranda cross-hatch vs orthogonal parallel stair treads."""
+    roi: np.ndarray,
+    mask: np.ndarray,
+    box: tuple[int, int, int, int],
+    *,
+    mm_per_px: float = 0.0,
+    area_m2: float = 0.0,
+) -> Literal["plain", "veranda_hatch", "stair", "lift_x"]:
+    """Distinguish lift-shaft X, periodic parallel stair treads & diagonal veranda cross-hatch."""
     x0, y0, x1, y1 = box
     sub = roi[y0:y1, x0:x1].astype(np.float32)
     m = mask[y0:y1, x0:x1]
     if sub.size < 100 or not bool(m.any()):
         return "plain"
+
+    if _has_lift_diagonal_cross(sub, area_m2):
+        return "lift_x"
+    if mm_per_px > 0.0 and _has_periodic_stair_treads(sub, mm_per_px):
+        return "stair"
+
     ink = float(sub[m].mean())
     if ink < 0.14:
         return "plain"
@@ -339,7 +413,9 @@ def _run_wall_segmentation_pass(
         h_m = (y1 - y0) * mm_per_px / 1000.0
         if min(w_m, h_m) < 0.85:
             continue
-        tex = _classify_chamber_texture(roi, m, (x0, y0, x1, y1))
+        tex = _classify_chamber_texture(
+            roi, m, (x0, y0, x1, y1), mm_per_px=mm_per_px, area_m2=area_m2
+        )
         touches_outer = bool((m & near_outside).any())
         chambers.append(
             SegmentedChamber(

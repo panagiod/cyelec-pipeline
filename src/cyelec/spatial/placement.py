@@ -97,9 +97,19 @@ def place_electrical_devices(
         )
 
         # Match both doors owned by this room AND outward-swinging doors touching its perimeter
-        room_doors = [
+        bx0, by0, bx1, by1 = rpoly.bounds
+        nearby_doors = [
             d
             for d in building.doors
+            if d.room_id == room.id
+            or (
+                bx0 - d.width_mm - 400.0 <= d.hinge.x_mm <= bx1 + d.width_mm + 400.0
+                and by0 - d.width_mm - 400.0 <= d.hinge.y_mm <= by1 + d.width_mm + 400.0
+            )
+        ]
+        room_doors = [
+            d
+            for d in nearby_doors
             if d.room_id == room.id
             or float(rpoly.exterior.distance(Point(d.hinge.x_mm, d.hinge.y_mm))) <= 120.0
         ]
@@ -108,7 +118,7 @@ def place_electrical_devices(
         # Valid walls strictly excluding doors, swings, windows, wardrobes & Sec. 701 wet zones
         valid_walls = compute_valid_wall_segments(
             room,
-            doors=building.doors,  # check all doors touching this room's boundary
+            doors=nearby_doors,  # check all doors near this room's boundary
             windows=room_windows,
             wet_zone=room_wz,
             building_outer_ring=outer_ring,
