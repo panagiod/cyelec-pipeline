@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from shapely.geometry import LineString, MultiLineString, Point, Polygon
+from shapely import make_valid
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points, unary_union
 
@@ -22,6 +23,32 @@ CORNER_CLEARANCE_MM = 220.0
 DOOR_CLEARANCE_MM = 220.0
 WINDOW_CLEARANCE_MM = 150.0
 MIN_SOCKET_SPACING_MM = 600.0
+
+
+def safe_room_polygon(pts: list[Point2D]) -> Polygon:
+    """Build a topologically valid Shapely Polygon from room vertices (prevents GEOS crashes)."""
+    poly = Polygon([(p.x_mm, p.y_mm) for p in pts])
+    if poly.is_valid and not poly.is_empty:
+        return poly
+    repaired = make_valid(poly)
+    if isinstance(repaired, Polygon) and repaired.is_valid and not repaired.is_empty:
+        return repaired
+    if isinstance(repaired, MultiPolygon):
+        parts = [g for g in repaired.geoms if isinstance(g, Polygon) and g.area > 0.0]
+        if parts:
+            return max(parts, key=lambda g: g.area)
+    if hasattr(repaired, "geoms"):
+        parts = [g for g in repaired.geoms if isinstance(g, Polygon) and g.area > 0.0]
+        if parts:
+            return max(parts, key=lambda g: g.area)
+    buf = poly.buffer(0.0)
+    if isinstance(buf, Polygon) and not buf.is_empty:
+        return buf
+    if isinstance(buf, MultiPolygon):
+        parts = [g for g in buf.geoms if isinstance(g, Polygon) and g.area > 0.0]
+        if parts:
+            return max(parts, key=lambda g: g.area)
+    return poly.convex_hull if isinstance(poly.convex_hull, Polygon) else poly
 
 
 @dataclass(frozen=True)
@@ -172,7 +199,7 @@ def _place_points_along_candidates(
 
 def _place_ceiling_luminaires(room: Room, count: int) -> list[Point2D]:
     """Place ceiling luminaires on a balanced interior grid strictly inside the room polygon."""
-    poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    poly = safe_room_polygon(room.polygon_mm)
     if count <= 1:
         c = poly.representative_point()
         return [Point2D(x_mm=round(float(c.x), 1), y_mm=round(float(c.y), 1))]
@@ -229,7 +256,7 @@ def _plan_uniformity_fill_points(
     if not ceiling_lums or max_extra <= 0 or room.area_m2 < 4.0:
         return [], 0.0, 0.0
 
-    poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    poly = safe_room_polygon(room.polygon_mm)
     inner: BaseGeometry = poly.buffer(-wall_inset_mm)
     if inner.is_empty or inner.area < 0.15 * poly.area:
         inner = poly.buffer(-min(300.0, wall_inset_mm))

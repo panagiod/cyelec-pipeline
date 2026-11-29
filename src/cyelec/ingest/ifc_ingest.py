@@ -620,6 +620,18 @@ def ingest_ifc(
                         continue
                     if ep.area <= 26_000_000.0:
                         covered_by_compact = True
+                        sp_cls = classify_room_label(sp.name, std.room_templates)
+                        if (
+                            sp_cls.normalized_type != RoomType.STAIRWELL
+                            and sp_cls.confidence < 0.75
+                        ):
+                            spaces[sp_i] = IfcSpaceRecord(
+                                global_id=sp.global_id,
+                                name="Stairwell",
+                                polygon_mm=sp.polygon_mm,
+                                ceiling_height_mm=sp.ceiling_height_mm,
+                                floor=sp.floor,
+                            )
                         break
                     large_hosts.append((sp_i, ep))
                 if covered_by_compact:

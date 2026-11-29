@@ -27,6 +27,8 @@ _CEILING_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.EXHAUST_FAN,
         DeviceType.SMOKE_DETECTOR,
         DeviceType.HEAT_DETECTOR,
+        DeviceType.EMERGENCY_LUMINAIRE,
+        DeviceType.PIR_OCCUPANCY_SENSOR,
         DeviceType.WIFI_AP,
     }
 )
@@ -407,8 +409,10 @@ def _decollide_placed_devices(
     if not devices or not building.rooms:
         return devices
 
+    from cyelec.spatial.placing.walls import safe_room_polygon
+
     rooms_by_id = {r.id: r for r in building.rooms}
-    rpoly_by_id = {r.id: Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in building.rooms}
+    rpoly_by_id = {r.id: safe_room_polygon(r.polygon_mm) for r in building.rooms}
     wz_by_room = {w.room_id: w for w in wet_zones}
     updated: list[PlacedDevice] = list(devices)
 

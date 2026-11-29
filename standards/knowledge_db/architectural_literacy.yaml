@@ -1,0 +1,95 @@
+# Architectural Drawing Literacy & CAD/BIM/PDF Extraction Rules
+# Sources: NEUFERT_3RD_ED, IEC60617_USNCS_V4, PAIRED_REAL_PLANS_CORPUS
+
+schema_version: "1.0"
+db_version: "CYELEC-KDB-2026.1"
+
+pen_weight_hierarchy:
+  ref_ids: ["IEC60617_USNCS_V4", "NEUFERT_3RD_ED", "PAIRED_REAL_PLANS_CORPUS"]
+  summary: >
+    CAD-exported architectural PDFs use a dominant thin pen weight (lw_mode, typically
+    55%-85% of segments: dimension chains, grid lines, furniture, hatches, notes) and
+    heavier cut-wall pen weights (>= 1.35x lw_mode) for structural walls and partitions.
+    Fixed absolute thresholds (e.g. 0.35 pt) break on A1/ARCH-D sheets where thin
+    dimension lines are plotted at 0.36-0.72 pt.
+  heavy_to_mode_ratio_min: 1.35
+  absolute_heavy_floor_pt: 0.35
+  min_heavy_segments: 40
+  max_heavy_share_of_total: 0.55
+  bridging_thin_opening_min_mm: 450.0
+  bridging_thin_opening_max_mm: 3200.0
+  wall_endpoint_touch_tol_mm: 220.0
+
+non_room_exclusion_rules:
+  ref_ids: ["NEUFERT_3RD_ED", "IEC60617_USNCS_V4", "PAIRED_REAL_PLANS_CORPUS"]
+  min_habitable_area_m2: 1.2
+  max_room_area_m2: 650.0
+  min_compactness_ratio: 0.12
+  dimension_chain_strip_max_width_mm: 1150.0
+  dimension_chain_min_aspect_ratio: 4.5
+  callout_circle_max_area_m2: 3.5
+  callout_circle_min_circularity: 0.88
+  excluded_void_keywords:
+    - "open to below"
+    - "open to sky"
+    - "o.t.s"
+    - "void"
+    - "pipe shaft"
+    - "duct shaft"
+    - "service shaft"
+    - "plumbing chase"
+    - "roof deck"
+    - "roof above"
+    - "roof slab"
+    - "parapet"
+    - "light well"
+    - "φωταγωγοσ"
+    - "κενο πλακασ"
+  excluded_annotation_patterns:
+    - "revision cloud scalloped arc loops"
+    - "exterior dimension line boxes between tick marks"
+    - "sheet title block, revision table & general notes boxes"
+    - "isolated grid bubble / north arrow / section callout circles"
+
+door_and_window_signatures:
+  ref_ids: ["NEUFERT_3RD_ED", "IEC60617_USNCS_V4"]
+  door_width_min_mm: 620.0
+  door_width_max_mm: 1300.0
+  door_arc_sweep_deg_min: 65.0
+  door_arc_sweep_deg_max: 115.0
+  window_width_min_mm: 600.0
+  window_width_max_mm: 3400.0
+  window_exterior_wall_max_dist_mm: 180.0
+  switch_latch_offset_past_door_mm: 180.0
+  switch_wet_room_outside_offset_mm: 120.0
+
+multistorey_and_stair_rules:
+  ref_ids: ["NEUFERT_3RD_ED", "BS5266_EN1838_ABB", "PAIRED_REAL_PLANS_CORPUS"]
+  bim_stair_reclassifies_generic_space: true
+  bim_stair_overlap_min_ratio: 0.35
+  bim_compact_stair_space_max_m2: 26.0
+  pdf_side_by_side_floor_split_enabled: true
+  room_hint_stems_extra:
+    - "majlis"
+    - "family"
+    - "porch"
+    - "mudroom"
+    - "patio"
+    - "water tank"
+    - "staircase"
+    - "landing"
+    - "exam"
+    - "dental"
+    - "clinic"
+    - "operatory"
+    - "sterilization"
+    - "lab"
+    - "x-ray"
+    - "radiology"
+    - "waiting"
+    - "reception"
+    - "admin"
+    - "classroom"
+    - "library"
+    - "gym"
+    - "cafeteria"

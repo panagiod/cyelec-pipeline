@@ -829,8 +829,30 @@ def filter_non_room_polygons(
                 if _has_full_span_void_x(poly, diag_lines):
                     keep_mask[i] = False
 
+    # Pass 4: Reject isolated circular callout / keynote / north-arrow bubbles
+    if sum(keep_mask) >= 3:
+        _filter_isolated_callout_bubbles(polys, keep_mask)
+
     kept = [p for p, ok in zip(polys, keep_mask, strict=True) if ok]
     return kept if kept else polys
+
+
+def _filter_isolated_callout_bubbles(polys: list[Polygon], keep_mask: list[bool]) -> None:
+    """Reject isolated circular callout / keynote / north-arrow bubbles (Pass 4)."""
+    for i, poly in enumerate(polys):
+        if not keep_mask[i]:
+            continue
+        area_m2 = poly.area / 1_000_000.0
+        perim_m = max(poly.length / 1000.0, 0.1)
+        circularity = (4.0 * math.pi * area_m2) / (perim_m * perim_m)
+        n_verts = len(poly.exterior.coords) - 1
+        if area_m2 <= 3.5 and circularity >= 0.85 and n_verts >= 8:
+            touches_other = any(
+                keep_mask[j] and i != j and poly.distance(polys[j]) <= 400.0
+                for j in range(len(polys))
+            )
+            if not touches_other:
+                keep_mask[i] = False
 
 
 def _extract_stair_flight_boxes(

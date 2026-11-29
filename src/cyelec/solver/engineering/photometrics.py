@@ -90,10 +90,19 @@ def size_room_luminaires(
     area_m2: float,
     ceiling_height_mm: float,
     min_points: int = 1,
+    *,
+    is_commercial: bool = False,
 ) -> tuple[int, float, int, int]:
-    """Size luminaire count, watts, lumens & target lux via CIBSE / BS EN 12464-1 Lumen Method."""
-    target_lux = _TARGET_LUX_BY_ROOM.get(room_type, 150)
-    watts = _BASE_FIXTURE_WATTS.get(room_type, 15.0)
+    """Size luminaire count, watts, lumens & target lux via CIBSE / BS EN 12464-1 & Knowledge DB."""
+    from cyelec.knowledge import load_knowledge_db
+
+    kb = load_knowledge_db()
+    prov = kb.get_room_provision(room_type)
+    kb_min, kb_max, kb_watts = kb.compute_luminaire_count_bounds(
+        room_type, area_m2, is_commercial=is_commercial
+    )
+    target_lux = prov.target_lux
+    watts = kb_watts
     # Step up fixture lumen package for very large halls/open-plan spaces (>55 m²)
     if area_m2 >= 55.0 and watts < 24.0:
         watts = 24.0
@@ -101,14 +110,17 @@ def size_room_luminaires(
     mf = _MAINTENANCE_FACTOR
     lumens = round(watts * _LED_EFFICACY_LM_PER_W)
     eff_lm_per_fix = max(lumens * uf * mf, 100.0)
-    needed = max(1, min_points, math.ceil((target_lux * area_m2) / eff_lm_per_fix))
-    max_fixtures = 24 if area_m2 >= 60.0 else 16
-    if needed > max_fixtures:
-        # Scale fixture lumen output (e.g. 60W commercial linear / high-output LED panel)
+    eff_min = max(1, kb_min if not is_commercial else min_points)
+    raw_needed = max(eff_min, math.ceil((target_lux * area_m2) / eff_lm_per_fix))
+    max_fixtures = kb_max
+    if raw_needed > max_fixtures:
+        # Scale fixture lumen output cleanly (e.g. multi-lamp pendant / higher-output LED panel)
         req_total_lm = (target_lux * area_m2) / max(uf * mf, 0.35)
         lumens = int(math.ceil(req_total_lm / max_fixtures / 50.0) * 50)
         watts = round(lumens / _LED_EFFICACY_LM_PER_W, 1)
         needed = max_fixtures
+    else:
+        needed = raw_needed
     return needed, watts, lumens, target_lux
 
 

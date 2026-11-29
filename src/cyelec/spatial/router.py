@@ -316,9 +316,17 @@ def assign_devices_to_circuits(
             DeviceType.SWITCH,
             DeviceType.DIMMER_SWITCH,
             DeviceType.FAN_ISOLATOR_3P,
+            DeviceType.SHAVER_SOCKET,
+            DeviceType.PIR_OCCUPANCY_SENSOR,
         ):
             cid = lighting_by_room.get(dev.room_id) or first_by_category.get(
                 CircuitCategory.LIGHTING
+            )
+        elif dev.device_type in (DeviceType.EMERGENCY_LUMINAIRE, DeviceType.EXIT_SIGN):
+            cid = (
+                first_by_category.get(CircuitCategory.EMERGENCY_LIGHTING)
+                or lighting_by_room.get(dev.room_id)
+                or first_by_category.get(CircuitCategory.LIGHTING)
             )
         elif dev.device_type in (DeviceType.OUTDOOR_PIR_LIGHT, DeviceType.GARDEN_BOLLARD):
             cid = (
@@ -361,10 +369,16 @@ def assign_devices_to_circuits(
             cid = first_by_category.get(CircuitCategory.EV_CHARGER)
         elif dev.device_type == DeviceType.POOL_SUB_DB:
             cid = first_by_category.get(CircuitCategory.POOL)
-        elif dev.device_type in (DeviceType.SMOKE_DETECTOR, DeviceType.HEAT_DETECTOR):
+        elif dev.device_type in (
+            DeviceType.SMOKE_DETECTOR,
+            DeviceType.HEAT_DETECTOR,
+            DeviceType.FIRE_ALARM_PANEL,
+            DeviceType.FIRE_CALL_POINT,
+            DeviceType.FIRE_SOUNDER,
+        ):
             cid = (
-                first_by_category.get(CircuitCategory.SMOKE_DETECTION)
-                or first_by_category.get(CircuitCategory.FIRE_ALARM)
+                first_by_category.get(CircuitCategory.FIRE_ALARM)
+                or first_by_category.get(CircuitCategory.SMOKE_DETECTION)
                 or "ELV-SMOKE"
             )
         elif dev.device_type == DeviceType.TELECOM_CABINET:

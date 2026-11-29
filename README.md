@@ -27,6 +27,7 @@ Deterministic-first, zero-commercial-CAD-license Python 3.12 electrical engineer
 | `standards/eac_cyprus_rules.yaml` | Dual profiles (`cyprus_eac_17th_a3`: `3.0 m` / `cyprus_eac_18th_a2`: `2.5 m` bathroom exclusion), Cyprus ambient (`40°C` indoor / `45°C` outdoor), TT earthing default ($R_A \cdot I_{\Delta n} \le 50\text{ V}$, `200 Ω` stability warning), 3%/5% $\Delta V$ limits, EAC 1P/3P, PV `> 5 kVA`, CT metering (`> 100 A/phase`), substation thresholds (`100 / 150 kVA`) |
 | `standards/room_templates.yaml` | Bilingual English + Greek + Cyprus Greeklish/abbreviated room aliases and residential + commercial/industrial MEP templates (open office, meeting, server UPS, retail, warehouse, plant, stairwell, lift shaft) |
 | `standards/cyprus_boq_rates.yaml` | Indicative Cyprus electrical contracting supply & install EUR unit rates (`1.5–240 mm²` PVC/XLPE, PVC conduits & galvanized cable tray, MCB/RCBO/MCCB switchgear, BS 1363 & BS 5266/5839 accessories, TT earth rod kit, EV chargers, 19%/5% VAT) |
+| `standards/knowledge_db/*.yaml` | Citation-verified Engineering Knowledge DB (`references.yaml`, `architectural_literacy.yaml`, `room_electrical_provisions.yaml`, `circuit_and_protection_rules.yaml`, `drafting_and_symbols.yaml`) with SQLite FTS5 search (`cyelec.knowledge`) synthesized from Schneider EIG, Neufert, EN 12464-1, BS 5266-1 / EN 1838, BS 5839-1/6, DIN 18015-2, IET Part M, IEC 60617 & BS 6701 |
 
 ## Quickstart
 

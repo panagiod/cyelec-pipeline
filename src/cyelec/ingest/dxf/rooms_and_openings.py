@@ -400,6 +400,14 @@ def _classify_single_room_polygon(
 
     is_locked = bool(effective_texts) and cls_res.confidence >= 0.75
     rt = tmpl_std.rooms[cls_res.normalized_type]
+    if not poly.is_valid:
+        repaired = poly.buffer(0.0)
+        if isinstance(repaired, MultiPolygon):
+            parts = [g for g in repaired.geoms if isinstance(g, Polygon) and g.area > 0.0]
+            if parts:
+                poly = max(parts, key=lambda g: g.area)
+        elif isinstance(repaired, Polygon) and repaired.area > 0.0:
+            poly = repaired
     ring_coords = list(poly.exterior.coords)[:-1]
     poly_pts = [Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in ring_coords]
     used_wall_poly = any(f.code == "ROOMS_POLYGONIZED_FROM_WALLS" for f in flags)

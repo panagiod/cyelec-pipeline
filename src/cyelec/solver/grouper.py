@@ -38,12 +38,19 @@ def generate_circuits(
     overrides: DesignOverrides | None = None,
 ) -> list[CircuitSpec]:
     """Deterministically generate BS 7671 + Cyprus EAC final circuits from a BuildingModel."""
+    from cyelec.knowledge import load_knowledge_db
+
+    kb = load_knowledge_db()
     defaults = standards.room_templates.circuit_defaults
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
     method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
     is_commercial = is_commercial_building(building)
+    has_plant_room = any(r.normalized_type == RoomType.PLANT_ROOM for r in building.rooms)
+    use_central_comm_hvac = is_commercial and kb.uses_central_commercial_hvac(
+        building.total_floor_area_m2, len(building.rooms), has_plant_room=has_plant_room
+    )
 
     next_id = [1]
     emitted_keys: set[str] = set()
@@ -72,6 +79,7 @@ def generate_circuits(
                     next_id=next_id,
                     emitted_keys=emitted_keys,
                     is_commercial=is_commercial,
+                    use_central_comm_hvac=use_central_comm_hvac,
                 )
             )
         primary_board_id = default_board.board_id
@@ -90,6 +98,7 @@ def generate_circuits(
                 next_id=next_id,
                 emitted_keys=emitted_keys,
                 is_commercial=is_commercial,
+                use_central_comm_hvac=use_central_comm_hvac,
             )
         )
 
@@ -127,14 +136,32 @@ def generate_circuits(
             )
         )
 
-    if is_commercial:
-        emg_rooms = [
-            r
-            for r in building.rooms
-            if r.normalized_type
-            in (RoomType.CORRIDOR, RoomType.STAIRWELL, RoomType.OPEN_OFFICE, RoomType.RETAIL_FLOOR)
-        ] or building.rooms[:1]
-        emg_w, fa_w = 300.0, 250.0
+    is_multistorey = len({r.floor for r in building.rooms}) >= 2
+    emg_rooms_all: list[Room] = []
+    emg_est_w = 0.0
+    ls_pol = kb.circuit_rules.life_safety_circuits
+    for room in building.rooms:
+        needs_em, em_cnt, needs_exit = kb.requires_emergency_lighting(
+            room.normalized_type,
+            room.area_m2,
+            is_commercial=is_commercial,
+            is_multistorey=is_multistorey,
+        )
+        if needs_em:
+            emg_rooms_all.append(room)
+            emg_est_w += em_cnt * ls_pol.emergency_watts_per_luminaire + (
+                ls_pol.exit_sign_watts_per_unit if needs_exit else 0.0
+            )
+
+    if is_commercial or emg_rooms_all:
+        emg_rooms = emg_rooms_all or building.rooms[:1]
+        emg_w = round(
+            max(
+                300.0 if is_commercial else ls_pol.emergency_lighting_min_load_w,
+                min(1200.0, emg_est_w),
+            ),
+            1,
+        )
         circuits.append(
             CircuitSpec(
                 circuit_id=_alloc_cid(next_id),
@@ -164,6 +191,8 @@ def generate_circuits(
                 vd_limit_pct=eac_std.voltage_drop_limits_pct.lighting,
             )
         )
+    if is_commercial:
+        fa_w = ls_pol.fire_alarm_min_load_w
         circuits.append(
             CircuitSpec(
                 circuit_id=_alloc_cid(next_id),

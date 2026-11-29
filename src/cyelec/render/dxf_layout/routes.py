@@ -366,17 +366,30 @@ _DXF_LAYER_GROUPS: tuple[tuple[frozenset[DeviceType], str, bool], ...] = (
                 DeviceType.GARDEN_BOLLARD,
                 DeviceType.MIRROR_LIGHT,
                 DeviceType.EXHAUST_FAN,
+                DeviceType.EMERGENCY_LUMINAIRE,
+                DeviceType.EXIT_SIGN,
             }
         ),
         "E-LITE",
         False,
     ),
     (
-        frozenset({DeviceType.SWITCH, DeviceType.DIMMER_SWITCH, DeviceType.FAN_ISOLATOR_3P}),
+        frozenset(
+            {
+                DeviceType.SWITCH,
+                DeviceType.DIMMER_SWITCH,
+                DeviceType.FAN_ISOLATOR_3P,
+                DeviceType.PIR_OCCUPANCY_SENSOR,
+            }
+        ),
         "E-SWIT",
         True,
     ),
-    (frozenset({DeviceType.SOCKET_TWIN, DeviceType.KITCHEN_FCU}), "E-SOCK", True),
+    (
+        frozenset({DeviceType.SOCKET_TWIN, DeviceType.SHAVER_SOCKET, DeviceType.KITCHEN_FCU}),
+        "E-SOCK",
+        True,
+    ),
     (
         frozenset(
             {
@@ -420,7 +433,19 @@ _DXF_LAYER_GROUPS: tuple[tuple[frozenset[DeviceType], str, bool], ...] = (
         "E-ELV-SEC",
         True,
     ),
-    (frozenset({DeviceType.SMOKE_DETECTOR, DeviceType.HEAT_DETECTOR}), "E-ELV-SMOKE", False),
+    (
+        frozenset(
+            {
+                DeviceType.SMOKE_DETECTOR,
+                DeviceType.HEAT_DETECTOR,
+                DeviceType.FIRE_ALARM_PANEL,
+                DeviceType.FIRE_CALL_POINT,
+                DeviceType.FIRE_SOUNDER,
+            }
+        ),
+        "E-ELV-SMOKE",
+        False,
+    ),
     (frozenset({DeviceType.KNX_KEYPAD}), "E-KNX", True),
 )
 
@@ -439,6 +464,20 @@ def _format_dxf_device_tag(dev: PlacedDevice) -> str:
         return f"{dev.circuit_id or 'SD'}:SMOKE"
     if dt == DeviceType.HEAT_DETECTOR:
         return f"{dev.circuit_id or 'HD'}:HEAT"
+    if dt == DeviceType.FIRE_ALARM_PANEL:
+        return f"{dev.circuit_id or 'FA'}:FACP H+1500"
+    if dt == DeviceType.FIRE_CALL_POINT:
+        return f"{dev.circuit_id or 'FA'}:MCP H+1400"
+    if dt == DeviceType.FIRE_SOUNDER:
+        return f"{dev.circuit_id or 'FA'}:SND H+2300"
+    if dt == DeviceType.EMERGENCY_LUMINAIRE:
+        return f"{cid}:EM 3h"
+    if dt == DeviceType.EXIT_SIGN:
+        return f"{cid}:EXIT H+2300"
+    if dt == DeviceType.SHAVER_SOCKET:
+        return f"{cid}:SHV IP44 H+1200"
+    if dt == DeviceType.PIR_OCCUPANCY_SENSOR:
+        return f"{cid}:OCC-PIR"
     if dt == DeviceType.DIMMER_SWITCH:
         return f"{cid}:{short_id} DIM"
     if dt == DeviceType.SHUTTER_SWITCH:
@@ -508,7 +547,19 @@ def _add_elv_interlink_curves(
         return round(v_mm * inv_scale, 4)
 
     for types, layer, bulge in (
-        (frozenset({DeviceType.SMOKE_DETECTOR, DeviceType.HEAT_DETECTOR}), "E-ELV-SMOKE", 0.14),
+        (
+            frozenset(
+                {
+                    DeviceType.SMOKE_DETECTOR,
+                    DeviceType.HEAT_DETECTOR,
+                    DeviceType.FIRE_ALARM_PANEL,
+                    DeviceType.FIRE_CALL_POINT,
+                    DeviceType.FIRE_SOUNDER,
+                }
+            ),
+            "E-ELV-SMOKE",
+            0.14,
+        ),
         (frozenset({DeviceType.KNX_KEYPAD}), "E-KNX", -0.14),
     ):
         by_flr: dict[str, list[PlacedDevice]] = defaultdict(list)

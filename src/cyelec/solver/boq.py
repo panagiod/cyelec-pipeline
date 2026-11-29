@@ -838,6 +838,69 @@ def _add_boq_stage5_and_commissioning(
             n_smoke_heat,
             acc.get("smoke_heat_detector_grade_d1", 52.0),
         )
+        if dev_counts[DeviceType.FIRE_ALARM_PANEL] > 0:
+            _add(
+                "ELV & Security",
+                "BS 5839-1 Addressable Fire Alarm Control Panel (FACP) + 24V Standby Battery",
+                "Διευθυνσιοδοτούμενος Πίνακας Πυρανίχνευσης (BS 5839-1 FACP) με Μπαταρίες",
+                "no.",
+                dev_counts[DeviceType.FIRE_ALARM_PANEL],
+                acc.get("fire_alarm_panel_facp", 680.0),
+            )
+        if dev_counts[DeviceType.FIRE_CALL_POINT] > 0:
+            _add(
+                "ELV & Security",
+                "BS 5839-1 Manual Fire Alarm Break-Glass Call Point (MCP, H=+1400 mm AFFL)",
+                "Κομβίο Συναγερμού Πυρκαγιάς MCP (BS 5839-1, H=+1400 mm)",
+                "no.",
+                dev_counts[DeviceType.FIRE_CALL_POINT],
+                acc.get("fire_call_point_mcp", 48.0),
+            )
+        if dev_counts[DeviceType.FIRE_SOUNDER] > 0:
+            _add(
+                "ELV & Security",
+                "BS 5839-1 Electronic Fire Alarm Sounder / Visual Beacon (>=65 dB(A))",
+                "Ηχητική Σειρήνα / Οπτικός Φάρος Πυρανίχνευσης (BS 5839-1)",
+                "no.",
+                dev_counts[DeviceType.FIRE_SOUNDER],
+                acc.get("fire_sounder_beacon", 62.0),
+            )
+        if dev_counts[DeviceType.EMERGENCY_LUMINAIRE] > 0:
+            _add(
+                "Accessories",
+                "BS 5266-1 / EN 1838 3h Self-Contained LED Emergency Escape Luminaire",
+                "Φωτιστικό Ασφαλείας LED Αυτονομίας 3 Ωρών (BS 5266-1 / EN 1838)",
+                "no.",
+                dev_counts[DeviceType.EMERGENCY_LUMINAIRE],
+                acc.get("emergency_luminaire_3h", 68.0),
+            )
+        if dev_counts[DeviceType.EXIT_SIGN] > 0:
+            _add(
+                "Accessories",
+                "IEC 60598-2-22 Illuminated Emergency Exit Sign (3h Maintained LED)",
+                "Φωτιζόμενη Πινακίδα Εξόδου Κινδύνου EXIT 3h LED (IEC 60598-2-22)",
+                "no.",
+                dev_counts[DeviceType.EXIT_SIGN],
+                acc.get("emergency_exit_sign_3h", 78.0),
+            )
+        if dev_counts[DeviceType.SHAVER_SOCKET] > 0:
+            _add(
+                "Accessories",
+                "BS EN 61558-2-5 Dual-Voltage Isolating Bathroom Shaver Supply Unit (Zone 2)",
+                "Ρευματοδότης Ξυριστικής Μηχανής με Μετ/στή Απομόνωσης (Ζώνη 2 IP44)",
+                "no.",
+                dev_counts[DeviceType.SHAVER_SOCKET],
+                acc.get("shaver_socket_zone2", 54.0),
+            )
+        if dev_counts[DeviceType.PIR_OCCUPANCY_SENSOR] > 0:
+            _add(
+                "Accessories",
+                "Ceiling-Mounted 360° PIR Lighting Occupancy Sensor (EN 12464 Energy Control)",
+                "Αισθητήρας Παρουσίας PIR Οροφής 360° Ελέγχου Φωτισμού",
+                "no.",
+                dev_counts[DeviceType.PIR_OCCUPANCY_SENSOR],
+                acc.get("pir_occupancy_sensor", 46.0),
+            )
         # External Site Works & Trenching
         if dev_counts[DeviceType.GARDEN_BOLLARD] > 0:
             _add(

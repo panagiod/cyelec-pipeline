@@ -12,6 +12,7 @@ from cyelec.models.building import (
 )
 from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag
 from cyelec.models.spatial import PlacedDevice, RoomWetZones
+from cyelec.solver.grouper import is_commercial_building
 from cyelec.solver.residential_engineering import size_room_luminaires
 from cyelec.spatial.placing.decollision import (
     _decollide_placed_devices,
@@ -29,6 +30,7 @@ from cyelec.spatial.placing.walls import (
     _place_ceiling_luminaires,
     _plan_uniformity_fill_points,
     compute_valid_wall_segments,
+    safe_room_polygon,
 )
 from cyelec.spatial.stage5_placement import place_stage5_residential_systems
 from cyelec.standards_loader import StandardsBundle
@@ -48,12 +50,13 @@ def place_electrical_devices(
     active_brief = brief or ResidentialSystemsBrief()
     tmpl_std = standards.room_templates
     wz_by_room = {w.room_id: w for w in wet_zones}
+    is_comm = is_commercial_building(building)
 
-    # Exact building outer boundary via unary_union (accurate on L- and U-shaped floorplans)
-    all_room_polys = [Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in building.rooms]
+    # Exact building outer boundary via unary_union on sanitized polygons (prevents GEOS crashes)
+    all_room_polys = [safe_room_polygon(r.polygon_mm) for r in building.rooms]
     outer_ring: BaseGeometry = unary_union(all_room_polys).boundary
     indoor_polys = [
-        Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm])
+        safe_room_polygon(r.polygon_mm)
         for r in building.rooms
         if not r.is_outdoor and not r.is_wet_room
     ]
@@ -71,6 +74,8 @@ def place_electrical_devices(
         "DIM": 0,
         "FI": 0,
         "S": 0,
+        "SHV": 0,
+        "OCC": 0,
         "AC": 0,
         "APP": 0,
         "CCU": 0,
@@ -88,12 +93,13 @@ def place_electrical_devices(
     for room in building.rooms:
         rt = tmpl_std.rooms[room.normalized_type]
         room_wz = wz_by_room.get(room.id)
-        rpoly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+        rpoly = safe_room_polygon(room.polygon_mm)
         req_lum_count, lum_w, lum_lm, target_lux = size_room_luminaires(
             room.normalized_type,
             room.area_m2,
             room.ceiling_height_mm,
             min_points=rt.min_lighting_points,
+            is_commercial=is_comm,
         )
 
         # Match both doors owned by this room AND outward-swinging doors touching its perimeter
@@ -138,6 +144,7 @@ def place_electrical_devices(
             _next_dev,
             devices,
             flags,
+            is_commercial=is_comm,
         )
         bed_furn = _place_room_switches(
             building,

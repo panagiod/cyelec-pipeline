@@ -124,6 +124,13 @@ def evaluate_room_photometrics_2d(
 ) -> RoomPhotometricGridResult:
     """Compute point-by-point 2D working-plane illuminance grid & BS EN 12464-1 U_0."""
     poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    if not poly.is_valid:
+        fixed = poly.buffer(0.0)
+        if hasattr(fixed, "geoms"):
+            parts = [g for g in fixed.geoms if isinstance(g, Polygon) and g.area > 0.0]
+            poly = max(parts, key=lambda g: g.area) if parts else poly
+        elif isinstance(fixed, Polygon) and not fixed.is_empty:
+            poly = fixed
     wp_m = 0.0 if room.normalized_type in _FLOOR_LEVEL_ROOMS else 0.80
     u0_tgt = target_uniformity_u0(room.normalized_type)
 

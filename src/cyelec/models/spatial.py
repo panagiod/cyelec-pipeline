@@ -59,6 +59,13 @@ class DeviceType(StrEnum):
     CCTV_CAMERA = "cctv_camera"
     SMOKE_DETECTOR = "smoke_detector"
     HEAT_DETECTOR = "heat_detector"
+    EMERGENCY_LUMINAIRE = "emergency_luminaire"
+    EXIT_SIGN = "exit_sign"
+    FIRE_ALARM_PANEL = "fire_alarm_panel"
+    FIRE_CALL_POINT = "fire_call_point"
+    FIRE_SOUNDER = "fire_sounder"
+    SHAVER_SOCKET = "shaver_socket"
+    PIR_OCCUPANCY_SENSOR = "pir_occupancy_sensor"
     KNX_KEYPAD = "knx_keypad"
     GARDEN_BOLLARD = "garden_bollard"
 

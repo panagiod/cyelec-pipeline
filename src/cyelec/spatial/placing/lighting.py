@@ -10,6 +10,7 @@ from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
+from cyelec.knowledge import load_knowledge_db
 from cyelec.models.building import (
     BuildingModel,
     DoorOpening,
@@ -29,6 +30,7 @@ from cyelec.spatial.placing.walls import (
     _plan_uniformity_fill_points,
     _snap_to_room_edge,
     _WallSegmentCandidate,
+    safe_room_polygon,
 )
 from cyelec.spatial.wet_zones import classify_point_wet_zone
 
@@ -42,7 +44,7 @@ def _place_room_switch(
     indoor_union: BaseGeometry | None = None,
 ) -> tuple[Point2D, float]:
     """Place light switch on latch side of entry door (outside wet rooms; indoors for verandas)."""
-    poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    poly = safe_room_polygon(room.polygon_mm)
     boundary = poly.exterior
 
     if room_doors:
@@ -152,8 +154,11 @@ def _place_room_luminaires(
     _next_dev: Callable[[str], str],
     devices: list[PlacedDevice],
     flags: list[ReviewFlag],
+    *,
+    is_commercial: bool = False,
 ) -> _RoomLightingOutcome:
     """Place ceiling luminaires, uniformity fills, pendants, sconces, mirror lights & fans."""
+    kb = load_knowledge_db()
     # 1. Ceiling Luminaires (+ Lumen Method sizing, fixture types & dining pendant snapping)
     lum_pts = _place_ceiling_luminaires(room, req_lum_count)
     is_large_split = (
@@ -186,10 +191,28 @@ def _place_room_luminaires(
         elif room.normalized_type in (RoomType.KITCHEN, RoomType.UTILITY):
             ip = "IP20"
             fix_type = "4000K Recessed LED Downlight"
+        elif (
+            room.normalized_type in (RoomType.STAIRWELL, RoomType.LIFT_SHAFT)
+            and room.ceiling_height_mm > 3600.0
+        ):
+            ip = "IP65" if room.normalized_type == RoomType.LIFT_SHAFT else "IP44"
+            fix_type = (
+                "Wall-Mounted IP65 Lift Shaft Bulkhead (EN 81-20)"
+                if room.normalized_type == RoomType.LIFT_SHAFT
+                else "Wall-Mounted LED Stairwell Bulkhead"
+            )
         else:
             ip = "IP20"
             fix_type = "3000K Recessed LED Downlight"
 
+        lum_mount_h = (
+            2500.0
+            if (
+                room.normalized_type in (RoomType.STAIRWELL, RoomType.LIFT_SHAFT)
+                and room.ceiling_height_mm > 3600.0
+            )
+            else room.ceiling_height_mm
+        )
         grp = "b" if (is_large_split and idx > split_idx) else "a"
         lid = _next_dev("L")
         room_lum_ids.append(lid)
@@ -205,7 +228,7 @@ def _place_room_luminaires(
                 device_type=DeviceType.LUMINAIRE,
                 label=f"Luminaire {idx} ({room.raw_label})",
                 location_mm=lpt,
-                mounting_height_mm=room.ceiling_height_mm,
+                mounting_height_mm=lum_mount_h,
                 ip_rating=ip,
                 switch_group=grp,
                 luminaire_wattage_w=lum_w,
@@ -215,14 +238,23 @@ def _place_room_luminaires(
             )
         )
 
-    # Closed-loop BS EN 12464-1 uniformity refinement: if the 2D grid shows a dark corner /
-    # L-shaped leg (U0 = E_min/E_avg below target), add fill downlights at the darkest
-    # working-plane points. U0 is flux-invariant, so the lumen calibration below then
-    # rescales the whole room package (up OR down) to land E_avg on target.
+    # Closed-loop BS EN 12464-1 uniformity refinement: strictly scoped to workplace/task zones
+    # per EN 12464-1 Scope Clause 1, plus non-convex L-shaped residential open-plan rooms
+    # (solidity < 0.82, >= 25 m²) whose perpendicular wing would otherwise remain dark.
     room_ceils = [d for d in devices if d.device_id in room_lum_ids]
     n_u0_fills = 0
-    if room_ceils:
-        max_fill = min(8, max(2, len(room_ceils) // 2))
+    hull_area = float(rpoly.convex_hull.area) if not rpoly.is_empty else 0.0
+    is_l_shaped_open_plan = (
+        room.area_m2 >= 25.0
+        and room.normalized_type in (RoomType.LIVING_ROOM, RoomType.KITCHEN_LIVING)
+        and hull_area > 0.0
+        and (float(rpoly.area) / hull_area) < 0.82
+    )
+    if room_ceils and (
+        kb.should_apply_u0_fill(room.normalized_type, is_commercial=is_commercial)
+        or is_l_shaped_open_plan
+    ):
+        max_fill = min(8, max(3 if is_l_shaped_open_plan else 2, len(room_ceils) // 2))
         fill_pts, u0_before, u0_after = _plan_uniformity_fill_points(
             room, room_ceils, max_extra=max_fill
         )
@@ -288,7 +320,7 @@ def _place_room_luminaires(
         grid_chk = evaluate_room_photometrics_2d(room, room_ceils, grid_step_mm=350.0)
         scale_req = 1.0
         if 0.0 < grid_chk.avg_lux < target_lux * 0.98:
-            scale_req = min(3.2, (target_lux * 1.04) / grid_chk.avg_lux)
+            scale_req = min(5.5, (target_lux * 1.04) / grid_chk.avg_lux)
         elif n_u0_fills and grid_chk.avg_lux > target_lux * 1.10:
             # Fill fixtures raised E_avg; trim the per-fixture package back to target
             # (never below 300 lm) so uniformity is fixed without wasted circuit load.
@@ -454,6 +486,48 @@ def _place_room_luminaires(
             )
         )
 
+        # BS 7671 Section 701 / Schneider EIG p.544: isolating shaver supply unit in Zone 2
+        if kb.requires_shaver_socket(room.normalized_type, is_commercial=is_commercial):
+            ml_proj = float(rpoly.exterior.project(Point(ml_loc.x_mm, ml_loc.y_mm)))
+            shv_pt = rpoly.exterior.interpolate(
+                (ml_proj + 320.0) % max(float(rpoly.exterior.length), 1.0)
+            )
+            shv_p2d = Point2D(x_mm=round(float(shv_pt.x), 1), y_mm=round(float(shv_pt.y), 1))
+            if classify_point_wet_zone(shv_p2d, room_wz) not in ("zone_0", "zone_1"):
+                devices.append(
+                    PlacedDevice(
+                        device_id=_next_dev("SHV"),
+                        room_id=room.id,
+                        device_type=DeviceType.SHAVER_SOCKET,
+                        label=f"BS EN 61558-2-5 Shaver Supply Unit ({room.raw_label})",
+                        location_mm=shv_p2d,
+                        mounting_height_mm=kb.get_mounting_height_mm(
+                            "shaver_socket_zone2", is_commercial=is_commercial
+                        ),
+                        ip_rating="IP44",
+                    )
+                )
+
+    # EN 12464 / Part L commercial ceiling PIR occupancy sensor (WCs, corridors, storage, stairs)
+    if kb.requires_pir_occupancy(room.normalized_type, is_commercial=is_commercial):
+        occ_pt = rpoly.representative_point()
+        minx, miny, maxx, maxy = rpoly.bounds
+        cand_occ = Point(float(occ_pt.x) + min(350.0, (maxx - minx) * 0.16), float(occ_pt.y))
+        final_occ = cand_occ if rpoly.contains(cand_occ) else occ_pt
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("OCC"),
+                room_id=room.id,
+                device_type=DeviceType.PIR_OCCUPANCY_SENSOR,
+                label=f"Ceiling PIR Occupancy Sensor ({room.raw_label})",
+                location_mm=Point2D(
+                    x_mm=round(float(final_occ.x), 1), y_mm=round(float(final_occ.y), 1)
+                ),
+                mounting_height_mm=room.ceiling_height_mm,
+                ip_rating="IP44" if room.is_wet_room else "IP20",
+            )
+        )
+
     return _RoomLightingOutcome(
         is_large_split=is_large_split,
         room_lum_ids=room_lum_ids,
@@ -506,10 +580,10 @@ def _place_room_switches(
     )
     rminx, rminy, rmaxx, rmaxy = rpoly.bounds
     room_span_mm = max(rmaxx - rminx, rmaxy - rminy)
-    is_two_way_circulation = room.normalized_type in (
-        RoomType.CORRIDOR,
-        RoomType.STAIRWELL,
-    ) and (room_span_mm >= 3500.0 or len(room_doors) >= 2)
+    is_two_way_circulation = room.normalized_type == RoomType.STAIRWELL or (
+        room.normalized_type == RoomType.CORRIDOR
+        and (room_span_mm >= 3500.0 or len(room_doors) >= 2)
+    )
     is_two_way_multi_entry = room.normalized_type in (
         RoomType.KITCHEN,
         RoomType.LIVING_ROOM,

@@ -23,11 +23,15 @@ _LIGHTING_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.SWITCH,
         DeviceType.DIMMER_SWITCH,
         DeviceType.FAN_ISOLATOR_3P,
+        DeviceType.EMERGENCY_LUMINAIRE,
+        DeviceType.EXIT_SIGN,
+        DeviceType.PIR_OCCUPANCY_SENSOR,
     }
 )
 _POWER_TYPES: frozenset[DeviceType] = frozenset(
     {
         DeviceType.SOCKET_TWIN,
+        DeviceType.SHAVER_SOCKET,
         DeviceType.KITCHEN_FCU,
         DeviceType.SPLIT_AC,
         DeviceType.SHUTTER_SWITCH,
@@ -66,6 +70,9 @@ _ELV_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.CCTV_CAMERA,
         DeviceType.SMOKE_DETECTOR,
         DeviceType.HEAT_DETECTOR,
+        DeviceType.FIRE_ALARM_PANEL,
+        DeviceType.FIRE_CALL_POINT,
+        DeviceType.FIRE_SOUNDER,
         DeviceType.KNX_KEYPAD,
     }
 )

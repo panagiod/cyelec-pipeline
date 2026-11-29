@@ -1,0 +1,125 @@
+# Authoritative Electrical & Architectural Engineering Knowledge DB — Bibliography
+# Every rule in standards/knowledge_db/*.yaml cites one or more ref_id entries below.
+
+schema_version: "1.0"
+db_version: "CYELEC-KDB-2026.1"
+
+references:
+  - ref_id: "SCHNEIDER_EIG_2018"
+    title: "Electrical Installation Guide (According to IEC International Standards)"
+    author_or_body: "Schneider Electric"
+    edition: "2018 Edition (588 pp.)"
+    scope: "IEC 60364 / IEC 61439-2 diversity (ks/ku), residential circuit subdivision (Ch. Q), bathroom zones 0/1/2 (IEC 60364-7-701), RCD selectivity (Type S 300 mA + 30 mA), SPD coordination"
+    key_clauses:
+      - "Ch. A (pp. 24-35): Coincidence & utilisation factors ks, ku; UTE C 15-105 load estimation"
+      - "Ch. Q (pp. 532-546): Residential lighting max ~50 m²/circuit, dedicated appliance radials, Fig. Q11 min sockets/lighting per room, bathroom shaver unit 20-50 VA & equipotential bonding"
+
+  - ref_id: "BS7671_2018_A2"
+    title: "Requirements for Electrical Installations — IET Wiring Regulations (18th Ed. + A2:2022) & Cyprus K.D.P. 168/2017"
+    author_or_body: "IET / BSI / Cyprus ETEK & EAC"
+    edition: "BS 7671:2018+A2:2022 / Cyprus 17th+A3 EAC Profile"
+    scope: "Circuit subdivision (Reg 314.1), 30 mA RCD protection (Reg 411.3.3), SPD (Sec 443), Voltage drop (3% lighting / 5% power), Bathroom Section 701 (Zones 0/1/2 & 3.0 m socket exclusion in Cyprus EAC), Appendix 15 rings & radials"
+    key_clauses:
+      - "Reg 314.1: Division of installation to minimize inconvenience and danger on fault"
+      - "Section 701: Locations containing a bath or shower (Zones 0/1/2, IPX7/IPX4, BS EN 61558-2-5 shaver supply unit)"
+      - "Appendix 15: 32 A ring final circuits (max 100 m² floor area) & 20 A / 32 A radial circuits"
+
+  - ref_id: "CYPRUS_MOEC_EAC_2026"
+    title: "Cyprus Ministry of Education 'Ηλεκτρικές Εγκαταστάσεις' Textbook & Official EAC 2026 Submission Guides"
+    author_or_body: "Cyprus MOEC & Electricity Authority of Cyprus (ΑΗΚ / EAC)"
+    edition: "2024-2026 Official Releases"
+    scope: "Cyprus 230/400 V 50 Hz TT earthing, 1P vs 3P supply thresholds, DP switches with neon for water heaters, 45 A cooker control units, EAC forms E-DD-707, E-DD-516, HMY 58.18-1, E-DD-514"
+    key_clauses:
+      - "EAC Form HMY 58.18-1 & E-DD-707: Mandatory circuit schedules, SLD, floorplans, and TT earth resistance"
+      - "MOEC Ch. 4-9: MCB Type B/C/D selection, RCD discrimination, cooker/water heater isolation"
+
+  - ref_id: "EN12464_1_2021"
+    title: "Light and lighting — Lighting of work places — Part 1: Indoor work places"
+    author_or_body: "CEN (European Committee for Standardization)"
+    edition: "EN 12464-1:2021 & EN 12464-2:2014"
+    scope: "Maintained illuminance Em, uniformity U0 = Emin/Eavg, glare limit UGRL, colour rendering Ra (CRI), maintenance factor MF; explicitly scoped to workplaces (not residential bedrooms/bathrooms)"
+    key_clauses:
+      - "Table 5.1 Circulation & stairs: Corridors 100 lx (U0>=0.40), Stairs 150 lx (U0>=0.40)"
+      - "Table 5.26 Offices & meeting rooms: 500 lx, U0>=0.60, UGR<=19, Ra>=80"
+      - "Table 5.36/5.46 Healthcare & Dental exam/treatment: 500 lx, U0>=0.60, UGR<=19, Ra>=90"
+      - "Table 5.27 Retail: 300 lx sales area (U0>=0.40), 500 lx tills"
+      - "Scope Clause 1: Applies to indoor workplaces; residential rooms use layered task/ambient lighting rather than uniform workplace downlight saturation"
+
+  - ref_id: "BS5266_EN1838_ABB"
+    title: "Emergency Lighting Design Guide — BS 5266-1:2016 & EN 1838 (ABB Emergi-Lite)"
+    author_or_body: "BSI / CEN / ABB Emergi-Lite"
+    edition: "BS 5266-1 / EN 1838 / IEC 60598-2-22 (148 pp.)"
+    scope: "Mandatory emergency escape lighting points of emphasis, minimum illuminance (1.0 lx escape route centre line, 0.5 lx anti-panic open area > 60 m²), illuminated exit signs, toilets > 8 m² or accessible WC, switch/plant/DB rooms"
+    key_clauses:
+      - "Points of emphasis (within 2 m horizontally): every staircase/step, exit door, change of direction, corridor intersection, fire call point, DB/switch/plant room"
+      - "Minimum 2 luminaires per escape route/compartment so single failure never causes total darkness"
+      - "Anti-panic open area lighting mandatory > 60 m²; toilets > 8 m² or disabled/accessible WC; kitchens & clinical rooms"
+
+  - ref_id: "BS5839_TODD_2025"
+    title: "Fire Detection and Fire Alarm Systems for Buildings — BS 5839-1:2025 & BS 5839-6:2019"
+    author_or_body: "Colin Todd MBE / BSI"
+    edition: "BS 5839-1:2025 (Non-Domestic) & BS 5839-6:2019 (Domestic)"
+    scope: "Grades D1/D2/A, Categories LD1-LD3 & L1-L5/M, optical smoke vs rate-of-rise heat detector spacing, manual call points (MCP) at 1.4 m AFFL, sounders >= 65 dB(A) / 75 dB(A) bedhead, FACP at main entrance"
+    key_clauses:
+      - "Smoke detector max coverage radius 7.5 m (~75-80 m² practical grid), >= 300 mm from walls/luminaires, >= 1.0 m from A/C diffusers"
+      - "Heat detector (kitchens, garages, plant rooms) max coverage radius 5.3 m (~45-50 m² practical grid)"
+      - "Manual Call Points (MCP): 1.4 m AFFL at every storey exit, staircase entry & final exit (<= 45 m travel)"
+      - "Commercial Grade A: Dedicated Fire Alarm Control Panel (FACP) at main entrance + lockable red isolator spur"
+
+  - ref_id: "IET_MOUNTING_PARTM"
+    title: "The Highs and Lows of Accessory Mounting (Approved Document M & BS 8300)"
+    author_or_body: "IET (Institution of Engineering and Technology)"
+    edition: "IET Guidance / Building Regulations Part M & BS 8300"
+    scope: "Standard accessory mounting heights AFFL for dwellings (450-1200 mm) and commercial/accessible buildings (400-1000 mm outlets, 900-1100 mm switches), consumer units (1350-1450 mm), kitchen worktop clearances (>= 300 mm from sink/hob)"
+    key_clauses:
+      - "Domestic sockets: 450 mm AFFL; Kitchen worktop sockets: 1150 mm AFFL (100-150 mm above 900 mm worktop, >= 300 mm horizontally from sink/hob)"
+      - "Switches: 1200 mm domestic (750 mm bedside), 1050-1100 mm commercial accessible"
+      - "Distribution board switches: 1350-1450 mm AFFL (top ~1600 mm)"
+
+  - ref_id: "DIN18015_RAL678"
+    title: "Electrical Installations in Residential Buildings — DIN 18015-2 & RAL-RG 678"
+    author_or_body: "DIN / HEA RAL-RG 678"
+    edition: "DIN 18015-2:2021 / RAL-RG 678 Ausstattungswert 1-3"
+    scope: "Area- and perimeter-scaled socket outlet, lighting, and communications provisioning per room type (preventing under-provisioning large rooms or over-saturating small rooms)"
+    key_clauses:
+      - "Living room: scales with area/perimeter (min 5-6, +1 per ~7-8 m² or 2.5-3 m wall, media corner + work corner)"
+      - "Bedroom: scales with area (min 3 for small <= 12 m², 4-5 for 15-24 m², 2 bedside + opposite wall + entry)"
+      - "Kitchen: min 5-6 worktop/counter + dedicated cooker/oven/dishwasher/fridge/hood/microwave provisions"
+      - "Corridor / Hallway: scales with length/area (min 1, +1 per ~3.5-4.0 m of corridor run)"
+
+  - ref_id: "NEUFERT_3RD_ED"
+    title: "Architects' Data (3rd Edition)"
+    author_or_body: "Ernst & Peter Neufert"
+    edition: "3rd English Edition (640 pp.)"
+    scope: "Architectural drawing conventions, room proportions, furniture/sanitary symbols (beds, tables, baths, basins, stairs), door swing arcs, kitchen worktop ergonomics, escape stairs"
+    key_clauses:
+      - "Architectural plan conventions: thick cut masonry/structural walls vs thin furniture, fixture, dimension, and hatch lines"
+      - "Staircase tread arrays, landing proportions, and wet-room fixture clearances"
+
+  - ref_id: "IEC60617_USNCS_V4"
+    title: "IEC 60617 Graphical Symbols for Diagrams & US National CAD Standard v4"
+    author_or_body: "IEC / NIBS"
+    edition: "IEC 60617 & US NCS v4 (ISO 128 pen weights)"
+    scope: "Standard electrical floorplan symbols, switch-leg alpha-tagging (a, b, c), CAD pen-weight hierarchy (heavy cut walls vs thin dimensions/annotations/clouds), layer discipline codes (E-LITE, E-POWR, E-FIRE, E-COMM)"
+    key_clauses:
+      - "ISO 128 / US NCS pen weights: cut structural walls plotted 1.4x-3.0x heavier than dimension/furniture/annotation pen"
+      - "IEC 60617 symbols: luminaire, emergency luminaire, exit sign, 1G1W/2G1W/1G2W switches, shaver socket, MCP, FACP, PIR occupancy sensor"
+
+  - ref_id: "BS6701_EN50173"
+    title: "Telecommunications Equipment and Cabling — BS 6701 & EN 50173"
+    author_or_body: "BSI / CENELEC"
+    edition: "BS 6701:2016+A1:2017 / EN 50173"
+    scope: "Structured cabling Cat6/Cat6A rack, dual RJ45 data outlets, indoor Wi-Fi 6/6E ceiling AP density (~1 AP per 100-120 m² indoor floor area), separation from LV power cables"
+    key_clauses:
+      - "Ceiling PoE Wi-Fi AP coverage: ~100-120 m² per AP in masonry/partitioned buildings"
+      - "Structured cabling separation from 230 V mains conduits"
+
+  - ref_id: "PAIRED_REAL_PLANS_CORPUS"
+    title: "CyElec Empirical Calibration Corpus — Real Licensed Architectural + Electrical Drawing Pairs"
+    author_or_body: "buildingSMART Community BIM, Bahrain Ministry of Housing (BS 7671 T8), US/EU Permit Sets"
+    edition: "2026 Benchmark Suite (7 Paired Projects)"
+    scope: "Empirical ground-truth calibration against licensed engineers' completed electrical drawings: Duplex BIM (99 devices, 2 units), Medical-Dental Clinic BIM (2,089 devices, 43 exit signs), Bahrain BS 7671 Type T8 Villa (T8-77-01/02/03, DB-GF + DB-FF, 30% spare MCBs), House A DXF, Holt St, Irving Lofts, Chesapeake College"
+    key_clauses:
+      - "Bahrain T8-77-02: Residential rooms use 1-3 luminaires/room (not workplace downlight grids), 30% spare MCB ways per DB, alpha switch tagging, mounting height schedule"
+      - "Duplex BIM: Multi-unit dwellings require independent kitchen & utility dedicated appliances in every unit"
+      - "Clinic BIM: Commercial healthcare/office facilities require emergency luminaires + exit signs (~1 per 80-100 m²), area-scaled sockets (4 per 10 m² exam room, not flat 10), central 3P HVAC instead of 128 split A/C units"

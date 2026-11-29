@@ -11,12 +11,22 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
 
 import pypdfium2 as pdfium
 from shapely import GEOSException, make_valid, set_precision
-from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, Polygon
+from shapely.geometry import (
+    LineString,
+    MultiLineString,
+    MultiPolygon,
+    Point,
+    Polygon,
+)
+from shapely.geometry import (
+    box as shapely_box,
+)
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
@@ -35,11 +45,13 @@ from cyelec.ingest.messy_cad_recovery import (
     score_room_detection_confidence,
     strip_mtext_formatting,
 )
+from cyelec.ingest.pdf_openings import extract_pdf_doors_and_windows
 from cyelec.ingest.pdf_pdfium_extract import (
     extract_pdfium_page_segments_and_images,
     extract_pdfium_words,
     inspect_pdfium_page,
 )
+from cyelec.ingest.plan_splitter import split_side_by_side_plans
 from cyelec.ingest.room_classifier import (
     classify_room_label,
     clean_room_label,
@@ -47,14 +59,18 @@ from cyelec.ingest.room_classifier import (
     is_non_habitable_void_label,
     repair_split_kerning,
 )
+from cyelec.knowledge import load_knowledge_db
 from cyelec.models.building import (
     BuildingModel,
     BuildingType,
     DistributionBoardAnchor,
+    DoorOpening,
     Point2D,
     Room,
     RoomType,
+    SubBoardSpec,
     WallSegment,
+    WindowOpening,
 )
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.standards_loader import StandardsBundle, load_standards, normalize_label
@@ -128,6 +144,10 @@ _ROOM_HINT_STEMS = (
     "living",
     "lounge",
     "dining",
+    "majlis",
+    "family",
+    "porch",
+    "patio",
     "bath",
     "corridor",
     "hall",
@@ -142,6 +162,10 @@ _ROOM_HINT_STEMS = (
     "reception",
     "waiting",
     "exam",
+    "dental",
+    "clinic",
+    "operatory",
+    "sterilization",
     "treatment",
     "surgery",
     "pharmacy",
@@ -156,11 +180,13 @@ _ROOM_HINT_STEMS = (
     "boiler",
     "server",
     "stair",
+    "landing",
     "lift",
     "elevator",
     "garage",
     "utility",
     "laundry",
+    "mudroom",
     "storage",
     "store",
     "pantry",
@@ -315,8 +341,8 @@ def _detect_pdf_scale(
             scale_cands.append((int(m.group(1)), cx, cy))
 
     if not scale_cands:
-        # Also search joined line text in case "1:" and "100" split across words
-        joined = " ".join(_clean_pdf_word(str(w.get("text", ""))) for w in words)
+        # Also search raw joined text preserving ':' so split tokens like "1" ":" "100" match
+        joined = " ".join(_CID_RE.sub("", str(w.get("text", ""))).strip() for w in words)
         m2 = _SCALE_RE.search(joined)
         if m2:
             return int(m2.group(1)), True
@@ -357,6 +383,7 @@ def _merge_room_words(
                 "x1": x1,
                 "top": top,
                 "bot": bot,
+                "h": max(bot - top, 1.0),
                 "cx": (x0 + x1) * 0.5,
                 "cy": (top + bot) * 0.5,
             }
@@ -368,9 +395,13 @@ def _merge_room_words(
     for it in items:
         if merged_h:
             prev = merged_h[-1]
-            same_line = abs(it["cy"] - prev["cy"]) <= 6.5
-            close_x = -2.0 <= (it["x0"] - prev["x1"]) <= 18.0
-            if same_line and close_x:
+            min_h = min(float(it["h"]), float(prev["h"]))
+            max_h = max(float(it["h"]), float(prev["h"]))
+            similar_font = (max_h / max(min_h, 0.5)) <= 1.65
+            same_line = abs(it["cy"] - prev["cy"]) <= min(6.5, max(2.5, min_h * 0.9))
+            max_gap = min(18.0, max(5.5, min_h * 2.2))
+            close_x = -2.0 <= (it["x0"] - prev["x1"]) <= max_gap
+            if same_line and close_x and similar_font:
                 prev["text"] = f"{prev['text']} {it['text']}"
                 prev["x1"] = max(prev["x1"], it["x1"])
                 prev["cx"] = (prev["x0"] + prev["x1"]) * 0.5
@@ -401,6 +432,8 @@ def _merge_room_words(
                 and (x_overlap > 0.0 or close_cx)
                 and _is_room_hint_word(b["text"])
                 and not _is_room_hint_word(a["text"])
+                and not is_architectural_note_or_titleblock(a["text"])
+                and len(str(a["text"]).split()) <= 2
             ):
                 txt = repair_split_kerning(f"{a['text']} {b['text']}")
                 cx_pt = (a["cx"] + b["cx"]) * 0.5
@@ -481,13 +514,26 @@ def _isolate_floorplan_island_fast(
         if len(islands) <= 1:
             return struct_segs, labels
 
-        def _island_score(isl: Polygon) -> float:
+        def _island_metrics(isl: Polygon) -> tuple[int, float, float]:
             isl_prep = prep(isl.buffer(400.0))
             hits = sum(1 for pt in room_hint_pts if isl_prep.contains(pt))
-            return float(hits * 1000.0 + (float(isl.area) / 1_000_000.0))
+            area_m2 = float(isl.area) / 1_000_000.0
+            return hits, area_m2, float(hits * 1000.0 + area_m2)
 
-        plan_island = max(islands, key=_island_score)
-        keep_prep = prep(Polygon(plan_island.exterior).buffer(650.0))
+        scored = [(isl, *_island_metrics(isl)) for isl in islands]
+        scored.sort(key=lambda item: item[3], reverse=True)
+        best_isl, best_hits, best_area, _ = scored[0]
+        # Preserve peer side-by-side floor plans (e.g. GROUND FLOOR + FIRST FLOOR on one sheet)
+        keep_islands = [best_isl]
+        for isl, hits, area_m2, _sc in scored[1:4]:
+            if (hits >= 2 and area_m2 >= max(25.0, best_area * 0.25)) or (
+                best_hits == 0 and area_m2 >= max(40.0, best_area * 0.45)
+            ):
+                keep_islands.append(isl)
+        keep_geom = unary_union([Polygon(isl.exterior).buffer(650.0) for isl in keep_islands])
+        keep_prep = prep(keep_geom)
+        label_geom = unary_union([shapely_box(*isl.bounds).buffer(650.0) for isl in keep_islands])
+        label_prep = prep(label_geom)
         kept_segs = [
             (p0, p1)
             for p0, p1 in struct_segs
@@ -496,7 +542,7 @@ def _isolate_floorplan_island_fast(
         kept_labels = [
             (txt, pt, hint)
             for txt, pt, hint in labels
-            if keep_prep.contains(Point(pt.x_mm, pt.y_mm))
+            if label_prep.contains(Point(pt.x_mm, pt.y_mm))
         ]
         return kept_segs, kept_labels
 
@@ -552,29 +598,51 @@ def _isolate_floorplan_island_fast(
         len(idxs) >= 40 and area_m2 >= 20.0 for _, idxs, *_, area_m2 in cluster_info
     )
 
-    def _cluster_score(item: tuple[int, list[int], float, float, float, float, float]) -> float:
-        _root, idxs, bx0, by0, bx1, by1, area_m2 = item
-        if has_major_plan and len(idxs) < 20:
-            return -1.0
-        hits = sum(
+    def _cluster_hits(item: tuple[int, list[int], float, float, float, float, float]) -> int:
+        _root, _idxs, bx0, by0, bx1, by1, _area_m2 = item
+        return sum(
             1
             for pt in room_hint_pts
             if (bx0 - 400.0) <= pt.x <= (bx1 + 400.0) and (by0 - 400.0) <= pt.y <= (by1 + 400.0)
         )
-        return float(hits * 1000.0 + area_m2)
 
-    best = max(cluster_info, key=_cluster_score)
-    _root, best_idxs, kx0, ky0, kx1, ky1, _area = best
+    def _cluster_score(item: tuple[int, list[int], float, float, float, float, float]) -> float:
+        _root, idxs, _bx0, _by0, _bx1, _by1, area_m2 = item
+        if has_major_plan and len(idxs) < 20:
+            return -1.0
+        return float(_cluster_hits(item) * 1000.0 + area_m2)
+
+    ranked_clusters = sorted(cluster_info, key=_cluster_score, reverse=True)
+    best = ranked_clusters[0]
+    _root, best_idxs, kx0, ky0, kx1, ky1, best_area = best
+    best_hits = _cluster_hits(best)
+    kept_boxes: list[tuple[float, float, float, float]] = [(kx0, ky0, kx1, ky1)]
     keep_set = set(best_idxs)
-    for _r, idxs, bx0, by0, bx1, by1, _a in cluster_info:
+    for item in ranked_clusters[1:]:
+        _r, idxs, bx0, by0, bx1, by1, area_m2 = item
         if bx0 >= kx0 - 200.0 and bx1 <= kx1 + 200.0 and by0 >= ky0 - 200.0 and by1 <= ky1 + 200.0:
             keep_set.update(idxs)
+            continue
+        c_hits = _cluster_hits(item)
+        if (
+            len(kept_boxes) < 4
+            and len(idxs) >= 30
+            and (
+                (c_hits >= 2 and area_m2 >= max(25.0, best_area * 0.25))
+                or (best_hits == 0 and area_m2 >= max(45.0, best_area * 0.45))
+            )
+        ):
+            keep_set.update(idxs)
+            kept_boxes.append((bx0, by0, bx1, by1))
 
     kept_segs = [struct_segs[i] for i in sorted(keep_set)]
     kept_labels = [
         (txt, pt, hint)
         for txt, pt, hint in labels
-        if (kx0 - 650.0) <= pt.x_mm <= (kx1 + 650.0) and (ky0 - 650.0) <= pt.y_mm <= (ky1 + 650.0)
+        if any(
+            (bx0 - 650.0) <= pt.x_mm <= (bx1 + 650.0) and (by0 - 650.0) <= pt.y_mm <= (by1 + 650.0)
+            for bx0, by0, bx1, by1 in kept_boxes
+        )
     ]
     return kept_segs, kept_labels
 
@@ -635,8 +703,11 @@ def _polygonize_pdf_wall_subset(
     all_segs_mm: list[tuple[Point2D, Point2D, float]],
     labels: list[tuple[str, Point2D, bool]],
     room_hint_pts: list[Point],
+    *,
+    bridging_thin_max_lw: float = 0.35,
+    wall_touch_tol_mm: float = 160.0,
 ) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], int]:
-    """Isolate main floorplan island from a wall-segment subset and polygonize room cavities."""
+    """Isolate main floorplan island(s) from a wall-segment subset and polygonize room cavities."""
     struct_segs = _dedup_and_cap_wall_segs(
         struct_segs, grid_mm=20.0, min_len_mm=60.0, max_segs=2600
     )
@@ -650,26 +721,26 @@ def _polygonize_pdf_wall_subset(
     if not struct_lines:
         return [], filtered_labels, 0
 
-    wall_union_thin = _safe_lines_buffer(struct_lines, 160.0)
+    wall_union_thin = _safe_lines_buffer(struct_lines, wall_touch_tol_mm)
     wall_union_prep = prep(wall_union_thin)
     bridging_thin: list[LineString] = []
     for p0, p1, lw in all_segs_mm:
-        if lw <= 0.0 or lw >= 0.35:
+        if lw <= 0.0 or lw >= bridging_thin_max_lw:
             continue
         seg_len = math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm)
-        if not (550.0 <= seg_len <= 2800.0):
+        if not (450.0 <= seg_len <= 3200.0):
             continue
         if wall_union_prep.contains(Point(p0.x_mm, p0.y_mm)) and wall_union_prep.contains(
             Point(p1.x_mm, p1.y_mm)
         ):
             bridging_thin.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
-            if len(bridging_thin) >= 900:
+            if len(bridging_thin) >= 1100:
                 break
 
     gap_bridges = bridge_nearby_wall_endpoints(struct_segs, min_gap_mm=10.0, max_gap_mm=150.0)
     gap_lines = [LineString([(a.x_mm, a.y_mm), (b.x_mm, b.y_mm)]) for a, b in gap_bridges]
     jamb_lines = bridge_architectural_openings(
-        struct_segs, min_gap_mm=480.0, max_colinear_gap_mm=1450.0, max_t_gap_mm=1200.0
+        struct_segs, min_gap_mm=480.0, max_colinear_gap_mm=1850.0, max_t_gap_mm=1250.0
     )
     combined_lines = struct_lines + bridging_thin + gap_lines + jamb_lines
 
@@ -749,6 +820,15 @@ def _extract_pdf_wall_cavities(
                 pt for pt in room_hint_pts if cx0 <= pt.x <= cx1 and cy0 <= pt.y <= cy1
             ]
 
+    pw_rules = load_knowledge_db().arch_literacy.pen_weight_hierarchy
+    pos_lws = [round(lw, 2) for _a, _b, lw in all_segs_mm if lw > 0.0]
+    lw_mode = Counter(pos_lws).most_common(1)[0][0] if pos_lws else 0.25
+    adaptive_heavy_lw = max(
+        pw_rules.absolute_heavy_floor_pt,
+        round(lw_mode * pw_rules.heavy_to_mode_ratio_min, 2),
+    )
+
+    heavy_segs = [(p0, p1) for p0, p1, lw in all_segs_mm if lw >= adaptive_heavy_lw]
     thick_segs = [(p0, p1) for p0, p1, lw in all_segs_mm if lw >= 0.35]
     raw_polys: list[Polygon] = []
     filtered_labels = labels
@@ -759,23 +839,53 @@ def _extract_pdf_wall_cavities(
         if not polys:
             return (0, 0, 0.0)
         dist_lbl = _count_distinct_labeled_rooms(polys, room_hint_pts)
-        return (dist_lbl, len(polys), sum(p.area for p in polys))
+        # Penalize dimension-chain / furniture micro-fragmentation (excess unlabelled <3.2 m² boxes)
+        tiny_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) < 3.2)
+        habitable_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) >= 6.0)
+        excess_tiny = max(0, tiny_cnt - max(4, habitable_cnt))
+        quality_score = dist_lbl * 24 + min(habitable_cnt, 30) * 3 - excess_tiny * 4
+        return (quality_score, dist_lbl, sum(p.area for p in polys))
 
+    # 1. Knowledge DB ISO 128 adaptive heavy-pen structural wall tier (excludes thin dim chains!)
+    has_adaptive_tier = (
+        adaptive_heavy_lw > 0.40
+        and len(heavy_segs) >= pw_rules.min_heavy_segments
+        and len(heavy_segs) <= int(len(all_segs_mm) * pw_rules.max_heavy_share_of_total)
+    )
+    if has_adaptive_tier:
+        h_polys, h_labels, h_cnt = _polygonize_pdf_wall_subset(
+            heavy_segs,
+            all_segs_mm,
+            labels,
+            room_hint_pts,
+            bridging_thin_max_lw=adaptive_heavy_lw,
+            wall_touch_tol_mm=pw_rules.wall_endpoint_touch_tol_mm,
+        )
+        if h_polys:
+            raw_polys, filtered_labels, used_seg_count = h_polys, h_labels, h_cnt
+            wall_method = f"adaptive CAD cut-wall pen (>={adaptive_heavy_lw:.2f} pt)"
+
+    # 2. Classic >=0.35 pt CAD pen-weight pass (compared fairly via fragmentation-aware rank)
     used_thick = len(thick_segs) >= 30
-    if used_thick:
-        raw_polys, filtered_labels, used_seg_count = _polygonize_pdf_wall_subset(
+    if used_thick and (not has_adaptive_tier or len(thick_segs) != len(heavy_segs)):
+        t_polys, t_labels, t_cnt = _polygonize_pdf_wall_subset(
             thick_segs, all_segs_mm, labels, room_hint_pts
         )
-        wall_method = "CAD pen-weight (>=0.35 pt)"
+        if _cand_rank(t_polys) > _cand_rank(raw_polys):
+            raw_polys, filtered_labels, used_seg_count = t_polys, t_labels, t_cnt
+            wall_method = "CAD pen-weight (>=0.35 pt)"
 
     # Automatic fallback when pen-weight filtering missed rooms or captured only title borders
     best_dist_lbl = _count_distinct_labeled_rooms(raw_polys, room_hint_pts)
     low_label_recall = len(room_hint_pts) >= 4 and best_dist_lbl < max(
         3, int(len(room_hint_pts) * 0.50)
     )
+    cur_total_m2 = sum(p.area for p in raw_polys) / 1_000_000.0
     need_all_fallback = (
         (not raw_polys)
         or low_label_recall
+        or len(raw_polys) < 3
+        or (cur_total_m2 < 42.0 and len(all_segs_mm) >= 250)
         or (
             used_thick
             and len(thick_segs) < int(len(all_segs_mm) * 0.35)
@@ -840,16 +950,74 @@ def _extract_pdf_wall_cavities(
     return raw_polys, filtered_labels, wall_method
 
 
+def _merge_pdf_sheet_titles(
+    words: list[dict[str, Any]],
+    page_h_pt: float,
+    mm_per_pt: float,
+) -> list[tuple[str, Point2D]]:
+    """Merge horizontal text lines (preserving floor-plan titles like 'GROUND FLOOR PLAN')."""
+    items: list[dict[str, Any]] = []
+    for w in words:
+        txt = _clean_pdf_word(str(w.get("text", "")))
+        if not txt or _NUMERIC_OR_ELEV_RE.match(txt):
+            continue
+        x0, x1 = float(w["x0"]), float(w["x1"])
+        top, bot = float(w["top"]), float(w["bottom"])
+        items.append(
+            {
+                "text": txt,
+                "x0": x0,
+                "x1": x1,
+                "top": top,
+                "bot": bot,
+                "cx": (x0 + x1) * 0.5,
+                "cy": (top + bot) * 0.5,
+            }
+        )
+    items.sort(key=lambda d: (round(d["cy"] / 4.5), d["x0"]))
+    merged: list[dict[str, Any]] = []
+    for it in items:
+        if merged:
+            prev = merged[-1]
+            same_line = abs(it["cy"] - prev["cy"]) <= 7.0
+            close_x = -2.0 <= (it["x0"] - prev["x1"]) <= 22.0
+            if same_line and close_x:
+                prev["text"] = f"{prev['text']} {it['text']}"
+                prev["x1"] = max(prev["x1"], it["x1"])
+                prev["cx"] = (prev["x0"] + prev["x1"]) * 0.5
+                continue
+        merged.append(dict(it))
+    return [
+        (
+            str(m["text"]),
+            Point2D(
+                x_mm=round(float(m["cx"]) * mm_per_pt, 1),
+                y_mm=round((page_h_pt - float(m["cy"])) * mm_per_pt, 1),
+            ),
+        )
+        for m in merged
+    ]
+
+
 def _build_pdf_rooms_and_walls(
     raw_polys: list[Polygon],
     labels: list[tuple[str, Point2D, bool]],
     std: StandardsBundle,
     *,
     all_segs_mm: list[tuple[Point2D, Point2D, float]] | None = None,
+    sheet_titles_mm: list[tuple[str, Point2D]] | None = None,
     flags: list[ReviewFlag] | None = None,
     source_hint: str = "",
-) -> tuple[list[Room], list[WallSegment], list[str]]:
-    """Shift PDF room cavities to (0, 0), match text labels, run sign+topology reasoning & walls."""
+) -> tuple[
+    list[Room],
+    list[WallSegment],
+    list[DoorOpening],
+    list[WindowOpening],
+    DistributionBoardAnchor | None,
+    list[SubBoardSpec],
+    list[str],
+]:
+    """Shift PDF room cavities to (0, 0), match labels, extract openings, split floors & walls."""
     all_x = [c[0] for p in raw_polys for c in p.exterior.coords]
     all_y = [c[1] for p in raw_polys for c in p.exterior.coords]
     ox, oy = min(all_x), min(all_y)
@@ -861,17 +1029,19 @@ def _build_pdf_rooms_and_walls(
         (txt, Point2D(x_mm=round(pt.x_mm - ox, 1), y_mm=round(pt.y_mm - oy, 1)), hint)
         for txt, pt, hint in labels
     ]
-    shifted_segs: list[tuple[Point2D, Point2D]] = (
+    shifted_segs_lw: list[tuple[Point2D, Point2D, float]] = (
         [
             (
                 Point2D(x_mm=round(p0.x_mm - ox, 1), y_mm=round(p0.y_mm - oy, 1)),
                 Point2D(x_mm=round(p1.x_mm - ox, 1), y_mm=round(p1.y_mm - oy, 1)),
+                lw,
             )
-            for p0, p1, _lw in all_segs_mm[:8000]
+            for p0, p1, lw in all_segs_mm[:10000]
         ]
         if all_segs_mm
         else []
     )
+    shifted_segs: list[tuple[Point2D, Point2D]] = [(a, b) for a, b, _lw in shifted_segs_lw[:8000]]
 
     # First-class staircase detection on vector PDF geometry (locks stair rooms, carves stairwells
     # out of merged open-plan blobs, and adds unwalled open-landing staircases)
@@ -964,6 +1134,9 @@ def _build_pdf_rooms_and_walls(
     if not rooms:
         raise ValueError("Vector PDF ingestion recovered zero valid rooms after polygon cleanup.")
 
+    # Extract architectural door swings & exterior window glazing lines from PDF vectors
+    doors, windows = extract_pdf_doors_and_windows(rooms, shifted_segs_lw)
+
     # Detect geometric architectural signs (stair treads, lift X, tubs, beds, desks, tables)
     signs_by_room: dict[str, list[ArchitecturalSign]] = {}
     if shifted_segs and len(locked_room_ids) < len(rooms):
@@ -982,8 +1155,8 @@ def _build_pdf_rooms_and_walls(
     enhance_rooms_with_arch_understanding(
         rooms=rooms,
         room_polys=room_polys_map,
-        doors=[],
-        windows=[],
+        doors=doors,
+        windows=windows,
         signs_by_room=signs_by_room,
         locked_room_ids=locked_room_ids,
         std=std,
@@ -993,9 +1166,45 @@ def _build_pdf_rooms_and_walls(
         allow_topology_inference=True,
     )
 
+    # Multi-floor side-by-side plan splitting (e.g. GROUND FLOOR PLAN + FIRST FLOOR PLAN on 1 sheet)
+    split_db_anchor: DistributionBoardAnchor | None = None
+    sub_boards: list[SubBoardSpec] = []
+    if len(rooms) >= 4:
+        split_titles: list[tuple[str, Point, str]] = [
+            (txt, Point(pt.x_mm - ox, pt.y_mm - oy), "PDF_TITLE")
+            for txt, pt in (sheet_titles_mm or [])
+        ]
+        split_titles.extend(
+            (txt, Point(pt.x_mm, pt.y_mm), "PDF_TEXT") for txt, pt, _h in shifted_labels
+        )
+        split_res = split_side_by_side_plans(
+            rooms=rooms,
+            room_poly_pairs=[(r.id, room_polys_map[r.id]) for r in rooms if r.id in room_polys_map],
+            text_labels=split_titles,
+            db_points=[],
+        )
+        if split_res.did_split_floors or split_res.did_exclude_non_floor:
+            rooms = split_res.rooms
+            room_polys_map = dict(split_res.room_poly_pairs)
+            sub_boards = split_res.sub_boards
+            split_db_anchor = split_res.db_anchor
+            local_flags.extend(split_res.flags)
+            remap = split_res.room_id_remap
+            doors = [
+                d.model_copy(update={"room_id": remap[d.room_id]})
+                for d in doors
+                if d.room_id in remap
+            ]
+            windows = [
+                w.model_copy(update={"room_id": remap[w.room_id]})
+                for w in windows
+                if w.room_id in remap
+            ]
+
     low_conf_rooms = [r.raw_label for r in rooms if r.detection_confidence == "low"]
 
-    outer_ring = unary_union(shifted_polys).boundary
+    active_polys = [room_polys_map[r.id] for r in rooms if r.id in room_polys_map]
+    outer_ring = unary_union(active_polys or shifted_polys).boundary
     walls: list[WallSegment] = []
     seen_edges: set[tuple[int, int, int, int]] = set()
     for r in rooms:
@@ -1012,7 +1221,7 @@ def _build_pdf_rooms_and_walls(
             mid = Point((a.x_mm + b.x_mm) * 0.5, (a.y_mm + b.y_mm) * 0.5)
             is_ext = float(outer_ring.distance(mid)) < 90.0
             walls.append(WallSegment(id=f"W{len(walls) + 1}", start=a, end=b, is_exterior=is_ext))
-    return rooms, walls, low_conf_rooms
+    return rooms, walls, doors, windows, split_db_anchor, sub_boards, low_conf_rooms
 
 
 def _extract_at_scale(
@@ -1255,21 +1464,46 @@ def ingest_vector_pdf(
         )
 
     proj = project_name or pdf_path.stem.replace("_", " ").title()
-    rooms, walls, low_conf_rooms = _build_pdf_rooms_and_walls(
+    sheet_titles_mm = _merge_pdf_sheet_titles(words, page_h_pt, (25.4 / 72.0) * float(scale_n))
+    (
+        rooms,
+        walls,
+        doors,
+        windows,
+        split_db_anchor,
+        sub_boards,
+        low_conf_rooms,
+    ) = _build_pdf_rooms_and_walls(
         raw_polys,
         labels,
         std,
         all_segs_mm=chosen_segs_mm,
+        sheet_titles_mm=sheet_titles_mm,
         flags=flags,
         source_hint=f"{proj} {pdf_path.stem}",
     )
 
-    dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
-    corridor = next((r for r in dry_indoor if r.normalized_type == RoomType.CORRIDOR), None)
-    db_room = corridor or (max(dry_indoor, key=lambda r: r.area_m2) if dry_indoor else rooms[0])
-    db_pt = db_room.centroid_mm()
+    if split_db_anchor is not None:
+        db_anchor = split_db_anchor
+    else:
+        dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
+        corridor = next((r for r in dry_indoor if r.normalized_type == RoomType.CORRIDOR), None)
+        db_room = corridor or (max(dry_indoor, key=lambda r: r.area_m2) if dry_indoor else rooms[0])
+        db_anchor = DistributionBoardAnchor(id="DB1", location_mm=db_room.centroid_mm())
 
     inferred_bt = building_type if building_type is not None else _infer_building_type(rooms)
+    if (
+        building_type is None
+        and len({r.floor for r in rooms}) >= 2
+        and inferred_bt
+        not in (
+            BuildingType.OFFICE,
+            BuildingType.SHOP,
+            BuildingType.WORKSHOP,
+            BuildingType.INDUSTRIAL,
+        )
+    ):
+        inferred_bt = BuildingType.INDEPENDENT_HOUSE
 
     high_or_med = sum(1 for r in rooms if r.detection_confidence in ("high", "medium"))
     flags.append(
@@ -1279,8 +1513,8 @@ def ingest_vector_pdf(
             category="geometry",
             message=(
                 f"Direct vector PDF ingestion (page {page_idx + 1}, scale 1:{scale_n}, "
-                f"{wall_method}): recovered {len(rooms)} room(s) "
-                f"({sum(r.area_m2 for r in rooms):.1f} m² total; "
+                f"{wall_method}): recovered {len(rooms)} room(s), {len(doors)} door(s), "
+                f"{len(windows)} window(s) ({sum(r.area_m2 for r in rooms):.1f} m² total; "
                 f"{high_or_med}/{len(rooms)} matched/inferred via signs & topology). "
                 + (
                     f"Low-confidence unlabelled cavities requiring ETEK check: "
@@ -1301,9 +1535,10 @@ def ingest_vector_pdf(
         total_floor_area_m2=round(sum(r.area_m2 for r in rooms), 2),
         rooms=rooms,
         walls=walls,
-        doors=[],
-        windows=[],
-        db_anchor=DistributionBoardAnchor(id="DB1", location_mm=db_pt),
+        doors=doors,
+        windows=windows,
+        db_anchor=db_anchor,
+        sub_boards=sub_boards,
         pv_capacity_kva=pv_capacity_kva,
     )
     return model, flags

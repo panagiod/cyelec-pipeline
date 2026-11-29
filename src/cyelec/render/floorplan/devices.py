@@ -221,6 +221,20 @@ def _render_placed_devices_and_tags(
         elif dt in (DeviceType.SMOKE_DETECTOR, DeviceType.HEAT_DETECTOR):
             lbl = "SD" if dt == DeviceType.SMOKE_DETECTOR else "HD"
             _badge(dx, dy, lbl, fill="#fee2e2", stroke="#dc2626", fg="#991b1b", w=16.0, h=11.0)
+        elif dt == DeviceType.EMERGENCY_LUMINAIRE:
+            _badge(dx, dy, "EM", fill="#dcfce7", stroke="#15803d", fg="#14532d", w=17.0, h=11.0)
+        elif dt == DeviceType.EXIT_SIGN:
+            _badge(dx, dy, "EXIT", fill="#16a34a", stroke="#14532d", fg="#ffffff", w=23.0, h=11.5)
+        elif dt == DeviceType.FIRE_ALARM_PANEL:
+            _badge(dx, dy, "FACP", fill="#dc2626", stroke="#7f1d1d", fg="#ffffff", w=26.0, h=12.5)
+        elif dt == DeviceType.FIRE_CALL_POINT:
+            _badge(dx, dy, "MCP", fill="#fee2e2", stroke="#b91c1c", fg="#7f1d1d", w=20.0, h=11.0)
+        elif dt == DeviceType.FIRE_SOUNDER:
+            _badge(dx, dy, "SND", fill="#fecaca", stroke="#dc2626", fg="#7f1d1d", w=20.0, h=11.0)
+        elif dt == DeviceType.SHAVER_SOCKET:
+            _badge(dx, dy, "SHV", fill="#ccfbf1", stroke="#0f766e", fg="#115e59", w=20.0, h=11.0)
+        elif dt == DeviceType.PIR_OCCUPANCY_SENSOR:
+            _badge(dx, dy, "OCC", fill="#fef9c3", stroke="#854d0e", fg="#713f12", w=20.0, h=10.5)
         elif dt == DeviceType.KNX_KEYPAD:
             _badge(dx, dy, "KNX", fill="#dcfce7", stroke="#15803d", fg="#14532d", w=20.0)
         else:

@@ -8,10 +8,12 @@ from dataclasses import dataclass, field
 from shapely.geometry import Point, Polygon
 from shapely.ops import nearest_points, unary_union
 
+from cyelec.knowledge import load_knowledge_db
 from cyelec.models.building import BuildingModel, BuildingType, Point2D, Room, RoomType
 from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice
 from cyelec.solver.grouper import is_commercial_building
+from cyelec.spatial.placing.walls import _place_ceiling_luminaires, safe_room_polygon
 
 _HABITABLE_SHUTTER_TYPES: frozenset[RoomType] = frozenset(
     {
@@ -71,7 +73,7 @@ def _wall_point_and_angle(room: Room, frac: float = 0.35) -> tuple[Point2D, floa
 
 def _snap_to_nearest_wall(room: Room, target: Point2D) -> tuple[Point2D, float]:
     """Project a furniture centroid onto the nearest room wall edge."""
-    rpoly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    rpoly = safe_room_polygon(room.polygon_mm)
     proj = nearest_points(rpoly.exterior, Point(target.x_mm, target.y_mm))[0]
     pts = room.polygon_mm
     n = len(pts)
@@ -89,7 +91,7 @@ def _snap_to_nearest_wall(room: Room, target: Point2D) -> tuple[Point2D, float]:
 
 def _interior_offset_point(room: Room, dx_mm: float, dy_mm: float) -> Point2D:
     """Return a quadrant-offset ceiling point clear of centered room text."""
-    rpoly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    rpoly = safe_room_polygon(room.polygon_mm)
     c = room.centroid_mm()
     minx, miny, maxx, maxy = rpoly.bounds
     sx = max(abs(dx_mm), min((maxx - minx) * 0.25, 2200.0))
@@ -118,7 +120,7 @@ def _primary_floor_envelope(
         prooms = [r for r in building.rooms if r.floor == pfloor] or building.rooms
     else:
         prooms = building.rooms
-    polys = [Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in prooms]
+    polys = [safe_room_polygon(r.polygon_mm) for r in prooms]
     union_geom = unary_union(polys)
     bounds = union_geom.bounds
     return union_geom, bounds, prooms[0]
@@ -149,8 +151,9 @@ class _Stage5Context:
 
 
 def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
-    """Place residential outdoor entry PIR, motorized shutters, and kitchen 13A FCUs."""
+    """Place residential outdoor entry PIR, motorized shutters, and per-unit kitchen 13A FCUs."""
     building, brief = ctx.building, ctx.brief
+    kb = load_knowledge_db()
     pir_ext_loc = Point2D(
         x_mm=round((ctx.minx + ctx.maxx) * 0.5, 1), y_mm=round(ctx.miny - 140.0, 1)
     )
@@ -200,23 +203,34 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
             )
 
     if brief.include_kitchen_fcus:
-        first_kitchen = next(
-            (
-                r
-                for r in building.rooms
-                if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
-            ),
-            None,
-        )
-        if first_kitchen is not None:
+        mu_pol = kb.circuit_rules.multi_unit_appliance_policy
+        kitchens = [
+            r
+            for r in building.rooms
+            if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+            and r.area_m2 >= mu_pol.min_distinct_kitchen_area_m2
+        ][: mu_pol.max_residential_kitchen_units]
+        if not kitchens:
+            fallback_k = next(
+                (
+                    r
+                    for r in building.rooms
+                    if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+                ),
+                None,
+            )
+            if fallback_k is not None:
+                kitchens = [fallback_k]
+
+        for kitchen in kitchens:
             fridge_furn = next(
-                (fn for fn in first_kitchen.furniture if fn.furniture_type == "fridge"), None
+                (fn for fn in kitchen.furniture if fn.furniture_type == "fridge"), None
             )
             stove_furn = next(
-                (fn for fn in first_kitchen.furniture if fn.furniture_type == "stove"), None
+                (fn for fn in kitchen.furniture if fn.furniture_type == "stove"), None
             )
             counter_furn = next(
-                (fn for fn in first_kitchen.furniture if fn.furniture_type == "kitchen_counter"),
+                (fn for fn in kitchen.furniture if fn.furniture_type == "kitchen_counter"),
                 None,
             )
             fcu_specs = [
@@ -243,16 +257,16 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
             ]
             for fcu_lbl, fcu_h, snap_pt, frac in fcu_specs:
                 loc, ang = (
-                    _snap_to_nearest_wall(first_kitchen, snap_pt)
+                    _snap_to_nearest_wall(kitchen, snap_pt)
                     if snap_pt is not None
-                    else _wall_point_and_angle(first_kitchen, frac=frac)
+                    else _wall_point_and_angle(kitchen, frac=frac)
                 )
                 ctx.new_devices.append(
                     PlacedDevice(
                         device_id=ctx.next_id("FCU"),
-                        room_id=first_kitchen.id,
+                        room_id=kitchen.id,
                         device_type=DeviceType.KITCHEN_FCU,
-                        label=f"{fcu_lbl} ({first_kitchen.raw_label})",
+                        label=f"{fcu_lbl} ({kitchen.raw_label})",
                         location_mm=loc,
                         mounting_height_mm=fcu_h,
                         wall_angle_deg=ang,
@@ -515,35 +529,44 @@ def _place_elv_and_security_systems(
                 )
             )
 
+    kb = load_knowledge_db()
     for flr in ctx.distinct_floors:
         flr_rooms = [r for r in building.rooms if r.floor == flr]
-        ap_room = next(
-            (
-                r
-                for r in flr_rooms
-                if r.normalized_type
-                in (
-                    RoomType.OPEN_OFFICE,
-                    RoomType.RETAIL_FLOOR,
-                    RoomType.CORRIDOR,
-                    RoomType.LIVING_ROOM,
-                    RoomType.KITCHEN_LIVING,
-                )
-            ),
-            flr_rooms[0],
-        )
-        ap_loc = _interior_offset_point(ap_room, 460.0, -380.0)
-        ctx.new_devices.append(
-            PlacedDevice(
-                device_id=ctx.next_id("WIFI"),
-                room_id=ap_room.id,
-                device_type=DeviceType.WIFI_AP,
-                label=f"Ceiling PoE Wi-Fi 6 Access Point ({flr})",
-                location_mm=ap_loc,
-                mounting_height_mm=ap_room.ceiling_height_mm,
-                ip_rating="IP20",
+        flr_area_m2 = sum(r.area_m2 for r in flr_rooms if not r.is_outdoor)
+        n_aps = kb.compute_wifi_ap_count(flr_area_m2)
+        pref_ap_rooms = [
+            r
+            for r in flr_rooms
+            if r.normalized_type
+            in (
+                RoomType.OPEN_OFFICE,
+                RoomType.RETAIL_FLOOR,
+                RoomType.CORRIDOR,
+                RoomType.LIVING_ROOM,
+                RoomType.KITCHEN_LIVING,
+                RoomType.MEETING_ROOM,
             )
-        )
+            and not r.is_wet_room
+            and not r.is_outdoor
+        ] or flr_rooms
+        # Rank candidate rooms by area descending so APs spread across major coverage zones
+        ordered_ap_rooms = sorted(pref_ap_rooms, key=lambda r: r.area_m2, reverse=True)
+        for ap_idx in range(n_aps):
+            ap_room = ordered_ap_rooms[ap_idx % len(ordered_ap_rooms)]
+            sign_x = 1.0 if ap_idx % 2 == 0 else -1.0
+            sign_y = -1.0 if (ap_idx // 2) % 2 == 0 else 1.0
+            ap_loc = _interior_offset_point(ap_room, sign_x * 460.0, sign_y * 380.0)
+            ctx.new_devices.append(
+                PlacedDevice(
+                    device_id=ctx.next_id("WIFI"),
+                    room_id=ap_room.id,
+                    device_type=DeviceType.WIFI_AP,
+                    label=f"Ceiling PoE Wi-Fi 6 Access Point ({flr}-{ap_idx + 1})",
+                    location_mm=ap_loc,
+                    mounting_height_mm=ap_room.ceiling_height_mm,
+                    ip_rating="IP20",
+                )
+            )
 
     ic_out_loc = Point2D(
         x_mm=round((ctx.minx + ctx.maxx) * 0.5 - 650.0, 1), y_mm=round(ctx.miny - 200.0, 1)
@@ -701,45 +724,206 @@ def _place_elv_and_security_systems(
 
 
 def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
-    """Place BS 5839 smoke/heat detectors, KNX scene keypads, and exterior garden bollards."""
+    """Place BS 5839 fire alarm, BS 5266 emergency lighting, KNX keypads & garden bollards."""
     building, brief = ctx.building, ctx.brief
+    kb = load_knowledge_db()
+    is_multistorey = len(ctx.distinct_floors) >= 2
+
+    # 1. BS 5839-1 / BS 5839-6 Fire Detection (multi-detector grid spacing in large rooms)
     if brief.include_smoke_detectors:
         for room in building.rooms:
-            if room.is_wet_room or room.is_outdoor or room.normalized_type == RoomType.STORAGE:
+            det_kind, det_cnt = kb.compute_fire_detector_plan(room.normalized_type, room.area_m2)
+            if det_kind == "none" or det_cnt <= 0:
                 continue
-            det_loc = _interior_offset_point(room, -460.0, 380.0)
-            if room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING):
-                ctx.new_devices.append(
-                    PlacedDevice(
-                        device_id=ctx.next_id("HD"),
-                        room_id=room.id,
-                        device_type=DeviceType.HEAT_DETECTOR,
-                        label=(
-                            f"Fire Alarm Rate-of-Rise Heat Detector ({room.raw_label})"
-                            if ctx.is_comm
-                            else f"Interlinked Heat Detector Grade D1 ({room.raw_label})"
-                        ),
-                        location_mm=det_loc,
-                        mounting_height_mm=room.ceiling_height_mm,
-                        ip_rating="IP20",
+            det_pts = (
+                [_interior_offset_point(room, -460.0, 380.0)]
+                if det_cnt == 1
+                else _place_ceiling_luminaires(room, det_cnt)
+            )
+            for idx, base_loc in enumerate(det_pts, start=1):
+                det_loc = base_loc
+                # Offset multi-grid detectors slightly off luminaire centres (>=300 mm clearance)
+                if det_cnt > 1:
+                    rpoly = safe_room_polygon(room.polygon_mm)
+                    cand = Point(base_loc.x_mm + 360.0, base_loc.y_mm - 320.0)
+                    if rpoly.contains(cand):
+                        det_loc = Point2D(
+                            x_mm=round(float(cand.x), 1), y_mm=round(float(cand.y), 1)
+                        )
+                sfx = f" #{idx}" if det_cnt > 1 else ""
+                if det_kind == "heat":
+                    ctx.new_devices.append(
+                        PlacedDevice(
+                            device_id=ctx.next_id("HD"),
+                            room_id=room.id,
+                            device_type=DeviceType.HEAT_DETECTOR,
+                            label=(
+                                f"Fire Alarm Rate-of-Rise Heat Detector{sfx} ({room.raw_label})"
+                                if ctx.is_comm
+                                else f"Interlinked Heat Detector Grade D1{sfx} ({room.raw_label})"
+                            ),
+                            location_mm=det_loc,
+                            mounting_height_mm=room.ceiling_height_mm,
+                            ip_rating="IP20",
+                        )
                     )
-                )
-            else:
-                ctx.new_devices.append(
-                    PlacedDevice(
-                        device_id=ctx.next_id("SD"),
-                        room_id=room.id,
-                        device_type=DeviceType.SMOKE_DETECTOR,
-                        label=(
-                            f"Fire Alarm Optical Smoke Detector ({room.raw_label})"
-                            if ctx.is_comm
-                            else f"Interlinked Optical Smoke Detector Grade D1 ({room.raw_label})"
-                        ),
-                        location_mm=det_loc,
-                        mounting_height_mm=room.ceiling_height_mm,
-                        ip_rating="IP20",
+                else:
+                    ctx.new_devices.append(
+                        PlacedDevice(
+                            device_id=ctx.next_id("SD"),
+                            room_id=room.id,
+                            device_type=DeviceType.SMOKE_DETECTOR,
+                            label=(
+                                f"Fire Alarm Optical Smoke Detector{sfx} ({room.raw_label})"
+                                if ctx.is_comm
+                                else (
+                                    f"Interlinked Optical Smoke Detector Grade D1{sfx} "
+                                    f"({room.raw_label})"
+                                )
+                            ),
+                            location_mm=det_loc,
+                            mounting_height_mm=room.ceiling_height_mm,
+                            ip_rating="IP20",
+                        )
                     )
+
+        # Commercial BS 5839-1 Grade A field equipment: FACP at primary entrance, MCPs at exits/
+        # stairwells (+1400 mm AFFL), and electronic sounder/beacons along escape routes.
+        if ctx.is_comm:
+            facp_room = next(
+                (
+                    r
+                    for r in building.rooms
+                    if r.floor == ctx.distinct_floors[0]
+                    and r.normalized_type in (RoomType.CORRIDOR, RoomType.OPEN_OFFICE)
+                ),
+                ctx.primary_room,
+            )
+            facp_loc, facp_ang = _wall_point_and_angle(facp_room, frac=0.18)
+            ctx.new_devices.append(
+                PlacedDevice(
+                    device_id=ctx.next_id("FACP"),
+                    room_id=facp_room.id,
+                    device_type=DeviceType.FIRE_ALARM_PANEL,
+                    label="Addressable Fire Alarm Control Panel (BS 5839-1 Grade A)",
+                    location_mm=facp_loc,
+                    mounting_height_mm=kb.get_mounting_height_mm(
+                        "fire_alarm_panel", is_commercial=True
+                    ),
+                    wall_angle_deg=facp_ang,
+                    ip_rating="IP30",
                 )
+            )
+            mcp_h = kb.get_mounting_height_mm("fire_call_point", is_commercial=True)
+            snd_h = kb.get_mounting_height_mm("fire_sounder", is_commercial=True)
+            for flr in ctx.distinct_floors:
+                flr_rooms = [r for r in building.rooms if r.floor == flr]
+                stairs = [r for r in flr_rooms if r.normalized_type == RoomType.STAIRWELL]
+                corrs = sorted(
+                    [r for r in flr_rooms if r.normalized_type == RoomType.CORRIDOR],
+                    key=lambda r: r.area_m2,
+                    reverse=True,
+                )
+                mcp_hosts = stairs[:4] + corrs[:2]
+                if not mcp_hosts and flr_rooms:
+                    mcp_hosts = [max(flr_rooms, key=lambda r: r.area_m2)]
+                for m_room in mcp_hosts:
+                    mcp_loc, mcp_ang = _wall_point_and_angle(m_room, frac=0.82)
+                    ctx.new_devices.append(
+                        PlacedDevice(
+                            device_id=ctx.next_id("MCP"),
+                            room_id=m_room.id,
+                            device_type=DeviceType.FIRE_CALL_POINT,
+                            label=f"Manual Fire Call Point MCP ({m_room.raw_label})",
+                            location_mm=mcp_loc,
+                            mounting_height_mm=mcp_h,
+                            wall_angle_deg=mcp_ang,
+                            ip_rating="IP24",
+                        )
+                    )
+                snd_hosts = (
+                    corrs[:3]
+                    + [
+                        r
+                        for r in flr_rooms
+                        if r.normalized_type
+                        in (RoomType.OPEN_OFFICE, RoomType.RETAIL_FLOOR, RoomType.WAREHOUSE)
+                        and r.area_m2 >= 45.0
+                    ][:4]
+                )
+                if not snd_hosts and mcp_hosts:
+                    snd_hosts = mcp_hosts[:1]
+                for s_room in snd_hosts:
+                    snd_loc, snd_ang = _wall_point_and_angle(s_room, frac=0.42)
+                    ctx.new_devices.append(
+                        PlacedDevice(
+                            device_id=ctx.next_id("SND"),
+                            room_id=s_room.id,
+                            device_type=DeviceType.FIRE_SOUNDER,
+                            label=f"Fire Alarm Sounder / Beacon ({s_room.raw_label})",
+                            location_mm=snd_loc,
+                            mounting_height_mm=snd_h,
+                            wall_angle_deg=snd_ang,
+                            ip_rating="IP21",
+                        )
+                    )
+
+    # 2. BS 5266-1 / EN 1838 Emergency Escape Luminaires & Illuminated Exit Signs
+    em_w = kb.circuit_rules.life_safety_circuits.emergency_watts_per_luminaire
+    ex_w = kb.circuit_rules.life_safety_circuits.exit_sign_watts_per_unit
+    exit_h = kb.get_mounting_height_mm("exit_sign", is_commercial=ctx.is_comm)
+    for room in building.rooms:
+        needs_em, em_cnt, needs_exit = kb.requires_emergency_lighting(
+            room.normalized_type,
+            room.area_m2,
+            is_commercial=ctx.is_comm,
+            is_multistorey=is_multistorey,
+        )
+        if not needs_em:
+            continue
+        em_pts = (
+            [_interior_offset_point(room, 340.0, 340.0)]
+            if em_cnt == 1
+            else _place_ceiling_luminaires(room, em_cnt)
+        )
+        for idx, base_em_loc in enumerate(em_pts, start=1):
+            em_loc = base_em_loc
+            if em_cnt > 1:
+                rpoly = safe_room_polygon(room.polygon_mm)
+                cand = Point(base_em_loc.x_mm - 340.0, base_em_loc.y_mm + 300.0)
+                if rpoly.contains(cand):
+                    em_loc = Point2D(x_mm=round(float(cand.x), 1), y_mm=round(float(cand.y), 1))
+            sfx = f" #{idx}" if em_cnt > 1 else ""
+            ctx.new_devices.append(
+                PlacedDevice(
+                    device_id=ctx.next_id("EM"),
+                    room_id=room.id,
+                    device_type=DeviceType.EMERGENCY_LUMINAIRE,
+                    label=f"3h Self-Contained Emergency Luminaire{sfx} ({room.raw_label})",
+                    location_mm=em_loc,
+                    mounting_height_mm=room.ceiling_height_mm,
+                    ip_rating="IP65" if room.is_wet_room or room.is_outdoor else "IP40",
+                    luminaire_wattage_w=em_w,
+                    luminaire_fixture_type="3h Self-Contained LED Emergency (BS 5266-1)",
+                    lumens=320,
+                )
+            )
+        if needs_exit:
+            ex_loc, ex_ang = _wall_point_and_angle(room, frac=0.62)
+            ctx.new_devices.append(
+                PlacedDevice(
+                    device_id=ctx.next_id("EXIT"),
+                    room_id=room.id,
+                    device_type=DeviceType.EXIT_SIGN,
+                    label=f"Illuminated Emergency Exit Sign ({room.raw_label})",
+                    location_mm=ex_loc,
+                    mounting_height_mm=exit_h,
+                    wall_angle_deg=ex_ang,
+                    ip_rating="IP40",
+                    luminaire_wattage_w=ex_w,
+                    luminaire_fixture_type="Illuminated LED Exit Sign (IEC 60598-2-22)",
+                )
+            )
 
     if (not ctx.is_comm) and brief.include_knx:
         for room in building.rooms:

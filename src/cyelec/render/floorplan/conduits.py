@@ -42,7 +42,13 @@ def _render_conduits_and_wiring(
     if discipline == "elv":
         smoke_by_flr: dict[str, list[PlacedDevice]] = {}
         for d in active_devices:
-            if d.device_type in (DeviceType.SMOKE_DETECTOR, DeviceType.HEAT_DETECTOR):
+            if d.device_type in (
+                DeviceType.SMOKE_DETECTOR,
+                DeviceType.HEAT_DETECTOR,
+                DeviceType.FIRE_ALARM_PANEL,
+                DeviceType.FIRE_CALL_POINT,
+                DeviceType.FIRE_SOUNDER,
+            ):
                 smoke_by_flr.setdefault(room_floor.get(d.room_id, "GF"), []).append(d)
         for flr, flr_smokes in smoke_by_flr.items():
             if len(flr_smokes) < 2:

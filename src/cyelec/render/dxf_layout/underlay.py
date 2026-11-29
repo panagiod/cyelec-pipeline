@@ -143,6 +143,9 @@ _ELV_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.CCTV_CAMERA,
         DeviceType.SMOKE_DETECTOR,
         DeviceType.HEAT_DETECTOR,
+        DeviceType.FIRE_ALARM_PANEL,
+        DeviceType.FIRE_CALL_POINT,
+        DeviceType.FIRE_SOUNDER,
         DeviceType.KNX_KEYPAD,
     }
 )
@@ -159,7 +162,11 @@ _BLOCK_NAMES: dict[DeviceType, str] = {
     DeviceType.SWITCH: "CYELEC_SWITCH",
     DeviceType.DIMMER_SWITCH: "CYELEC_DIMMER",
     DeviceType.FAN_ISOLATOR_3P: "CYELEC_FAN_ISOL",
+    DeviceType.EMERGENCY_LUMINAIRE: "CYELEC_EMERG_LIGHT",
+    DeviceType.EXIT_SIGN: "CYELEC_EXIT_SIGN",
+    DeviceType.PIR_OCCUPANCY_SENSOR: "CYELEC_OCC_PIR",
     DeviceType.SOCKET_TWIN: "CYELEC_SOCKET_13A",
+    DeviceType.SHAVER_SOCKET: "CYELEC_SHAVER",
     DeviceType.KITCHEN_FCU: "CYELEC_DP_20A",
     DeviceType.SPLIT_AC: "CYELEC_AC_ISOL",
     DeviceType.SHUTTER_SWITCH: "CYELEC_SHUTTER",
@@ -194,6 +201,9 @@ _BLOCK_NAMES: dict[DeviceType, str] = {
     DeviceType.CCTV_CAMERA: "CYELEC_CCTV",
     DeviceType.SMOKE_DETECTOR: "CYELEC_SMOKE",
     DeviceType.HEAT_DETECTOR: "CYELEC_SMOKE",
+    DeviceType.FIRE_ALARM_PANEL: "CYELEC_FACP",
+    DeviceType.FIRE_CALL_POINT: "CYELEC_MCP",
+    DeviceType.FIRE_SOUNDER: "CYELEC_FIRE_SOUNDER",
     DeviceType.KNX_KEYPAD: "CYELEC_KNX",
 }
 

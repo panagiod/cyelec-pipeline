@@ -99,6 +99,16 @@ _NOTE_OR_TITLEBLOCK_TOKENS: tuple[str, ...] = (
     "rcc slab",
     "plinth beam",
     "reinforcement",
+    "reinstalled",
+    "reinstall",
+    "relocated",
+    "match elevation",
+    "provision for",
+    "not in the part of contract",
+    "existing to remain",
+    "to be changed as per",
+    "refer to door schedule",
+    "refer to detail",
 )
 
 _CAD_TAG_CODE_RE = re.compile(

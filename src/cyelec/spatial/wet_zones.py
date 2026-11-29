@@ -44,7 +44,17 @@ def _geom_to_point_rings(geom: BaseGeometry) -> list[list[Point2D]]:
 
 
 def _room_polygon(room: Room) -> Polygon:
-    return Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+    if poly.is_valid and not poly.is_empty:
+        return poly
+    fixed = poly.buffer(0.0)
+    if isinstance(fixed, MultiPolygon):
+        parts = [g for g in fixed.geoms if isinstance(g, Polygon) and g.area > 0.0]
+        if parts:
+            return max(parts, key=lambda g: g.area)
+    if isinstance(fixed, Polygon) and not fixed.is_empty:
+        return fixed
+    return poly
 
 
 def compute_room_wet_zones(

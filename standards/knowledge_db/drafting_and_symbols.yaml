@@ -1,0 +1,70 @@
+# IEC 60617 Symbols, Switch Alpha-Tagging & Drawing Convention Rules
+# Sources: IEC60617_USNCS_V4, BS5266_EN1838_ABB, BS5839_TODD_2025, PAIRED_REAL_PLANS_CORPUS
+
+schema_version: "1.0"
+db_version: "CYELEC-KDB-2026.1"
+
+device_symbols:
+  emergency_luminaire:
+    code: "EM"
+    dxf_block: "CYELEC_EMERG_LIGHT"
+    dxf_layer: "E-EMRG-LITE"
+    discipline: "lighting"
+    label_en: "3h Self-Contained Emergency Luminaire (BS 5266-1)"
+    label_el: "Φωτιστικό Ασφαλείας 3h (BS 5266-1 / EN 1838)"
+    ref_ids: ["BS5266_EN1838_ABB", "IEC60617_USNCS_V4"]
+  exit_sign:
+    code: "EXIT"
+    dxf_block: "CYELEC_EXIT_SIGN"
+    dxf_layer: "E-EMRG-LITE"
+    discipline: "lighting"
+    label_en: "Illuminated Emergency Exit Sign (IEC 60598-2-22)"
+    label_el: "Φωτιζόμενη Πινακίδα Εξόδου Κινδύνου (EXIT)"
+    ref_ids: ["BS5266_EN1838_ABB", "IEC60617_USNCS_V4"]
+  fire_alarm_panel:
+    code: "FACP"
+    dxf_block: "CYELEC_FACP"
+    dxf_layer: "E-FIRE-ALRM"
+    discipline: "elv"
+    label_en: "Addressable Fire Alarm Control Panel (BS 5839-1)"
+    label_el: "Πίνακας Πυρανίχνευσης (BS 5839-1)"
+    ref_ids: ["BS5839_TODD_2025", "IEC60617_USNCS_V4"]
+  fire_call_point:
+    code: "MCP"
+    dxf_block: "CYELEC_MCP"
+    dxf_layer: "E-FIRE-ALRM"
+    discipline: "elv"
+    label_en: "Manual Fire Alarm Call Point (+1400 mm AFFL)"
+    label_el: "Κομβίο Πυρκαγιάς MCP (+1400 mm)"
+    ref_ids: ["BS5839_TODD_2025", "IEC60617_USNCS_V4"]
+  fire_sounder:
+    code: "SND"
+    dxf_block: "CYELEC_FIRE_SOUNDER"
+    dxf_layer: "E-FIRE-ALRM"
+    discipline: "elv"
+    label_en: "Fire Alarm Sounder / Beacon (>=65 dB(A))"
+    label_el: "Σειρήνα / Φάρος Πυρανίχνευσης (>=65 dB(A))"
+    ref_ids: ["BS5839_TODD_2025", "IEC60617_USNCS_V4"]
+  shaver_socket:
+    code: "SHV"
+    dxf_block: "CYELEC_SHAVER"
+    dxf_layer: "E-POWR-SOCK"
+    discipline: "power"
+    label_en: "BS EN 61558-2-5 Isolating Shaver Supply Unit (Zone 2)"
+    label_el: "Ρευματοδότης Ξυριστικής Μηχανής (Ζώνη 2)"
+    ref_ids: ["BS7671_2018_A2", "SCHNEIDER_EIG_2018", "IEC60617_USNCS_V4"]
+  pir_occupancy_sensor:
+    code: "OCC"
+    dxf_block: "CYELEC_OCC_PIR"
+    dxf_layer: "E-LITE-CTRL"
+    discipline: "lighting"
+    label_en: "Ceiling PIR Occupancy Sensor (Lighting Energy Control)"
+    label_el: "Αισθητήρας Παρουσίας PIR Οροφής"
+    ref_ids: ["EN12464_1_2021", "IEC60617_USNCS_V4"]
+
+switch_tagging_conventions:
+  ref_ids: ["IEC60617_USNCS_V4", "PAIRED_REAL_PLANS_CORPUS"]
+  alpha_tags: ["a", "b", "c", "d"]
+  render_circuit_and_switch_letter_on_lighting_sheet: true
+  render_mounting_height_schedule_box: true
+  stairwell_mandatory_two_way: true

@@ -1,0 +1,54 @@
+# Circuit Subdivision, Protection, Multi-Unit & HVAC Engineering Rules
+# Sources: SCHNEIDER_EIG_2018, BS7671_2018_A2, CYPRUS_MOEC_EAC_2026,
+# BS5266_EN1838_ABB, BS5839_TODD_2025, PAIRED_REAL_PLANS_CORPUS.
+
+schema_version: "1.0"
+db_version: "CYELEC-KDB-2026.1"
+
+circuit_subdivision:
+  ref_ids: ["BS7671_2018_A2", "SCHNEIDER_EIG_2018", "CYPRUS_MOEC_EAC_2026"]
+  lighting_max_area_per_circuit_m2: 50.0
+  lighting_max_connected_w: 1000.0
+  socket_ring_max_area_m2: 100.0
+  min_spare_ways_ratio: 0.20
+  recommended_spare_ways_ratio: 0.30
+  max_phase_imbalance_pct: 10.0
+
+multi_unit_appliance_policy:
+  ref_ids: ["SCHNEIDER_EIG_2018", "PAIRED_REAL_PLANS_CORPUS"]
+  summary: >
+    In multi-unit residential buildings (e.g. Duplex apartments, villas with guest suites
+    or secondary kitchens), each distinct residential kitchen and utility room receives its
+    own dedicated cooker/oven/dishwasher/FCU and laundry/water-heater provisions rather
+    than suppressing all units after the first kitchen.
+  residential_per_room_appliance_types:
+    - "kitchen"
+    - "kitchen_living"
+    - "utility"
+  max_residential_kitchen_units: 6
+  max_residential_utility_units: 6
+  min_distinct_kitchen_area_m2: 4.5
+  min_distinct_utility_area_m2: 1.2
+
+commercial_hvac_policy:
+  ref_ids: ["SCHNEIDER_EIG_2018", "PAIRED_REAL_PLANS_CORPUS"]
+  summary: >
+    Large commercial buildings (>= 1000 m² or >= 20 rooms) with central mechanical plant
+    (3P chiller / AHU / VRF) must NOT spawn individual residential split A/C circuits in
+    every office or exam room; only server rooms and smaller commercial suites without
+    central plant use individual 1P split A/C radials.
+  central_plant_area_threshold_m2: 1000.0
+  central_plant_room_threshold: 20
+  always_split_ac_commercial_rooms:
+    - "server_room"
+
+life_safety_circuits:
+  ref_ids: ["BS5266_EN1838_ABB", "BS5839_TODD_2025", "BS7671_2018_A2"]
+  emergency_lighting_dedicated_rcbo: true
+  fire_alarm_dedicated_rcbo: true
+  smoke_detection_dedicated_rcbo: true
+  emergency_watts_per_luminaire: 5.0
+  exit_sign_watts_per_unit: 4.0
+  fire_alarm_min_load_w: 250.0
+  emergency_lighting_min_load_w: 150.0
+  emergency_lighting_residential_multistorey_stairwell: true

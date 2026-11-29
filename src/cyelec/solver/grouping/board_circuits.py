@@ -255,8 +255,12 @@ def _build_board_ac_shutter_appliance_circuits(
     next_id: list[int],
     emitted_keys: set[str],
     is_commercial: bool,
+    use_central_comm_hvac: bool = False,
 ) -> list[CircuitSpec]:
     """Build split A/C radials, motorized shutters, and dedicated room appliance circuits."""
+    from cyelec.knowledge import load_knowledge_db
+
+    kb = load_knowledge_db()
     tmpl_std = standards.room_templates
     defaults = tmpl_std.circuit_defaults
     eac_std = standards.eac_rules
@@ -271,10 +275,19 @@ def _build_board_ac_shutter_appliance_circuits(
     )
     circuits: list[CircuitSpec] = []
 
+    always_split_types = set(
+        kb.circuit_rules.commercial_hvac_policy.always_split_ac_commercial_rooms
+    )
     if is_commercial or brief.hvac_mode == "split_ac":
         for room in rooms:
             rt = tmpl_std.rooms[room.normalized_type]
             if not rt.has_split_ac or rt.ac_electrical_w <= 0.0:
+                continue
+            if (
+                is_commercial
+                and use_central_comm_hvac
+                and room.normalized_type not in always_split_types
+            ):
                 continue
             conn_w = rt.ac_electrical_w
             div_w = round(conn_w * defaults.split_ac_diversity, 1)
@@ -356,8 +369,19 @@ def _build_board_ac_shutter_appliance_circuits(
                 )
             )
 
+    mu_pol = kb.circuit_rules.multi_unit_appliance_policy
     for room in rooms:
         rt = tmpl_std.rooms[room.normalized_type]
+        is_per_unit_res_room = (not is_commercial) and (
+            (
+                room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+                and room.area_m2 >= mu_pol.min_distinct_kitchen_area_m2
+            )
+            or (
+                room.normalized_type == RoomType.UTILITY
+                and room.area_m2 >= mu_pol.min_distinct_utility_area_m2
+            )
+        )
         for app in rt.dedicated_appliances:
             if (
                 is_commercial
@@ -371,9 +395,24 @@ def _build_board_ac_shutter_appliance_circuits(
                 and app.key == "plant_3p_hvac_chiller"
             ):
                 continue
-            if app.key in emitted_keys:
-                continue
-            emitted_keys.add(app.key)
+            if is_per_unit_res_room:
+                unit_limit = (
+                    mu_pol.max_residential_kitchen_units
+                    if room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+                    else mu_pol.max_residential_utility_units
+                )
+                prior_units = sum(
+                    1 for k in emitted_keys if k == app.key or k.startswith(f"{app.key}@")
+                )
+                emit_key = f"{app.key}@{room.id}"
+                if prior_units >= unit_limit or emit_key in emitted_keys:
+                    continue
+                emitted_keys.add(emit_key)
+                emitted_keys.add(app.key)
+            else:
+                if app.key in emitted_keys:
+                    continue
+                emitted_keys.add(app.key)
             div_w = round(app.connected_w * app.diversity, 1)
             v_nom = ul if app.is_three_phase else u0
             ib = round(
@@ -465,6 +504,7 @@ def _generate_board_circuits(
     next_id: list[int],
     emitted_keys: set[str],
     is_commercial: bool = False,
+    use_central_comm_hvac: bool = False,
 ) -> list[CircuitSpec]:
     """Generate lighting, socket ring, split A/C, and appliance circuits for one board."""
     circuits = _build_board_lighting_circuits(
@@ -499,6 +539,7 @@ def _generate_board_circuits(
             next_id=next_id,
             emitted_keys=emitted_keys,
             is_commercial=is_commercial,
+            use_central_comm_hvac=use_central_comm_hvac,
         )
     )
     return circuits

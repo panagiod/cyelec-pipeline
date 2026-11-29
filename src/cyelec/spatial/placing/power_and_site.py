@@ -9,6 +9,7 @@ from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points, unary_union
 
+from cyelec.knowledge import load_knowledge_db
 from cyelec.models.building import (
     BuildingModel,
     FurnitureItem,
@@ -24,6 +25,7 @@ from cyelec.spatial.placing.walls import (
     _place_points_along_candidates,
     _snap_to_room_edge,
     _WallSegmentCandidate,
+    safe_room_polygon,
 )
 from cyelec.standards_loader import RoomTemplate
 
@@ -41,8 +43,16 @@ def _place_room_sockets_hvac_appliances(
     flags: list[ReviewFlag],
 ) -> None:
     """Place twin 13A sockets, split A/C isolators & dedicated appliance control switches."""
-    # 3. Twin 13A Socket Outlets (furniture-aware bedside snapping; never in wet-zone excl.)
-    if rt.socket_count_default > 0 and rt.socket_group != "none":
+    kb = load_knowledge_db()
+    is_comm = is_commercial_building(building)
+    rpoly = safe_room_polygon(room.polygon_mm)
+    perim_m = float(rpoly.length) / 1000.0
+    target_sockets = kb.compute_room_socket_count(
+        room.normalized_type, room.area_m2, perim_m, is_commercial=is_comm
+    )
+
+    # 3. Twin 13A Socket Outlets (DIN 18015-2 / Schneider EIG area+perimeter scaled; bedside snap)
+    if target_sockets > 0 and rt.socket_group != "none":
         bed_furn_s = bed_furn
         furn_sock_pts: list[tuple[Point2D, float]] = []
         if bed_furn_s is not None and room.normalized_type in (
@@ -59,9 +69,15 @@ def _place_room_sockets_hvac_appliances(
                 furn_sock_pts.append((l_p2d, bed_ang))
                 furn_sock_pts.append((r_p2d, bed_ang))
 
-        rem_count = max(0, rt.socket_count_default - len(furn_sock_pts))
+        rem_count = max(0, target_sockets - len(furn_sock_pts))
         sock_pts = furn_sock_pts + _place_points_along_candidates(valid_walls, rem_count)
-        mount_h = 1150.0 if room.normalized_type.value in ("kitchen", "utility") else 450.0
+        mount_h = kb.get_mounting_height_mm(
+            "socket_kitchen_worktop"
+            if room.normalized_type.value in ("kitchen", "utility")
+            else "socket_general",
+            is_commercial=is_comm,
+        )
+        bedside_h = kb.get_mounting_height_mm("socket_bedside", is_commercial=is_comm)
         sock_ip = "IP65" if room.is_outdoor else "IP20"
         for idx, (spt, sang) in enumerate(sock_pts, start=1):
             is_bedside = idx <= len(furn_sock_pts)
@@ -76,12 +92,12 @@ def _place_room_sockets_hvac_appliances(
                         else f"Twin 13A Socket {idx} ({room.raw_label})"
                     ),
                     location_mm=spt,
-                    mounting_height_mm=650.0 if is_bedside else mount_h,
+                    mounting_height_mm=bedside_h if is_bedside else mount_h,
                     wall_angle_deg=sang,
                     ip_rating=sock_ip,
                 )
             )
-        if len(sock_pts) < rt.socket_count_default:
+        if len(sock_pts) < target_sockets:
             flags.append(
                 ReviewFlag(
                     code="INSUFFICIENT_VALID_WALL_FOR_SOCKETS",
@@ -89,18 +105,28 @@ def _place_room_sockets_hvac_appliances(
                     category="geometry",
                     message=(
                         f"Room {room.id} ({room.raw_label}) placed {len(sock_pts)}/"
-                        f"{rt.socket_count_default} default sockets due to door/window/"
+                        f"{target_sockets} target sockets due to door/window/"
                         "wet-zone wall clearances."
                     ),
                 )
             )
 
-    # 4. Split A/C Unit & Isolator (only when commercial OR residential hvac_mode == split_ac)
-    if (
-        rt.has_split_ac
-        and rt.ac_electrical_w > 0.0
-        and (is_commercial_building(building) or active_brief.hvac_mode == "split_ac")
-    ):
+    # 4. Split A/C Unit & Isolator (respect central 3P HVAC plant on large commercial facilities)
+    has_plant = any(r.normalized_type == RoomType.PLANT_ROOM for r in building.rooms)
+    use_central_comm_hvac = is_comm and kb.uses_central_commercial_hvac(
+        building.total_floor_area_m2, len(building.rooms), has_plant_room=has_plant
+    )
+    allow_split_ac = (
+        (
+            room.normalized_type
+            in kb.circuit_rules.commercial_hvac_policy.always_split_ac_commercial_rooms
+            if use_central_comm_hvac
+            else True
+        )
+        if is_comm
+        else (active_brief.hvac_mode == "split_ac")
+    )
+    if rt.has_split_ac and rt.ac_electrical_w > 0.0 and allow_split_ac:
         ext_walls = [c for c in valid_walls if c.is_exterior]
         ac_pool = ext_walls if ext_walls else valid_walls
         if ac_pool:
@@ -118,28 +144,54 @@ def _place_room_sockets_hvac_appliances(
                 device_type=DeviceType.SPLIT_AC,
                 label=f"20A DP Split A/C Isolator ({room.raw_label})",
                 location_mm=ac_loc,
-                mounting_height_mm=2200.0,
+                mounting_height_mm=kb.get_mounting_height_mm("ac_isolator", is_commercial=is_comm),
                 wall_angle_deg=ac_ang,
                 ip_rating="IP20",
             )
         )
 
-    # 5. Dedicated Appliance Outlets + Cyprus Control Switches (45A CCU, 20A DP WH)
-    is_comm = is_commercial_building(building)
-    room_apps = [
-        a
-        for a in rt.dedicated_appliances
-        if a.key not in emitted_appliance_keys
-        and not (
+    # 5. Dedicated Appliance Outlets + Cyprus Control Switches (multi-unit aware per Knowledge DB)
+    mu_pol = kb.circuit_rules.multi_unit_appliance_policy
+    is_per_unit_res_room = (not is_comm) and (
+        (
+            room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+            and room.area_m2 >= mu_pol.min_distinct_kitchen_area_m2
+        )
+        or (
+            room.normalized_type == RoomType.UTILITY
+            and room.area_m2 >= mu_pol.min_distinct_utility_area_m2
+        )
+    )
+    room_apps = []
+    for a in rt.dedicated_appliances:
+        if (
             is_comm
             and room.normalized_type == RoomType.KITCHEN
             and a.category.value in ("cooker", "oven")
-        )
-    ]
+        ):
+            continue
+        if is_per_unit_res_room:
+            unit_limit = (
+                mu_pol.max_residential_kitchen_units
+                if room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+                else mu_pol.max_residential_utility_units
+            )
+            prior_units = sum(
+                1 for k in emitted_appliance_keys if k == a.key or k.startswith(f"{a.key}@")
+            )
+            scoped_key = f"{a.key}@{room.id}"
+            if prior_units >= unit_limit or scoped_key in emitted_appliance_keys:
+                continue
+            room_apps.append((a, scoped_key))
+        else:
+            if a.key in emitted_appliance_keys:
+                continue
+            room_apps.append((a, a.key))
+
     if room_apps:
         app_pts = _place_points_along_candidates(valid_walls, len(room_apps), min_spacing_mm=450.0)
-        for idx, app in enumerate(room_apps):
-            emitted_appliance_keys.add(app.key)
+        for idx, (app, emit_key) in enumerate(room_apps):
+            emitted_appliance_keys.add(emit_key)
             if idx < len(app_pts):
                 loc, ang = app_pts[idx]
             else:
@@ -147,16 +199,18 @@ def _place_room_sockets_hvac_appliances(
 
             if app.category.value == "cooker":
                 dtype = DeviceType.COOKER_OUTLET
-                app_height = 450.0
+                app_height = kb.get_mounting_height_mm("cooker_outlet", is_commercial=is_comm)
             elif app.category.value == "oven":
                 dtype = DeviceType.OVEN_OUTLET
-                app_height = 450.0
+                app_height = kb.get_mounting_height_mm("oven_outlet", is_commercial=is_comm)
             elif app.category.value == "water_heater":
                 dtype = DeviceType.WATER_HEATER_ISOLATOR
-                app_height = 1600.0
+                app_height = kb.get_mounting_height_mm(
+                    "water_heater_isolator", is_commercial=is_comm
+                )
             else:
                 dtype = DeviceType.APPLIANCE_OUTLET
-                app_height = 450.0
+                app_height = kb.get_mounting_height_mm("appliance_outlet", is_commercial=is_comm)
 
             devices.append(
                 PlacedDevice(
@@ -182,7 +236,9 @@ def _place_room_sockets_hvac_appliances(
                         device_type=DeviceType.COOKER_CONTROL_UNIT,
                         label=f"45A DP Cooker Control Unit ({room.raw_label})",
                         location_mm=ccu_loc,
-                        mounting_height_mm=1150.0,
+                        mounting_height_mm=kb.get_mounting_height_mm(
+                            "cooker_control_unit", is_commercial=is_comm
+                        ),
                         wall_angle_deg=ang,
                         ip_rating="IP20",
                         appliance_key=app.key,
@@ -198,7 +254,9 @@ def _place_room_sockets_hvac_appliances(
                         device_type=DeviceType.WATER_HEATER_DP_SWITCH,
                         label=f"20A DP Water Heater Switch + Neon ({room.raw_label})",
                         location_mm=dp_loc,
-                        mounting_height_mm=1200.0,
+                        mounting_height_mm=kb.get_mounting_height_mm(
+                            "water_heater_dp_switch", is_commercial=is_comm
+                        ),
                         wall_angle_deg=ang,
                         ip_rating="IP20",
                         appliance_key=app.key,
@@ -227,9 +285,7 @@ def _place_site_meter_and_earth_pit(
             primary_rooms = [
                 r for r in building.rooms if r.floor == primary_floor
             ] or building.rooms
-            primary_polys = [
-                Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in primary_rooms
-            ]
+            primary_polys = [safe_room_polygon(r.polygon_mm) for r in primary_rooms]
             site_union = unary_union(primary_polys)
             site_outer = site_union.boundary
             site_centroid = site_union.centroid

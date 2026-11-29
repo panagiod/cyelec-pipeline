@@ -28,6 +28,7 @@ def _floorplan_legend_content(
                 ("#e0f2fe", "Εξαεριστήρας Λουτρού (+2.4m)"),
                 ("#bbf7d0", "Διακόπτης IEC 1G/2G/2-Way"),
                 ("#dcfce7", "Απομονωτής Εξαερ. 3P (+2.2m)"),
+                ("#16a34a", "Φωτ. Ασφαλείας EM / EXIT (BS 5266)"),
                 ("#16a34a", "Τόξο Ελέγχου Διακόπτη (a / b)"),
                 ("#b7791f", "Κύκλωμα & Βέλος Προς Πίνακα"),
             ]
@@ -36,10 +37,11 @@ def _floorplan_legend_content(
                 ("#c53030", "DB / MDB Distribution Board"),
                 ("#fefce8", "IEC Luminaire ⊗ (IP20/44/65)"),
                 ("#fef08a", "Dining Pendant / IP44 Mirror"),
-                ("#fef3c7", "IP65 Outdoor PIR / Bollard"),
+                ("#fef3c7", "IP65 Outdoor PIR / Bollard / OCC"),
                 ("#e0f2fe", "Bathroom Exhaust Fan (+2.4m)"),
                 ("#bbf7d0", "IEC Switch 1G1W/2G1W/1G2W"),
                 ("#dcfce7", "3P Fan Isolator (+2.2m)"),
+                ("#16a34a", "BS 5266 Emergency EM / EXIT"),
                 ("#16a34a", "Chained Switch Arc (a / b)"),
                 ("#b7791f", "Lighting Home-Run & Loops"),
             ]
@@ -49,7 +51,7 @@ def _floorplan_legend_content(
         items = (
             [
                 ("#c53030", "Πίνακας Διανομής (DB / MDB)"),
-                ("#ccfbf1", "Διπλός Ρευματοδότης 13A (+0.45m)"),
+                ("#ccfbf1", "Ρευματοδότης 13A / SHV Λουτρού"),
                 ("#ebf8ff", "Κλιματισμός (A/C / HP / VRV / FCU)"),
                 ("#e0e7ff", "Διακόπτης Ρολών (+1.2m)"),
                 ("#fce7f3", "SFCU Κουζίνας / CCU 45A / WH DP"),
@@ -63,7 +65,7 @@ def _floorplan_legend_content(
             if is_el
             else [
                 ("#c53030", "DB / MDB Distribution Board"),
-                ("#ccfbf1", "IEC Twin 13A Socket (+0.45m)"),
+                ("#ccfbf1", "IEC Twin 13A Socket / SHV Zone 2"),
                 ("#ebf8ff", "HVAC (Split A/C / HP / VRV / FCU)"),
                 ("#e0e7ff", "Electric Shutter Switch (+1.2m)"),
                 ("#fce7f3", "Kitchen SFCU / 45A CCU / WH DP"),
@@ -86,7 +88,7 @@ def _floorplan_legend_content(
                 ("#eef2ff", "Θυροτηλεόραση Εξωτ. / Οθόνη"),
                 ("#fef2f2", "Συναγερμός EN 50131 / PIR"),
                 ("#f1f5f9", "Κάμερα CCTV IP67 PoE (+2.8m)"),
-                ("#fee2e2", "Πυρανίχνευση BS 5839-6 (SD/HD)"),
+                ("#fee2e2", "Πυρανίχνευση BS 5839 (SD/HD/MCP)"),
                 ("#dcfce7", "Πληκτρολόγιο KNX (Προαιρ.)"),
             ]
             if is_el
@@ -98,7 +100,7 @@ def _floorplan_legend_content(
                 ("#eef2ff", "Video Intercom Out / Monitor"),
                 ("#fef2f2", "EN 50131 Alarm / Keypad / PIR"),
                 ("#f1f5f9", "IP67 PoE CCTV Camera (+2.8m)"),
-                ("#fee2e2", "BS 5839-6 Smoke / Heat Loop"),
+                ("#fee2e2", "BS 5839 Fire (SD/HD/FACP/MCP)"),
                 ("#dcfce7", "KNX Smart Bus Keypad (Opt.)"),
             ]
         )
@@ -107,12 +109,12 @@ def _floorplan_legend_content(
         items = (
             [
                 ("#c53030", "Πίνακας Διανομής (DB / MDB)"),
-                ("#fefce8", "Φωτιστικά IEC / Κρεμαστά / PIR"),
+                ("#fefce8", "Φωτιστικά IEC / EM / EXIT / OCC"),
                 ("#bbf7d0", "Διακόπτες IEC / Dimmer / 3P Fan"),
-                ("#ccfbf1", "Διπλοί Ρευματοδότες 13A (+0.45m)"),
+                ("#ccfbf1", "Ρευματοδότες 13A / SHV (+0.45m)"),
                 ("#ebf8ff", "HVAC / Ρολά / SFCU / Αντλίες"),
                 ("#dbeafe", "Ερμάριο ΑΗΚ (EAC-MC) / 9U Rack"),
-                ("#fee2e2", "Πυρανίχνευση / Συναγερμός / CCTV"),
+                ("#fee2e2", "Πυρανίχνευση BS 5839 / Συναγ./CCTV"),
                 ("#dcfce7", "Φρεάτιο Γείωσης (EP) / EV / KNX"),
                 ("#0284c7", "Γραμμές & Βέλη Προς Πίνακα"),
                 ("#fecaca", "Ζώνες Λουτρού 0 / 1 (Sec 701)"),
@@ -121,12 +123,12 @@ def _floorplan_legend_content(
             if is_el
             else [
                 ("#c53030", "DB1 / MDB Distribution Board"),
-                ("#fefce8", "IEC Luminaires / Pendant / PIR"),
+                ("#fefce8", "IEC Luminaires / EM / EXIT / OCC"),
                 ("#bbf7d0", "IEC Switches / Dimmers / 3P Fan"),
-                ("#ccfbf1", "IEC Twin 13A Sockets (+0.45m)"),
+                ("#ccfbf1", "IEC Twin 13A / Shaver SHV"),
                 ("#ebf8ff", "HVAC / Shutters / SFCU / Pumps"),
                 ("#dbeafe", "EAC-MC Meter / 9U Telecom Rack"),
-                ("#fee2e2", "BS 5839-6 Smoke / Alarm / CCTV"),
+                ("#fee2e2", "BS 5839 Fire (SD/MCP) / Alarm"),
                 ("#dcfce7", "Earth Pit (EP) / EV / KNX"),
                 ("#0284c7", "Cyprus Home-Run & Loop Arcs"),
                 ("#fecaca", "Sec 701 Zone 0 / Zone 1"),
@@ -139,35 +141,35 @@ def _floorplan_legend_content(
         mh_lines = (
             [
                 "Δεδομένα RJ45 / TV: +450 (TV +1200)",
-                "Θυροτηλ. / Πληκτρ. / KNX: +1450 mm",
+                "Κομβίο MCP / Πληκτρ.: +1400 mm",
                 "PIR: +2400 | Κάμερα CCTV: +2800 mm",
                 "Ανιχνευτές SD/HD & Wi-Fi: Οροφή",
-                "Ερμάριο 9U Telecom: +1600 mm",
+                "Πίνακας FACP +1500 | 9U: +1600 mm",
             ]
             if is_el
             else [
                 "Data RJ45 / TV: +450 mm (TV +1200)",
-                "Intercom / Keypad / KNX: +1450 mm",
+                "Fire MCP / Keypad: +1400 mm (FFL)",
                 "Alarm PIR: +2400 | CCTV: +2800 mm",
                 "Smoke/Heat & Wi-Fi AP: Ceiling",
-                "9U Telecom Rack: +1600 mm (FFL)",
+                "FACP: +1500 | 9U Rack: +1600 mm",
             ]
         )
     else:
         mh_lines = (
             [
                 "Ρευματοδότες: +450 (Κουζ. +1150)",
-                "Διακόπτες / Ρολά: +1200 (Κρεβ. +750)",
+                "Διακόπτες / SHV / Ρολά: +1200 (Κρεβ. +750)",
                 "Απομον. A/C & Εξαερ. 3P: +2200 mm",
-                "CCU: +1150 | Θερμ. WH / Θερμ/της: +1200",
+                "CCU: +1150 | WH DP / MCP: +1200/1400",
                 "Πίνακας DB: +1600 | Καθρέφτης: +2000",
             ]
             if is_el
             else [
                 "Sockets: +450 mm (Kitchen +1150)",
-                "Switches/Shutters: +1200 (Bed +750)",
-                "A/C & 3P Fan Isol: +2200 mm",
-                "CCU: +1150 | WH DP / T-Stat: +1200",
+                "Switches/SHV/Shutters: +1200 (Bed +750)",
+                "A/C & 3P Fan Isol: +2200 | EXIT: +2300",
+                "CCU: +1150 | WH DP: +1200 | MCP: +1400",
                 "DB Top: +1600 | Mirror: +2000",
             ]
         )

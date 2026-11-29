@@ -286,6 +286,39 @@ def _ensure_iec_blocks(doc: Drawing, inv_scale: float) -> None:
         b = doc.blocks.new(name="CYELEC_SMOKE")
         b.add_circle((0.0, 0.0), radius=_s(100.0), dxfattribs={"layer": "0"})
         b.add_circle((0.0, 0.0), radius=_s(50.0), dxfattribs={"layer": "0"})
+    if "CYELEC_EMERG_LIGHT" not in doc.blocks:
+        b = doc.blocks.new(name="CYELEC_EMERG_LIGHT")
+        r = _s(120.0)
+        b.add_circle((0.0, 0.0), radius=r, dxfattribs={"layer": "0"})
+        b.add_line((-r, 0.0), (r, 0.0), dxfattribs={"layer": "0"})
+        b.add_line((0.0, -r), (0.0, r), dxfattribs={"layer": "0"})
+        b.add_circle((0.0, 0.0), radius=_s(48.0), dxfattribs={"layer": "0"})
+    _box_block("CYELEC_EXIT_SIGN", 160.0, 80.0, diag=False)
+    _box_block("CYELEC_FACP", 180.0, 115.0, diag=True)
+    if "CYELEC_MCP" not in doc.blocks:
+        b = doc.blocks.new(name="CYELEC_MCP")
+        r = _s(90.0)
+        b.add_lwpolyline(
+            [(-r, -r), (r, -r), (r, r), (-r, r)], close=True, dxfattribs={"layer": "0"}
+        )
+        b.add_circle((0.0, 0.0), radius=_s(36.0), dxfattribs={"layer": "0"})
+    if "CYELEC_FIRE_SOUNDER" not in doc.blocks:
+        b = doc.blocks.new(name="CYELEC_FIRE_SOUNDER")
+        r = _s(100.0)
+        b.add_circle((0.0, 0.0), radius=r, dxfattribs={"layer": "0"})
+        b.add_lwpolyline(
+            [(-_s(55.0), -_s(45.0)), (_s(55.0), -_s(45.0)), (0.0, _s(60.0))],
+            close=True,
+            dxfattribs={"layer": "0"},
+        )
+    if "CYELEC_SHAVER" not in doc.blocks:
+        b = doc.blocks.new(name="CYELEC_SHAVER")
+        b.add_circle((-_s(40.0), 0.0), radius=_s(55.0), dxfattribs={"layer": "0"})
+        b.add_circle((_s(40.0), 0.0), radius=_s(55.0), dxfattribs={"layer": "0"})
+    if "CYELEC_OCC_PIR" not in doc.blocks:
+        b = doc.blocks.new(name="CYELEC_OCC_PIR")
+        b.add_circle((0.0, 0.0), radius=_s(95.0), dxfattribs={"layer": "0"})
+        b.add_line((-_s(60.0), 0.0), (_s(60.0), 0.0), dxfattribs={"layer": "0"})
     _box_block("CYELEC_KNX", 95.0, 95.0, diag=True)
 
 

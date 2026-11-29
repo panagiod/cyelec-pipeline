@@ -12,12 +12,12 @@
     "diversified_kva": 31.08,
     "connected_kva": 39.48,
     "imbalance_pct": 0.2,
-    "total_conduit_m": 653.31,
+    "total_conduit_m": 603.25,
     "circuit_count": 19,
     "all_circuits_pass": true,
-    "device_count": 132,
-    "boq_subtotal_eur": 12731.09,
-    "boq_grand_total_eur": 15150.0,
+    "device_count": 120,
+    "boq_subtotal_eur": 12089.23,
+    "boq_grand_total_eur": 14386.18,
     "lps_required": false,
     "blocker_count": 0,
     "warning_count": 1,
@@ -42,8 +42,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 67.67,
-        "voltage_drop_pct": 0.27,
+        "length_m": 58.47,
+        "voltage_drop_pct": 0.26,
         "overall_pass": true
       },
       {
@@ -55,7 +55,7 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 73.01,
+        "length_m": 53.33,
         "voltage_drop_pct": 0.14,
         "overall_pass": true
       },
@@ -68,8 +68,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 80.47,
-        "voltage_drop_pct": 0.09,
+        "length_m": 73.33,
+        "voltage_drop_pct": 0.14,
         "overall_pass": true
       },
       {
@@ -81,8 +81,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 73.68,
-        "voltage_drop_pct": 1.78,
+        "length_m": 54.72,
+        "voltage_drop_pct": 1.25,
         "overall_pass": true
       },
       {
@@ -94,8 +94,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 87.92,
-        "voltage_drop_pct": 1.7,
+        "length_m": 98.42,
+        "voltage_drop_pct": 1.83,
         "overall_pass": true
       },
       {
@@ -172,8 +172,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 50.95,
-        "voltage_drop_pct": 0.29,
+        "length_m": 45.55,
+        "voltage_drop_pct": 0.3,
         "overall_pass": true
       },
       {
@@ -237,8 +237,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 8.26,
-        "voltage_drop_pct": 0.55,
+        "length_m": 8.94,
+        "voltage_drop_pct": 0.6,
         "overall_pass": true
       },
       {
@@ -263,7 +263,7 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 60.15,
+        "length_m": 59.29,
         "voltage_drop_pct": 0.14,
         "overall_pass": true
       },
@@ -292,15 +292,15 @@
     ],
     "supply_tier": "3x60A (41.6 kVA)",
     "main_breaker_a": 60,
-    "diversified_kva": 38.09,
-    "connected_kva": 48.01,
-    "imbalance_pct": 0.62,
-    "total_conduit_m": 1000.65,
-    "circuit_count": 20,
+    "diversified_kva": 38.78,
+    "connected_kva": 48.81,
+    "imbalance_pct": 0.48,
+    "total_conduit_m": 1040.89,
+    "circuit_count": 21,
     "all_circuits_pass": true,
-    "device_count": 161,
-    "boq_subtotal_eur": 16095.19,
-    "boq_grand_total_eur": 19153.28,
+    "device_count": 151,
+    "boq_subtotal_eur": 16083.06,
+    "boq_grand_total_eur": 19138.84,
     "lps_required": false,
     "blocker_count": 0,
     "warning_count": 2,
@@ -325,21 +325,21 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 83.4,
-        "voltage_drop_pct": 0.28,
+        "length_m": 63.73,
+        "voltage_drop_pct": 0.37,
         "overall_pass": true
       },
       {
         "circuit_id": "C2",
         "board_id": "DB1",
         "category": "lighting",
-        "phase": "L1",
+        "phase": "L2",
         "breaker_in_a": 6,
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 63.39,
-        "voltage_drop_pct": 0.32,
+        "length_m": 46.19,
+        "voltage_drop_pct": 0.31,
         "overall_pass": true
       },
       {
@@ -351,7 +351,7 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 76.52,
+        "length_m": 72.38,
         "voltage_drop_pct": 0.34,
         "overall_pass": true
       },
@@ -359,12 +359,12 @@
         "circuit_id": "C4",
         "board_id": "DB1",
         "category": "lighting",
-        "phase": "L3",
+        "phase": "L2",
         "breaker_in_a": 6,
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 41.68,
+        "length_m": 40.96,
         "voltage_drop_pct": 0.11,
         "overall_pass": true
       },
@@ -372,12 +372,12 @@
         "circuit_id": "C5",
         "board_id": "DB1",
         "category": "lighting",
-        "phase": "L2",
+        "phase": "L1",
         "breaker_in_a": 6,
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 72.08,
+        "length_m": 72.95,
         "voltage_drop_pct": 0.1,
         "overall_pass": true
       },
@@ -390,67 +390,80 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 86.58,
-        "voltage_drop_pct": 1.97,
+        "length_m": 99.86,
+        "voltage_drop_pct": 2.3,
         "overall_pass": true
       },
       {
         "circuit_id": "C7",
         "board_id": "DB1",
         "category": "socket_ring",
-        "phase": "L2",
+        "phase": "L3",
         "breaker_in_a": 32,
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 113.46,
-        "voltage_drop_pct": 2.27,
+        "length_m": 67.92,
+        "voltage_drop_pct": 0.91,
         "overall_pass": true
       },
       {
         "circuit_id": "C8",
         "board_id": "DB1",
         "category": "socket_ring",
-        "phase": "L3",
+        "phase": "L1",
         "breaker_in_a": 32,
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 64.18,
-        "voltage_drop_pct": 1.39,
+        "length_m": 87.16,
+        "voltage_drop_pct": 1.05,
         "overall_pass": true
       },
       {
         "circuit_id": "C9",
         "board_id": "DB1",
-        "category": "socket_radial",
-        "phase": "L1",
-        "breaker_in_a": 16,
+        "category": "socket_ring",
+        "phase": "L2",
+        "breaker_in_a": 32,
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 14.19,
-        "voltage_drop_pct": 0.43,
+        "length_m": 73.46,
+        "voltage_drop_pct": 1.39,
         "overall_pass": true
       },
       {
         "circuit_id": "C10",
         "board_id": "DB1",
-        "category": "shutters",
-        "phase": "L2",
-        "breaker_in_a": 10,
+        "category": "socket_radial",
+        "phase": "L3",
+        "breaker_in_a": 16,
         "breaker_curve": "B",
-        "cable_mm2": 1.5,
-        "cpc_mm2": 1.5,
-        "length_m": 74.86,
-        "voltage_drop_pct": 0.5,
+        "cable_mm2": 2.5,
+        "cpc_mm2": 2.5,
+        "length_m": 28.52,
+        "voltage_drop_pct": 0.53,
         "overall_pass": true
       },
       {
         "circuit_id": "C11",
         "board_id": "DB1",
-        "category": "appliance",
+        "category": "shutters",
         "phase": "L3",
+        "breaker_in_a": 10,
+        "breaker_curve": "B",
+        "cable_mm2": 1.5,
+        "cpc_mm2": 1.5,
+        "length_m": 75.26,
+        "voltage_drop_pct": 0.51,
+        "overall_pass": true
+      },
+      {
+        "circuit_id": "C12",
+        "board_id": "DB1",
+        "category": "appliance",
+        "phase": "L2",
         "breaker_in_a": 16,
         "breaker_curve": "B",
         "cable_mm2": 2.5,
@@ -460,7 +473,7 @@
         "overall_pass": true
       },
       {
-        "circuit_id": "C12",
+        "circuit_id": "C13",
         "board_id": "DB1",
         "category": "water_heater",
         "phase": "L3",
@@ -473,10 +486,10 @@
         "overall_pass": true
       },
       {
-        "circuit_id": "C13",
+        "circuit_id": "C14",
         "board_id": "DB1",
         "category": "cooker",
-        "phase": "L2",
+        "phase": "L3",
         "breaker_in_a": 32,
         "breaker_curve": "B",
         "cable_mm2": 6.0,
@@ -486,23 +499,23 @@
         "overall_pass": true
       },
       {
-        "circuit_id": "C14",
+        "circuit_id": "C15",
         "board_id": "DB1",
         "category": "oven",
-        "phase": "L1",
+        "phase": "L2",
         "breaker_in_a": 16,
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 21.94,
-        "voltage_drop_pct": 2.24,
+        "length_m": 21.6,
+        "voltage_drop_pct": 2.2,
         "overall_pass": true
       },
       {
-        "circuit_id": "C15",
+        "circuit_id": "C16",
         "board_id": "DB1",
         "category": "appliance",
-        "phase": "L2",
+        "phase": "L1",
         "breaker_in_a": 16,
         "breaker_curve": "B",
         "cable_mm2": 2.5,
@@ -512,7 +525,7 @@
         "overall_pass": true
       },
       {
-        "circuit_id": "C16",
+        "circuit_id": "C17",
         "board_id": "DB1",
         "category": "hvac_3p",
         "phase": "3P",
@@ -525,23 +538,23 @@
         "overall_pass": true
       },
       {
-        "circuit_id": "C17",
+        "circuit_id": "C18",
         "board_id": "DB1",
         "category": "split_ac",
-        "phase": "L3",
+        "phase": "L2",
         "breaker_in_a": 10,
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 69.98,
-        "voltage_drop_pct": 0.93,
+        "length_m": 71.29,
+        "voltage_drop_pct": 0.92,
         "overall_pass": true
       },
       {
-        "circuit_id": "C18",
+        "circuit_id": "C19",
         "board_id": "DB1",
         "category": "water_pump",
-        "phase": "L1",
+        "phase": "L2",
         "breaker_in_a": 16,
         "breaker_curve": "C",
         "cable_mm2": 2.5,
@@ -551,20 +564,20 @@
         "overall_pass": true
       },
       {
-        "circuit_id": "C19",
+        "circuit_id": "C20",
         "board_id": "DB1",
         "category": "smoke_detection",
-        "phase": "L1",
+        "phase": "L2",
         "breaker_in_a": 6,
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 84.07,
-        "voltage_drop_pct": 0.32,
+        "length_m": 85.29,
+        "voltage_drop_pct": 0.22,
         "overall_pass": true
       },
       {
-        "circuit_id": "C20",
+        "circuit_id": "C21",
         "board_id": "DB1",
         "category": "elv_power",
         "phase": "L3",
@@ -593,12 +606,12 @@
     "diversified_kva": 36.3,
     "connected_kva": 46.33,
     "imbalance_pct": 0.21,
-    "total_conduit_m": 810.63,
+    "total_conduit_m": 781.93,
     "circuit_count": 24,
     "all_circuits_pass": true,
-    "device_count": 163,
-    "boq_subtotal_eur": 17724.18,
-    "boq_grand_total_eur": 21091.77,
+    "device_count": 150,
+    "boq_subtotal_eur": 17097.63,
+    "boq_grand_total_eur": 20346.18,
     "lps_required": false,
     "blocker_count": 0,
     "warning_count": 1,
@@ -644,8 +657,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 88.77,
-        "voltage_drop_pct": 0.46,
+        "length_m": 73.0,
+        "voltage_drop_pct": 0.45,
         "overall_pass": true
       },
       {
@@ -657,8 +670,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 47.05,
-        "voltage_drop_pct": 0.16,
+        "length_m": 46.25,
+        "voltage_drop_pct": 0.1,
         "overall_pass": true
       },
       {
@@ -671,7 +684,7 @@
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
         "length_m": 76.0,
-        "voltage_drop_pct": 2.71,
+        "voltage_drop_pct": 2.41,
         "overall_pass": true
       },
       {
@@ -683,8 +696,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 59.3,
-        "voltage_drop_pct": 1.1,
+        "length_m": 62.58,
+        "voltage_drop_pct": 1.16,
         "overall_pass": true
       },
       {
@@ -696,8 +709,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 10.85,
-        "voltage_drop_pct": 0.33,
+        "length_m": 13.98,
+        "voltage_drop_pct": 0.24,
         "overall_pass": true
       },
       {
@@ -748,8 +761,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 15.51,
-        "voltage_drop_pct": 1.58,
+        "length_m": 15.11,
+        "voltage_drop_pct": 1.54,
         "overall_pass": true
       },
       {
@@ -800,8 +813,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 77.67,
-        "voltage_drop_pct": 0.36,
+        "length_m": 64.49,
+        "voltage_drop_pct": 0.39,
         "overall_pass": true
       },
       {
@@ -813,8 +826,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 54.78,
-        "voltage_drop_pct": 0.17,
+        "length_m": 44.33,
+        "voltage_drop_pct": 0.16,
         "overall_pass": true
       },
       {
@@ -826,8 +839,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 70.72,
-        "voltage_drop_pct": 1.23,
+        "length_m": 78.0,
+        "voltage_drop_pct": 1.36,
         "overall_pass": true
       },
       {
@@ -917,7 +930,7 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 50.07,
+        "length_m": 48.28,
         "voltage_drop_pct": 0.12,
         "overall_pass": true
       },
@@ -964,12 +977,12 @@
     "diversified_kva": 53.83,
     "connected_kva": 64.99,
     "imbalance_pct": 0.03,
-    "total_conduit_m": 847.0,
+    "total_conduit_m": 818.3,
     "circuit_count": 25,
     "all_circuits_pass": true,
-    "device_count": 174,
-    "boq_subtotal_eur": 25532.31,
-    "boq_grand_total_eur": 30383.45,
+    "device_count": 161,
+    "boq_subtotal_eur": 24905.76,
+    "boq_grand_total_eur": 29637.85,
     "lps_required": true,
     "blocker_count": 0,
     "warning_count": 3,
@@ -1015,8 +1028,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 88.77,
-        "voltage_drop_pct": 0.46,
+        "length_m": 73.0,
+        "voltage_drop_pct": 0.45,
         "overall_pass": true
       },
       {
@@ -1028,8 +1041,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 47.05,
-        "voltage_drop_pct": 0.16,
+        "length_m": 46.25,
+        "voltage_drop_pct": 0.1,
         "overall_pass": true
       },
       {
@@ -1042,7 +1055,7 @@
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
         "length_m": 76.0,
-        "voltage_drop_pct": 2.71,
+        "voltage_drop_pct": 2.41,
         "overall_pass": true
       },
       {
@@ -1054,8 +1067,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 59.3,
-        "voltage_drop_pct": 1.1,
+        "length_m": 62.58,
+        "voltage_drop_pct": 1.16,
         "overall_pass": true
       },
       {
@@ -1067,8 +1080,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 10.85,
-        "voltage_drop_pct": 0.33,
+        "length_m": 13.98,
+        "voltage_drop_pct": 0.24,
         "overall_pass": true
       },
       {
@@ -1106,8 +1119,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 15.51,
-        "voltage_drop_pct": 1.58,
+        "length_m": 15.11,
+        "voltage_drop_pct": 1.54,
         "overall_pass": true
       },
       {
@@ -1158,8 +1171,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 77.67,
-        "voltage_drop_pct": 0.36,
+        "length_m": 64.49,
+        "voltage_drop_pct": 0.39,
         "overall_pass": true
       },
       {
@@ -1171,8 +1184,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 54.78,
-        "voltage_drop_pct": 0.17,
+        "length_m": 44.33,
+        "voltage_drop_pct": 0.16,
         "overall_pass": true
       },
       {
@@ -1184,8 +1197,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 70.72,
-        "voltage_drop_pct": 1.23,
+        "length_m": 78.0,
+        "voltage_drop_pct": 1.36,
         "overall_pass": true
       },
       {
@@ -1262,7 +1275,7 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 50.07,
+        "length_m": 48.28,
         "voltage_drop_pct": 0.12,
         "overall_pass": true
       },
@@ -1315,7 +1328,7 @@
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
         "length_m": 18.3,
-        "voltage_drop_pct": 0.07,
+        "voltage_drop_pct": 0.08,
         "overall_pass": true
       },
       {
@@ -1346,12 +1359,12 @@
     "diversified_kva": 37.6,
     "connected_kva": 44.97,
     "imbalance_pct": 0.29,
-    "total_conduit_m": 1126.8,
+    "total_conduit_m": 1345.25,
     "circuit_count": 18,
     "all_circuits_pass": true,
-    "device_count": 143,
-    "boq_subtotal_eur": 16613.67,
-    "boq_grand_total_eur": 19770.27,
+    "device_count": 174,
+    "boq_subtotal_eur": 20106.24,
+    "boq_grand_total_eur": 23926.43,
     "lps_required": false,
     "blocker_count": 0,
     "warning_count": 2,
@@ -1376,7 +1389,7 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 46.72,
+        "length_m": 45.13,
         "voltage_drop_pct": 0.26,
         "overall_pass": true
       },
@@ -1415,8 +1428,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 40.7,
-        "voltage_drop_pct": 0.23,
+        "length_m": 37.82,
+        "voltage_drop_pct": 0.22,
         "overall_pass": true
       },
       {
@@ -1428,8 +1441,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 63.25,
-        "voltage_drop_pct": 0.25,
+        "length_m": 62.32,
+        "voltage_drop_pct": 0.24,
         "overall_pass": true
       },
       {
@@ -1441,7 +1454,7 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 66.78,
+        "length_m": 67.08,
         "voltage_drop_pct": 0.65,
         "overall_pass": true
       },
@@ -1454,8 +1467,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 96.28,
-        "voltage_drop_pct": 3.92,
+        "length_m": 92.2,
+        "voltage_drop_pct": 3.78,
         "overall_pass": true
       },
       {
@@ -1467,8 +1480,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 86.54,
-        "voltage_drop_pct": 1.55,
+        "length_m": 109.92,
+        "voltage_drop_pct": 1.94,
         "overall_pass": true
       },
       {
@@ -1480,8 +1493,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 72.4,
-        "voltage_drop_pct": 1.86,
+        "length_m": 82.14,
+        "voltage_drop_pct": 2.08,
         "overall_pass": true
       },
       {
@@ -1493,8 +1506,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 39.9,
-        "voltage_drop_pct": 1.4,
+        "length_m": 81.6,
+        "voltage_drop_pct": 1.69,
         "overall_pass": true
       },
       {
@@ -1506,8 +1519,8 @@
         "breaker_curve": "C",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 17.94,
-        "voltage_drop_pct": 1.44,
+        "length_m": 17.6,
+        "voltage_drop_pct": 1.42,
         "overall_pass": true
       },
       {
@@ -1519,8 +1532,8 @@
         "breaker_curve": "C",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 29.26,
-        "voltage_drop_pct": 2.07,
+        "length_m": 29.6,
+        "voltage_drop_pct": 2.09,
         "overall_pass": true
       },
       {
@@ -1545,8 +1558,8 @@
         "breaker_curve": "B",
         "cable_mm2": 2.5,
         "cpc_mm2": 2.5,
-        "length_m": 39.35,
-        "voltage_drop_pct": 2.64,
+        "length_m": 39.69,
+        "voltage_drop_pct": 2.66,
         "overall_pass": true
       },
       {
@@ -1584,8 +1597,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 26.9,
-        "voltage_drop_pct": 0.47,
+        "length_m": 137.26,
+        "voltage_drop_pct": 0.65,
         "overall_pass": true
       },
       {
@@ -1597,8 +1610,8 @@
         "breaker_curve": "B",
         "cable_mm2": 1.5,
         "cpc_mm2": 1.5,
-        "length_m": 79.65,
-        "voltage_drop_pct": 0.34,
+        "length_m": 121.76,
+        "voltage_drop_pct": 0.48,
         "overall_pass": true
       }
     ]
