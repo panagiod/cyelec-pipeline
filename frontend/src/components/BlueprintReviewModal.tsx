@@ -233,16 +233,19 @@ export function BlueprintReviewModal({
     }
   }, [open, activePageNo, file, session])
 
+  const canvasW = imgDims.w > 0 ? Math.max(300, Math.round(imgDims.w * zoom)) : 0
+  const canvasH = imgDims.h > 0 ? Math.max(200, Math.round(imgDims.h * zoom)) : 0
+
   // Redraw canvas whenever image, zoom, activeFloor, drag, or selection changes
   useEffect(() => {
     const cv = canvasRef.current
     const img = imgRef.current
-    if (!open || !cv || !img || imgDims.w === 0) return
+    if (!open || !cv || !img || canvasW === 0 || canvasH === 0) return
 
-    const cw = Math.max(300, Math.round(imgDims.w * zoom))
-    const ch = Math.max(200, Math.round(imgDims.h * zoom))
-    cv.width = cw
-    cv.height = ch
+    const cw = canvasW
+    const ch = canvasH
+    if (cv.width !== cw) cv.width = cw
+    if (cv.height !== ch) cv.height = ch
     const ctx = cv.getContext('2d')
     if (!ctx) return
 
@@ -371,7 +374,7 @@ export function BlueprintReviewModal({
       ctx.font = 'bold 10px Inter, sans-serif'
       ctx.fillText('DB', dx - 7, dy + 3)
     }
-  }, [open, imgDims, zoom, activeFloor, selectedRoomId, calPt1, dragStart, dragCur])
+  }, [open, imgDims, canvasW, canvasH, activeFloor, selectedRoomId, calPt1, dragStart, dragCur])
 
   if (!open) return null
 
@@ -681,6 +684,9 @@ export function BlueprintReviewModal({
             <canvas
               ref={canvasRef}
               id="tracerCanvas"
+              width={canvasW}
+              height={canvasH}
+              data-loaded={canvasW > 0 ? '1' : '0'}
               onMouseDown={handleCanvasDown}
               onMouseMove={handleCanvasMove}
               onMouseUp={handleCanvasUp}

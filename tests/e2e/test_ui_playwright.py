@@ -292,7 +292,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.wait_for_selector("#pdfTracerModal", timeout=30000)
         page.wait_for_function(
             "() => { const cv = document.getElementById('tracerCanvas'); "
-            "return cv && cv.width > 200; }",
+            "return cv && cv.dataset.loaded === '1' && cv.width > 200; }",
             timeout=25000,
         )
         page.click("#pdfTracerModal button:has-text('1:100')")
