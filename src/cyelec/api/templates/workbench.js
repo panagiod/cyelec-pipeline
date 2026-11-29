@@ -1007,7 +1007,11 @@
           }
           throw new Error(errTxt);
         }
-        if (preAlert) { preAlert.style.display = 'none'; preAlert.innerHTML = ''; }
+        const hasActivePdfPre = typeof pdfUploadedFile !== 'undefined' && !!pdfUploadedFile;
+        if (preAlert && !hasActivePdfPre) {
+          preAlert.style.display = 'none';
+          preAlert.innerHTML = '';
+        }
         const data = await resp.json();
         renderResult(data);
         const ms = resp.headers.get('X-Process-Time-Ms') || '?';

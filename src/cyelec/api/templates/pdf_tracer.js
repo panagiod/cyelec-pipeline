@@ -3,6 +3,7 @@
     // =========================================================================
     let pdfPreflightState = null;
     let pdfUploadedFile = null;
+    let pdfPreflightSeq = 0;
     const tracerState = {
       activePageNo: 1,
       mode: 'calibrate',
@@ -36,6 +37,7 @@
     }
 
     function clearPdfPreflightUi() {
+      pdfPreflightSeq += 1;
       pdfPreflightState = null;
       pdfUploadedFile = null;
       const al = document.getElementById('cadPreflightAlert');
@@ -45,6 +47,7 @@
     async function runPdfPreflight(file) {
       const al = document.getElementById('cadPreflightAlert');
       if (!al || !file) return;
+      const seq = ++pdfPreflightSeq;
       pdfUploadedFile = file;
       al.style.display = 'block';
       al.style.borderColor = '#93c5fd';
@@ -60,7 +63,9 @@
           headers: authHeaders(false),
           body: fd,
         });
+        if (seq !== pdfPreflightSeq) return;
         if (!resp.ok) {
+          al.style.display = 'block';
           al.style.borderColor = '#ef4444';
           al.style.background = '#fef2f2';
           al.style.color = '#991b1b';
@@ -68,10 +73,13 @@
           return;
         }
         const pre = await resp.json();
+        if (seq !== pdfPreflightSeq) return;
         pdfPreflightState = pre;
         tracerState.floors = {};
         renderPdfPreflightBanner(pre);
       } catch (err) {
+        if (seq !== pdfPreflightSeq) return;
+        al.style.display = 'block';
         al.textContent = `${T.pdfInspectFail || 'PDF inspection failed'}: ${err.message}`;
       }
     }
@@ -79,6 +87,7 @@
     function renderPdfPreflightBanner(pre) {
       const al = document.getElementById('cadPreflightAlert');
       if (!al) return;
+      al.style.display = 'block';
       if (pre.classification === 'vector_single') {
         al.style.borderColor = '#22c55e';
         al.style.background = '#f0fdf4';
@@ -187,7 +196,14 @@
             if (mEl) mEl.value = String(fl.submain_m || 10);
           });
         }
-        runSolve();
+        const fire = (tries) => {
+          if (typeof isSolving !== 'undefined' && isSolving && tries > 0) {
+            setTimeout(() => fire(tries - 1), 100);
+            return;
+          }
+          runSolve();
+        };
+        fire(50);
       }, 150);
     }
 
