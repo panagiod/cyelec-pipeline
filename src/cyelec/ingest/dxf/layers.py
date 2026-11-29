@@ -134,6 +134,18 @@ _TEXT_LAYER_TOKENS = (
     "BESCHR",
 )
 _DB_LAYER_TOKENS = ("A-DB", "E-DB", "E-BOARD", "BOARD", "DB", "PANEL", "ΠΙΝΑΚ")
+_STAIR_LAYER_TOKENS = (
+    "STAIR",
+    "STEPS",
+    "RAMP",
+    "ΣΚΑΛ",
+    "ΚΛΙΜΑΚ",
+    "TREPP",
+    "ESCAL",
+    "SCALA",
+    "MERDIVEN",
+    "TRAP",
+)
 
 _LayerRole = Literal["rooms", "walls", "doors", "windows", "fixtures", "text", "db", "unknown"]
 
@@ -141,6 +153,11 @@ _LayerRole = Literal["rooms", "walls", "doors", "windows", "fixtures", "text", "
 def _layer_matches(layer: str, tokens: tuple[str, ...]) -> bool:
     up = layer.upper()
     return any(tok in up for tok in tokens)
+
+
+def _is_stair_layer(layer: str) -> bool:
+    """Return True if a DXF layer name explicitly holds architectural staircase geometry."""
+    return _layer_matches(layer, _STAIR_LAYER_TOKENS)
 
 
 def _infer_layer_role(layer: str) -> _LayerRole:

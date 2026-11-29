@@ -406,10 +406,19 @@ def _polygonize_rooms_from_walls(
     door_leaves: list[tuple[Point2D, Point2D]] | None = None,
     *,
     flags: list[ReviewFlag] | None = None,
+    all_lines: list[tuple[Point2D, Point2D]] | None = None,
+    text_labels: list[tuple[str, Point, str]] | None = None,
 ) -> list[Polygon]:
     """Derive closed room polygons from wall + doorway + window segments when A-ROOM is absent."""
+    from cyelec.ingest.arch_room_geometry import (
+        bridge_architectural_openings,
+        filter_non_room_polygons,
+        strip_sheet_frame_and_titleblock_lines,
+    )
+
+    clean_walls = strip_sheet_frame_and_titleblock_lines(wall_lines, text_labels)
     lines: list[LineString] = []
-    for p0, p1 in wall_lines:
+    for p0, p1 in clean_walls:
         if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 10.0:
             lines.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
     for p0, p1 in window_lines:
@@ -457,21 +466,59 @@ def _polygonize_rooms_from_walls(
                 )
             )
 
-    try:
-        merged = unary_union(lines)
-        if dense_raw:
-            noded = unary_union(set_precision(merged, 25.0))
-        else:
-            snapped = snap(merged, merged, 80.0)
-            noded = unary_union(snapped)
-    except GEOSException:
-        noded = unary_union([set_precision(ln, 25.0) for ln in lines])
+    def _run_poly_pass(seg_lines: list[LineString], is_dense: bool) -> list[Polygon]:
+        try:
+            merged_l = unary_union(seg_lines)
+            if is_dense and len(seg_lines) > 950:
+                noded_l = unary_union(set_precision(merged_l, 25.0))
+            else:
+                snap_tol = 65.0 if len(seg_lines) > 450 else 80.0
+                snapped_l = snap(merged_l, merged_l, snap_tol)
+                noded_l = unary_union(snapped_l)
+        except GEOSException:
+            noded_l = unary_union([set_precision(ln, 25.0) for ln in seg_lines])
+        return [
+            p
+            for p in polygonize(noded_l)
+            if isinstance(p, Polygon)
+            and 1_200_000.0 <= p.area <= 5e8
+            and not _is_wall_cavity_sliver(p)
+        ]
 
-    raw_polys = [
-        p
-        for p in polygonize(noded)
-        if isinstance(p, Polygon) and 1_200_000.0 <= p.area <= 5e8 and not _is_wall_cavity_sliver(p)
-    ]
+    raw_polys = _run_poly_pass(lines, dense_raw)
+
+    # Architectural door-jamb closure: bridge open/un-arced colinear & T-jamb doorways (500-1550 mm)
+    # so rooms whose walls stop at doorway jambs close cleanly without distorting narrow corridors!
+    if len(clean_walls) >= 12 and len(lines) <= 2600:
+        jamb_bridges = bridge_architectural_openings(clean_walls)
+        if jamb_bridges:
+            jamb_polys = _run_poly_pass(lines + jamb_bridges, dense_raw)
+            jamb_clean = filter_non_room_polygons(
+                jamb_polys, all_lines=all_lines, text_labels=text_labels
+            )
+            base_clean = filter_non_room_polygons(
+                raw_polys, all_lines=all_lines, text_labels=text_labels
+            )
+            # Adopt jamb-bridged rooms when they genuinely recover more rooms or more building area
+            if len(jamb_clean) > len(base_clean) or (
+                jamb_clean
+                and len(jamb_clean) >= len(base_clean)
+                and sum(p.area for p in jamb_clean) > sum(p.area for p in base_clean) * 1.12
+            ):
+                raw_polys = jamb_clean
+                if flags is not None:
+                    flags.append(
+                        ReviewFlag(
+                            code="DOOR_JAMB_OPENINGS_BRIDGED",
+                            severity=ReviewSeverity.INFO,
+                            category="geometry",
+                            message=(
+                                f"Closed {len(jamb_bridges)} un-arced architectural doorway "
+                                f"jamb gap(s) to recover {len(jamb_clean)} enclosed room(s)."
+                            ),
+                        )
+                    )
+
     if len(raw_polys) < 2 and len(lines) <= 2600:
         cavities = [
             p
@@ -483,10 +530,9 @@ def _polygonize_rooms_from_walls(
 
     # Morphological doorway-gap closing (<= 960 mm door openings) when drawing has no door
     # geometry OR walls severely under-segmented due to open/unbridged interior doorways.
-    # Skip when 40+ polygons (or 12+ on dense raw vector soups) are already closed.
     has_doors = bool(door_arcs or door_leaves)
     allow_door_bridge = len(lines) <= 2600 and len(raw_polys) < (12 if dense_raw else 40)
-    if allow_door_bridge and ((not has_doors) or (len(raw_polys) <= 6 and len(wall_lines) >= 20)):
+    if allow_door_bridge and ((not has_doors) or (len(raw_polys) <= 6 and len(clean_walls) >= 20)):
         bridged = [
             p
             for p in _extract_wall_cavities(lines, buffer_mm=480.0, subtract_thin_mm=80.0)
@@ -520,7 +566,7 @@ def _polygonize_rooms_from_walls(
     # room or tiny area on a genuine multi-segment floorplan (e.g. wide imperial/archway openings).
     if (
         len(lines) <= 2600
-        and len(wall_lines) >= 15
+        and len(clean_walls) >= 15
         and (len(raw_polys) <= 1 or sum(p.area for p in raw_polys) < 8_000_000.0)
     ):
         wide_bridged = [
@@ -542,16 +588,9 @@ def _polygonize_rooms_from_walls(
         raw_polys.sort(key=lambda p: p.area, reverse=True)
         raw_polys = raw_polys[:150]
 
-    # Drop any outer shell polygon that encloses 2+ smaller interior rooms
-    filtered: list[Polygon] = []
-    for i, cand in enumerate(raw_polys):
-        contained = sum(
-            1
-            for j, other in enumerate(raw_polys)
-            if i != j
-            and cand.area > other.area * 1.15
-            and cand.contains(other.representative_point())
-        )
-        if contained < 2:
-            filtered.append(cand)
-    return filtered
+    # Prune outer-shell wrappers, sheet margins, plot yards, titleblock cells & O.T.S. voids
+    return filter_non_room_polygons(
+        raw_polys,
+        all_lines=all_lines if all_lines is not None else clean_walls,
+        text_labels=text_labels,
+    )

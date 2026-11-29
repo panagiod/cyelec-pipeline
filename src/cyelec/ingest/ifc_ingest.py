@@ -18,6 +18,7 @@ from cyelec.ingest.ifc_geometry import (
     build_ifc_storey_codes,
     extract_ifc_mesh_footprint_mm,
     extract_ifc_semantic_elements,
+    extract_ifc_stair_footprints_by_storey,
     extract_ifc_wall_segments_by_storey,
     find_ifc_sanitary_entities,
     get_ifc_storey,
@@ -591,6 +592,82 @@ def ingest_ifc(
                         f"IFC model contained 0 IfcSpace entities; automatically derived "
                         f"{len(spaces)} room footprint(s) from IfcWall geometry. Verify room types."
                     ),
+                )
+            )
+
+    # Synthesize real STAIRWELL rooms for BIM IfcStair footprints lacking dedicated stairwell spaces
+    stair_fps = extract_ifc_stair_footprints_by_storey(ifc_file, settings, storey_codes_by_id)
+    if stair_fps:
+        added_stairs = 0
+        for fl_code, s_list in stair_fps.items():
+            for s_idx, (s_pts, s_h) in enumerate(s_list, start=1):
+                s_poly = Polygon([(p.x_mm, p.y_mm) for p in s_pts])
+                if not s_poly.is_valid or s_poly.area <= 0.0:
+                    continue
+                # Check if a compact IfcSpace (<= 26 m²) already represents this stairwell
+                covered_by_compact = False
+                large_hosts: list[tuple[int, Polygon]] = []
+                for sp_i, sp in enumerate(spaces):
+                    if (sp.floor or "GF") != fl_code:
+                        continue
+                    ep = Polygon([(p.x_mm, p.y_mm) for p in sp.polygon_mm])
+                    if not ep.is_valid:
+                        ep = ep.buffer(0.0)
+                    if not isinstance(ep, Polygon) or not ep.intersects(s_poly):
+                        continue
+                    inter_a = float(ep.intersection(s_poly).area)
+                    if inter_a < s_poly.area * 0.35:
+                        continue
+                    if ep.area <= 26_000_000.0:
+                        covered_by_compact = True
+                        break
+                    large_hosts.append((sp_i, ep))
+                if covered_by_compact:
+                    continue
+                # Carve stairwell footprint cleanly out of any giant enclosing Lobby/Atrium space
+                for sp_i, ep in large_hosts:
+                    carved = ep.difference(s_poly.buffer(20.0))
+                    if hasattr(carved, "geoms"):
+                        parts = [
+                            g
+                            for g in carved.geoms
+                            if isinstance(g, Polygon) and g.area >= 4_000_000.0
+                        ]
+                        carved = max(parts, key=lambda g: g.area) if parts else ep
+                    if isinstance(carved, Polygon) and carved.is_valid and carved.area >= 4e6:
+                        c_ring = list(carved.exterior.coords)[:-1]
+                        if len(c_ring) >= 3:
+                            spaces[sp_i] = IfcSpaceRecord(
+                                global_id=spaces[sp_i].global_id,
+                                name=spaces[sp_i].name,
+                                polygon_mm=[
+                                    Point2D(x_mm=round(float(x), 1), y_mm=round(float(y), 1))
+                                    for x, y in c_ring
+                                ],
+                                ceiling_height_mm=spaces[sp_i].ceiling_height_mm,
+                                floor=spaces[sp_i].floor,
+                            )
+                spaces.append(
+                    IfcSpaceRecord(
+                        global_id=f"STAIR-{fl_code}-{s_idx}",
+                        name="Stairwell",
+                        polygon_mm=s_pts,
+                        ceiling_height_mm=s_h,
+                        floor=fl_code,
+                    )
+                )
+                added_stairs += 1
+        if added_stairs > 0:
+            extra_flags.append(
+                ReviewFlag(
+                    code="IFC_STAIRWELLS_SYNTHESIZED_FROM_BIM",
+                    severity=ReviewSeverity.INFO,
+                    category="geometry",
+                    message=(
+                        f"Synthesized {added_stairs} stairwell room(s) directly from BIM "
+                        "IfcStair geometry lacking explicit IfcSpace volumes."
+                    ),
+                    requires_etek_signoff=False,
                 )
             )
 

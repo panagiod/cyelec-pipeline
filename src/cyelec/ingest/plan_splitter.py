@@ -519,6 +519,135 @@ def _merge_tiny_stray_clusters(
     return rebuilt
 
 
+_CIRCULATION_ONLY_TYPES: frozenset[RoomType] = frozenset(
+    {
+        RoomType.STAIRWELL,
+        RoomType.LIFT_SHAFT,
+        RoomType.CORRIDOR,
+        RoomType.VERANDA,
+    }
+)
+
+
+def _merge_attached_circulation_cores(
+    clusters: list[_SpatialCluster],
+    rooms: list[Room],
+    polys: list[Polygon],
+) -> list[_SpatialCluster]:
+    """Attach circulation-only clusters (e.g. stairs across an open atrium) to their host floor."""
+    if len(clusters) <= 1:
+        return clusters
+
+    def _is_circ_only(c: _SpatialCluster) -> bool:
+        return len(c.room_indices) <= 3 and all(
+            rooms[i].normalized_type in _CIRCULATION_ONLY_TYPES for i in c.room_indices
+        )
+
+    hab_indices = [
+        i
+        for i, c in enumerate(clusters)
+        if any(rooms[r_idx].normalized_type in _CORE_FLOOR_TYPES for r_idx in c.room_indices)
+    ]
+    if not hab_indices:
+        return clusters
+
+    merged_into: dict[int, int] = {}
+    for idx, c in enumerate(clusters):
+        if idx in hab_indices or not _is_circ_only(c):
+            continue
+        cx0, cy0, cx1, cy1 = c.bounds
+        cw = max(cx1 - cx0, 1.0)
+        ch = max(cy1 - cy0, 1.0)
+        best_target: tuple[float, int] | None = None
+        for h_idx in hab_indices:
+            hc = clusters[h_idx]
+            dist = float(c.union_geom.distance(hc.union_geom))
+            if dist > 4200.0:
+                continue
+            hx0, hy0, hx1, hy1 = hc.bounds
+            x_ov = max(0.0, min(cx1, hx1) - max(cx0, hx0)) / cw
+            y_ov = max(0.0, min(cy1, hy1) - max(cy0, hy0)) / ch
+            if max(x_ov, y_ov) >= 0.55 and (best_target is None or dist < best_target[0]):
+                best_target = (dist, h_idx)
+        if best_target is not None:
+            merged_into[idx] = best_target[1]
+
+    if not merged_into:
+        return clusters
+
+    buckets: dict[int, list[int]] = {
+        i: list(clusters[i].room_indices) for i in range(len(clusters)) if i not in merged_into
+    }
+    for src, dst in merged_into.items():
+        buckets[dst].extend(clusters[src].room_indices)
+
+    rebuilt: list[_SpatialCluster] = []
+    for idxs in buckets.values():
+        s_idxs = sorted(idxs)
+        geom = unary_union([polys[i] for i in s_idxs])
+        rebuilt.append(
+            _SpatialCluster(
+                room_indices=s_idxs,
+                bounds=geom.bounds,
+                area_m2=sum(rooms[i].area_m2 for i in s_idxs),
+                union_geom=geom,
+            )
+        )
+    return rebuilt
+
+
+def _prune_orphan_detail_clusters(
+    kept_clusters: list[_SpatialCluster],
+    excluded_clusters: list[_SpatialCluster],
+) -> list[_SpatialCluster]:
+    """Prune tiny untitled orphan detail boxes floating >4.5 m from a major floorplan."""
+    if len(kept_clusters) < 2:
+        return kept_clusters
+    majors = [c for c in kept_clusters if len(c.room_indices) >= 4 and c.area_m2 >= 35.0]
+    if not majors:
+        return kept_clusters
+    max_area = max(c.area_m2 for c in majors)
+    pruned_kept: list[_SpatialCluster] = []
+    for c in kept_clusters:
+        is_tiny_orphan = (
+            c.title is None
+            and len(c.room_indices) <= 2
+            and c.area_m2 < 12.0
+            and c.area_m2 < max_area * 0.12
+            and min(float(c.union_geom.distance(m.union_geom)) for m in majors) > 4500.0
+        )
+        if is_tiny_orphan:
+            excluded_clusters.append(c)
+        else:
+            pruned_kept.append(c)
+    return pruned_kept or kept_clusters
+
+
+def _should_split_floor_clusters(
+    kept_clusters: list[_SpatialCluster],
+    rooms: list[Room],
+) -> bool:
+    """Return True when remaining spatial clusters represent distinct architectural floors."""
+    if len(kept_clusters) < 2:
+        return False
+    explicit_floor_clusters = [
+        c for c in kept_clusters if c.title is not None and c.title.kind == "floor"
+    ]
+    if len(explicit_floor_clusters) >= 2:
+        return True
+    major_untitled = [
+        c
+        for c in kept_clusters
+        if len(c.room_indices) >= UNTITLED_MIN_ROOMS
+        and c.area_m2 >= UNTITLED_MIN_AREA_M2
+        and any(rooms[i].normalized_type in _CORE_FLOOR_TYPES for i in c.room_indices)
+    ]
+    if len(major_untitled) < 2:
+        return False
+    areas = [c.area_m2 for c in major_untitled]
+    return min(areas) / max(*areas, 1e-6) >= UNTITLED_MIN_AREA_RATIO
+
+
 def split_side_by_side_plans(
     *,
     rooms: list[Room],
@@ -572,6 +701,7 @@ def split_side_by_side_plans(
             title_candidates.append((tm, pt))
 
     clusters = _merge_tiny_stray_clusters(raw_clusters, rooms, polys, title_candidates)
+    clusters = _merge_attached_circulation_cores(clusters, rooms, polys)
     if len(clusters) <= 1:
         return ClusterSplitResult(
             rooms=rooms,
@@ -599,6 +729,8 @@ def split_side_by_side_plans(
         else:
             kept_clusters.append(c)
 
+    kept_clusters = _prune_orphan_detail_clusters(kept_clusters, excluded_clusters)
+
     # Never drop every single cluster in a file
     if not kept_clusters:
         kept_clusters = clusters
@@ -623,27 +755,7 @@ def split_side_by_side_plans(
         )
 
     did_exclude = len(excluded_clusters) > 0
-
-    # Decide whether remaining clusters represent genuinely separate floors
-    explicit_floor_clusters = [
-        c for c in kept_clusters if c.title is not None and c.title.kind == "floor"
-    ]
-    should_split = False
-    if len(kept_clusters) >= 2:
-        if len(explicit_floor_clusters) >= 2:
-            should_split = True
-        else:
-            major_untitled = [
-                c
-                for c in kept_clusters
-                if len(c.room_indices) >= UNTITLED_MIN_ROOMS
-                and c.area_m2 >= UNTITLED_MIN_AREA_M2
-                and any(rooms[i].normalized_type in _CORE_FLOOR_TYPES for i in c.room_indices)
-            ]
-            if len(major_untitled) >= 2:
-                areas = [c.area_m2 for c in major_untitled]
-                if min(areas) / max(*areas, 1e-6) >= UNTITLED_MIN_AREA_RATIO:
-                    should_split = True
+    should_split = _should_split_floor_clusters(kept_clusters, rooms)
 
     if not should_split:
         # Either single floor remained (possibly after excluding Roof Plan), or detached shed

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ezdxf.document import Drawing
 from ezdxf.entities.dxfgfx import DXFGraphic
@@ -26,6 +26,7 @@ from cyelec.ingest.dxf.layers import (
     _classify_furniture_hint,
     _FurnitureKind,
     _is_door_block_hint,
+    _is_stair_layer,
     _role_matches,
 )
 from cyelec.ingest.room_classifier import (
@@ -81,6 +82,7 @@ class _DxfScanResult:
     symbol_lines: list[tuple[Point2D, Point2D]]
     symbol_arcs: list[tuple[Point2D, float, float, float]]
     symbol_circles: list[tuple[Point2D, float]]
+    stair_lines: list[tuple[Point2D, Point2D]] = field(default_factory=list)
 
 
 _NON_STRUCTURAL_LAYER_TOKENS: tuple[str, ...] = (
@@ -462,6 +464,7 @@ def _scan_dxf_entities(
     symbol_lines: list[tuple[Point2D, Point2D]] = []
     symbol_arcs: list[tuple[Point2D, float, float, float]] = []
     symbol_circles: list[tuple[Point2D, float]] = []
+    stair_lines: list[tuple[Point2D, Point2D]] = []
 
     def _maybe_record_fallback_door_arc(arc_ent: DXFGraphic) -> None:
         r_mm = float(arc_ent.dxf.radius) * scale
@@ -528,6 +531,8 @@ def _scan_dxf_entities(
             )
         ):
             _append_entity_segments(ent, scale, symbol_lines)
+        if dtype in ("LINE", "LWPOLYLINE", "POLYLINE") and _is_stair_layer(layer):
+            _append_entity_segments(ent, scale, stair_lines)
 
         if _role_matches(layer, "rooms", layer_mapping):
             coords = _extract_poly_coords(ent, scale)
@@ -658,4 +663,5 @@ def _scan_dxf_entities(
         symbol_lines=symbol_lines,
         symbol_arcs=symbol_arcs,
         symbol_circles=symbol_circles,
+        stair_lines=stair_lines,
     )

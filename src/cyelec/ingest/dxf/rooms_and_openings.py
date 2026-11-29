@@ -13,6 +13,10 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry import box as shapely_box
 from shapely.ops import unary_union
 
+from cyelec.ingest.arch_room_geometry import (
+    filter_non_room_polygons,
+    integrate_detected_stairwells,
+)
 from cyelec.ingest.arch_symbols import ArchitecturalSign, detect_room_vector_signs
 from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understanding
 from cyelec.ingest.dxf.geometry import (
@@ -515,9 +519,26 @@ def _build_and_classify_rooms(
     if not door_arcs and fallback_door_arcs:
         door_arcs = fallback_door_arcs
 
+    from cyelec.ingest.arch_room_geometry import strip_sheet_frame_and_titleblock_lines
+
     if not room_raw_polys and wall_lines:
+        wall_lines = strip_sheet_frame_and_titleblock_lines(wall_lines, text_labels)
+    if unfiltered_fallback_lines:
+        unfiltered_fallback_lines = strip_sheet_frame_and_titleblock_lines(
+            unfiltered_fallback_lines, text_labels
+        )
+    all_geom_lines = list(scan.symbol_lines) + list(wall_lines)
+    derived_from_walls = False
+    if not room_raw_polys and wall_lines:
+        derived_from_walls = True
         room_raw_polys = _polygonize_rooms_from_walls(
-            wall_lines, door_arcs, window_lines, door_leaves=door_leaves, flags=flags
+            wall_lines,
+            door_arcs,
+            window_lines,
+            door_leaves=door_leaves,
+            flags=flags,
+            all_lines=all_geom_lines,
+            text_labels=text_labels,
         )
         # If double-wall pairing stripped single-line interior partitions / windows and left
         # zero or very few rooms, retry with all unfiltered structural segments (bounded <=600).
@@ -531,6 +552,8 @@ def _build_and_classify_rooms(
                 window_lines,
                 door_leaves=door_leaves,
                 flags=flags,
+                all_lines=all_geom_lines,
+                text_labels=text_labels,
             )
             if len(alt_polys) > len(room_raw_polys) and (
                 not room_raw_polys
@@ -553,7 +576,13 @@ def _build_and_classify_rooms(
             )
     elif room_raw_polys and wall_lines:
         wall_derived = _polygonize_rooms_from_walls(
-            wall_lines, door_arcs, window_lines, door_leaves=door_leaves, flags=flags
+            wall_lines,
+            door_arcs,
+            window_lines,
+            door_leaves=door_leaves,
+            flags=flags,
+            all_lines=all_geom_lines,
+            text_labels=text_labels,
         )
         existing_union = unary_union(room_raw_polys)
         added_hybrid = 0
@@ -580,19 +609,11 @@ def _build_and_classify_rooms(
             )
 
     if len(room_raw_polys) >= 3:
-        deduped_rooms: list[Polygon] = []
-        for i, cand in enumerate(room_raw_polys):
-            contained = sum(
-                1
-                for j, other in enumerate(room_raw_polys)
-                if i != j
-                and cand.area > other.area * 1.15
-                and cand.contains(other.representative_point())
-            )
-            if contained < 2:
-                deduped_rooms.append(cand)
-        if deduped_rooms:
-            room_raw_polys = deduped_rooms
+        room_raw_polys = filter_non_room_polygons(
+            room_raw_polys,
+            all_lines=all_geom_lines if derived_from_walls else None,
+            text_labels=text_labels if derived_from_walls else None,
+        )
 
     if not room_raw_polys:
         raise ValueError(
@@ -602,6 +623,12 @@ def _build_and_classify_rooms(
 
     # Split merged multi-label polygons (e.g. open doorways joining BEDROOM + TOILET + DINING)
     room_raw_polys = _split_merged_multi_label_polygons(room_raw_polys, text_labels, std, flags)
+
+    # Re-prune any split yard/frame wrappers created by orthogonal cuts across exterior plot yards
+    if derived_from_walls and len(room_raw_polys) >= 3:
+        room_raw_polys = filter_non_room_polygons(
+            room_raw_polys, all_lines=all_geom_lines, text_labels=text_labels
+        )
 
     # Exclude non-habitable voids (O.T.S./OPEN TO BELOW) and titleblock cells when real rooms exist
     non_void_polys = [
@@ -627,6 +654,36 @@ def _build_and_classify_rooms(
             )
         )
 
+    # First-class staircase detection: lock stairwell rooms, carve open stairs out of blobs & add
+    # unwalled stair flights when stair geometry is present (preserving explicit A-ROOM plans).
+    stair_poly_refs: list[Polygon] = []
+    if derived_from_walls or scan.stair_lines:
+        stair_res = integrate_detected_stairwells(
+            room_raw_polys,
+            stair_layer_lines=scan.stair_lines,
+            all_lines=all_geom_lines if derived_from_walls else None,
+            wall_lines=wall_lines,
+        )
+        if stair_res.locked_room_indices or stair_res.new_stair_polys:
+            room_raw_polys = list(stair_res.updated_room_polys)
+            for s_idx in stair_res.locked_room_indices:
+                stair_poly_refs.append(room_raw_polys[s_idx])
+            for new_sp in stair_res.new_stair_polys:
+                room_raw_polys.append(new_sp)
+                stair_poly_refs.append(new_sp)
+            flags.append(
+                ReviewFlag(
+                    code="STAIRWELLS_DETECTED_FROM_GEOMETRY",
+                    severity=ReviewSeverity.INFO,
+                    category="geometry",
+                    message=(
+                        f"Detected {len(stair_poly_refs)} architectural staircase(s) from "
+                        "stair-layer/tread geometry."
+                    ),
+                    requires_etek_signoff=False,
+                )
+            )
+
     room_raw_polys.sort(key=lambda p: (-round(p.centroid.y, 1), round(p.centroid.x, 1)))
     leader_texts_by_room_idx = _resolve_leader_and_near_room_texts(
         room_raw_polys, text_labels, leader_arrows, std
@@ -640,13 +697,31 @@ def _build_and_classify_rooms(
     for idx, poly in enumerate(room_raw_polys, start=1):
         rid = f"R{idx}"
         room_poly_pairs.append((rid, poly))
+        is_geom_stair = any(
+            poly.equals(sp)
+            or (
+                poly.intersects(sp)
+                and poly.intersection(sp).area >= min(poly.area, sp.area) * 0.70
+                and poly.area <= 28_000_000.0
+            )
+            for sp in stair_poly_refs
+        )
         inside_texts = [t for t, pt, _ in text_labels if poly.contains(pt) or poly.touches(pt)]
         valid_inside = [t for t in inside_texts if not is_architectural_note_or_titleblock(t)]
         if not valid_inside and leader_texts_by_room_idx.get(idx - 1):
             inside_texts = list(leader_texts_by_room_idx[idx - 1])
+        if is_geom_stair and not valid_inside:
+            inside_texts = ["Stairwell"]
         room_obj, is_locked = _classify_single_room_polygon(
             idx, rid, poly, inside_texts, std, tier2_fallback, flags, room_flags_by_id
         )
+        if is_geom_stair and room_obj.normalized_type != RoomType.STAIRWELL and not is_locked:
+            rt_st = std.room_templates.rooms[RoomType.STAIRWELL]
+            room_obj.normalized_type = RoomType.STAIRWELL
+            room_obj.raw_label = "Stairwell"
+            room_obj.is_wet_room = rt_st.is_wet_room
+            room_obj.is_outdoor = rt_st.is_outdoor
+            is_locked = True
         rooms.append(room_obj)
         if is_locked:
             locked_room_ids.add(rid)

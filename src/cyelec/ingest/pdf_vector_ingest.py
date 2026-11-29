@@ -20,6 +20,12 @@ from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, P
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
+from cyelec.ingest.arch_room_geometry import (
+    bridge_architectural_openings,
+    detect_pdf_titleblock_clip_box,
+    filter_non_room_polygons,
+    integrate_detected_stairwells,
+)
 from cyelec.ingest.arch_symbols import ArchitecturalSign, detect_room_vector_signs
 from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understanding
 from cyelec.ingest.dxf.geometry import _infer_building_type
@@ -648,7 +654,7 @@ def _polygonize_pdf_wall_subset(
     wall_union_prep = prep(wall_union_thin)
     bridging_thin: list[LineString] = []
     for p0, p1, lw in all_segs_mm:
-        if lw >= 0.35:
+        if lw <= 0.0 or lw >= 0.35:
             continue
         seg_len = math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm)
         if not (550.0 <= seg_len <= 2800.0):
@@ -662,22 +668,37 @@ def _polygonize_pdf_wall_subset(
 
     gap_bridges = bridge_nearby_wall_endpoints(struct_segs, min_gap_mm=10.0, max_gap_mm=150.0)
     gap_lines = [LineString([(a.x_mm, a.y_mm), (b.x_mm, b.y_mm)]) for a, b in gap_bridges]
-    combined_lines = struct_lines + bridging_thin + gap_lines
+    jamb_lines = bridge_architectural_openings(
+        struct_segs, min_gap_mm=480.0, max_colinear_gap_mm=1450.0, max_t_gap_mm=1200.0
+    )
+    combined_lines = struct_lines + bridging_thin + gap_lines + jamb_lines
 
+    plain_all = [(p0, p1) for p0, p1, _lw in all_segs_mm[:6000]]
     shared_thin = _safe_lines_buffer(combined_lines, 65.0) if len(combined_lines) <= 3500 else None
-    tight_polys = _extract_cavities_from_lines(
-        combined_lines, buffer_mm=160.0, subtract_thin_mm=65.0, precomputed_thin=shared_thin
+    tight_polys = filter_non_room_polygons(
+        _extract_cavities_from_lines(
+            combined_lines, buffer_mm=160.0, subtract_thin_mm=65.0, precomputed_thin=shared_thin
+        ),
+        all_lines=plain_all,
     )
-    bridged_polys = _extract_cavities_from_lines(
-        combined_lines, buffer_mm=480.0, subtract_thin_mm=65.0, precomputed_thin=shared_thin
+    bridged_polys = filter_non_room_polygons(
+        _extract_cavities_from_lines(
+            combined_lines,
+            buffer_mm=480.0,
+            subtract_thin_mm=65.0,
+            precomputed_thin=shared_thin,
+        ),
+        all_lines=plain_all,
     )
 
-    def _eval_polys(polys: list[Polygon]) -> tuple[int, float]:
+    def _eval_polys(polys: list[Polygon]) -> tuple[int, int, float]:
         if not polys:
-            return (0, 0.0)
+            return (0, 0, 0.0)
         prepped = [prep(p.buffer(150.0)) for p in polys]
+        # Score by DISTINCT rooms capturing room labels (penalizes 1 giant blob holding all labels)
+        distinct_labeled = sum(1 for pp in prepped if any(pp.contains(pt) for pt in room_hint_pts))
         matched_hints = sum(1 for pt in room_hint_pts if any(pp.contains(pt) for pp in prepped))
-        return (matched_hints * 10 + len(polys), sum(p.area for p in polys))
+        return (distinct_labeled * 15 + matched_hints * 4, len(polys), sum(p.area for p in polys))
 
     raw_polys = (
         bridged_polys if _eval_polys(bridged_polys) >= _eval_polys(tight_polys) else tight_polys
@@ -690,6 +711,12 @@ def _polygonize_pdf_wall_subset(
     return raw_polys, filtered_labels, len(struct_segs)
 
 
+def _count_distinct_labeled_rooms(polys: list[Polygon], room_hint_pts: list[Point]) -> int:
+    if not polys or not room_hint_pts:
+        return 0
+    return sum(1 for p in polys if any(prep(p.buffer(180.0)).contains(pt) for pt in room_hint_pts))
+
+
 def _extract_pdf_wall_cavities(
     all_segs_mm: list[tuple[Point2D, Point2D, float]],
     labels: list[tuple[str, Point2D, bool]],
@@ -698,12 +725,41 @@ def _extract_pdf_wall_cavities(
     page_idx: int,
     scale_n: int,
 ) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], str]:
-    """Separate structural walls, isolate main floorplan island, and polygonize room cavities."""
+    """Separate structural walls, strip title blocks, isolate floorplan & polygonize rooms."""
+    # Strip dedicated CAD title-block columns / bars (e.g. UK/EU right-side A1/A3 title column)
+    tb_clip = detect_pdf_titleblock_clip_box(all_segs_mm, labels)
+    if tb_clip is not None:
+        cx0, cy0, cx1, cy1 = tb_clip
+        clipped_segs = [
+            (p0, p1, lw)
+            for p0, p1, lw in all_segs_mm
+            if cx0 <= p0.x_mm <= cx1
+            and cy0 <= p0.y_mm <= cy1
+            and cx0 <= p1.x_mm <= cx1
+            and cy0 <= p1.y_mm <= cy1
+        ]
+        if len(clipped_segs) >= 30:
+            all_segs_mm = clipped_segs
+            labels = [
+                (txt, pt, hint)
+                for txt, pt, hint in labels
+                if cx0 <= pt.x_mm <= cx1 and cy0 <= pt.y_mm <= cy1
+            ]
+            room_hint_pts = [
+                pt for pt in room_hint_pts if cx0 <= pt.x <= cx1 and cy0 <= pt.y <= cy1
+            ]
+
     thick_segs = [(p0, p1) for p0, p1, lw in all_segs_mm if lw >= 0.35]
     raw_polys: list[Polygon] = []
     filtered_labels = labels
     wall_method = "parallel double-wall cavity pairing"
     used_seg_count = 0
+
+    def _cand_rank(polys: list[Polygon]) -> tuple[int, int, float]:
+        if not polys:
+            return (0, 0, 0.0)
+        dist_lbl = _count_distinct_labeled_rooms(polys, room_hint_pts)
+        return (dist_lbl, len(polys), sum(p.area for p in polys))
 
     used_thick = len(thick_segs) >= 30
     if used_thick:
@@ -712,36 +768,68 @@ def _extract_pdf_wall_cavities(
         )
         wall_method = "CAD pen-weight (>=0.35 pt)"
 
-    # Automatic fallback when pen-weight filtering only captured title-block borders or failed
-    # to enclose rooms (e.g. hairline 0.05–0.30 pt AutoCAD/Revit vector exports)
-    need_all_fallback = (not raw_polys) or (
-        used_thick
-        and len(thick_segs) < int(len(all_segs_mm) * 0.35)
-        and (len(raw_polys) < 2 or used_seg_count < 40)
+    # Automatic fallback when pen-weight filtering missed rooms or captured only title borders
+    best_dist_lbl = _count_distinct_labeled_rooms(raw_polys, room_hint_pts)
+    low_label_recall = len(room_hint_pts) >= 4 and best_dist_lbl < max(
+        3, int(len(room_hint_pts) * 0.50)
+    )
+    need_all_fallback = (
+        (not raw_polys)
+        or low_label_recall
+        or (
+            used_thick
+            and len(thick_segs) < int(len(all_segs_mm) * 0.35)
+            and (len(raw_polys) < 2 or used_seg_count < 40)
+        )
     )
     if need_all_fallback:
-        plain_segs = [(p0, p1) for p0, p1, _lw in all_segs_mm]
-        paired = extract_parallel_double_wall_lines(plain_segs)
-        alt_input = paired if len(paired) >= 16 else plain_segs
-        alt_polys, alt_labels, alt_cnt = _polygonize_pdf_wall_subset(
-            alt_input, all_segs_mm, labels, room_hint_pts
+        achrom_segs = [(p0, p1) for p0, p1, lw in all_segs_mm if lw > 0.0]
+        plain_segs = (
+            achrom_segs
+            if len(achrom_segs) >= max(24, int(len(all_segs_mm) * 0.50))
+            else [(p0, p1) for p0, p1, _lw in all_segs_mm]
         )
-        # If parallel pairing still found 0 rooms, try all non-tiny segments directly
-        if not alt_polys and alt_input is not plain_segs and plain_segs:
-            alt_polys, alt_labels, alt_cnt = _polygonize_pdf_wall_subset(
-                plain_segs, all_segs_mm, labels, room_hint_pts
+        paired = extract_parallel_double_wall_lines(plain_segs)
+        if len(paired) >= 16:
+            p_polys, p_labels, p_cnt = _polygonize_pdf_wall_subset(
+                paired, all_segs_mm, labels, room_hint_pts
             )
-        if len(alt_polys) > len(raw_polys) or (
-            alt_polys and sum(p.area for p in alt_polys) > sum(p.area for p in raw_polys) * 1.4
-        ):
-            raw_polys = alt_polys
-            filtered_labels = alt_labels
-            used_seg_count = alt_cnt
-            wall_method = (
-                "parallel double-wall cavity pairing"
-                if alt_input is paired and len(paired) >= 16
-                else "all-stroke CAD vector wall recovery"
+            if _cand_rank(p_polys) > _cand_rank(raw_polys):
+                raw_polys, filtered_labels, used_seg_count = p_polys, p_labels, p_cnt
+                wall_method = "parallel double-wall cavity pairing"
+
+        # If double-wall pairing missed >15% of architectural room labels (e.g. UK/EU Revit
+        # stud/glass partitions drawn as single 0.05 pt lines), fuse paired + achromatic strokes
+        # >= 420 mm. Guard against desk-grid fragmentation collapsing total floor area >30%!
+        cur_dist_lbl = _count_distinct_labeled_rooms(raw_polys, room_hint_pts)
+        cur_area = sum(p.area for p in raw_polys)
+        already_rich_unlabeled = (
+            len(raw_polys) >= 12 and cur_area >= 80_000_000.0 and len(room_hint_pts) < 4
+        )
+        still_missing_rooms = (not raw_polys) or (
+            (not already_rich_unlabeled)
+            and len(room_hint_pts) >= 3
+            and cur_dist_lbl < max(3, int(len(room_hint_pts) * 0.85))
+        )
+        if still_missing_rooms and plain_segs:
+            long_struct = [
+                (p0, p1)
+                for p0, p1 in plain_segs
+                if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 420.0
+            ]
+            fused_input = (list(paired) + long_struct) if long_struct else plain_segs
+            f_polys, f_labels, f_cnt = _polygonize_pdf_wall_subset(
+                fused_input, all_segs_mm, labels, room_hint_pts
             )
+            if not f_polys and fused_input is not plain_segs:
+                f_polys, f_labels, f_cnt = _polygonize_pdf_wall_subset(
+                    plain_segs, all_segs_mm, labels, room_hint_pts
+                )
+            f_area = sum(p.area for p in f_polys)
+            no_area_collapse = (not raw_polys) or (f_area >= cur_area * 0.70)
+            if no_area_collapse and _cand_rank(f_polys) > _cand_rank(raw_polys):
+                raw_polys, filtered_labels, used_seg_count = f_polys, f_labels, f_cnt
+                wall_method = "architectural wall + partition fusion"
 
     if not raw_polys:
         raise ValueError(
@@ -773,6 +861,29 @@ def _build_pdf_rooms_and_walls(
         (txt, Point2D(x_mm=round(pt.x_mm - ox, 1), y_mm=round(pt.y_mm - oy, 1)), hint)
         for txt, pt, hint in labels
     ]
+    shifted_segs: list[tuple[Point2D, Point2D]] = (
+        [
+            (
+                Point2D(x_mm=round(p0.x_mm - ox, 1), y_mm=round(p0.y_mm - oy, 1)),
+                Point2D(x_mm=round(p1.x_mm - ox, 1), y_mm=round(p1.y_mm - oy, 1)),
+            )
+            for p0, p1, _lw in all_segs_mm[:8000]
+        ]
+        if all_segs_mm
+        else []
+    )
+
+    # First-class staircase detection on vector PDF geometry (locks stair rooms, carves stairwells
+    # out of merged open-plan blobs, and adds unwalled open-landing staircases)
+    geom_stair_indices: set[int] = set()
+    if shifted_segs:
+        stair_res = integrate_detected_stairwells(shifted_polys, all_lines=shifted_segs)
+        if stair_res.locked_room_indices or stair_res.new_stair_polys:
+            shifted_polys = list(stair_res.updated_room_polys)
+            geom_stair_indices.update(stair_res.locked_room_indices)
+            for new_sp in stair_res.new_stair_polys:
+                geom_stair_indices.add(len(shifted_polys))
+                shifted_polys.append(new_sp)
 
     poly_labels: dict[int, list[str]] = {i: [] for i in range(len(shifted_polys))}
     for txt, pt, is_hint in shifted_labels:
@@ -808,10 +919,21 @@ def _build_pdf_rooms_and_walls(
             has_text = cls.confidence >= 0.75
             if has_text:
                 locked_room_ids.add(rid)
+        elif (idx - 1) in geom_stair_indices:
+            raw_lbl = "Stairwell"
+            norm_type = RoomType.STAIRWELL
+            has_text = True
+            locked_room_ids.add(rid)
         else:
             raw_lbl = f"Room {idx} (Unlabelled)"
             norm_type = RoomType.STORAGE
             has_text = False
+
+        if (idx - 1) in geom_stair_indices and not has_text:
+            raw_lbl = "Stairwell"
+            norm_type = RoomType.STAIRWELL
+            has_text = True
+            locked_room_ids.add(rid)
 
         conf: Literal["high", "medium", "low"] = score_room_detection_confidence(
             poly,
@@ -844,14 +966,7 @@ def _build_pdf_rooms_and_walls(
 
     # Detect geometric architectural signs (stair treads, lift X, tubs, beds, desks, tables)
     signs_by_room: dict[str, list[ArchitecturalSign]] = {}
-    if all_segs_mm and len(locked_room_ids) < len(rooms):
-        shifted_segs: list[tuple[Point2D, Point2D]] = [
-            (
-                Point2D(x_mm=round(p0.x_mm - ox, 1), y_mm=round(p0.y_mm - oy, 1)),
-                Point2D(x_mm=round(p1.x_mm - ox, 1), y_mm=round(p1.y_mm - oy, 1)),
-            )
-            for p0, p1, _lw in all_segs_mm[:8000]
-        ]
+    if shifted_segs and len(locked_room_ids) < len(rooms):
         for r in rooms:
             if r.id in locked_room_ids:
                 continue
@@ -874,6 +989,7 @@ def _build_pdf_rooms_and_walls(
         std=std,
         flags=local_flags,
         source_hint=source_hint,
+        extra_doc_texts=[txt for txt, _pt, _h in shifted_labels],
         allow_topology_inference=True,
     )
 

@@ -487,3 +487,101 @@ def extract_ifc_semantic_elements(
         windows.append((_floor_for(w_ent), pt))
 
     return signs, doors, windows
+
+
+def extract_ifc_stair_footprints_by_storey(
+    ifc_file: Any,
+    settings: Any,
+    storey_codes_by_id: dict[int, str],
+) -> dict[str, list[tuple[list[Point2D], float]]]:
+    """Extract clustered 2D XY stairwell footprints per storey from BIM IfcStair/IfcStairFlight."""
+    import ifcopenshell.geom
+
+    elem_to_floor: dict[int, str] = {}
+    for rel in safe_ifc_by_type(ifc_file, "IfcRelContainedInSpatialStructure"):
+        st = getattr(rel, "RelatingStructure", None)
+        if st is not None and st.is_a("IfcBuildingStorey"):
+            fl = storey_codes_by_id.get(int(st.id()), "GF")
+            for relem in getattr(rel, "RelatedElements", ()) or ():
+                elem_to_floor[int(relem.id())] = fl
+
+    # Map child flights/members back to their parent IfcStair's storey via IfcRelAggregates
+    for rel in safe_ifc_by_type(ifc_file, "IfcRelAggregates"):
+        parent = getattr(rel, "RelatingObject", None)
+        if parent is not None and int(parent.id()) in elem_to_floor:
+            pfl = elem_to_floor[int(parent.id())]
+            for child in getattr(rel, "RelatedObjects", ()) or ():
+                elem_to_floor.setdefault(int(child.id()), pfl)
+
+    stair_ents: list[Any] = list(safe_ifc_by_type(ifc_file, "IfcStairFlight"))
+    for st_ent in safe_ifc_by_type(ifc_file, "IfcStair"):
+        if getattr(st_ent, "Representation", None) is not None:
+            stair_ents.append(st_ent)
+    if not stair_ents:
+        return {}
+
+    raw_by_storey: dict[str, list[tuple[Polygon, float]]] = defaultdict(list)
+    for st_ent in stair_ents[:150]:
+        floor_code = elem_to_floor.get(int(st_ent.id()))
+        if floor_code is None:
+            st = get_ifc_storey(st_ent)
+            floor_code = storey_codes_by_id.get(int(st.id()), "GF") if st is not None else "GF"
+        try:
+            shape: Any = ifcopenshell.geom.create_shape(settings, st_ent)
+            geom = getattr(shape, "geometry", None)
+            verts = getattr(geom, "verts", None) or ()
+            faces = getattr(geom, "faces", None) or ()
+            fp = extract_ifc_mesh_footprint_mm(verts, faces)
+            if fp is None:
+                continue
+            pts, h_mm = fp
+            poly = Polygon([(p.x_mm, p.y_mm) for p in pts])
+            if not poly.is_valid:
+                poly = poly.buffer(0.0)
+            if isinstance(poly, Polygon) and 1_200_000.0 <= poly.area <= 40_000_000.0:
+                raw_by_storey[floor_code].append((poly, h_mm))
+        except Exception:
+            _logger.debug("Skipping IFC stair with unreadable mesh geometry.", exc_info=True)
+            continue
+
+    out: dict[str, list[tuple[list[Point2D], float]]] = {}
+    for fl, items in raw_by_storey.items():
+        # Cluster nearby flights (<= 1.2 m) belonging to the same stair core on this storey
+        n = len(items)
+        adj: dict[int, set[int]] = {i: set() for i in range(n)}
+        for i in range(n):
+            for j in range(i + 1, n):
+                if items[i][0].distance(items[j][0]) <= 1200.0:
+                    adj[i].add(j)
+                    adj[j].add(i)
+        seen: set[int] = set()
+        merged_list: list[tuple[list[Point2D], float]] = []
+        for i in range(n):
+            if i in seen:
+                continue
+            stack = [i]
+            comp: list[int] = []
+            while stack:
+                u = stack.pop()
+                if u in seen:
+                    continue
+                seen.add(u)
+                comp.append(u)
+                stack.extend(adj[u] - seen)
+            comb = unary_union([items[k][0] for k in comp])
+            env = comb.minimum_rotated_rectangle if len(comp) >= 2 else items[comp[0]][0]
+            if (
+                isinstance(env, Polygon)
+                and env.is_valid
+                and 1_500_000.0 <= env.area <= 38_000_000.0
+            ):
+                ring = list(env.exterior.coords)[:-1]
+                if len(ring) >= 3:
+                    pts_out = [
+                        Point2D(x_mm=round(float(x), 1), y_mm=round(float(y), 1)) for x, y in ring
+                    ]
+                    avg_h = max(2400.0, min(5000.0, sum(items[k][1] for k in comp) / len(comp)))
+                    merged_list.append((pts_out, avg_h))
+        if merged_list:
+            out[fl] = merged_list
+    return out

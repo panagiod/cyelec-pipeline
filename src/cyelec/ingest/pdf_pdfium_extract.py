@@ -118,11 +118,25 @@ def _extract_path_object_segments(
     scale_factor = math.sqrt(det) if det > 1e-12 else 1.0
 
     # Determine effective CAD pen weight (treating narrow solid-filled Revit/ArchiCAD wall bars
-    # as thick structural wall edges >= 0.50 pt).
+    # as thick structural wall edges >= 0.50 pt). High-saturation colored strokes (magenta benches,
+    # bright red/green/cyan MEP/annotation overlays) are tagged with negative linewidth so
+    # achromatic structural wall/partition fusion ignores them while sign detection still sees them.
     if is_stroked:
         sw = ctypes.c_float(0.0)
         raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(sw))
         eff_lw = max(0.05, float(sw.value) * scale_factor)
+        cr = ctypes.c_uint(0)
+        cg = ctypes.c_uint(0)
+        cb = ctypes.c_uint(0)
+        ca = ctypes.c_uint(255)
+        if raw.FPDFPageObj_GetStrokeColor(
+            obj, ctypes.byref(cr), ctypes.byref(cg), ctypes.byref(cb), ctypes.byref(ca)
+        ):
+            r_v, g_v, b_v = int(cr.value), int(cg.value), int(cb.value)
+            # Only tag pure neon magenta (#FF00FF cabinetry/equipment overlays); preserve cyan/blue
+            # which UK/EU architectural PDFs routinely use for proposed new partition walls!
+            if r_v >= 220 and b_v >= 220 and g_v <= 50:
+                eff_lw = -eff_lw
     else:
         bx0, by0, bx1, by1 = _get_object_bounds_pt(obj)
         bw = abs(bx1 - bx0)
