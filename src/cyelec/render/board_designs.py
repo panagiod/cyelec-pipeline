@@ -44,6 +44,8 @@ _ROLE_META: dict[str, tuple[str, str]] = {
 _SLOT_STYLE: dict[str, tuple[str, str]] = {
     "incomer": ("#fee2e2", "#dc2626"),
     "rcd_s": ("#fef3c7", "#d97706"),
+    "phase_switch": ("#fef2f2", "#b91c1c"),
+    "phase_rccb": ("#fef3c7", "#d97706"),
     "ats": ("#fef3c7", "#b45309"),
     "spd": ("#ffedd5", "#ea580c"),
     "pv_isol": ("#fef9c3", "#ca8a04"),
@@ -51,6 +53,7 @@ _SLOT_STYLE: dict[str, tuple[str, str]] = {
     "meter": ("#e0f2fe", "#0284c7"),
     "knx": ("#ccfbf1", "#0d9488"),
     "rcbo": ("#ffffff", "#334155"),
+    "mcb": ("#eff6ff", "#2563eb"),
     "spare": ("#f1f5f9", "#94a3b8"),
 }
 
@@ -311,15 +314,36 @@ def _render_board_elevation_svg(
         f'style="font-size:7px;font-weight:700;fill:#166534;">{esc(pe_lbl)}</text>'
     )
 
-    rail_x0 = ex + 26.0
-    rail_w = ew - 38.0
+    rail_x0 = ex + 42.0
+    rail_w = ew - 52.0
     ry = cy0 + 26.0
     for row in brd.rows:
         cap_m = max(12, row.modules_capacity)
         parts.append(
-            f'  <text x="{ex + 12:.1f}" y="{ry + 28:.1f}" text-anchor="middle" '
+            f'  <text x="{ex + 20:.1f}" y="{ry + 19:.1f}" text-anchor="middle" '
             f'class="th">R{row.row_no}</text>'
         )
+        r_tag = row.rail_label or (row.rail_phase if row.rail_phase != "N/A" else "")
+        if r_tag:
+            pill_lbl = "3P" if r_tag.startswith("MAIN") else ("SP" if r_tag == "SPARE" else r_tag)
+            pill_col = _PHASE_COLOR.get(row.rail_phase, "#64748b")
+            if pill_lbl == "SP":
+                pill_col = "#94a3b8"
+            elif pill_lbl.startswith("KNX"):
+                pill_col = "#0d9488"
+                pill_lbl = "KNX"
+            elif pill_lbl.startswith("3P"):
+                pill_col = "#1b365d"
+                pill_lbl = "3P"
+            parts.append(
+                f'  <rect x="{ex + 5:.1f}" y="{ry + 24:.1f}" width="30" height="13" rx="2.5" '
+                f'fill="{pill_col}" />'
+            )
+            p_fs = 6.5 if len(pill_lbl) <= 3 else 5.6
+            parts.append(
+                f'  <text x="{ex + 20:.1f}" y="{ry + 33:.1f}" text-anchor="middle" '
+                f'style="font-size:{p_fs}px;font-weight:700;fill:#ffffff;">{esc(pill_lbl)}</text>'
+            )
         parts.append(
             f'  <rect x="{rail_x0 - 3:.1f}" y="{ry + 17:.1f}" width="{rail_w + 6:.1f}" '
             'height="16" fill="#cbd5e1" stroke="#94a3b8" stroke-width="0.7" />'
@@ -343,10 +367,18 @@ def _render_board_elevation_svg(
                 if sl.kind not in ("meter", "knx"):
                     tw = min(14.0, max(5.0, sw * 0.42))
                     tx = sx + (sw - tw) / 2.0
+                    tgl_col = (
+                        "#dc2626" if sl.kind in ("incomer", "phase_switch") else "#1e293b"
+                    )
                     parts.append(
                         f'  <rect x="{tx:.1f}" y="{ry + 20.5:.1f}" width="{tw:.1f}" '
-                        'height="6.5" rx="1" fill="#1e293b" />'
+                        f'height="6.5" rx="1" fill="{tgl_col}" />'
                     )
+                    if sl.kind in ("phase_rccb", "rcd_s") and sw >= 18.0:
+                        parts.append(
+                            f'  <circle cx="{sx + sw - 5.5:.1f}" cy="{ry + 23.8:.1f}" r="2.2" '
+                            'fill="#2563eb" />'
+                        )
             top_t, bot_t = _slot_lines(sl)
             cx_m = sx + sw / 2.0
             if top_t:
@@ -492,10 +524,10 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
     )
     sub_lines, sub_fs = fit_text_lines(
         sub_str,
-        820.0,
+        690.0,
         9.5,
         max_lines=1,
-        min_font_px=7.8,
+        min_font_px=7.5,
     )
     title_lh = round(title_fs * 1.25, 1)
     sub_lh = round(sub_fs * 1.35, 1)
@@ -548,23 +580,26 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
         )
     ky, kt = sub_y0 - 8.0, sub_y0 - 1.0
     for kx, fill, extra, lbl in (
-        (856, "#92400e", "", "L1"),
-        (896, "#1e293b", "", "L2"),
-        (936, "#64748b", "", "L3"),
-        (976, "#1d4ed8", "", "3P"),
-        (1020, "#fee2e2", ' stroke="#dc2626"', t_pair("Incomer", "Γενικός", lang)),
-        (1088, "#ede9fe", ' stroke="#7c3aed"', t_pair("Feeder", "Παροχή", lang)),
+        (726, "#92400e", "", "L1"),
+        (760, "#1e293b", "", "L2"),
+        (794, "#64748b", "", "L3"),
+        (828, "#1d4ed8", "", "3P"),
+        (866, "#fee2e2", ' stroke="#dc2626"', t_pair("Switch", "Διακ.", lang)),
+        (926, "#fef3c7", ' stroke="#d97706"', t_pair("RCCB", "ΔΔΕ", lang)),
+        (984, "#eff6ff", ' stroke="#2563eb"', "MCB"),
+        (1036, "#ffffff", ' stroke="#334155"', "RCBO"),
+        (1092, "#ede9fe", ' stroke="#7c3aed"', t_pair("Feeder", "Παροχή", lang)),
         (
-            1152,
+            1158,
             "#f1f5f9",
             ' stroke="#94a3b8" stroke-dasharray="2,2"',
             t_pair("Spare", "Εφεδρ.", lang),
         ),
     ):
         parts.append(
-            f'  <rect x="{kx}" y="{ky:.1f}" width="12" height="8" fill="{fill}"{extra} />'
+            f'  <rect x="{kx}" y="{ky:.1f}" width="11" height="8" fill="{fill}"{extra} />'
         )
-        parts.append(f'  <text x="{kx + 16}" y="{kt:.1f}" class="xs">{esc(lbl)}</text>')
+        parts.append(f'  <text x="{kx + 14}" y="{kt:.1f}" class="xs">{esc(lbl)}</text>')
     parts.append(
         f'  <line x1="10" y1="{hdr_line_y:.1f}" x2="{svg_w - 10}" y2="{hdr_line_y:.1f}" '
         'stroke="#cbd5e1" stroke-width="1.4" />'
@@ -724,23 +759,29 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
             hy -= 2.8
 
         # Left side: scaled DIN rails & individual module rectangles
-        rx0, rw = 10.0, 188.0
+        rx0, rw = 19.0, 179.0
         ry = y_top - 16.0 - head_extra
         for row in brd.rows:
             cap_m = max(12, row.modules_capacity)
             mm_per_m = rw / float(cap_m)
+            r_tag = row.rail_label or (row.rail_phase if row.rail_phase != "N/A" else "")
+            r_lbl = f"R{row.row_no} {r_tag}".strip()
+            msp.add_text(
+                r_lbl, dxfattribs={"layer": "E-DB-TEXT", "height": 1.35}
+            ).set_placement((8.5, ry - 7.0))
             msp.add_line(
                 (rx0, ry - 6.5), (rx0 + rw, ry - 6.5), dxfattribs={"layer": "E-DIN-RAIL"}
             )
             for sl in row.slots:
                 sx0 = rx0 + (sl.slot_start_m - 1) * mm_per_m + 0.25
                 sx1 = rx0 + (sl.slot_start_m - 1 + sl.width_m) * mm_per_m - 0.25
+                incomer_kinds = ("incomer", "rcd_s", "phase_switch", "phase_rccb", "spd", "ats")
                 lyr = (
                     "E-DIN-SPARE"
                     if sl.kind == "spare"
                     else (
                         "E-DIN-INCOMER"
-                        if sl.kind in ("incomer", "rcd_s", "spd", "ats")
+                        if sl.kind in incomer_kinds
                         else ("E-DIN-FEEDER" if sl.kind in ("feeder", "pv_isol") else "E-DIN-RCBO")
                     )
                 )

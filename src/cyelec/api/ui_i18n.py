@@ -290,6 +290,18 @@ _STATIC_HTML_EL_MAP: tuple[tuple[str, str], ...] = (
     ("Minimum 3×80A (55.4 kVA)", "Ελάχιστο 3×80A (55.4 kVA)"),
     ("Minimum 3×100A (69.3 kVA)", "Ελάχιστο 3×100A (69.3 kVA)"),
     (
+        "Board Architecture (Per-Phase Rails · RCBO vs MCB)",
+        "Αρχιτεκτονική Πίνακα (Ράγες ανά Φάση · RCBO ή MCB)",
+    ),
+    (
+        "Per-Phase Isolators (Q-L1/L2/L3) + Individual 30mA RCBOs",
+        "Διακόπτες ανά Φάση (Q-L1/L2/L3) + Ατομικά RCBO 30mA",
+    ),
+    (
+        "Per-Phase 30mA RCCBs (F-L1/L2/L3) + 1P MCBs",
+        "ΔΔΕ 30mA ανά Φάση (F-L1/L2/L3) + Αυτόματες Ασφάλειες MCB 1P",
+    ),
+    (
         "Apply Auto Corridor Cg Grouping (Trunking / Tray Mode)",
         "Αυτόματος Συντελεστής Ομαδοποίησης Cg Διαδρόμου (Σχάρα / Κανάλι)",
     ),

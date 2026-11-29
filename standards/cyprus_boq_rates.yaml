@@ -35,6 +35,8 @@ switchgear_eur:
   sub_board_3p: 280.00
   main_isolator_4p: 75.00
   main_isolator_2p: 45.00
+  phase_isolator_2p: 32.00
+  rccb_30ma_2p: 58.00
   spd_type2_3p: 145.00
   spd_type2_1p: 95.00
   rcbo_30ma_1p: 38.00

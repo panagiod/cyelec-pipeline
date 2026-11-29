@@ -319,9 +319,12 @@ def _svg_box_text(
     ]
 
 
-def _row_label(row_no: int, used: int, cap: int, items: list[str]) -> str:
+def _row_label(
+    row_no: int, used: int, cap: int, items: list[str], rail_label: str = ""
+) -> str:
     """Full DIN-rail row label listing EVERY circuit item (wrapped by the caller)."""
-    return f"Row {row_no} ({used}/{cap}M): " + ", ".join(items)
+    tag = f" [{rail_label}]" if rail_label else ""
+    return f"Row {row_no}{tag} ({used}/{cap}M): " + ", ".join(items)
 
 
 _RAIL_W = 556.0
@@ -348,7 +351,7 @@ def _card_layout(brd: DinRailBoardLayout) -> _CardText:
     sel_lines = wrap_text_to_width(sel_full, _CARD_TXT_W, 8.6, bold=True)
     row_lines = [
         wrap_text_to_width(
-            _row_label(r.row_no, r.modules_used, r.modules_capacity, r.items),
+            _row_label(r.row_no, r.modules_used, r.modules_capacity, r.items, r.rail_label),
             _RAIL_W - 8.0,
             8.5,
         )

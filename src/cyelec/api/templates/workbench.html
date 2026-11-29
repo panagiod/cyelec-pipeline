@@ -196,6 +196,12 @@ __WORKBENCH_CSS__  </style>
         <option value="min100">Minimum 3×100A (69.3 kVA)</option>
       </select>
 
+      <label for="boardProtMode">Board Architecture (Per-Phase Rails · RCBO vs MCB)</label>
+      <select id="boardProtMode">
+        <option value="rcbo" selected>Per-Phase Isolators (Q-L1/L2/L3) + Individual 30mA RCBOs</option>
+        <option value="rccb_mcb">Per-Phase 30mA RCCBs (F-L1/L2/L3) + 1P MCBs</option>
+      </select>
+
       <label style="display:flex;align-items:center;gap:6px;margin-top:8px;cursor:pointer;">
         <input id="corridorCgChk" type="checkbox" style="width:auto;" />
         <span>Apply Auto Corridor Cg Grouping (Trunking / Tray Mode)</span>

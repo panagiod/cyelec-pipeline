@@ -364,6 +364,44 @@ def run_phase1_pipeline(
         sub_mains_by_board={sm.board_id: sm for sm in solved_sub_mains},
     )
 
+    # Apply chosen final-circuit protection topology (individual RCBOs vs per-phase RCCB + MCBs)
+    prot_flags: list[ReviewFlag] = []
+    if residential_brief.final_circuit_protection == "rccb_mcb":
+        from cyelec.solver.residential_engineering import is_dedicated_rcbo_circuit
+
+        updated_ckts: list[SolvedCircuit] = []
+        mcb_count = 0
+        for c in solved_circuits:
+            if c.spec.rcd_protected and not is_dedicated_rcbo_circuit(c):
+                mcb_count += 1
+                updated_ckts.append(
+                    c.model_copy(
+                        update={
+                            "device_label": (
+                                f"{c.breaker_in_a}A Type {c.breaker_curve.value} MCB "
+                                f"(via F-{c.phase.value} 30mA RCCB)"
+                            )
+                        }
+                    )
+                )
+            else:
+                updated_ckts.append(c)
+        solved_circuits = updated_ckts
+        prot_flags.append(
+            ReviewFlag(
+                code="EAC_SPLIT_PHASE_RCCB_MCB_MODE",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="BS 7671 Reg 314.1, 531.3.2 & 536.4.202 / Cyprus EAC",
+                message=(
+                    f"Per-phase 2P 30 mA Type-A RCCB (F-L1/F-L2/F-L3) + 1P MCB topology active "
+                    f"({mcb_count} final circuits on group RCCBs; EV, Pool, Fire, Emergency, "
+                    f"Smoke & 3P circuits retained on dedicated RCBOs). Verify standing earth "
+                    f"leakage per RCCB <= 9 mA (0.3 x IΔn)."
+                ),
+            )
+        )
+
     # 4. Cyprus EAC supply & escalation checks
     eac_compliance = evaluate_eac_compliance(
         effective_building,
@@ -398,6 +436,7 @@ def run_phase1_pipeline(
     ]
     if extra_flags:
         review_flags.extend(extra_flags)
+    review_flags.extend(prot_flags)
     review_flags.extend(eac_compliance.flags)
     if phase_balance is not None:
         review_flags.extend(phase_balance.flags)

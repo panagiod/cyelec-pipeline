@@ -363,6 +363,8 @@ def _device_kind_and_type(c: SolvedCircuit) -> tuple[str, str]:
         return "BS 88-2 Fuse", "gG"
     if c.breaker_curve == BreakerCurve.MCCB or c.breaker_in_a > 63:
         return "MCCB", "TM"
+    if "MCB" in c.device_label and "RCBO" not in c.device_label:
+        return ("MCB (RCCB)" if c.spec.rcd_protected else "MCB"), c.breaker_curve.value
     kind = "RCBO" if c.spec.rcd_protected else "MCB"
     return kind, c.breaker_curve.value
 
@@ -587,6 +589,13 @@ def _render_per_board_table_a_html(
             else f"{iec_din_incomer_rating_a(eac.recommended_main_breaker_a)} A "
             f"{'4P' if is_3p_brd else '2P'} Isolator"
         )
+        if layout is not None:
+            ph_rccbs = [sl.code for r in layout.rows for sl in r.slots if sl.kind == "phase_rccb"]
+            ph_sws = [sl.code for r in layout.rows for sl in r.slots if sl.kind == "phase_switch"]
+            if ph_rccbs:
+                incomer_desc += f" + {'/'.join(ph_rccbs)} (2P 30mA Type-A RCCB)"
+            elif ph_sws:
+                incomer_desc += f" + {'/'.join(ph_sws)} (2P Phase Isolators)"
         ipf_ka = (
             layout.incoming_ipf_ka
             if layout is not None

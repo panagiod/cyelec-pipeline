@@ -233,10 +233,13 @@ _COMMERCIAL_BUILDING_TYPES: frozenset[BuildingType] = frozenset(
 _SlotKind = Literal[
     "incomer",
     "rcd_s",
+    "phase_switch",
+    "phase_rccb",
     "spd",
     "pv_isol",
     "feeder",
     "rcbo",
+    "mcb",
     "knx",
     "ats",
     "meter",
@@ -260,6 +263,10 @@ def _device_power_loss_w(kind: _SlotKind, rating_a: int | None, is_3p: bool) -> 
         return 6.0
     if kind == "rcd_s":
         return 3.8 if is_3p else 2.2
+    if kind == "phase_switch":
+        return 3.2 if r >= 80 else 2.2
+    if kind == "phase_rccb":
+        return 3.8 if r >= 80 else 2.8
     if kind == "incomer":
         if r >= 160:
             return 18.0
@@ -272,6 +279,12 @@ def _device_power_loss_w(kind: _SlotKind, rating_a: int | None, is_3p: bool) -> 
         if r >= 63:
             return 7.5 if is_3p else 4.2
         return 5.0 if is_3p else 2.8
+    if kind == "mcb":
+        if r <= 10:
+            return 1.2
+        if r <= 20:
+            return 1.9
+        return 3.0
     # Final RCBO
     if is_3p:
         return round(4.5 + 0.14 * r, 1)
@@ -280,6 +293,29 @@ def _device_power_loss_w(kind: _SlotKind, rating_a: int | None, is_3p: bool) -> 
     if r <= 20:
         return 2.4
     return 3.8
+
+
+_DEDICATED_RCBO_CATEGORIES: frozenset[CircuitCategory] = frozenset(
+    {
+        CircuitCategory.EV_CHARGER,
+        CircuitCategory.POOL,
+        CircuitCategory.FIRE_ALARM,
+        CircuitCategory.EMERGENCY_LIGHTING,
+        CircuitCategory.SMOKE_DETECTION,
+        CircuitCategory.UPS_SERVER,
+        CircuitCategory.PV,
+    }
+)
+
+
+def is_dedicated_rcbo_circuit(c: SolvedCircuit) -> bool:
+    """Return True if a circuit must keep a dedicated RCBO even in split-phase RCCB+MCB mode."""
+    if c.spec.is_three_phase or c.breaker_in_a > 63:
+        return True
+    if c.spec.category in _DEDICATED_RCBO_CATEGORIES:
+        return True
+    desc_l = c.spec.description.lower()
+    return "smoke" in desc_l or "fire" in desc_l or "emergency" in desc_l
 
 
 def _phase_literal(phase: PhaseAssignment) -> _SlotPhase:
@@ -306,12 +342,50 @@ def _board_phase_loads_a(circuits: list[SolvedCircuit]) -> dict[str, float]:
     return {k: round(v, 1) for k, v in acc.items()}
 
 
+def _make_din_row(
+    row_no: int,
+    mpr: int,
+    cur_items: list[str],
+    cur_slots: list[BoardModuleSlot],
+    cur_used: int,
+    *,
+    rail_label: str = "",
+    rail_phase: _SlotPhase = "N/A",
+) -> DinRailRow:
+    """Build a single DinRailRow padded with trailing spare modules up to mpr."""
+    trail_spare = mpr - cur_used
+    final_slots = list(cur_slots)
+    if trail_spare > 0:
+        final_slots.append(
+            BoardModuleSlot(
+                slot_start_m=cur_used + 1,
+                width_m=trail_spare,
+                kind="spare",
+                code="SPARE",
+                label=f"{trail_spare}M",
+                phase="N/A",
+                power_loss_w=0.0,
+            )
+        )
+    return DinRailRow(
+        row_no=row_no,
+        rail_label=rail_label,
+        rail_phase=rail_phase,
+        modules_used=cur_used,
+        modules_capacity=mpr,
+        items=cur_items,
+        slots=final_slots,
+    )
+
+
 def _pack_din_slots(
     raw_slots: list[tuple[str, BoardModuleSlot]],
     *,
     modules_per_row: int = 18,
     min_spare_ratio: float = 0.20,
     min_rows: int = 2,
+    default_rail_label: str = "MAIN / 3P",
+    default_rail_phase: _SlotPhase = "3P",
 ) -> tuple[list[DinRailRow], int, int, int, float]:
     """Pack physical DIN/MCCB device slots onto rails preserving >=20% spare capacity."""
     used_total = sum(sl.width_m for _, sl in raw_slots)
@@ -329,27 +403,16 @@ def _pack_din_slots(
 
     def _flush_row() -> None:
         nonlocal row_no, cur_items, cur_slots, cur_used
-        trail_spare = mpr - cur_used
-        final_slots = list(cur_slots)
-        if trail_spare > 0:
-            final_slots.append(
-                BoardModuleSlot(
-                    slot_start_m=cur_used + 1,
-                    width_m=trail_spare,
-                    kind="spare",
-                    code="SPARE",
-                    label=f"{trail_spare}M",
-                    phase="N/A",
-                    power_loss_w=0.0,
-                )
-            )
+        rlbl = default_rail_label if row_no == 1 else "3P OUT"
         rows.append(
-            DinRailRow(
-                row_no=row_no,
-                modules_used=cur_used,
-                modules_capacity=mpr,
-                items=cur_items,
-                slots=final_slots,
+            _make_din_row(
+                row_no,
+                mpr,
+                cur_items,
+                cur_slots,
+                cur_used,
+                rail_label=rlbl,
+                rail_phase=default_rail_phase,
             )
         )
         row_no += 1
@@ -373,6 +436,261 @@ def _pack_din_slots(
         rows.append(
             DinRailRow(
                 row_no=rno,
+                rail_label="SPARE",
+                rail_phase="N/A",
+                modules_used=0,
+                modules_capacity=mpr,
+                items=["SPARE RAIL (20%+ Expansion)"],
+                slots=[
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=mpr,
+                        kind="spare",
+                        code="SPARE",
+                        label=f"SPARE RAIL ({mpr}M)",
+                        phase="N/A",
+                        power_loss_w=0.0,
+                    )
+                ],
+            )
+        )
+
+    total_cap = len(rows) * mpr
+    spare = max(0, total_cap - used_total)
+    total_loss_w = round(sum(sl.power_loss_w for r in rows for sl in r.slots), 1)
+    return rows, used_total, spare, total_cap, total_loss_w
+
+
+def _build_per_phase_groups(
+    header_slots: list[tuple[str, BoardModuleSlot]],
+    board_circuits: list[SolvedCircuit],
+    *,
+    protection_mode: Literal["rcbo", "rccb_mcb"],
+    phase_switch_in_a: int,
+    is_three_phase_board: bool,
+    extra_legend: dict[str, tuple[str, str, str]],
+    aux_slots: list[tuple[str, BoardModuleSlot]] | None = None,
+) -> list[tuple[str, _SlotPhase, list[tuple[str, BoardModuleSlot]]]]:
+    """Organize a board into authentic Cyprus per-phase rails: MAIN/3P, L1, L2, L3 (+ KNX)."""
+    from cyelec.solver.eac_compliance import iec_din_incomer_rating_a
+
+    sw_a = iec_din_incomer_rating_a(phase_switch_in_a)
+    tp_circs = [c for c in board_circuits if c.spec.is_three_phase]
+    sp_circs = [c for c in board_circuits if not c.spec.is_three_phase]
+
+    def _way_sort_key(c: SolvedCircuit) -> tuple[int, str]:
+        ref = c.board_way_ref
+        digits = "".join(ch for ch in ref if ch.isdigit())
+        return (int(digits) if digits else 999, c.spec.circuit_id)
+
+    main_slots = list(header_slots) + [
+        _circuit_slot(c, protection_mode=protection_mode)
+        for c in sorted(tp_circs, key=_way_sort_key)
+    ]
+    main_lbl = "MAIN / 3P" if is_three_phase_board else "MAIN"
+    main_ph: _SlotPhase = "3P" if is_three_phase_board else "L1"
+    groups: list[tuple[str, _SlotPhase, list[tuple[str, BoardModuleSlot]]]] = [
+        (main_lbl, main_ph, main_slots)
+    ]
+
+    if is_three_phase_board and sp_circs:
+        phase_meta: tuple[tuple[_SlotPhase, str], ...] = (
+            ("L1", "Brown"),
+            ("L2", "Black"),
+            ("L3", "Grey"),
+        )
+        for ph, col_name in phase_meta:
+            ph_ckts = sorted(
+                (c for c in sp_circs if _phase_literal(c.phase) == ph),
+                key=_way_sort_key,
+            )
+            rail_slots: list[tuple[str, BoardModuleSlot]] = []
+            if protection_mode == "rccb_mcb":
+                ded_rcbos = [c for c in ph_ckts if is_dedicated_rcbo_circuit(c)]
+                grp_mcbs = [c for c in ph_ckts if not is_dedicated_rcbo_circuit(c)]
+                for c in ded_rcbos:
+                    rail_slots.append(_circuit_slot(c, protection_mode="rcbo"))
+                fcode = f"F-{ph}"
+                rail_slots.append(
+                    (
+                        f"{fcode} {sw_a}A 2P 30mA RCCB",
+                        BoardModuleSlot(
+                            slot_start_m=1,
+                            width_m=2,
+                            kind="phase_rccb",
+                            code=fcode,
+                            label=f"{sw_a}A 30mA",
+                            phase=ph,
+                            rating_a=sw_a,
+                            power_loss_w=_device_power_loss_w("phase_rccb", sw_a, False),
+                        ),
+                    )
+                )
+                extra_legend[fcode] = (
+                    f"{sw_a}A 2P 30mA Type-A RCCB (IEC 61008-1)",
+                    f"Internal {ph} Busbar",
+                    f"Phase {ph} ({col_name}) 30mA Earth-Leakage Group Switch",
+                )
+                for c in grp_mcbs:
+                    rail_slots.append(_circuit_slot(c, protection_mode="rccb_mcb"))
+            else:
+                qcode = f"Q-{ph}"
+                rail_slots.append(
+                    (
+                        f"{qcode} {sw_a}A 2P ISOL",
+                        BoardModuleSlot(
+                            slot_start_m=1,
+                            width_m=2,
+                            kind="phase_switch",
+                            code=qcode,
+                            label=f"{sw_a}A 2P",
+                            phase=ph,
+                            rating_a=sw_a,
+                            power_loss_w=_device_power_loss_w("phase_switch", sw_a, False),
+                        ),
+                    )
+                )
+                extra_legend[qcode] = (
+                    f"{sw_a}A 2P Phase {ph} Switch-Disconnector (IEC 60947-3)",
+                    f"Internal {ph} Busbar",
+                    f"Phase {ph} ({col_name}) Maintenance Isolator Switch",
+                )
+                for c in ph_ckts:
+                    rail_slots.append(_circuit_slot(c, protection_mode="rcbo"))
+            groups.append((ph, ph, rail_slots))
+    elif not is_three_phase_board and sp_circs:
+        ph_ckts = sorted(sp_circs, key=_way_sort_key)
+        rail_slots = []
+        if protection_mode == "rccb_mcb":
+            ded_rcbos = [c for c in ph_ckts if is_dedicated_rcbo_circuit(c)]
+            grp_mcbs = [c for c in ph_ckts if not is_dedicated_rcbo_circuit(c)]
+            for c in ded_rcbos:
+                rail_slots.append(_circuit_slot(c, protection_mode="rcbo"))
+            rail_slots.append(
+                (
+                    f"F-L1 {sw_a}A 2P 30mA RCCB",
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=2,
+                        kind="phase_rccb",
+                        code="F-L1",
+                        label=f"{sw_a}A 30mA",
+                        phase="L1",
+                        rating_a=sw_a,
+                        power_loss_w=_device_power_loss_w("phase_rccb", sw_a, False),
+                    ),
+                )
+            )
+            extra_legend["F-L1"] = (
+                f"{sw_a}A 2P 30mA Type-A RCCB (IEC 61008-1)",
+                "Internal L1 Busbar",
+                "Single-Phase 30mA Earth-Leakage Group Switch",
+            )
+            for c in grp_mcbs:
+                rail_slots.append(_circuit_slot(c, protection_mode="rccb_mcb"))
+        else:
+            for c in ph_ckts:
+                rail_slots.append(_circuit_slot(c, protection_mode="rcbo"))
+        groups.append(("L1", "L1", rail_slots))
+
+    if aux_slots:
+        groups.append(("KNX / AUX", "L1", list(aux_slots)))
+    return groups
+
+
+def _pack_per_phase_din_slots(
+    groups: list[tuple[str, _SlotPhase, list[tuple[str, BoardModuleSlot]]]],
+    *,
+    modules_per_row: int = 18,
+    min_spare_ratio: float = 0.20,
+    min_rows: int = 2,
+) -> tuple[list[DinRailRow], int, int, int, float]:
+    """Pack logical per-phase groups so L1, L2, L3 each start cleanly on their own DIN rail."""
+    used_total = sum(sl.width_m for _, _, g_slots in groups for _, sl in g_slots)
+    max_group_m = max(
+        (sum(sl.width_m for _, sl in g_slots) for _, _, g_slots in groups),
+        default=12,
+    )
+    mpr = modules_per_row
+    if mpr < 24 and max_group_m > 16:
+        mpr = 24
+
+    def _layout_at_width(width_mpr: int) -> list[DinRailRow]:
+        out_rows: list[DinRailRow] = []
+        rno = 1
+        for g_lbl, g_ph, g_slots in groups:
+            if not g_slots:
+                out_rows.append(
+                    _make_din_row(
+                        rno,
+                        width_mpr,
+                        [f"SPARE ({g_lbl})"],
+                        [],
+                        0,
+                        rail_label=g_lbl,
+                        rail_phase=g_ph,
+                    )
+                )
+                rno += 1
+                continue
+            cur_items: list[str] = []
+            cur_slots: list[BoardModuleSlot] = []
+            cur_used = 0
+            sub_idx = 0
+            for item_text, sl in g_slots:
+                if cur_used + sl.width_m > width_mpr and cur_items:
+                    lbl = g_lbl if sub_idx == 0 else f"{g_lbl}+"
+                    out_rows.append(
+                        _make_din_row(
+                            rno,
+                            width_mpr,
+                            cur_items,
+                            cur_slots,
+                            cur_used,
+                            rail_label=lbl,
+                            rail_phase=g_ph,
+                        )
+                    )
+                    rno += 1
+                    sub_idx += 1
+                    cur_items = []
+                    cur_slots = []
+                    cur_used = 0
+                placed = sl.model_copy(update={"slot_start_m": cur_used + 1})
+                cur_items.append(f"{item_text} ({sl.width_m}M)")
+                cur_slots.append(placed)
+                cur_used += sl.width_m
+            if cur_items:
+                lbl = g_lbl if sub_idx == 0 else f"{g_lbl}+"
+                out_rows.append(
+                    _make_din_row(
+                        rno,
+                        width_mpr,
+                        cur_items,
+                        cur_slots,
+                        cur_used,
+                        rail_label=lbl,
+                        rail_phase=g_ph,
+                    )
+                )
+                rno += 1
+        return out_rows
+
+    rows = _layout_at_width(mpr)
+    # If spare ratio is below 20%, first widen 18M -> 24M so every phase rail gains spare ways
+    if mpr == 18 and (len(rows) * mpr - used_total) / max(len(rows) * mpr, 1) < min_spare_ratio:
+        mpr = 24
+        rows = _layout_at_width(mpr)
+
+    req_capacity = math.ceil(used_total / max(1.0 - min_spare_ratio, 0.5))
+    target_rows = max(min_rows, len(rows), math.ceil(req_capacity / float(mpr)))
+    while len(rows) < target_rows:
+        rno = len(rows) + 1
+        rows.append(
+            DinRailRow(
+                row_no=rno,
+                rail_label="SPARE",
+                rail_phase="N/A",
                 modules_used=0,
                 modules_capacity=mpr,
                 items=["SPARE RAIL (20%+ Expansion)"],
@@ -405,6 +723,8 @@ def _enclosure_catalog_spec(
     is_panelboard_61439_2: bool = False,
     is_commercial: bool = False,
     is_outdoor_ip65: bool = False,
+    per_phase_layout: bool = False,
+    protection_mode: Literal["rcbo", "rccb_mcb"] = "rcbo",
 ) -> tuple[str, str, float, str, str, int, str]:
     """Return (enclosure_spec, dims_mm, max_diss_w, ip_rating, std_ref, busbar_a, term_bars)."""
     cap = n_rows * mpr
@@ -446,16 +766,18 @@ def _enclosure_catalog_spec(
             2: ("420 x 380 x 120 mm", 62.0),
             3: ("420 x 520 x 120 mm", 86.0),
             4: ("420 x 660 x 120 mm", 112.0),
+            5: ("420 x 800 x 120 mm", 138.0),
         }
-        dims, max_diss = dims_map.get(n_rows, (f"420 x {160 + n_rows * 130} x 120 mm", 135.0))
+        dims, max_diss = dims_map.get(n_rows, (f"420 x {160 + n_rows * 130} x 120 mm", 155.0))
     else:
         dims_map24 = {
             2: ("540 x 420 x 140 mm", 90.0),
             3: ("540 x 560 x 140 mm", 122.0),
             4: ("540 x 700 x 140 mm", 155.0),
             5: ("540 x 850 x 140 mm", 190.0),
+            6: ("540 x 990 x 140 mm", 225.0),
         }
-        dims, max_diss = dims_map24.get(n_rows, (f"540 x {160 + n_rows * 140} x 140 mm", 220.0))
+        dims, max_diss = dims_map24.get(n_rows, (f"540 x {160 + n_rows * 140} x 140 mm", 240.0))
 
     if is_commercial:
         ip = "IP40 / IK08"
@@ -472,16 +794,50 @@ def _enclosure_catalog_spec(
             f"{n_rows}x{mpr}M ({cap}M total, {spare_pct:.0f}% spare), IP40"
         )
     ways = max(12, cap // 2)
-    bars = (
-        f"{busbar_a}A Insulated 3P+N Fork/Pin Comb Busbars + "
-        f"{ways}-Way Brass Neutral & Earth Terminal Bars"
-    )
+    if per_phase_layout and protection_mode == "rccb_mcb":
+        bars = (
+            f"{busbar_a}A 3P+N Distribution Block + 3× Phase-Grouped 1P Comb Busbars "
+            f"(F-L1/L2/L3 30mA RCCB) + 3× Split Neutral & {ways}-Way PE Bars"
+        )
+    elif per_phase_layout:
+        bars = (
+            f"{busbar_a}A 3P+N Distribution Block + 3× Dedicated L1/L2/L3 1P+N Comb Busbars "
+            f"(Q-L1/L2/L3 Phase Isolators) + {ways}-Way Brass N/PE Bars"
+        )
+    else:
+        bars = (
+            f"{busbar_a}A Insulated 3P+N Fork/Pin Comb Busbars + "
+            f"{ways}-Way Brass Neutral & Earth Terminal Bars"
+        )
     return enc, dims, max_diss, ip, std_ref, busbar_a, bars
 
 
-def _circuit_slot(c: SolvedCircuit) -> tuple[str, BoardModuleSlot]:
-    w = 4 if c.spec.is_three_phase else 2
+def _circuit_slot(
+    c: SolvedCircuit,
+    *,
+    protection_mode: Literal["rcbo", "rccb_mcb"] = "rcbo",
+) -> tuple[str, BoardModuleSlot]:
+    use_mcb = (
+        protection_mode == "rccb_mcb"
+        and c.spec.rcd_protected
+        and not is_dedicated_rcbo_circuit(c)
+    )
     ph = _phase_literal(c.phase)
+    if use_mcb:
+        item = f"{c.spec.circuit_id} {c.breaker_in_a}A {c.breaker_curve.value} MCB"
+        slot = BoardModuleSlot(
+            slot_start_m=1,
+            width_m=1,
+            kind="mcb",
+            code=c.spec.circuit_id,
+            label=f"{c.breaker_in_a}A {c.breaker_curve.value}",
+            phase=ph,
+            circuit_id=c.spec.circuit_id,
+            rating_a=c.breaker_in_a,
+            power_loss_w=_device_power_loss_w("mcb", c.breaker_in_a, False),
+        )
+        return item, slot
+    w = 4 if c.spec.is_three_phase else 2
     item = f"{c.spec.circuit_id} {c.breaker_in_a}A {c.breaker_curve.value} RCBO"
     slot = BoardModuleSlot(
         slot_start_m=1,
@@ -512,8 +868,14 @@ def _build_door_legend(
             way_ref = ""
             if sl.circuit_id and sl.circuit_id in circuits_by_id:
                 c = circuits_by_id[sl.circuit_id]
-                rcd_tag = f" / {c.spec.rcd_idn_ma}mA" if c.spec.rcd_protected else ""
-                dev_spec = f"{c.breaker_in_a}A {c.breaker_curve.value} RCBO{rcd_tag}"
+                if sl.kind == "mcb":
+                    dev_spec = (
+                        f"{c.breaker_in_a}A {c.breaker_curve.value} MCB "
+                        f"(via F-{c.phase.value} 30mA RCCB)"
+                    )
+                else:
+                    rcd_tag = f" / {c.spec.rcd_idn_ma}mA" if c.spec.rcd_protected else ""
+                    dev_spec = f"{c.breaker_in_a}A {c.breaker_curve.value} RCBO{rcd_tag}"
                 cable_spec = f"{c.cable_mm2:g}/{c.cpc_mm2:g} mm² Cu"
                 desc = c.spec.description
                 way_ref = c.board_way_ref
@@ -576,10 +938,47 @@ def _finalize_board(
     is_outdoor_ip65: bool = False,
     modules_per_row: int = 18,
     min_rows: int = 2,
+    per_phase_circuits: list[SolvedCircuit] | None = None,
+    aux_slots: list[tuple[str, BoardModuleSlot]] | None = None,
+    protection_mode: Literal["rcbo", "rccb_mcb"] = "rcbo",
+    is_three_phase_board: bool = True,
 ) -> DinRailBoardLayout:
-    rows, used, spare, cap, loss_w = _pack_din_slots(
-        raw_slots, modules_per_row=modules_per_row, min_rows=min_rows
+    legend_copy = dict(extra_legend)
+    use_per_phase = bool(
+        per_phase_circuits
+        and not is_panelboard_61439_2
+        and not is_outdoor_ip65
+        and any(not c.spec.is_three_phase for c in per_phase_circuits)
     )
+    if use_per_phase and per_phase_circuits is not None:
+        groups = _build_per_phase_groups(
+            raw_slots,
+            per_phase_circuits,
+            protection_mode=protection_mode,
+            phase_switch_in_a=busbar_req_a,
+            is_three_phase_board=is_three_phase_board,
+            extra_legend=legend_copy,
+            aux_slots=aux_slots,
+        )
+        rows, used, spare, cap, loss_w = _pack_per_phase_din_slots(
+            groups, modules_per_row=modules_per_row, min_rows=min_rows
+        )
+    else:
+        combined_slots = list(raw_slots)
+        if per_phase_circuits:
+            for c in per_phase_circuits:
+                combined_slots.append(_circuit_slot(c, protection_mode=protection_mode))
+        if aux_slots:
+            combined_slots.extend(aux_slots)
+        rows, used, spare, cap, loss_w = _pack_din_slots(
+            combined_slots,
+            modules_per_row=modules_per_row,
+            min_rows=min_rows,
+            default_rail_label="MAIN / 3P" if is_three_phase_board else "MAIN",
+            default_rail_phase="3P" if is_three_phase_board else "L1",
+        )
+        groups = []
+
     mpr = rows[0].modules_capacity if rows else modules_per_row
     spare_pct = round(100.0 * spare / max(cap, 1), 1)
     enc, dims, max_diss, ip, std_ref, busbar_a, bars = _enclosure_catalog_spec(
@@ -590,12 +989,25 @@ def _finalize_board(
         is_panelboard_61439_2=is_panelboard_61439_2,
         is_commercial=is_commercial,
         is_outdoor_ip65=is_outdoor_ip65,
+        per_phase_layout=use_per_phase and is_three_phase_board,
+        protection_mode=protection_mode,
     )
     # Bump enclosure size by 1 spare rail if IEC 60890 thermal budget exceeded
     if loss_w > max_diss and not is_panelboard_61439_2:
-        rows, used, spare, cap, loss_w = _pack_din_slots(
-            raw_slots, modules_per_row=max(mpr, 24), min_rows=len(rows) + 1
-        )
+        if use_per_phase and groups:
+            rows, used, spare, cap, loss_w = _pack_per_phase_din_slots(
+                groups, modules_per_row=max(mpr, 24), min_rows=len(rows) + 1
+            )
+        else:
+            combined_retry = list(raw_slots)
+            if per_phase_circuits:
+                for c in per_phase_circuits:
+                    combined_retry.append(_circuit_slot(c, protection_mode=protection_mode))
+            if aux_slots:
+                combined_retry.extend(aux_slots)
+            rows, used, spare, cap, loss_w = _pack_din_slots(
+                combined_retry, modules_per_row=max(mpr, 24), min_rows=len(rows) + 1
+            )
         mpr = rows[0].modules_capacity
         spare_pct = round(100.0 * spare / max(cap, 1), 1)
         enc, dims, max_diss, ip, std_ref, busbar_a, bars = _enclosure_catalog_spec(
@@ -606,12 +1018,14 @@ def _finalize_board(
             is_panelboard_61439_2=is_panelboard_61439_2,
             is_commercial=is_commercial,
             is_outdoor_ip65=is_outdoor_ip65,
+            per_phase_layout=use_per_phase and is_three_phase_board,
+            protection_mode=protection_mode,
         )
 
     if board_role == "secondary_eps":
         std_ref = f"{std_ref} / EAC 2026 Storage EPS"
     c_by_id = {c.spec.circuit_id: c for c in circuits}
-    door_legend = _build_door_legend(rows, c_by_id, extra_legend)
+    door_legend = _build_door_legend(rows, c_by_id, legend_copy)
     return DinRailBoardLayout(
         board_id=board_id,
         floor=floor,
@@ -819,15 +1233,16 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             f"Sub-Main Feeder to Secondary Board {sm.board_id} ({sm.floor})",
         )
     mdb_direct = [c for c in design.circuits if c.spec.board_id == design.building.db_anchor.id]
-    for c in mdb_direct:
-        mdb_slots.append(_circuit_slot(c))
-
+    prot_mode = brief.final_circuit_protection
+    final_prot_lbl = (
+        "Per-Phase 30mA RCCBs + 1P MCBs" if prot_mode == "rccb_mcb" else "Final 30mA RCBOs"
+    )
     max_sm_in = max((sm.breaker_in_a for sm in design.sub_mains), default=40)
     sel_ratio = main_in / max(max_sm_in, 1)
     sel_pass = sel_ratio >= 1.25 or design.include_tt_main_rcd_s
     sel_note = (
         f"Upstream {main_in}A + 100mA Type-S (Δt>=40ms) -> "
-        f"Sub-mains <= {max_sm_in}A -> Final 30mA RCBOs: "
+        f"Sub-mains <= {max_sm_in}A -> {final_prot_lbl}: "
         f"{'PASS (Time+Current Selective)' if sel_pass else 'VERIFY DISCRIMINATION'}"
     )
     layouts.append(
@@ -847,6 +1262,9 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             busbar_req_a=main_in,
             is_panelboard_61439_2=is_pb,
             is_commercial=is_commercial,
+            per_phase_circuits=mdb_direct,
+            protection_mode=prot_mode,
+            is_three_phase_board=is_3p,
         )
     )
 
@@ -887,8 +1305,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             )
         }
         board_circs = [c for c in design.circuits if c.spec.board_id == sb.board_id]
-        for c in board_circs:
-            sb_slots.append(_circuit_slot(c))
+        sb_aux_slots: list[tuple[str, BoardModuleSlot]] = []
         if brief.include_knx and sb.floor in ("GF", design.building.sub_boards[0].floor):
             for k_code, k_title, k_lbl, k_desc in (
                 ("KNX-P", "KNX PSU 640mA", "KNX PSU", "KNX 640mA Bus Power Supply + Choke"),
@@ -905,7 +1322,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                     "KNX 4-Channel Shutter & DALI Dimming Actuator",
                 ),
             ):
-                sb_slots.append(
+                sb_aux_slots.append(
                     (
                         k_title,
                         BoardModuleSlot(
@@ -930,6 +1347,11 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
         max_fin = max((c.breaker_in_a for c in board_circs), default=32)
         up_in = sub_m.breaker_in_a if sub_m else main_in
         sel_ok = up_in >= max_fin
+        sb_prot_txt = (
+            "Per-Phase 30mA RCCBs + 1P MCBs"
+            if prot_mode == "rccb_mcb"
+            else "Per-Phase Isolators + 30mA RCBOs"
+        )
         layouts.append(
             _finalize_board(
                 board_id=sb.board_id,
@@ -944,11 +1366,15 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 min_device_icu_ka=sb_icu,
                 selectivity_pass=sel_ok,
                 selectivity_note=(
-                    f"Sub-main {up_in}A -> Max Final {max_fin}A 30mA RCBO "
-                    f"(Ipf={sb_ipf:.2f} kA <= Icu={sb_icu:.0f} kA)"
+                    f"Sub-main {up_in}A -> {sb_prot_txt} (Max {max_fin}A, "
+                    f"Ipf={sb_ipf:.2f} kA <= Icu={sb_icu:.0f} kA)"
                 ),
                 busbar_req_a=sb_in,
                 is_commercial=is_commercial,
+                per_phase_circuits=board_circs,
+                aux_slots=sb_aux_slots,
+                protection_mode=prot_mode,
+                is_three_phase_board=sb.is_three_phase,
             )
         )
     return layouts
@@ -1176,8 +1602,12 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
             "Local Isolator for Commercial Lighting, Small Power & IT Board",
         )
     }
-    for c in lp_circs:
-        lp_slots.append(_circuit_slot(c))
+    prot_mode = ctx.brief.final_circuit_protection
+    lp_prot_txt = (
+        "Per-Phase 30mA RCCBs + 1P MCBs"
+        if prot_mode == "rccb_mcb"
+        else "Per-Phase Isolators + 30mA RCBOs"
+    )
     lp_ipf = (
         round(lp_sm.downstream_ipf_ka, 2)
         if (lp_sm is not None and lp_sm.downstream_ipf_ka is not None)
@@ -1198,11 +1628,14 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
             min_device_icu_ka=lp_icu,
             selectivity_pass=True,
             selectivity_note=(
-                f"{design.building.db_anchor.id} {lp_feeder_a}A MCCB -> Final 30mA RCBOs "
+                f"{design.building.db_anchor.id} {lp_feeder_a}A MCCB -> {lp_prot_txt} "
                 f"(Ipf={lp_ipf:.2f} kA <= Icu={lp_icu:.0f} kA)"
             ),
             busbar_req_a=lp_feeder_a,
             is_commercial=True,
+            per_phase_circuits=lp_circs,
+            protection_mode=prot_mode,
+            is_three_phase_board=True,
         )
     )
 
@@ -1234,8 +1667,6 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
                 "Local Isolator for 3-Phase Mechanical / VRF HVAC Sub-Board",
             )
         }
-        for c in hvac_circs:
-            hv_slots.append(_circuit_slot(c))
         hv_ipf = (
             round(hv_sm.downstream_ipf_ka, 2)
             if (hv_sm is not None and hv_sm.downstream_ipf_ka is not None)
@@ -1262,6 +1693,9 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
                 busbar_req_a=hv_feeder_a,
                 is_commercial=True,
                 modules_per_row=24 if hv_feeder_a >= 125 else 18,
+                per_phase_circuits=hvac_circs,
+                protection_mode=prot_mode,
+                is_three_phase_board=True,
             )
         )
     return layouts
@@ -1368,8 +1802,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             "6/6 mm² Cu",
             "RES Own Consumption PV Bidirectional Feeder (EAC 2026 Annex 1)",
         )
-    for c in design.circuits:
-        db_slots.append(_circuit_slot(c))
+    db_aux_slots: list[tuple[str, BoardModuleSlot]] = []
     if brief.include_knx:
         for k_code, k_title, k_lbl, k_desc in (
             ("KNX-P", "KNX PSU 640mA", "KNX PSU", "KNX 640mA Bus Power Supply + Choke"),
@@ -1386,7 +1819,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
                 "KNX 4-Channel Shutter & DALI Dimming Actuator",
             ),
         ):
-            db_slots.append(
+            db_aux_slots.append(
                 (
                     k_title,
                     BoardModuleSlot(
@@ -1404,6 +1837,12 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
 
     max_fin = max((c.breaker_in_a for c in design.circuits), default=32)
     sel_ok = main_in >= max_fin
+    prot_mode = brief.final_circuit_protection
+    db_prot_txt = (
+        f"{'Per-Phase' if is_3p else 'Group'} 30mA RCCB + 1P MCBs"
+        if prot_mode == "rccb_mcb"
+        else f"{'Per-Phase Isolators + ' if is_3p else ''}Max Final {max_fin}A 30mA RCBO"
+    )
     layouts.append(
         _finalize_board(
             board_id=design.building.db_anchor.id,
@@ -1418,12 +1857,15 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             min_device_icu_ka=min_icu,
             selectivity_pass=sel_ok,
             selectivity_note=(
-                f"Main {main_in}A + 100mA Type-S -> "
-                f"Max Final {max_fin}A 30mA RCBO "
+                f"Main {main_in}A + 100mA Type-S -> {db_prot_txt} "
                 f"(Ipf={ipf_origin:.1f} kA <= Icu={min_icu:.0f} kA)"
             ),
             busbar_req_a=main_in,
             is_commercial=is_commercial,
+            per_phase_circuits=design.circuits,
+            aux_slots=db_aux_slots,
+            protection_mode=prot_mode,
+            is_three_phase_board=is_3p,
         )
     )
 

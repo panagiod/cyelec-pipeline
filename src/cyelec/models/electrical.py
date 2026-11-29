@@ -243,6 +243,7 @@ class ResidentialSystemsBrief(BaseModel):
     plot_width_m: float = Field(default=18.0, gt=5.0, le=200.0)
     street_setback_m: float = Field(default=6.0, gt=1.0, le=60.0)
     conduit_drafting_style: Literal["homerun_arcs", "full_routed"] = "homerun_arcs"
+    final_circuit_protection: Literal["rcbo", "rccb_mcb"] = "rcbo"
 
 
 class PvStorageEngineeringResult(BaseModel):
@@ -330,10 +331,13 @@ class BoardModuleSlot(BaseModel):
     kind: Literal[
         "incomer",
         "rcd_s",
+        "phase_switch",
+        "phase_rccb",
         "spd",
         "pv_isol",
         "feeder",
         "rcbo",
+        "mcb",
         "knx",
         "ats",
         "meter",
@@ -368,6 +372,8 @@ class DinRailRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     row_no: int = Field(ge=1)
+    rail_label: str = ""
+    rail_phase: Literal["3P", "L1", "L2", "L3", "N/A"] = "N/A"
     modules_used: int = Field(ge=0)
     modules_capacity: int = Field(ge=12)
     items: list[str] = Field(default_factory=list)

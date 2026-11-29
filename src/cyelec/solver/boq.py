@@ -225,6 +225,40 @@ def _add_boq_boards_and_switchgear(
             sw["ct_metering_enclosure"],
         )
 
+    # Per-phase switches (Q-L1/L2/L3) and per-phase 30mA Type-A RCCBs (F-L1/L2/L3)
+    phase_sw_qty = sum(
+        1
+        for brd in design.din_rail_boards
+        for row in brd.rows
+        for sl in row.slots
+        if sl.kind == "phase_switch"
+    )
+    phase_rccb_qty = sum(
+        1
+        for brd in design.din_rail_boards
+        for row in brd.rows
+        for sl in row.slots
+        if sl.kind == "phase_rccb"
+    )
+    if phase_sw_qty > 0:
+        _add(
+            "Switchgear",
+            "Per-Phase Group Switch-Disconnector 2P (Q-L1/L2/L3, IEC 60947-3)",
+            "Διπολικός Διακόπτης Απομόνωσης Φάσης 2P (Q-L1/L2/L3, IEC 60947-3)",
+            "no.",
+            phase_sw_qty,
+            sw.get("phase_isolator_2p", 32.0),
+        )
+    if phase_rccb_qty > 0:
+        _add(
+            "Switchgear",
+            "Per-Phase Group RCCB 2P 30 mA Type A (F-L1/L2/L3, IEC 61008-1)",
+            "Διπολικός ΔΔΕ Φάσης 2P 30 mA Type A (F-L1/L2/L3, IEC 61008-1)",
+            "no.",
+            phase_rccb_qty,
+            sw.get("rccb_30ma_2p", 58.0),
+        )
+
     # Final circuit protective devices
     rcbo_1p = 0
     rcbo_3p = 0
@@ -236,6 +270,7 @@ def _add_boq_boards_and_switchgear(
     mccb_400 = 0
     for circ in design.circuits:
         s = circ.spec
+        is_group_mcb = "MCB" in circ.device_label and "RCBO" not in circ.device_label
         if circ.breaker_in_a > 63:
             if circ.breaker_in_a <= 125:
                 mccb_100 += 1
@@ -245,16 +280,15 @@ def _add_boq_boards_and_switchgear(
                 mccb_400 += 1
         elif s.category == CircuitCategory.EV_CHARGER:
             rcbo_ev += 1
-        elif s.rcd_protected:
-            if s.is_three_phase:
-                rcbo_3p += 1
-            else:
-                rcbo_1p += 1
-        else:
+        elif is_group_mcb or not s.rcd_protected:
             if s.is_three_phase:
                 mcb_3p += 1
             else:
                 mcb_1p += 1
+        elif s.is_three_phase:
+            rcbo_3p += 1
+        else:
+            rcbo_1p += 1
 
     for sm in design.sub_mains:
         if sm.breaker_in_a > 63:

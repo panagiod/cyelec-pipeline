@@ -418,6 +418,44 @@ def _render_sld_busbar_and_submains(
             ),
         ]
     )
+    lang = result.report_language
+    is_rccb_mcb = result.residential_brief.final_circuit_protection == "rccb_mcb"
+    if eac.supply_phases == 3 or is_rccb_mcb:
+        if eac.supply_phases == 3:
+            ph_pill_txt = (
+                t_pair(
+                    "PER-PHASE RCCBs: F-L1/L2/L3 (30mA Type-A) + 1P MCBs",
+                    "ΔΔΕ ΑΝΑ ΦΑΣΗ: F-L1/L2/L3 (30mA Type A) + 1P MCB",
+                    lang,
+                )
+                if is_rccb_mcb
+                else t_pair(
+                    "PER-PHASE ISOLATORS: Q-L1/L2/L3 (2P) + 30mA RCBOs",
+                    "ΔΙΑΚΟΠΤΕΣ ΦΑΣΗΣ: Q-L1/L2/L3 (2P) + RCBO 30mA",
+                    lang,
+                )
+            )
+        else:
+            ph_pill_txt = t_pair(
+                "GROUP RCCB: F-L1 (30mA Type-A) + 1P MCBs",
+                "ΟΜΑΔΙΚΟΣ ΔΔΕ: F-L1 (30mA Type A) + 1P MCB",
+                lang,
+            )
+        ph_fill = "#fef3c7" if is_rccb_mcb else "#fef2f2"
+        ph_stroke = "#d97706" if is_rccb_mcb else "#b91c1c"
+        pill_w = 318 if eac.supply_phases == 3 else 252
+        parts.extend(
+            [
+                (
+                    f'  <rect x="{bus_x0}" y="{bus_y - 38}" width="{pill_w}" height="20" rx="3" '
+                    f'fill="{ph_fill}" stroke="{ph_stroke}" stroke-width="1" />'
+                ),
+                (
+                    f'  <text x="{bus_x0 + pill_w // 2}" y="{bus_y - 25}" text-anchor="middle" '
+                    f'class="xs" style="font-weight:700;fill:#0f172a;">{_esc(ph_pill_txt)}</text>'
+                ),
+            ]
+        )
 
     # ------------------------------------------------------------------
     # 2b. Optional Hierarchical Sub-Distribution Boards (MDB -> DB-GF / DB-1F)
@@ -466,7 +504,7 @@ def _render_sld_busbar_and_submains(
                     ),
                     (
                         f'  <line x1="{sx0}" y1="{sub_y + 34}" x2="{sx1}" y2="{sub_y + 34}" '
-                        'stroke="#1b365d" stroke-width="3.2" />'
+                        'stroke="#1b365d" stroke-width="2.8" />'
                     ),
                 ]
             )
@@ -543,6 +581,14 @@ def _render_sld_final_feeders(
 
         topo_tag = "RING" if s.topology == CircuitTopology.RING_FINAL else "RAD"
         rcd_tag = f"{s.rcd_idn_ma}mA" if (s.rcd_protected and s.rcd_idn_ma) else "NO RCD"
+        is_grp_mcb = "MCB" in circ.device_label and "RCBO" not in circ.device_label
+        dev_sub_txt = (
+            f"MCB (F-{circ.phase.value})"
+            if is_grp_mcb
+            else (f"RCBO {rcd_tag}" if s.rcd_protected else "MCB (No RCD)")
+        )
+        dev_box_fill = "#eff6ff" if is_grp_mcb else "#f8fafc"
+        dev_box_stroke = "#2563eb" if is_grp_mcb else "#1b365d"
         status_cls = "pass" if circ.overall_pass else "fail"
         status_txt = "PASS" if circ.overall_pass else "FAIL"
         badge_bg = "#d4edda" if circ.overall_pass else "#f8d7da"
@@ -576,7 +622,7 @@ def _render_sld_final_feeders(
                 # IEC 60617 MCB/RCBO symbol box
                 (
                     f'  <rect x="{cx - 42}" y="{dev_y - 26}" width="84" height="58" '
-                    'rx="3" fill="#f8fafc" stroke="#1b365d" stroke-width="1.4" />'
+                    f'rx="3" fill="{dev_box_fill}" stroke="{dev_box_stroke}" stroke-width="1.4" />'
                 ),
                 (
                     f'  <text x="{cx}" y="{dev_y - 9}" text-anchor="middle" class="lbl">'
@@ -584,7 +630,7 @@ def _render_sld_final_feeders(
                 ),
                 (
                     f'  <text x="{cx}" y="{dev_y + 6}" text-anchor="middle" class="xs">'
-                    f"{'RCBO ' + rcd_tag if s.rcd_protected else 'MCB (No RCD)'}</text>"
+                    f"{_esc(dev_sub_txt)}</text>"
                 ),
                 (
                     f'  <text x="{cx}" y="{dev_y + 21}" text-anchor="middle" class="xs">'

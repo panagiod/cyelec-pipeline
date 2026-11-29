@@ -352,9 +352,10 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert sec_headers[0].startswith("ΕΝΟΤΗΤΑ 01"), f"Greek BOQ headers: {sec_headers[:3]}"
         assert sec_headers[-1].startswith("ΕΝΟΤΗΤΑ 10"), f"Greek BOQ headers: {sec_headers[-3:]}"
 
-        # 3. Overhead EAC supply dropdown marks button dirty + escalates SPD to Type 1+2
+        # 3. Overhead EAC supply + Per-Phase RCCB/MCB dropdowns mark button dirty & update SLD/E-204
         page.click("#eacMetaBox summary")
         page.select_option("#eacSupplyConn", "overhead")
+        page.select_option("#boardProtMode", "rccb_mcb")
         assert "●" in (page.locator("#btnRunSolve").text_content() or "")
         prev_st = page.locator("#statusLine").text_content() or ""
         page.click("#btnRunSolve")
@@ -366,7 +367,12 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         )
         assert "Type 1+2" in page.locator("#stage5EngSummary").inner_text()
         page.click("button.tab:has-text('Μονογραμμικό')")
-        assert "SPD ΤΥΠΟΥ 1+2" in (page.locator("#sldSvg").inner_html() or "")
+        sld_html = page.locator("#sldSvg").inner_html() or ""
+        assert "SPD ΤΥΠΟΥ 1+2" in sld_html
+        assert "F-L1/L2/L3" in sld_html
+        page.click("button.tab:has-text('Σχέδια Πινάκων')")
+        boards_html = page.locator("#boardsSvg").inner_html() or ""
+        assert "F-L1" in boards_html and "F-L2" in boards_html and "F-L3" in boards_html
 
         # 4. Anchor selector updates #btnDbMode even while relocate mode is active
         page.click("button.tab:has-text('Σχέδια Κάτοψης')")

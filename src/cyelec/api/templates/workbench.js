@@ -226,6 +226,7 @@
       };
       const briefEvRaw = document.getElementById('briefEvKw').value;
       ov.residential_brief = {
+        final_circuit_protection: (document.getElementById('boardProtMode') || {}).value || 'rcbo',
         hvac_mode: document.getElementById('briefHvac').value,
         conduit_drafting_style: document.getElementById('briefConduitStyle').value,
         earthing_electrode_type: document.getElementById('briefEarthing').value,
@@ -1494,7 +1495,7 @@
     }
 
     const CONFIG_SELECT_IDS = [
-      'eacProfile', 'earthing', 'supplyHeadroomSel', 'reportLang', 'vatRateSel',
+      'eacProfile', 'earthing', 'supplyHeadroomSel', 'boardProtMode', 'reportLang', 'vatRateSel',
       'briefHvac', 'briefEvKw', 'briefConduitStyle', 'briefEarthing',
       'eacDistrict', 'eacSupplyConn'
     ];
