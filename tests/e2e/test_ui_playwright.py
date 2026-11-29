@@ -369,9 +369,10 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         page.click("button.tab:has-text('Μονογραμμικό')")
         sld_html = page.locator("#sldSvg").inner_html() or ""
         assert "SPD ΤΥΠΟΥ 1+2" in sld_html
-        assert "F-L1/L2/L3" in sld_html
+        assert "Q-L1/L2/L3" in sld_html and "F-L1/L2/L3" in sld_html
         page.click("button.tab:has-text('Σχέδια Πινάκων')")
         boards_html = page.locator("#boardsSvg").inner_html() or ""
+        assert "Q-L1" in boards_html and "Q-L2" in boards_html and "Q-L3" in boards_html
         assert "F-L1" in boards_html and "F-L2" in boards_html and "F-L3" in boards_html
 
         # 4. Anchor selector updates #btnDbMode even while relocate mode is active

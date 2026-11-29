@@ -298,8 +298,8 @@ _STATIC_HTML_EL_MAP: tuple[tuple[str, str], ...] = (
         "Διακόπτες ανά Φάση (Q-L1/L2/L3) + Ατομικά RCBO 30mA",
     ),
     (
-        "Per-Phase 30mA RCCBs (F-L1/L2/L3) + 1P MCBs",
-        "ΔΔΕ 30mA ανά Φάση (F-L1/L2/L3) + Αυτόματες Ασφάλειες MCB 1P",
+        "Per-Phase Isolators (Q-L1/L2/L3) + 30mA RCCBs (F-L1/L2/L3) + 1P MCBs",
+        "Διακόπτες Φάσης (Q-L1/L2/L3) + ΔΔΕ 30mA (F-L1/L2/L3) + MCB 1P",
     ),
     (
         "Apply Auto Corridor Cg Grouping (Trunking / Tray Mode)",

@@ -100,10 +100,10 @@ def test_villa_per_phase_rails_rcbo_vs_rccb_mcb_and_boq_savings() -> None:
         assert row.slots[0].code == f"Q-{ph}"
         assert all(sl.phase == ph for sl in row.slots if sl.kind != "spare")
 
-    # 3. RCCB+MCB mode: F-L1/F-L2/F-L3 30mA RCCBs + 1M MCBs, keeping EV & Smoke on dedicated RCBOs
+    # 3. RCCB+MCB mode: Q-L1/L2/L3 phase switches + dedicated RCBOs + F-L1/L2/L3 RCCBs + 1M MCBs
     mcb_slots = [sl for r in db_mcb.rows for sl in r.slots]
+    assert [sl.code for sl in mcb_slots if sl.kind == "phase_switch"] == ["Q-L1", "Q-L2", "Q-L3"]
     assert [sl.code for sl in mcb_slots if sl.kind == "phase_rccb"] == ["F-L1", "F-L2", "F-L3"]
-    assert not any(sl.kind == "phase_switch" for sl in mcb_slots)
     mcb_circuit_slots = [sl for sl in mcb_slots if sl.kind == "mcb"]
     ded_rcbo_slots = [sl for sl in mcb_slots if sl.kind == "rcbo"]
     assert len(mcb_circuit_slots) >= 15
@@ -117,13 +117,17 @@ def test_villa_per_phase_rails_rcbo_vs_rccb_mcb_and_boq_savings() -> None:
     assert any("ev charger" in desc for desc in ded_descs)
     assert any("smoke" in desc for desc in ded_descs)
 
-    # Dedicated RCBOs must be placed upstream (to the left) of their phase RCCB F-Lx
+    # Every phase rail starts with Q-Lx, followed by dedicated RCBOs, then F-Lx, then group MCBs
     for ph in ("L1", "L2", "L3"):
         row = next(r for r in db_mcb.rows if r.rail_label == ph)
+        assert row.slots[0].code == f"Q-{ph}" and row.slots[0].kind == "phase_switch"
         rccb_idx = next(i for i, sl in enumerate(row.slots) if sl.kind == "phase_rccb")
+        assert rccb_idx >= 1
         for i, sl in enumerate(row.slots):
             if sl.kind == "rcbo":
-                assert i < rccb_idx, f"Dedicated RCBO {sl.code} must sit upstream of F-{ph}"
+                assert 0 < i < rccb_idx, (
+                    f"Dedicated RCBO {sl.code} must sit between Q-{ph} and F-{ph}"
+                )
             elif sl.kind == "mcb":
                 assert i > rccb_idx, f"Group MCB {sl.code} must sit downstream of F-{ph}"
 
@@ -134,6 +138,7 @@ def test_villa_per_phase_rails_rcbo_vs_rccb_mcb_and_boq_savings() -> None:
     rcbo_boq_descs = " ".join(it.description_en for it in p2_rcbo.design.boq.items)
     mcb_boq_descs = " ".join(it.description_en for it in p2_mcb.design.boq.items)
     assert "Per-Phase Group Switch-Disconnector 2P" in rcbo_boq_descs
+    assert "Per-Phase Group Switch-Disconnector 2P" in mcb_boq_descs
     assert "Per-Phase Group RCCB 2P 30 mA Type A" in mcb_boq_descs
 
     # 5. Review flag & cross-sheet parity (E-201, E-202, E-204 SVG/DXF, HMY 58.18-1)
@@ -144,17 +149,18 @@ def test_villa_per_phase_rails_rcbo_vs_rccb_mcb_and_boq_savings() -> None:
     assert count_svg_text_bbox_overlaps(e204_rcbo) == 0
     assert count_svg_text_bbox_overlaps(e204_mcb) == 0
     assert "Q-L1" in e204_rcbo and "Q-L2" in e204_rcbo and "Q-L3" in e204_rcbo
+    assert "Q-L1" in e204_mcb and "Q-L2" in e204_mcb and "Q-L3" in e204_mcb
     assert "F-L1" in e204_mcb and "F-L2" in e204_mcb and "F-L3" in e204_mcb
 
     dxf_mcb = render_board_designs_dxf(p2_mcb)
     dxf_texts = {e.dxf.text for e in dxf_mcb.modelspace().query("TEXT")}
-    assert {"F-L1", "F-L2", "F-L3"} <= dxf_texts
+    assert {"Q-L1", "Q-L2", "Q-L3", "F-L1", "F-L2", "F-L3"} <= dxf_texts
     assert any("R2 L1" in txt for txt in dxf_texts)
 
     sld_rcbo = render_sld_svg(p2_rcbo.design)
     sld_mcb = render_sld_svg(p2_mcb.design)
     assert "PER-PHASE ISOLATORS: Q-L1/L2/L3" in sld_rcbo
-    assert "PER-PHASE RCCBs: F-L1/L2/L3" in sld_mcb
+    assert "PER-PHASE Q-L1/L2/L3 + F-L1/L2/L3" in sld_mcb
     assert "MCB (F-L1)" in sld_mcb
 
     riser_mcb = render_riser_and_db_svg(p2_mcb)
@@ -163,6 +169,7 @@ def test_villa_per_phase_rails_rcbo_vs_rccb_mcb_and_boq_savings() -> None:
     form_rcbo = render_eac_application_form_html(p2_rcbo)
     form_mcb = render_eac_application_form_html(p2_mcb)
     assert "Q-L1/Q-L2/Q-L3" in form_rcbo
+    assert "Q-L1/Q-L2/Q-L3" in form_mcb
     assert "F-L1/F-L2/F-L3" in form_mcb
     assert "MCB (RCCB)" in form_mcb
 
@@ -264,7 +271,7 @@ def test_greek_el_localization_and_workbench_ui_selector() -> None:
     sld_el = render_sld_svg(p2_el.design)
     assert count_svg_text_bbox_overlaps(e204_el) == 0
     assert "Διακ." in e204_el and "ΔΔΕ" in e204_el
-    assert "ΔΔΕ ΑΝΑ ΦΑΣΗ: F-L1/L2/L3" in sld_el
+    assert "ΑΝΑ ΦΑΣΗ: Q-L1/L2/L3 + F-L1/L2/L3" in sld_el
 
     client = TestClient(create_app())
     en_html = client.get("/").text
@@ -273,7 +280,7 @@ def test_greek_el_localization_and_workbench_ui_selector() -> None:
     assert 'value="rcbo" selected' in en_html
     assert 'value="rccb_mcb"' in en_html
     assert "Αρχιτεκτονική Πίνακα (Ράγες ανά Φάση · RCBO ή MCB)" in el_html
-    assert "ΔΔΕ 30mA ανά Φάση (F-L1/L2/L3) + Αυτόματες Ασφάλειες MCB 1P" in el_html
+    assert "Διακόπτες Φάσης (Q-L1/L2/L3) + ΔΔΕ 30mA (F-L1/L2/L3) + MCB 1P" in el_html
 
     resp_mcb = client.post(
         "/v1/solve/benchmark/villa_pv_ev",
@@ -281,5 +288,5 @@ def test_greek_el_localization_and_workbench_ui_selector() -> None:
     )
     assert resp_mcb.status_code == 200
     body = resp_mcb.json()
-    assert "F-L1" in body["boards_svg"]
+    assert "Q-L1" in body["boards_svg"] and "F-L1" in body["boards_svg"]
     assert "MCB (F-L1)" in body["sld_svg"]

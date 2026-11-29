@@ -590,9 +590,14 @@ def _render_per_board_table_a_html(
             f"{'4P' if is_3p_brd else '2P'} Isolator"
         )
         if layout is not None:
-            ph_rccbs = [sl.code for r in layout.rows for sl in r.slots if sl.kind == "phase_rccb"]
             ph_sws = [sl.code for r in layout.rows for sl in r.slots if sl.kind == "phase_switch"]
-            if ph_rccbs:
+            ph_rccbs = [sl.code for r in layout.rows for sl in r.slots if sl.kind == "phase_rccb"]
+            if ph_sws and ph_rccbs:
+                incomer_desc += (
+                    f" + {'/'.join(ph_sws)} (2P Phase Isolators) + "
+                    f"{'/'.join(ph_rccbs)} (2P 30mA Type-A RCCB)"
+                )
+            elif ph_rccbs:
                 incomer_desc += f" + {'/'.join(ph_rccbs)} (2P 30mA Type-A RCCB)"
             elif ph_sws:
                 incomer_desc += f" + {'/'.join(ph_sws)} (2P Phase Isolators)"

@@ -424,8 +424,8 @@ def _render_sld_busbar_and_submains(
         if eac.supply_phases == 3:
             ph_pill_txt = (
                 t_pair(
-                    "PER-PHASE RCCBs: F-L1/L2/L3 (30mA Type-A) + 1P MCBs",
-                    "ΔΔΕ ΑΝΑ ΦΑΣΗ: F-L1/L2/L3 (30mA Type A) + 1P MCB",
+                    "PER-PHASE Q-L1/L2/L3 + F-L1/L2/L3 (30mA RCCB) + 1P MCBs",
+                    "ΑΝΑ ΦΑΣΗ: Q-L1/L2/L3 + F-L1/L2/L3 (ΔΔΕ 30mA) + 1P MCB",
                     lang,
                 )
                 if is_rccb_mcb
@@ -443,7 +443,7 @@ def _render_sld_busbar_and_submains(
             )
         ph_fill = "#fef3c7" if is_rccb_mcb else "#fef2f2"
         ph_stroke = "#d97706" if is_rccb_mcb else "#b91c1c"
-        pill_w = 318 if eac.supply_phases == 3 else 252
+        pill_w = (352 if is_rccb_mcb else 318) if eac.supply_phases == 3 else 252
         parts.extend(
             [
                 (

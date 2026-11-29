@@ -394,10 +394,11 @@ def run_phase1_pipeline(
                 category="bs7671",
                 regulation_ref="BS 7671 Reg 314.1, 531.3.2 & 536.4.202 / Cyprus EAC",
                 message=(
-                    f"Per-phase 2P 30 mA Type-A RCCB (F-L1/F-L2/F-L3) + 1P MCB topology active "
-                    f"({mcb_count} final circuits on group RCCBs; EV, Pool, Fire, Emergency, "
-                    f"Smoke & 3P circuits retained on dedicated RCBOs). Verify standing earth "
-                    f"leakage per RCCB <= 9 mA (0.3 x IΔn)."
+                    f"Per-phase 2P isolators (Q-L1/L2/L3) + 2P 30 mA Type-A RCCBs "
+                    f"(F-L1/F-L2/F-L3) + 1P MCB topology active ({mcb_count} final circuits on "
+                    f"group RCCBs; EV, Pool, Fire, Emergency, Smoke & 3P circuits retained on "
+                    f"dedicated RCBOs downstream of Q-L1/L2/L3). Verify standing earth leakage "
+                    f"per RCCB <= 9 mA (0.3 x IΔn)."
                 ),
             )
         )

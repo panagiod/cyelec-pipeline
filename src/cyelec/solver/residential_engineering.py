@@ -504,7 +504,27 @@ def _build_per_phase_groups(
                 (c for c in sp_circs if _phase_literal(c.phase) == ph),
                 key=_way_sort_key,
             )
-            rail_slots: list[tuple[str, BoardModuleSlot]] = []
+            qcode = f"Q-{ph}"
+            rail_slots: list[tuple[str, BoardModuleSlot]] = [
+                (
+                    f"{qcode} {sw_a}A 2P ISOL",
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=2,
+                        kind="phase_switch",
+                        code=qcode,
+                        label=f"{sw_a}A 2P",
+                        phase=ph,
+                        rating_a=sw_a,
+                        power_loss_w=_device_power_loss_w("phase_switch", sw_a, False),
+                    ),
+                )
+            ]
+            extra_legend[qcode] = (
+                f"{sw_a}A 2P Phase {ph} Switch-Disconnector (IEC 60947-3)",
+                f"Internal {ph} Busbar",
+                f"Phase {ph} ({col_name}) Main Phase Isolator Switch",
+            )
             if protection_mode == "rccb_mcb":
                 ded_rcbos = [c for c in ph_ckts if is_dedicated_rcbo_circuit(c)]
                 grp_mcbs = [c for c in ph_ckts if not is_dedicated_rcbo_circuit(c)]
@@ -528,33 +548,12 @@ def _build_per_phase_groups(
                 )
                 extra_legend[fcode] = (
                     f"{sw_a}A 2P 30mA Type-A RCCB (IEC 61008-1)",
-                    f"Internal {ph} Busbar",
+                    f"Internal {ph} Busbar (via {qcode})",
                     f"Phase {ph} ({col_name}) 30mA Earth-Leakage Group Switch",
                 )
                 for c in grp_mcbs:
                     rail_slots.append(_circuit_slot(c, protection_mode="rccb_mcb"))
             else:
-                qcode = f"Q-{ph}"
-                rail_slots.append(
-                    (
-                        f"{qcode} {sw_a}A 2P ISOL",
-                        BoardModuleSlot(
-                            slot_start_m=1,
-                            width_m=2,
-                            kind="phase_switch",
-                            code=qcode,
-                            label=f"{sw_a}A 2P",
-                            phase=ph,
-                            rating_a=sw_a,
-                            power_loss_w=_device_power_loss_w("phase_switch", sw_a, False),
-                        ),
-                    )
-                )
-                extra_legend[qcode] = (
-                    f"{sw_a}A 2P Phase {ph} Switch-Disconnector (IEC 60947-3)",
-                    f"Internal {ph} Busbar",
-                    f"Phase {ph} ({col_name}) Maintenance Isolator Switch",
-                )
                 for c in ph_ckts:
                     rail_slots.append(_circuit_slot(c, protection_mode="rcbo"))
             groups.append((ph, ph, rail_slots))
@@ -797,7 +796,7 @@ def _enclosure_catalog_spec(
     if per_phase_layout and protection_mode == "rccb_mcb":
         bars = (
             f"{busbar_a}A 3P+N Distribution Block + 3× Phase-Grouped 1P Comb Busbars "
-            f"(F-L1/L2/L3 30mA RCCB) + 3× Split Neutral & {ways}-Way PE Bars"
+            f"(Q-L1/L2/L3 Isolators + F-L1/L2/L3 30mA RCCB) + 3× Split Neutral & {ways}-Way PE Bars"
         )
     elif per_phase_layout:
         bars = (
