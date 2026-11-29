@@ -92,7 +92,11 @@ describe('Scanned PDF real-user regression (never hits /v1/solve/dxf/preview 422
         return new Response(
           JSON.stringify({
             ocr_available: true,
-            summary: 'Auto-detected 1 floor plan and 1 room',
+            overall_coverage_pct: 98.0,
+            cross_check_status: 'pass',
+            detected_features: ['swimming_pool', 'lift'],
+            cross_check_notes: [],
+            summary: 'Analyzed 1 floor, 1 wall-aligned room (98% coverage)',
             detected_floors: [
               {
                 page_no: 2,
@@ -104,6 +108,26 @@ describe('Scanned PDF real-user regression (never hits /v1/solve/dxf/preview 422
                 image_width_px: 1800,
                 image_height_px: 1230,
                 db_px: [500, 400],
+                doors_px: [[450, 300]],
+                void_polygons_px: [],
+                cross_check: {
+                  source_footprint_m2: 35.3,
+                  extracted_rooms_m2: 34.6,
+                  footprint_coverage_pct: 98.0,
+                  ocr_confirmed_count: 1,
+                  wall_inferred_count: 0,
+                  voids_excluded_count: 0,
+                  voids_excluded_m2: 0,
+                  doors_detected_count: 1,
+                  unassigned_chambers: [],
+                  detected_features: ['swimming_pool'],
+                  printed_max_span_m: 23.65,
+                  measured_footprint_span_m: 23.2,
+                  scale_deviation_pct: 1.9,
+                  scale_verified: true,
+                  status: 'pass',
+                  notes: [],
+                },
                 rooms: [
                   {
                     label: 'LIVING',
@@ -112,6 +136,13 @@ describe('Scanned PDF real-user regression (never hits /v1/solve/dxf/preview 422
                     y0_px: 300,
                     x1_px: 600,
                     y1_px: 450,
+                    polygon_px: [
+                      [400, 300],
+                      [600, 300],
+                      [600, 450],
+                      [400, 450],
+                    ],
+                    source: 'ocr_wall',
                     area_m2: 34.6,
                     confidence: 0.9,
                   },
@@ -169,10 +200,14 @@ describe('Scanned PDF real-user regression (never hits /v1/solve/dxf/preview 422
     expect(runBtn.disabled).toBe(true)
     fireEvent.click(runBtn)
 
-    // Blueprint Review modal opens automatically once OCR finishes
+    // Blueprint Review modal opens automatically with Cross-Check badge & auto-enabled Swimming Pool
     await waitFor(() => {
       expect(document.getElementById('pdfTracerModal')).toBeInTheDocument()
+      expect(document.getElementById('tracerCrossCheckBadge')).toBeInTheDocument()
+      expect(document.getElementById('floorCrossCheckCard')).toBeInTheDocument()
     })
+    const poolChk = document.getElementById('includePool') as HTMLInputElement | null
+    if (poolChk) expect(poolChk.checked).toBe(true)
     expect(calledUrls.filter((u) => u.includes('/v1/solve/dxf/preview'))).toHaveLength(0)
 
     // Close modal and click primary #btnRunSolve in sidebar -> exports clean DXF first, THEN solves!
@@ -189,5 +224,15 @@ describe('Scanned PDF real-user regression (never hits /v1/solve/dxf/preview 422
     expect(calledUrls.indexOf('/v1/trace/export-dxf')).toBeLessThan(
       calledUrls.indexOf('/v1/solve/dxf/preview'),
     )
+
+    // Jump from Cross-Check chip to Drawing Set side-by-side comparison!
+    await waitFor(() => {
+      expect(document.getElementById('btnCircuitsCrossCheckJump')).toBeInTheDocument()
+    })
+    fireEvent.click(document.getElementById('btnCircuitsCrossCheckJump') as HTMLButtonElement)
+    await waitFor(() => {
+      expect(document.getElementById('sourceCrossCheckBar')).toBeInTheDocument()
+      expect(document.getElementById('sourceCompareSplit')).toBeInTheDocument()
+    })
   })
 })

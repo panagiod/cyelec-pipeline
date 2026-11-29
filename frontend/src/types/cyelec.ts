@@ -74,6 +74,41 @@ export interface PdfPreflightResult {
   recommended_action: string
 }
 
+export type RoomDetectionSource =
+  | 'ocr_wall'
+  | 'ocr_openplan'
+  | 'ocr_semiopen'
+  | 'wall_inferred'
+  | 'ocr_auto'
+  | 'manual'
+
+export interface UnassignedChamber {
+  x0_px: number
+  y0_px: number
+  x1_px: number
+  y1_px: number
+  area_m2: number
+}
+
+export interface FloorCrossCheck {
+  source_footprint_m2: number
+  extracted_rooms_m2: number
+  footprint_coverage_pct: number
+  ocr_confirmed_count: number
+  wall_inferred_count: number
+  voids_excluded_count: number
+  voids_excluded_m2: number
+  doors_detected_count: number
+  unassigned_chambers: UnassignedChamber[]
+  detected_features: string[]
+  printed_max_span_m: number | null
+  measured_footprint_span_m: number | null
+  scale_deviation_pct: number | null
+  scale_verified: boolean
+  status: 'pass' | 'review' | 'incomplete'
+  notes: string[]
+}
+
 export interface AutoDetectedRoom {
   label: string
   room_type: RoomType
@@ -81,6 +116,8 @@ export interface AutoDetectedRoom {
   y0_px: number
   x1_px: number
   y1_px: number
+  polygon_px?: Array<[number, number]>
+  source?: Exclude<RoomDetectionSource, 'manual'>
   area_m2: number
   confidence: number
 }
@@ -95,12 +132,20 @@ export interface AutoDetectedFloor {
   image_width_px: number
   image_height_px: number
   db_px: [number, number] | null
+  doors_px?: Array<[number, number]>
+  underlay_segments_px?: Array<[number, number, number, number]>
+  void_polygons_px?: Array<Array<[number, number]>>
   rooms: AutoDetectedRoom[]
+  cross_check?: FloorCrossCheck | null
 }
 
 export interface AutoDetectedBlueprintResponse {
   ocr_available: boolean
   detected_floors: AutoDetectedFloor[]
+  overall_coverage_pct?: number
+  cross_check_status?: 'pass' | 'review' | 'incomplete'
+  detected_features?: string[]
+  cross_check_notes?: string[]
   summary: string
 }
 
@@ -128,7 +173,9 @@ export interface TracedRoomBox {
   y0Px: number
   x1Px: number
   y1Px: number
-  source: 'ocr_auto' | 'manual'
+  polygonPx?: Array<[number, number]>
+  areaM2?: number
+  source: RoomDetectionSource
   confidence?: number
 }
 
@@ -138,10 +185,35 @@ export interface TracedFloorState {
   titleHint: string
   submainM: number
   widthPt: number
+  imageWidthPx?: number
+  imageHeightPx?: number
   mmPerPx: number | null
   calLine: { x1: number; y1: number; x2: number; y2: number; meters: number } | null
   dbPx: { x: number; y: number } | null
+  doorsPx: Array<[number, number]>
+  voidPolygonsPx: Array<Array<[number, number]>>
+  crossCheck: FloorCrossCheck | null
   rooms: TracedRoomBox[]
+}
+
+export interface BlueprintCrossCheckFloorSnapshot {
+  pageNo: number
+  floor: string
+  titleHint: string
+  roomCount: number
+  areaM2: number
+  crossCheck: FloorCrossCheck | null
+  thumbnailUrl: string
+}
+
+export interface BlueprintCrossCheckSnapshot {
+  sourcePdfName: string
+  sourceFile: File
+  overallCoveragePct: number
+  status: 'pass' | 'review' | 'incomplete'
+  detectedFeatures: string[]
+  notes: string[]
+  floors: BlueprintCrossCheckFloorSnapshot[]
 }
 
 export interface FloorRowSpec {

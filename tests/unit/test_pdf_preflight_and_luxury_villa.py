@@ -287,3 +287,171 @@ def test_pdf_auto_detect_endpoint_and_ocr_title_classifier(tmp_path: Path) -> No
     body = resp.json()
     assert "ocr_available" in body
     assert isinstance(body["detected_floors"], list)
+    assert "overall_coverage_pct" in body
+    assert "cross_check_status" in body
+    assert "detected_features" in body
+
+
+def test_blueprint_cv_wall_segmentation_doorways_and_cross_check() -> None:
+    """Wall-first CV segments partitions, bridges 1m doorways, and cross-checks scale."""
+    import numpy as np
+
+    from cyelec.ingest.blueprint_cv import (
+        OcrRoomLabel,
+        build_floor_cross_check,
+        extract_printed_max_span_m,
+        mask_to_orthogonal_polygon,
+        orthogonal_partition_chamber,
+        segment_blueprint_walls_and_chambers,
+    )
+    from cyelec.models.building import RoomType
+
+    # Construct a synthetic 1200x800 architectural floor plan at 25 mm/px (40 px/m):
+    # Outer walls 16m x 10m (640x400px) + internal double-line 10cm partition with 1.0m doorway
+    arr = np.full((800, 1200), 255, dtype=np.uint8)
+    # Outer 25 cm thick wall rectangle (x: 120..760, y: 120..520, thickness 8 px)
+    arr[120:128, 120:760] = 20
+    arr[512:520, 120:760] = 20
+    arr[120:520, 120:128] = 20
+    arr[120:520, 752:760] = 20
+    # Internal double-line partition at x=420..426 with a 1.0 m (40 px) doorway gap at y=280..320
+    arr[128:280, 420:422] = 20
+    arr[128:280, 425:427] = 20
+    arr[320:512, 420:422] = 20
+    arr[320:512, 425:427] = 20
+    # Add a thin 1px exterior dimension line that must NOT become a fake room wall
+    arr[80, 120:760] = 40
+
+    seg = segment_blueprint_walls_and_chambers(arr, mm_per_px=25.0)
+    assert len(seg.chambers) == 2, f"Expected 2 enclosed chambers, got {len(seg.chambers)}"
+    assert len(seg.doors_px) >= 1, "Expected 1.0 m doorway gap to be detected"
+    assert seg.measured_footprint_span_m is not None
+    assert 14.5 <= seg.measured_footprint_span_m <= 16.5
+
+    # Orthogonal polygonization produces clean wall-hugging polygon
+    poly = mask_to_orthogonal_polygon(seg.chambers[0].mask)
+    assert len(poly) >= 4
+
+    # Open-plan orthogonal partitioning splits one large chamber cleanly by 90-deg cut
+    big = seg.chambers[0]
+    x0, y0, x1, y1 = big.box
+    lb_left: OcrRoomLabel = {
+        "text": "LIVING ROOM",
+        "kind": "room",
+        "rtype": RoomType.LIVING_ROOM,
+        "cx": x0 + (x1 - x0) * 0.25,
+        "cy": (y0 + y1) * 0.5,
+        "conf": 0.92,
+    }
+    lb_right: OcrRoomLabel = {
+        "text": "DINING",
+        "kind": "room",
+        "rtype": RoomType.LIVING_ROOM,
+        "cx": x0 + (x1 - x0) * 0.75,
+        "cy": (y0 + y1) * 0.5,
+        "conf": 0.90,
+    }
+    parts = orthogonal_partition_chamber(big.mask, [lb_left, lb_right])
+    assert len(parts) == 2
+    assert not bool((parts[0][1] & parts[1][1]).any()), "Open-plan partitions must not overlap"
+
+    # Printed span extractor ignores elevation heights (+40.15, +44.00, -1.50)
+    assert extract_printed_max_span_m(["+40.15", "+44.00", "-2.50", "15.80", "4.20"]) == 15.80
+    assert extract_printed_max_span_m(["+47.85", "±0.00"]) is None
+
+    # Cross-check verifies both overall span and individual chamber span (e.g. 7.3 m room width)
+    total_src = sum(c.area_m2 for c in seg.chambers)
+    cc_pass = build_floor_cross_check(
+        floor="GF",
+        chambers=seg.chambers,
+        covered_interior_area_m2=total_src,
+        total_extracted_area_m2=total_src,
+        ocr_confirmed_count=2,
+        wall_inferred_count=0,
+        voids_excluded_count=0,
+        voids_excluded_m2=0.0,
+        doors_detected_count=len(seg.doors_px),
+        unassigned_chambers=[],
+        detected_features=["swimming_pool"],
+        measured_footprint_span_m=seg.measured_footprint_span_m,
+        printed_max_span_m=15.80,
+    )
+    assert cc_pass.status == "pass"
+    assert cc_pass.footprint_coverage_pct == 100.0
+    assert cc_pass.scale_verified is True
+
+    # Single-room printed dimension (e.g. ~8.0 m) also verifies scale against chamber width
+    cc_room_span = build_floor_cross_check(
+        floor="B1",
+        chambers=seg.chambers,
+        covered_interior_area_m2=total_src,
+        total_extracted_area_m2=total_src,
+        ocr_confirmed_count=2,
+        wall_inferred_count=0,
+        voids_excluded_count=0,
+        voids_excluded_m2=0.0,
+        doors_detected_count=1,
+        unassigned_chambers=[],
+        detected_features=[],
+        measured_footprint_span_m=seg.measured_footprint_span_m,
+        printed_max_span_m=9.60,
+    )
+    assert cc_room_span.scale_verified is True
+
+
+def test_ocr_label_sanitizer_void_pool_and_polygonal_doors_dxf(tmp_path: Path) -> None:
+    """Verify OCR label cleaning, void/pool detection, and polygonal + doors DXF export."""
+    from cyelec.ingest.dxf_ingest import ingest_dxf
+    from cyelec.ingest.ocr_blueprint import _classify_arch_phrase, _clean_room_label
+    from cyelec.ingest.pdf_preflight import (
+        TracedFloorSpec,
+        TracedRoomSpec,
+        build_dxf_from_traced_floors,
+    )
+    from cyelec.models.building import RoomType
+    from cyelec.standards_loader import load_standards
+
+    rt_std = load_standards().room_templates
+    assert _classify_arch_phrase("OPEN DOWN", rt_std) == ("void", None)
+    assert _classify_arch_phrase("SWIMMING", rt_std) == ("pool", None)
+    assert _classify_arch_phrase("B/Q", rt_std) == ("room", RoomType.VERANDA)
+    assert _classify_arch_phrase("OFFICE", rt_std) == ("room", RoomType.OPEN_OFFICE)
+    assert _classify_arch_phrase("ΝΤΟΥΣ", rt_std) == ("room", RoomType.ENSUITE)
+
+    assert _clean_room_label("Σ«2ΙΠΡΟΘΑΛΑΜΟΣ ΕΞΟΔΟΣ", RoomType.CORRIDOR) == "ΠΡΟΘΑΛΑΜΟΣ ΕΞΟΔΟΣ"
+    assert _clean_room_label("ITA KITCHEN", RoomType.KITCHEN) == "KITCHEN"
+    assert _clean_room_label("FOYER AMY", RoomType.CORRIDOR) == "FOYER"
+    assert _clean_room_label("SAS ΜΗΧΑΝΟΣΤΑΣΙΟ", RoomType.PLANT_ROOM) == "ΜΗΧΑΝΟΣΤΑΣΙΟ"
+    assert _clean_room_label("GARAGE meee", RoomType.STORAGE) == "GARAGE"
+
+    # L-shaped 6-vertex room + real doorway coordinate exported to DXF and re-ingested cleanly
+    l_room = TracedRoomSpec(
+        label="ΑΠΟΘΗΚΗ ΕΡΓΑΛΕΙΩΝ",
+        room_type=RoomType.STORAGE,
+        polygon_mm=[
+            (0.0, 0.0),
+            (8000.0, 0.0),
+            (8000.0, 4000.0),
+            (4000.0, 4000.0),
+            (4000.0, 6500.0),
+            (0.0, 6500.0),
+        ],
+    )
+    exported = build_dxf_from_traced_floors(
+        [
+            TracedFloorSpec(
+                floor="B1",
+                submain_m=6.0,
+                rooms=[l_room],
+                doors_mm=[(2000.0, 0.0)],
+            )
+        ],
+        project_name="L-Shape Door Test",
+    )
+    assert len(exported) == 1
+    assert exported[0].total_area_m2 == 42.0
+    dxf_p = tmp_path / exported[0].filename
+    dxf_p.write_text(exported[0].dxf_text, encoding="utf-8")
+    model, _ = ingest_dxf(dxf_p)
+    assert len(model.rooms) == 1
+    assert len(model.doors) >= 1

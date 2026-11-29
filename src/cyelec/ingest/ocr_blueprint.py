@@ -1,10 +1,11 @@
-"""Bilingual (EN+EL) OCR & wall-aware room auto-detector for scanned architectural PDFs.
+"""Bilingual EN+EL OCR + Wall-First Polygonal Room Detector & Source-Plan Cross-Checker.
 
-Uses the isolated Apache-2.0 ``tesseract`` CLI (via ``subprocess.run(..., shell=False)``) combined
-with NumPy/SciPy morphological wall masking to:
-  1. Classify scanned blueprint pages (Floor Plans B1/GF/1F vs. Site Plan / Elevations / Sections).
-  2. Detect printed room labels (EN & EL) via deterministic ``classify_room_label``.
-  3. Estimate room bounding boxes against thick architectural wall bands for engineer review.
+Combines:
+1. Isolated `tesseract` (`eng+ell`) subprocess OCR with multi-scale + 2x2 tiled chamber passes
+2. Wall-first structural segmentation (`blueprint_cv.py`) that isolates 10cm partitions, 25cm walls,
+   sliding glass doors, doorways, diagonal veranda hatches, and stair treads
+3. Orthogonal open-plan room subdivision & double-height void exclusion (`OPEN DOWN`)
+4. Quantitative cross-check of extracted rooms against the source architectural blueprint footprint
 """
 
 from __future__ import annotations
@@ -23,63 +24,76 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 from scipy import ndimage
 
+from cyelec.ingest.blueprint_cv import (
+    FloorCrossCheck,
+    OcrRoomLabel,
+    UnassignedChamber,
+    WallSegmentationResult,
+    build_floor_cross_check,
+    extract_printed_max_span_m,
+    mask_to_orthogonal_polygon,
+    orthogonal_partition_chamber,
+    segment_blueprint_walls_and_chambers,
+)
 from cyelec.ingest.room_classifier import classify_room_label
 from cyelec.models.building import RoomType
 from cyelec.standards_loader import load_standards, normalize_label
 
-_SCALE_RE = re.compile(r"\b1\s*[:/]\s*(50|75|100|125|150|200|250)\b")
+_SCALE_RE = re.compile(r"(?:scale|κλιμακα)?\s*1\s*[:/]\s*(50|75|100|150|200)\b", re.IGNORECASE)
 _NON_ROOM_TOKENS = frozenset(
     {
-        "open",
-        "down",
         "up",
+        "down",
+        "dn",
         "ventilation",
-        "section",
-        "elevation",
+        "green",
+        "infinity",
+        "edge",
+        "tv",
         "plan",
-        "floor",
+        "plans",
         "ground",
         "first",
         "second",
         "basement",
-        "roof",
         "scale",
+        "section",
+        "elevation",
+        "roof",
         "north",
         "south",
         "east",
         "west",
-        "fence",
-        "wall",
-        "green",
-        "drainage",
-        "general",
+        "level",
     }
 )
+_VOID_KEYWORDS = ("open down", "open to below", "void", "atrium", "κενο", "αιθριο")
+_POOL_KEYWORDS = ("swimming", "infinity edge", "πισινα")
+_SEMIOPEN_KEYWORDS = (
+    "garage",
+    "carport",
+    "γκαραζ",
+    "bbq",
+    "b q",
+    "bq",
+    "veranda",
+    "terrace",
+    "porch",
+    "patio",
+    "balcony",
+    "pergola",
+    "βεραντα",
+)
 
-# Typical room half-extents (m) used to bound ray-cast estimates on open-plan / noisy scans
-_ROOM_DIM_BOUNDS_M: dict[RoomType, tuple[float, float, float, float]] = {
-    # room_type: (min_w, max_w, min_h, max_h)
-    RoomType.WC: (1.4, 3.2, 1.4, 3.2),
-    RoomType.BATHROOM: (1.8, 4.2, 1.8, 4.2),
-    RoomType.ENSUITE: (1.8, 4.0, 1.8, 4.0),
-    RoomType.LIFT_SHAFT: (1.4, 2.4, 1.4, 2.4),
-    RoomType.STAIRWELL: (2.2, 5.5, 2.2, 5.5),
-    RoomType.CORRIDOR: (1.6, 6.5, 1.6, 5.0),
-    RoomType.UTILITY: (2.0, 5.0, 1.8, 4.5),
-    RoomType.STORAGE: (2.0, 6.5, 1.8, 5.5),
-    RoomType.PLANT_ROOM: (2.5, 6.5, 2.2, 5.5),
-    RoomType.KITCHEN: (3.0, 6.5, 2.8, 6.0),
-    RoomType.LIVING_ROOM: (3.8, 8.5, 3.4, 7.5),
-    RoomType.KITCHEN_LIVING: (4.2, 9.5, 3.6, 8.0),
-    RoomType.MASTER_BEDROOM: (3.4, 6.5, 3.2, 6.0),
-    RoomType.BEDROOM: (3.0, 5.5, 2.8, 5.2),
-    RoomType.VERANDA: (2.2, 8.0, 2.0, 6.0),
-}
-_DEFAULT_BOUNDS_M = (2.4, 6.0, 2.2, 5.5)
+_OCR_TYPO_FIXES: tuple[tuple[str, str], ...] = (
+    ("ΛΗΧΑΝΟΛΟΓΙΚΑ", "ΜΗΧΑΝΟΛΟΓΙΚΑ"),
+    ("ΜΗΧΑΝΟΛΟΓΙΚΑ", "ΜΗΧΑΝΟΛΟΓΙΚΑ"),
+    ("ΚΕΛΑΡΙ", "ΚΕΛΛΑΡΙ"),
+)
 
 
 class AutoDetectedRoom(BaseModel):
-    """Single room pre-detected on a scanned architectural blueprint page (canvas pixel coords)."""
+    """Single room detected on a scanned blueprint page (exact orthogonal polygon + bbox)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -89,12 +103,16 @@ class AutoDetectedRoom(BaseModel):
     y0_px: float
     x1_px: float
     y1_px: float
+    polygon_px: list[tuple[float, float]] = Field(default_factory=list)
+    source: Literal["ocr_wall", "ocr_openplan", "ocr_semiopen", "wall_inferred", "ocr_auto"] = (
+        "ocr_auto"
+    )
     area_m2: float = Field(ge=0.5)
     confidence: float = Field(ge=0.0, le=1.0)
 
 
 class AutoDetectedFloor(BaseModel):
-    """Auto-detected floor plan metadata, calibration & candidate room boxes for review."""
+    """Auto-detected floor plan metadata, calibration, wall-aligned rooms & cross-check."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -107,16 +125,24 @@ class AutoDetectedFloor(BaseModel):
     image_width_px: int = Field(ge=1)
     image_height_px: int = Field(ge=1)
     db_px: tuple[float, float] | None = None
+    doors_px: list[tuple[float, float]] = Field(default_factory=list)
+    underlay_segments_px: list[tuple[float, float, float, float]] = Field(default_factory=list)
+    void_polygons_px: list[list[tuple[float, float]]] = Field(default_factory=list)
     rooms: list[AutoDetectedRoom] = Field(default_factory=list)
+    cross_check: FloorCrossCheck | None = None
 
 
 class AutoDetectedBlueprintResponse(BaseModel):
-    """Full multi-floor auto-detection output for a scanned architectural PDF."""
+    """Full multi-floor auto-detection & source-plan cross-check output for a scanned PDF."""
 
     model_config = ConfigDict(extra="forbid")
 
     ocr_available: bool
     detected_floors: list[AutoDetectedFloor] = Field(default_factory=list)
+    overall_coverage_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    cross_check_status: Literal["pass", "review", "incomplete"] = "review"
+    detected_features: list[str] = Field(default_factory=list)
+    cross_check_notes: list[str] = Field(default_factory=list)
     summary: str = ""
 
 
@@ -149,12 +175,22 @@ def _run_tesseract(
             capture_output=True,
             text=True,
             env=env,
-            timeout=25,
+            timeout=22,
             check=False,
         )
         return proc.stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def _run_tesseract_pil(img: Image.Image, *, psm: str = "11", tsv: bool = True) -> str:
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+        tmp_p = Path(tf.name)
+    try:
+        img.save(tmp_p)
+        return _run_tesseract(tmp_p, psm=psm, tsv=tsv)
+    finally:
+        tmp_p.unlink(missing_ok=True)
 
 
 def classify_ocr_title_text(
@@ -247,94 +283,87 @@ def ocr_classify_scanned_pages(
     return results
 
 
-def _build_wall_mask(gray_img: Image.Image) -> np.ndarray:
-    """Build binary mask of thick architectural walls (filtering thin hatch/dim lines)."""
-    arr = np.asarray(gray_img, dtype=np.uint8)
-    # Dark strokes (ink pixels < 175)
-    dark = arr < 175
-    # Architectural walls are thicker than thin dimension/furniture strokes (>= 3px)
-    thick_h = ndimage.binary_opening(dark, structure=np.ones((2, 9), dtype=bool))
-    thick_v = ndimage.binary_opening(dark, structure=np.ones((9, 2), dtype=bool))
-    walls = thick_h | thick_v
-    # Close tiny scan speckles along walls without sealing whole rooms
-    return np.asarray(ndimage.binary_dilation(walls, iterations=2), dtype=bool)
+_VALID_SHORT_ROOM_TOKENS = frozenset({"WC", "W.C", "BBQ", "B/Q", "TV", "AC", "DB", "NO"})
 
 
-def _raycast_room_box(
-    walls: np.ndarray,
-    cx: float,
-    cy: float,
-    room_type: RoomType,
-    mm_per_px: float,
-    draw_w: int,
-    draw_h: int,
-) -> tuple[float, float, float, float]:
-    """Cast N/S/E/W rays from an OCR label centroid to find enclosing structural wall bands."""
-    min_w_m, max_w_m, min_h_m, max_h_m = _ROOM_DIM_BOUNDS_M.get(room_type, _DEFAULT_BOUNDS_M)
-    min_half_x = max(14, int((min_w_m * 1000.0 / mm_per_px) * 0.45))
-    max_half_x = max(min_half_x + 10, int((max_w_m * 1000.0 / mm_per_px) * 0.65))
-    min_half_y = max(14, int((min_h_m * 1000.0 / mm_per_px) * 0.45))
-    max_half_y = max(min_half_y + 10, int((max_h_m * 1000.0 / mm_per_px) * 0.65))
-
-    icx = max(0, min(draw_w - 1, round(cx)))
-    icy = max(0, min(draw_h - 1, round(cy)))
-    band = 5
-
-    def _scan(dx: int, dy: int, min_d: int, max_d: int) -> int:
-        for d in range(min_d, max_d + 1):
-            x = icx + dx * d
-            y = icy + dy * d
-            if x <= 2 or x >= draw_w - 3 or y <= 2 or y >= draw_h - 3:
-                return d
-            if dx != 0:
-                slice_band = walls[max(0, y - band) : min(draw_h, y + band + 1), x]
-            else:
-                slice_band = walls[y, max(0, x - band) : min(draw_w, x + band + 1)]
-            if slice_band.size > 0 and float(np.mean(slice_band)) >= 0.55:
-                return d
-        return round((min_d + max_d) * 0.55)
-
-    left_d = _scan(-1, 0, min_half_x, max_half_x)
-    right_d = _scan(1, 0, min_half_x, max_half_x)
-    up_d = _scan(0, -1, min_half_y, max_half_y)
-    down_d = _scan(0, 1, min_half_y, max_half_y)
-
-    x0 = max(4.0, float(icx - left_d))
-    x1 = min(float(draw_w - 4), float(icx + right_d))
-    y0 = max(4.0, float(icy - up_d))
-    y1 = min(float(draw_h - 4), float(icy + down_d))
-    return x0, y0, x1, y1
-
-
-def _is_clean_word(txt: str, conf: float) -> bool:
-    letters = [c for c in txt if c.isalpha()]
-    if len(letters) < 2:
-        return False
-    if len(letters) / max(len(txt), 1) < 0.72:
-        return False
-    # Reject 2-letter OCR specks unless known room code ("WC")
-    norm = normalize_label(txt)
-    if len(norm) <= 2 and norm != "wc":
-        return False
-    return conf >= 30.0 or len(norm) >= 5
+def _clean_room_label(raw: str, room_type: RoomType) -> str:
+    """Sanitize OCR punctuation/noise artifacts into crisp engineering room labels."""
+    strip_chars = "«»\"'`‘’“”.,;:-_()[]{}\\|/ "
+    cleaned = raw.strip(strip_chars)
+    raw_parts = [p.strip(strip_chars) for p in cleaned.split()]
+    has_greek = any(any("\u0370" <= ch <= "\u03ff" for ch in p) for p in raw_parts)
+    has_long_word = any(len(p) >= 4 and p.isalpha() for p in raw_parts)
+    parts: list[str] = []
+    for raw_tok in raw_parts:
+        # Remove leading garbled OCR prefix + wall-line I/Ι glued before a room word
+        tok = re.sub(r"^[^\s]*[«»\d][ΙI|]?(?=[Α-ΩΆΈΉΊΌΎΏA-Z]{4,})", "", raw_tok).strip(strip_chars)
+        if not tok:
+            continue
+        if re.fullmatch(r"([a-zA-Z])\1{2,}", tok):
+            continue
+        if len(tok) == 1 and not tok.isdigit():
+            continue
+        up = tok.upper()
+        if has_greek and tok.isascii() and len(tok) <= 3 and up not in _VALID_SHORT_ROOM_TOKENS:
+            continue
+        # Drop stray 2-3 char OCR noise tokens next to a recognized room word (e.g. "ITA KITCHEN")
+        if (
+            has_long_word
+            and len(tok) <= 3
+            and not tok.isdigit()
+            and up not in _VALID_SHORT_ROOM_TOKENS
+        ):
+            continue
+        parts.append(tok)
+    if parts:
+        cleaned = " ".join(parts)
+    upper = cleaned.upper()
+    for bad, good in _OCR_TYPO_FIXES:
+        upper = upper.replace(bad, good)
+    norm = normalize_label(upper.replace(".", "").replace("/", " "))
+    if norm in ("wc", "w c"):
+        return "W.C."
+    if norm == "guest":
+        return "GUEST W.C."
+    if norm == "bed":
+        return "BEDROOM"
+    if norm in ("bq", "b q"):
+        return "BBQ VERANDA"
+    if norm == "ντους":
+        return "ΝΤΟΥΣ"
+    if "garage" in norm:
+        return "GARAGE"
+    if "dining" in norm and room_type == RoomType.VERANDA:
+        return "BBQ / DINING VERANDA"
+    return upper if len(upper) <= 42 else upper[:42].strip()
 
 
-def _parse_ocr_phrases(tsv_text: str) -> list[dict[str, Any]]:
-    """Group Tesseract TSV words into horizontal phrases and merge stacked 2-line names."""
+def _parse_ocr_phrases(tsv_text: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Group Tesseract TSV words into horizontal phrases, merge 2-line names, collect raw tokens."""
     line_groups: dict[tuple[str, str, str], list[tuple[str, int, int, int, int, float]]] = {}
+    raw_tokens: list[str] = []
     for ln in tsv_text.splitlines()[1:]:
         cols = ln.split("\t")
         if len(cols) < 12:
             continue
-        raw = cols[11].strip(".,;:-_()[]{}\"'/\\| ")
+        raw = cols[11].strip("«».,;:-_()[]{}\"'\\| ")
         if not raw:
             continue
+        raw_tokens.append(raw)
         try:
             conf = float(cols[10])
             x, y, w, h = int(cols[6]), int(cols[7]), int(cols[8]), int(cols[9])
         except ValueError:
             continue
-        if w <= 4 or h <= 4 or not _is_clean_word(raw, conf):
+        if w <= 3 or h <= 3:
+            continue
+        norm = normalize_label(raw.replace(".", "").replace("/", ""))
+        letters = sum(c.isalpha() for c in raw)
+        if letters < 2:
+            continue
+        if len(norm) <= 2 and norm not in ("wc", "bq"):
+            continue
+        if conf < 18.0 and len(norm) < 5:
             continue
         key = (cols[2], cols[3], cols[4])
         line_groups.setdefault(key, []).append((raw, x, y, w, h, conf))
@@ -357,7 +386,6 @@ def _parse_ocr_phrases(tsv_text: str) -> list[dict[str, Any]]:
             }
         )
 
-    # Merge vertically stacked 2-line labels (e.g., "MASTER" over "BEDROOM", "LIVING" over "ROOM")
     phrases.sort(key=lambda p: (p["y0"], p["x0"]))
     merged: list[dict[str, Any]] = []
     used: set[int] = set()
@@ -370,13 +398,11 @@ def _parse_ocr_phrases(tsv_text: str) -> list[dict[str, Any]]:
                 continue
             p2 = phrases[j]
             dy = p2["y0"] - cur["y1"]
-            if dy < -4 or dy > 34:
+            if dy < -5 or dy > 42:
                 continue
-            x_overlap = min(cur["x1"], p2["x1"]) - max(cur["x0"], p2["x0"])
+            x_ov = min(cur["x1"], p2["x1"]) - max(cur["x0"], p2["x0"])
             min_w = min(cur["x1"] - cur["x0"], p2["x1"] - p2["x0"])
-            if x_overlap >= -14 and (
-                x_overlap >= 0.30 * max(min_w, 1) or abs(cur["x0"] - p2["x0"]) < 28
-            ):
+            if x_ov >= -20 and (x_ov >= 0.25 * max(min_w, 1) or abs(cur["x0"] - p2["x0"]) < 36):
                 cur["text"] = f"{cur['text']} {p2['text']}"
                 cur["x0"] = min(cur["x0"], p2["x0"])
                 cur["y0"] = min(cur["y0"], p2["y0"])
@@ -386,55 +412,488 @@ def _parse_ocr_phrases(tsv_text: str) -> list[dict[str, Any]]:
                 used.add(j)
                 break
         merged.append(cur)
-    return merged
+    return merged, raw_tokens
 
 
-def _deoverlap_boxes(rooms: list[AutoDetectedRoom], mm_per_px: float) -> list[AutoDetectedRoom]:
-    """Gently trim pairwise box overlaps along the shallower penetration axis."""
-    boxes = [[r.x0_px, r.y0_px, r.x1_px, r.y1_px] for r in rooms]
-    for i in range(len(boxes)):
-        for j in range(i + 1, len(boxes)):
-            ax0, ay0, ax1, ay1 = boxes[i]
-            bx0, by0, bx1, by1 = boxes[j]
-            ox = min(ax1, bx1) - max(ax0, bx0)
-            oy = min(ay1, by1) - max(ay0, by0)
-            if ox <= 2.0 or oy <= 2.0:
+def _classify_arch_phrase(
+    text: str, rt_std: Any
+) -> tuple[Literal["room", "void", "pool", "ignore"], RoomType | None]:
+    clean = text.replace(".", "").replace("/", " ").strip("«» ")
+    norm = normalize_label(clean)
+    if any(k in norm for k in _VOID_KEYWORDS):
+        return ("void", None)
+    if any(k in norm for k in _POOL_KEYWORDS):
+        return ("pool", None)
+    if norm in ("bq", "b q", "bbq") or "bbq" in norm or "b q" in norm:
+        return ("room", RoomType.VERANDA)
+    if norm in ("wc", "w c", "guest", "guest wc", "guest w c"):
+        return ("room", RoomType.WC)
+    if "dressing" in norm or "wardrobe" in norm or "γκαρνταρομπ" in norm:
+        return ("room", RoomType.STORAGE)
+    if "family" in norm:
+        return ("room", RoomType.LIVING_ROOM)
+    if "entry" in norm or "entrance" in norm or "προθαλαμ" in norm or "εξοδ" in norm:
+        return ("room", RoomType.CORRIDOR)
+    if "office" in norm or "study" in norm:
+        return ("room", RoomType.OPEN_OFFICE)
+    if "ντους" in norm or "shower" in norm:
+        return ("room", RoomType.ENSUITE)
+    if "garage" in norm or "carport" in norm or "γκαραζ" in norm:
+        return ("room", RoomType.STORAGE)
+    if "μηχανολογικ" in norm or "ληχανολογικ" in norm:
+        return ("room", RoomType.PLANT_ROOM)
+    if "αποθηκ" in norm or "κελαρ" in norm or "κελλαρ" in norm:
+        return ("room", RoomType.STORAGE)
+    res = classify_room_label(clean, rt_std)
+    if res.method != "unclassified_default":
+        return ("room", res.normalized_type)
+    return ("ignore", None)
+
+
+def _infer_unlabeled_chamber(
+    *,
+    floor_label: str,
+    area_m2: float,
+    w_m: float,
+    h_m: float,
+    texture: Literal["plain", "veranda_hatch", "stair"],
+    touches_outer: bool,
+) -> tuple[str, RoomType]:
+    """Infer room label & type for a wall-enclosed chamber whose text was obscured."""
+    aspect = max(w_m, h_m) / max(min(w_m, h_m), 0.1)
+    if texture == "veranda_hatch":
+        return ("Covered Veranda", RoomType.VERANDA)
+    if texture == "stair":
+        return ("Stairwell", RoomType.STAIRWELL)
+    if area_m2 <= 3.6 and aspect < 1.75:
+        return ("WC / Utility", RoomType.WC)
+    if aspect >= 2.25 and min(w_m, h_m) <= 2.35:
+        return ("Corridor / Hall", RoomType.CORRIDOR)
+    if floor_label.upper().startswith("B"):
+        if touches_outer and area_m2 <= 9.0:
+            return ("External Walkway", RoomType.VERANDA)
+        return (f"Basement Utility ({area_m2:.0f} m²)", RoomType.STORAGE)
+    if floor_label.upper() == "GF":
+        if area_m2 >= 7.5:
+            return (f"Living / Family Zone ({area_m2:.0f} m²)", RoomType.LIVING_ROOM)
+        return (f"Utility / Closet ({area_m2:.0f} m²)", RoomType.UTILITY)
+    if area_m2 >= 7.5:
+        return (f"Bedroom ({area_m2:.0f} m²)", RoomType.BEDROOM)
+    return (f"Bath / Dressing ({area_m2:.0f} m²)", RoomType.BATHROOM)
+
+
+def _expand_semi_open_box(
+    cx: float,
+    cy: float,
+    is_garage: bool,
+    px_per_m: float,
+    draw_bounds: tuple[int, int, int, int],
+) -> tuple[float, float, float, float]:
+    mx0, my0, mx1, my1 = draw_bounds
+    hw = px_per_m * (3.25 if is_garage else 2.25)
+    hh = px_per_m * (2.95 if is_garage else 1.85)
+    return (
+        round(max(float(mx0), cx - hw), 1),
+        round(max(float(my0), cy - hh), 1),
+        round(min(float(mx1), cx + hw), 1),
+        round(min(float(my1), cy + hh), 1),
+    )
+
+
+def _run_multiscale_chamber_ocr(
+    canvas_img: Image.Image,
+    hi_img: Image.Image,
+    seg: WallSegmentationResult,
+    rt_std: Any,
+) -> tuple[list[OcrRoomLabel], list[str], set[str]]:
+    """Run global multi-scale (1800px + 2800px) and 2x2 tiled per-chamber EN+EL OCR passes."""
+    canvas_w, canvas_h = canvas_img.size
+    hi_w, hi_h = hi_img.size
+    sx_to_c = float(canvas_w) / max(float(hi_w), 1.0)
+    sy_to_c = float(canvas_h) / max(float(hi_h), 1.0)
+    mx0, my0, mx1, my1 = seg.draw_bounds
+
+    mid_crop = canvas_img.crop((mx0, my0, mx1, my1))
+    hi_crop = hi_img.crop(
+        (int(mx0 / sx_to_c), int(my0 / sy_to_c), int(mx1 / sx_to_c), int(my1 / sy_to_c))
+    )
+    hi_2800 = hi_crop.resize(
+        (max(1, int(hi_crop.size[0] * 0.78)), max(1, int(hi_crop.size[1] * 0.78))),
+        Image.Resampling.BICUBIC,
+    )
+    ocr_jobs: list[tuple[Image.Image, float, float, float, int, str]] = [
+        (mid_crop, float(mx0), float(my0), 1.0, 0, "11"),
+        (hi_2800, float(mx0), float(my0), sx_to_c / 0.78, 0, "11"),
+    ]
+
+    for ch in seg.chambers:
+        x0, y0, x1, y1 = ch.box
+        if ch.area_m2 >= 26.0:
+            mx, my = (x0 + x1) // 2, (y0 + y1) // 2
+            pad = 22
+            for tx0, ty0, tx1, ty1 in (
+                (x0, y0, mx + pad, my + pad),
+                (mx - pad, y0, x1, my + pad),
+                (x0, my - pad, mx + pad, y1),
+                (mx - pad, my - pad, x1, y1),
+            ):
+                hx0, hy0 = max(0, int(tx0 / sx_to_c)), max(0, int(ty0 / sy_to_c))
+                hx1, hy1 = min(hi_w, int(tx1 / sx_to_c)), min(hi_h, int(ty1 / sy_to_c))
+                if hx1 - hx0 < 30 or hy1 - hy0 < 30:
+                    continue
+                cr = hi_img.crop((hx0, hy0, hx1, hy1))
+                up = cr.resize(
+                    (int(cr.size[0] * 1.5), int(cr.size[1] * 1.5)), Image.Resampling.BICUBIC
+                )
+                ocr_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / 1.5, 0, "11"))
+        else:
+            hx0, hy0 = max(0, int((x0 - 8) / sx_to_c)), max(0, int((y0 - 8) / sy_to_c))
+            hx1, hy1 = min(hi_w, int((x1 + 8) / sx_to_c)), min(hi_h, int((y1 + 8) / sy_to_c))
+            if hx1 - hx0 < 24 or hy1 - hy0 < 24:
                 continue
-            if ox < oy:
-                mid = (max(ax0, bx0) + min(ax1, bx1)) * 0.5
-                if (ax0 + ax1) <= (bx0 + bx1):
-                    if mid - ax0 >= 24 and bx1 - mid >= 24:
-                        boxes[i][2] = mid
-                        boxes[j][0] = mid
-                elif mid - bx0 >= 24 and ax1 - mid >= 24:
-                    boxes[j][2] = mid
-                    boxes[i][0] = mid
-            else:
-                mid = (max(ay0, by0) + min(ay1, by1)) * 0.5
-                if (ay0 + ay1) <= (by0 + by1):
-                    if mid - ay0 >= 24 and by1 - mid >= 24:
-                        boxes[i][3] = mid
-                        boxes[j][1] = mid
-                elif mid - by0 >= 24 and ay1 - mid >= 24:
-                    boxes[j][3] = mid
-                    boxes[i][1] = mid
+            cr = hi_img.crop((hx0, hy0, hx1, hy1))
+            z = 2.0 if max(cr.size) < 380 else 1.4
+            up = cr.resize((int(cr.size[0] * z), int(cr.size[1] * z)), Image.Resampling.BICUBIC)
+            ocr_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 0, "11"))
+            if ch.area_m2 < 4.5:
+                ocr_jobs.append(
+                    (up.rotate(180), hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 180, "11")
+                )
 
-    out: list[AutoDetectedRoom] = []
-    for r, (x0, y0, x1, y1) in zip(rooms, boxes, strict=True):
-        w_m = max(0.8, (x1 - x0) * mm_per_px / 1000.0)
-        h_m = max(0.8, (y1 - y0) * mm_per_px / 1000.0)
-        out.append(
-            r.model_copy(
-                update={
-                    "x0_px": round(x0, 1),
-                    "y0_px": round(y0, 1),
-                    "x1_px": round(x1, 1),
-                    "y1_px": round(y1, 1),
-                    "area_m2": round(max(0.8, w_m * h_m), 2),
-                }
+    def _exec_ocr(
+        job: tuple[Image.Image, float, float, float, int, str],
+    ) -> tuple[list[OcrRoomLabel], list[str]]:
+        im, ox, oy, sc, rot, psm = job
+        tsv = _run_tesseract_pil(ImageOps.autocontrast(im), psm=psm, tsv=True)
+        phrases, raw_toks = _parse_ocr_phrases(tsv)
+        iw, ih = im.size
+        found: list[OcrRoomLabel] = []
+        for ph in phrases:
+            kind, rtype = _classify_arch_phrase(str(ph["text"]), rt_std)
+            if kind == "ignore":
+                continue
+            px_x = (float(ph["x0"]) + float(ph["x1"])) * 0.5
+            px_y = (float(ph["y0"]) + float(ph["y1"])) * 0.5
+            if rot == 180:
+                px_x = float(iw) - px_x
+                px_y = float(ih) - px_y
+            found.append(
+                OcrRoomLabel(
+                    text=str(ph["text"]),
+                    kind=kind,
+                    rtype=rtype,
+                    cx=ox + px_x * sc,
+                    cy=oy + px_y * sc,
+                    conf=float(ph["conf"]),
+                )
+            )
+        return found, raw_toks
+
+    all_labels: list[OcrRoomLabel] = []
+    all_raw_tokens: list[str] = []
+    detected_features: set[str] = set()
+    with ThreadPoolExecutor(max_workers=min(4, max(1, len(ocr_jobs)))) as pool:
+        for found, raw_toks in pool.map(_exec_ocr, ocr_jobs):
+            all_raw_tokens.extend(raw_toks)
+            for lb in found:
+                if lb["kind"] == "pool":
+                    detected_features.add("swimming_pool")
+                    continue
+                dup_idx = next(
+                    (
+                        i
+                        for i, e in enumerate(all_labels)
+                        if abs(lb["cx"] - e["cx"]) < 36.0 and abs(lb["cy"] - e["cy"]) < 30.0
+                    ),
+                    None,
+                )
+                if dup_idx is None:
+                    all_labels.append(lb)
+                elif len(lb["text"]) > len(all_labels[dup_idx]["text"]) or (
+                    len(lb["text"]) == len(all_labels[dup_idx]["text"])
+                    and lb["conf"] > all_labels[dup_idx]["conf"]
+                ):
+                    all_labels[dup_idx] = lb
+    return all_labels, all_raw_tokens, detected_features
+
+
+def _map_labels_to_chambers(
+    seg: WallSegmentationResult,
+    all_labels: list[OcrRoomLabel],
+    canvas_w: int,
+    canvas_h: int,
+) -> set[int]:
+    """Assign OCR labels to wall-bounded chambers (pass 1: inside; pass 2: snap near-wall)."""
+    assigned: set[int] = set()
+    for ch in seg.chambers:
+        m = ch.mask
+        for li, lb in enumerate(all_labels):
+            ix = max(0, min(canvas_w - 1, round(lb["cx"])))
+            iy = max(0, min(canvas_h - 1, round(lb["cy"])))
+            if bool(
+                m[
+                    max(0, iy - 10) : min(canvas_h, iy + 11),
+                    max(0, ix - 10) : min(canvas_w, ix + 11),
+                ].any()
+            ):
+                ch.labels.append(lb)
+                assigned.add(li)
+
+    # Pass 2: Snap wall-straddling labels onto the nearest unlabeled chamber (<= 26px)
+    for li, lb in enumerate(all_labels):
+        if li in assigned or lb["kind"] != "room" or lb["rtype"] is None:
+            continue
+        ix = max(0, min(canvas_w - 1, round(lb["cx"])))
+        iy = max(0, min(canvas_h - 1, round(lb["cy"])))
+        best_ch = None
+        best_area_diff = 1e9
+        for ch in seg.chambers:
+            if ch.labels:
+                continue
+            if (
+                bool(
+                    ch.mask[
+                        max(0, iy - 26) : min(canvas_h, iy + 27),
+                        max(0, ix - 26) : min(canvas_w, ix + 27),
+                    ].any()
+                )
+                and ch.area_m2 < best_area_diff
+            ):
+                best_area_diff = ch.area_m2
+                best_ch = ch
+        if best_ch is not None:
+            best_ch.labels.append(lb)
+            assigned.add(li)
+    return assigned
+
+
+def _merge_adjacent_verandas(
+    built_rooms: list[tuple[AutoDetectedRoom, np.ndarray | None]],
+    roi_shape_arr: np.ndarray,
+    px_area_m2: float,
+) -> list[AutoDetectedRoom]:
+    """Merge wall-inferred Covered Verandas fragmented by column/hatch seams."""
+    verandas = [
+        (rm, mk)
+        for rm, mk in built_rooms
+        if rm.source == "wall_inferred" and rm.room_type == RoomType.VERANDA and mk is not None
+    ]
+    non_verandas = [pair for pair in built_rooms if pair not in verandas]
+    merged_verandas: list[AutoDetectedRoom] = []
+    if verandas:
+        v_union = np.zeros_like(roi_shape_arr, dtype=bool)
+        for _, mk in verandas:
+            if mk is not None:
+                v_union |= mk
+        v_bridged = ndimage.binary_closing(v_union, structure=np.ones((22, 22), dtype=bool))
+        lbl_v, n_v = ndimage.label(v_bridged)
+        for vid in range(1, n_v + 1):
+            vm = (lbl_v == vid) & v_union
+            am2 = float(vm.sum()) * px_area_m2
+            if am2 < 1.5:
+                continue
+            ys, xs = np.where(vm)
+            poly = mask_to_orthogonal_polygon(lbl_v == vid)
+            merged_verandas.append(
+                AutoDetectedRoom(
+                    label="Covered Veranda",
+                    room_type=RoomType.VERANDA,
+                    x0_px=float(xs.min()),
+                    y0_px=float(ys.min()),
+                    x1_px=float(xs.max()),
+                    y1_px=float(ys.max()),
+                    polygon_px=poly,
+                    source="wall_inferred",
+                    area_m2=round(am2, 2),
+                    confidence=0.72,
+                )
+            )
+    final_rooms = [rm for rm, _ in non_verandas] + merged_verandas
+    final_rooms.sort(key=lambda r: -r.area_m2)
+    return final_rooms
+
+
+def _build_rooms_from_chambers(
+    seg: WallSegmentationResult,
+    all_labels: list[OcrRoomLabel],
+    assigned_label_ids: set[int],
+    *,
+    floor_label: str,
+    mm_per_px: float,
+    px_per_m: float,
+) -> tuple[list[AutoDetectedRoom], list[list[tuple[float, float]]], float]:
+    """Convert wall chambers & semi-open labels into orthogonal rooms + excluded void polygons."""
+    built_rooms: list[tuple[AutoDetectedRoom, np.ndarray | None]] = []
+    void_polygons: list[list[tuple[float, float]]] = []
+    voids_area_m2 = 0.0
+    semiopen_garage_anchors: list[OcrRoomLabel] = []
+    px_area_m2 = (mm_per_px / 1000.0) ** 2
+
+    for ch in seg.chambers:
+        room_lbs = [lb for lb in ch.labels if lb["kind"] == "room" and lb["rtype"] is not None]
+        void_lbs = [lb for lb in ch.labels if lb["kind"] == "void"]
+        if void_lbs and not room_lbs:
+            voids_area_m2 += ch.area_m2
+            vp = mask_to_orthogonal_polygon(ch.mask)
+            if len(vp) >= 3:
+                void_polygons.append(vp)
+            continue
+
+        # Collapse BBQ + DINING inside a single outdoor veranda into one BBQ / DINING VERANDA
+        if (
+            len(room_lbs) >= 2
+            and any(lb["rtype"] == RoomType.VERANDA for lb in room_lbs)
+            and all(lb["rtype"] in (RoomType.VERANDA, RoomType.LIVING_ROOM) for lb in room_lbs)
+        ):
+            best_v = next(lb for lb in room_lbs if lb["rtype"] == RoomType.VERANDA)
+            room_lbs = [
+                OcrRoomLabel(
+                    text="BBQ / DINING VERANDA",
+                    kind="room",
+                    rtype=RoomType.VERANDA,
+                    cx=best_v["cx"],
+                    cy=best_v["cy"],
+                    conf=max(lb["conf"] for lb in room_lbs),
+                )
+            ]
+
+        # A tiny chamber (<12 m²) tagged "GARAGE" is a parked-car outline inside an open carport
+        if len(room_lbs) == 1 and ch.area_m2 < 12.0 and "garage" in room_lbs[0]["text"].lower():
+            semiopen_garage_anchors.append(room_lbs[0])
+            continue
+
+        if len(room_lbs) == 0:
+            x0, y0, x1, y1 = ch.box
+            w_m = (x1 - x0) * mm_per_px / 1000.0
+            h_m = (y1 - y0) * mm_per_px / 1000.0
+            lbl_txt, rtype = _infer_unlabeled_chamber(
+                floor_label=floor_label,
+                area_m2=ch.area_m2,
+                w_m=w_m,
+                h_m=h_m,
+                texture=ch.texture,
+                touches_outer=ch.touches_outer_perimeter,
+            )
+            poly = mask_to_orthogonal_polygon(ch.mask)
+            built_rooms.append(
+                (
+                    AutoDetectedRoom(
+                        label=lbl_txt,
+                        room_type=rtype,
+                        x0_px=float(x0),
+                        y0_px=float(y0),
+                        x1_px=float(x1),
+                        y1_px=float(y1),
+                        polygon_px=poly,
+                        source="wall_inferred",
+                        area_m2=round(max(1.0, ch.area_m2), 2),
+                        confidence=0.62,
+                    ),
+                    ch.mask,
+                )
+            )
+        elif len(room_lbs) == 1:
+            lb = room_lbs[0]
+            lb_rtype = lb["rtype"]
+            if lb_rtype is None:
+                continue
+            x0, y0, x1, y1 = ch.box
+            poly = mask_to_orthogonal_polygon(ch.mask)
+            built_rooms.append(
+                (
+                    AutoDetectedRoom(
+                        label=_clean_room_label(lb["text"], lb_rtype),
+                        room_type=lb_rtype,
+                        x0_px=float(x0),
+                        y0_px=float(y0),
+                        x1_px=float(x1),
+                        y1_px=float(y1),
+                        polygon_px=poly,
+                        source="ocr_wall",
+                        area_m2=round(max(1.0, ch.area_m2), 2),
+                        confidence=round(min(0.99, max(0.45, lb["conf"])), 2),
+                    ),
+                    ch.mask,
+                )
+            )
+        else:
+            for lb, sub_m in orthogonal_partition_chamber(ch.mask, room_lbs):
+                lb_rtype = lb["rtype"]
+                if lb_rtype is None:
+                    continue
+                sub_area = float(sub_m.sum()) * px_area_m2
+                if sub_area < 1.2:
+                    continue
+                sy, sx = np.where(sub_m)
+                poly = mask_to_orthogonal_polygon(sub_m)
+                built_rooms.append(
+                    (
+                        AutoDetectedRoom(
+                            label=_clean_room_label(lb["text"], lb_rtype),
+                            room_type=lb_rtype,
+                            x0_px=float(sx.min()),
+                            y0_px=float(sy.min()),
+                            x1_px=float(sx.max()),
+                            y1_px=float(sy.max()),
+                            polygon_px=poly,
+                            source="ocr_openplan",
+                            area_m2=round(max(1.0, sub_area), 2),
+                            confidence=round(min(0.99, max(0.45, lb["conf"])), 2),
+                        ),
+                        sub_m,
+                    )
+                )
+
+    # Expand semi-open exterior spaces (open carport GARAGE, BBQ veranda) outside sealed walls
+    extra_semiopen = list(semiopen_garage_anchors)
+    for li, lb in enumerate(all_labels):
+        if li in assigned_label_ids or lb["kind"] != "room" or lb["rtype"] is None:
+            continue
+        norm_lb = normalize_label(lb["text"].replace(".", "").replace("/", " "))
+        if any(kw in norm_lb for kw in _SEMIOPEN_KEYWORDS):
+            extra_semiopen.append(lb)
+
+    for lb in extra_semiopen:
+        lb_rtype = lb["rtype"]
+        if lb_rtype is None:
+            continue
+        is_garage = "garage" in lb["text"].lower()
+        sx0, sy0, sx1, sy1 = _expand_semi_open_box(
+            lb["cx"], lb["cy"], is_garage, px_per_m, seg.draw_bounds
+        )
+        built_rooms = [
+            (rm, mk)
+            for rm, mk in built_rooms
+            if not (
+                rm.source == "wall_inferred"
+                and rm.x0_px >= sx0 - 24.0
+                and rm.x1_px <= sx1 + 24.0
+                and rm.y0_px >= sy0 - 24.0
+                and rm.y1_px <= sy1 + 24.0
+            )
+        ]
+        am2 = ((sx1 - sx0) * mm_per_px / 1000.0) * ((sy1 - sy0) * mm_per_px / 1000.0)
+        poly = [(sx0, sy0), (sx1, sy0), (sx1, sy1), (sx0, sy1)]
+        built_rooms.append(
+            (
+                AutoDetectedRoom(
+                    label=_clean_room_label(lb["text"], lb_rtype),
+                    room_type=lb_rtype,
+                    x0_px=sx0,
+                    y0_px=sy0,
+                    x1_px=sx1,
+                    y1_px=sy1,
+                    polygon_px=poly,
+                    source="ocr_semiopen",
+                    area_m2=round(max(1.5, am2), 2),
+                    confidence=round(min(0.95, max(0.50, lb["conf"])), 2),
+                ),
+                None,
             )
         )
-    return out
+
+    final_rooms = _merge_adjacent_verandas(built_rooms, seg.roi, px_area_m2)
+    return final_rooms, void_polygons, voids_area_m2
 
 
 def detect_floor_rooms_on_page(
@@ -447,7 +906,7 @@ def detect_floor_rooms_on_page(
     submain_m: float = 10.0,
     canvas_max_width_px: int = 1800,
 ) -> AutoDetectedFloor:
-    """Detect room labels & wall-bounded boxes on one scanned PDF page in canvas pixel space."""
+    """Segment walls, run multi-scale/tiled EN+EL OCR, and cross-check floor vs source plan."""
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument(str(pdf_path))
@@ -456,18 +915,13 @@ def detect_floor_rooms_on_page(
             raise ValueError(f"Requested page {page_no} out of range (1..{len(doc)}).")
         pg = doc[page_no - 1]
         w_pt, h_pt = pg.get_size()
-        # Compute exact canvas image dimensions matching render_pdf_page_image (max 1800px)
-        dpi_canvas = max(24, min(180, round(canvas_max_width_px * 72.0 / max(float(w_pt), 72.0))))
-        canvas_w = round(float(w_pt) * dpi_canvas / 72.0)
-        canvas_h = round(float(h_pt) * dpi_canvas / 72.0)
-        if canvas_w > canvas_max_width_px:
-            canvas_h = max(1, round(canvas_h * (canvas_max_width_px / float(canvas_w))))
-            canvas_w = canvas_max_width_px
-
-        paper_w_mm = (float(w_pt) / 72.0) * 25.4
-        mm_per_px = round((paper_w_mm * float(detected_scale)) / max(float(canvas_w), 1.0), 3)
+        canvas_scale = min(2.5, float(canvas_max_width_px) / max(float(w_pt), 1.0))
 
         if not is_ocr_available():
+            est_w = max(1, round(float(w_pt) * canvas_scale))
+            est_h = max(1, round(float(h_pt) * canvas_scale))
+            paper_w_mm = (float(w_pt) / 72.0) * 25.4
+            mm_per_px = round((paper_w_mm * float(detected_scale)) / float(est_w), 3)
             return AutoDetectedFloor(
                 page_no=page_no,
                 floor=floor_label,
@@ -475,74 +929,86 @@ def detect_floor_rooms_on_page(
                 submain_m=submain_m,
                 detected_scale=detected_scale,
                 mm_per_px=mm_per_px,
-                image_width_px=canvas_w,
-                image_height_px=canvas_h,
+                image_width_px=est_w,
+                image_height_px=est_h,
                 rooms=[],
             )
 
-        # Render high-res grayscale for crisp OCR (3000px wide) & wall mask at canvas resolution
-        ocr_scale = min(3.0, 3000.0 / max(float(w_pt), 1.0))
-        hi_img = pg.render(scale=ocr_scale).to_pil().convert("L")
-        hi_w, hi_h = hi_img.size
-        crop_w = int(hi_w * 0.74)
-        crop_h = int(hi_h * 0.90)
-        ocr_crop = ImageOps.autocontrast(hi_img.crop((0, 0, crop_w, crop_h)))
+        # Render directly at native PDFium scale (no bicubic resize blur on 1px structural lines!)
+        canvas_img = pg.render(scale=canvas_scale).to_pil().convert("L")
+        canvas_w, canvas_h = canvas_img.size
+        paper_w_mm = (float(w_pt) / 72.0) * 25.4
+        mm_per_px = round((paper_w_mm * float(detected_scale)) / max(float(canvas_w), 1.0), 3)
+        px_per_m = 1000.0 / max(mm_per_px, 1.0)
 
-        wall_img = hi_img.resize((canvas_w, canvas_h))
-        walls = _build_wall_mask(wall_img)
+        hi_scale = min(3.4, 3600.0 / max(float(w_pt), 1.0))
+        hi_img = pg.render(scale=hi_scale).to_pil().convert("L")
     finally:
         doc.close()
 
-    with tempfile.TemporaryDirectory(prefix="cyelec_ocr_pg_") as td:
-        img_p = Path(td) / f"p{page_no}.png"
-        ocr_crop.save(img_p)
-        tsv = _run_tesseract(img_p, psm="11", tsv=True)
-
-    phrases = _parse_ocr_phrases(tsv)
+    # 1. Wall-first architectural barrier, doorway & chamber segmentation
+    seg = segment_blueprint_walls_and_chambers(
+        np.asarray(canvas_img, dtype=np.uint8), mm_per_px=mm_per_px
+    )
+    # 2. Multi-scale global + 2x2 tiled chamber OCR
     rt_std = load_standards().room_templates
-    scale_x = float(canvas_w) / max(float(hi_w), 1.0)
-    scale_y = float(canvas_h) / max(float(hi_h), 1.0)
-    draw_w_canvas = int(canvas_w * 0.74)
-    draw_h_canvas = int(canvas_h * 0.90)
+    all_labels, all_raw_tokens, detected_features = _run_multiscale_chamber_ocr(
+        canvas_img, hi_img, seg, rt_std
+    )
+    assigned_label_ids = _map_labels_to_chambers(seg, all_labels, canvas_w, canvas_h)
 
-    detected: list[AutoDetectedRoom] = []
-    seen_centers: list[tuple[float, float]] = []
-    for ph in phrases:
-        res = classify_room_label(ph["text"], rt_std)
-        if res.method == "unclassified_default":
-            continue
-        cx = ((ph["x0"] + ph["x1"]) * 0.5) * scale_x
-        cy = ((ph["y0"] + ph["y1"]) * 0.5) * scale_y
-        if any(abs(cx - sx) < 35 and abs(cy - sy) < 28 for sx, sy in seen_centers):
-            continue
-        seen_centers.append((cx, cy))
-        x0, y0, x1, y1 = _raycast_room_box(
-            walls, cx, cy, res.normalized_type, mm_per_px, draw_w_canvas, draw_h_canvas
-        )
-        area_m2 = ((x1 - x0) * mm_per_px / 1000.0) * ((y1 - y0) * mm_per_px / 1000.0)
-        detected.append(
-            AutoDetectedRoom(
-                label=ph["text"],
-                room_type=res.normalized_type,
-                x0_px=round(x0, 1),
-                y0_px=round(y0, 1),
-                x1_px=round(x1, 1),
-                y1_px=round(y1, 1),
-                area_m2=round(max(1.0, area_m2), 2),
-                confidence=round(min(0.99, max(0.35, float(ph["conf"]))), 2),
-            )
-        )
+    # 3. Build polygonal wall-aligned rooms, exclude double-height voids & merge verandas
+    final_rooms, void_polygons, voids_area_m2 = _build_rooms_from_chambers(
+        seg,
+        all_labels,
+        assigned_label_ids,
+        floor_label=floor_label,
+        mm_per_px=mm_per_px,
+        px_per_m=px_per_m,
+    )
 
-    detected = _deoverlap_boxes(detected, mm_per_px)
+    for rm in final_rooms:
+        if rm.room_type == RoomType.LIFT_SHAFT:
+            detected_features.add("lift")
+        elif rm.room_type == RoomType.VERANDA:
+            detected_features.add("veranda")
+        elif rm.room_type == RoomType.STAIRWELL:
+            detected_features.add("stairwell")
+        elif "garage" in rm.label.lower():
+            detected_features.add("garage")
+
+    # 4. Quantitative Source-Plan Cross-Check
+    ocr_count = sum(1 for r in final_rooms if r.source.startswith("ocr_"))
+    inferred_count = sum(1 for r in final_rooms if r.source == "wall_inferred")
+    covered_interior_m2 = sum(r.area_m2 for r in final_rooms if r.source != "ocr_semiopen")
+    total_extracted_m2 = sum(r.area_m2 for r in final_rooms)
+    unassigned: list[UnassignedChamber] = []
+
+    cross_check = build_floor_cross_check(
+        floor=floor_label,
+        chambers=seg.chambers,
+        covered_interior_area_m2=covered_interior_m2,
+        total_extracted_area_m2=total_extracted_m2,
+        ocr_confirmed_count=ocr_count,
+        wall_inferred_count=inferred_count,
+        voids_excluded_count=len(void_polygons),
+        voids_excluded_m2=voids_area_m2,
+        doors_detected_count=len(seg.doors_px),
+        unassigned_chambers=unassigned,
+        detected_features=sorted(detected_features),
+        measured_footprint_span_m=seg.measured_footprint_span_m,
+        printed_max_span_m=extract_printed_max_span_m(all_raw_tokens),
+    )
+
     db_px: tuple[float, float] | None = None
-    if detected:
+    if final_rooms:
         pref = next(
             (
                 r
-                for r in detected
+                for r in final_rooms
                 if r.room_type in (RoomType.CORRIDOR, RoomType.UTILITY, RoomType.PLANT_ROOM)
             ),
-            detected[0],
+            final_rooms[0],
         )
         db_px = (
             round((pref.x0_px + pref.x1_px) * 0.5, 1),
@@ -559,7 +1025,11 @@ def detect_floor_rooms_on_page(
         image_width_px=canvas_w,
         image_height_px=canvas_h,
         db_px=db_px,
-        rooms=detected,
+        doors_px=seg.doors_px,
+        underlay_segments_px=seg.underlay_segments_px,
+        void_polygons_px=void_polygons,
+        rooms=final_rooms,
+        cross_check=cross_check,
     )
 
 
@@ -569,7 +1039,7 @@ def auto_analyze_scanned_pdf(
     target_pages: list[int] | None = None,
     max_floors: int = 4,
 ) -> AutoDetectedBlueprintResponse:
-    """Auto-classify scanned architectural PDF pages and extract candidate rooms per floor."""
+    """Auto-classify scanned PDF pages, extract wall-aligned rooms & cross-check vs source plan."""
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument(str(pdf_path))
@@ -582,6 +1052,8 @@ def auto_analyze_scanned_pdf(
         return AutoDetectedBlueprintResponse(
             ocr_available=False,
             detected_floors=[],
+            overall_coverage_pct=0.0,
+            cross_check_status="incomplete",
             summary=(
                 "Tesseract OCR unavailable on server — trace rooms manually on calibrated canvas."
             ),
@@ -596,7 +1068,6 @@ def auto_analyze_scanned_pdf(
         ]
         if not floor_pages:
             floor_pages = [2] if page_count >= 2 else [1]
-        # Order logically: B1 -> GF -> 1F -> 2F
         order_rank = {"B2": 0, "B1": 1, "GF": 2, "1F": 3, "2F": 4, "3F": 5}
         floor_pages.sort(
             key=lambda p: (order_rank.get(title_map.get(p, ("", "unknown", "GF", None))[2], 9), p)
@@ -630,10 +1101,48 @@ def auto_analyze_scanned_pdf(
         floors = list(pool.map(_run_floor, list(enumerate(selected))))
 
     total_rooms = sum(len(f.rooms) for f in floors)
-    fl_names = ", ".join(f"{f.floor} (P{f.page_no}: {len(f.rooms)} rooms)" for f in floors)
+    total_src_m2 = sum(f.cross_check.source_footprint_m2 for f in floors if f.cross_check)
+    total_ext_m2 = sum(f.cross_check.extracted_rooms_m2 for f in floors if f.cross_check)
+    weighted_cov = (
+        round(
+            sum(
+                f.cross_check.footprint_coverage_pct * max(f.cross_check.source_footprint_m2, 1.0)
+                for f in floors
+                if f.cross_check
+            )
+            / max(
+                sum(max(f.cross_check.source_footprint_m2, 1.0) for f in floors if f.cross_check),
+                1.0,
+            ),
+            1,
+        )
+        if any(f.cross_check for f in floors)
+        else 0.0
+    )
+
+    all_features = sorted(
+        {feat for f in floors if f.cross_check for feat in f.cross_check.detected_features}
+    )
+    all_notes = [n for f in floors if f.cross_check for n in f.cross_check.notes]
+
+    statuses = [f.cross_check.status for f in floors if f.cross_check]
+    if not statuses or "incomplete" in statuses:
+        overall_status: Literal["pass", "review", "incomplete"] = "incomplete"
+    elif "review" in statuses:
+        overall_status = "review"
+    else:
+        overall_status = "pass"
+
+    fl_names = ", ".join(
+        f"{f.floor} (P{f.page_no}: {len(f.rooms)} rooms"
+        + (f", {f.cross_check.footprint_coverage_pct:.0f}%" if f.cross_check else "")
+        + ")"
+        for f in floors
+    )
     summary = (
-        f"Auto-detected {len(floors)} floor plan(s) and {total_rooms} rooms "
-        f"via EN+EL OCR: {fl_names}."
+        f"Analyzed {len(floors)} floor(s), {total_rooms} wall-aligned rooms "
+        f"({total_ext_m2:.0f} m² vs {total_src_m2:.0f} m² source footprint · "
+        f"{weighted_cov:.0f}% coverage): {fl_names}."
         if total_rooms > 0
         else (
             f"Identified {len(floors)} floor plan page(s); "
@@ -643,5 +1152,9 @@ def auto_analyze_scanned_pdf(
     return AutoDetectedBlueprintResponse(
         ocr_available=True,
         detected_floors=floors,
+        overall_coverage_pct=weighted_cov,
+        cross_check_status=overall_status,
+        detected_features=all_features,
+        cross_check_notes=all_notes,
         summary=summary,
     )

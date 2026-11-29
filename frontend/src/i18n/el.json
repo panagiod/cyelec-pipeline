@@ -130,5 +130,19 @@
   "boqSec09": "ΕΝΟΤΗΤΑ 09 — Έξυπνο Σπίτι / Αυτοματισμός KNX",
   "boqSec10": "ΕΝΟΤΗΤΑ 10 — Δοκιμές, Έλεγχοι & Φάκελος ΑΗΚ",
   "tenderBlankLabel": "Λειτουργία Προσφορών (Κενές Τιμές Μονάδας, μόνο ποσότητες)",
-  "vatRateLabel": "Συντελεστής ΦΠΑ Κύπρου"
+  "vatRateLabel": "Συντελεστής ΦΠΑ Κύπρου",
+  "ccBadgePass": "Διασταύρωση ΟΚ",
+  "ccBadgeReview": "Έλεγχος Διασταύρωσης",
+  "ccBadgeIncomplete": "Ελλιπής Κάλυψη",
+  "ccCoverage": "Κάλυψη Κάτοψης",
+  "ccScaleVerified": "Κλίμακα Επιβεβαιωμένη",
+  "ccScaleCheck": "Έλεγχος Κλίμακας",
+  "ccVoidsExcluded": "Εξαιρέθηκαν Κενά",
+  "ccDoorsDetected": "Θύρες",
+  "ccFeaturesDetected": "Εντοπισμένα Στοιχεία",
+  "ccCompareBtn": "Σύγκριση με Αρχική Κάτοψη",
+  "ccCompareHideBtn": "Απόκρυψη Αρχικής Κάτοψης",
+  "ccSourcePlanHdr": "Αρχική Αρχιτεκτονική Κάτοψη",
+  "ccElectricalPlanHdr": "Ηλεκτρολογικό Σχέδιο Εγκατάστασης",
+  "ccPoolAutoEnabled": "Εντοπίστηκε πισίνα στην κάτοψη — ενεργοποιήθηκε αυτόματα ο υποπίνακας DB-POOL."
 }

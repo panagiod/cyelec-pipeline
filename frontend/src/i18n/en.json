@@ -130,5 +130,19 @@
   "boqSec09": "SEC 09 — Smart Home / KNX Automation",
   "boqSec10": "SEC 10 — Testing, Commissioning & EAC Documentation",
   "tenderBlankLabel": "Tender Blank-Rates Mode (BOQ quantities only, €0 rates)",
-  "vatRateLabel": "Cyprus VAT Rate"
+  "vatRateLabel": "Cyprus VAT Rate",
+  "ccBadgePass": "Cross-Check PASS",
+  "ccBadgeReview": "Cross-Check REVIEW",
+  "ccBadgeIncomplete": "Cross-Check INCOMPLETE",
+  "ccCoverage": "Footprint Coverage",
+  "ccScaleVerified": "Scale Verified",
+  "ccScaleCheck": "Verify Scale",
+  "ccVoidsExcluded": "Void(s) Excluded",
+  "ccDoorsDetected": "Doorways",
+  "ccFeaturesDetected": "Detected Features",
+  "ccCompareBtn": "Cross-Check vs Source Plan",
+  "ccCompareHideBtn": "Hide Source Plan",
+  "ccSourcePlanHdr": "Source Architectural Plan",
+  "ccElectricalPlanHdr": "Generated Electrical Plan",
+  "ccPoolAutoEnabled": "Detected Swimming Pool on plan — auto-enabled DB-POOL (BS 7671 Sec 702)."
 }

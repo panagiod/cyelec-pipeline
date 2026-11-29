@@ -1,8 +1,10 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import { pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import type {
   AnchorTarget,
   AuthSession,
+  BlueprintCrossCheckSnapshot,
   EngineeringFormState,
   SolvePreviewEnvelope,
 } from '../types/cyelec'
@@ -31,6 +33,7 @@ interface ResultsWorkspaceProps {
   data: SolvePreviewEnvelope | null
   form: EngineeringFormState
   session: AuthSession
+  blueprintCrossCheck?: BlueprintCrossCheckSnapshot | null
   phaseOverrides: Record<string, string>
   cgOverrides: Record<string, number>
   pendingEditsCount: number
@@ -64,6 +67,7 @@ export function ResultsWorkspace({
   data,
   form,
   session,
+  blueprintCrossCheck = null,
   phaseOverrides,
   cgOverrides,
   pendingEditsCount,
@@ -81,6 +85,43 @@ export function ResultsWorkspace({
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [relocateMode, setRelocateMode] = useState<boolean>(false)
   const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
+  const [compareSource, setCompareSource] = useState<boolean>(false)
+  const [compareFloorIdx, setCompareFloorIdx] = useState<number>(0)
+  const [hiResSourceUrls, setHiResSourceUrls] = useState<Record<number, string>>({})
+  const lastSourceFileRef = useRef<File | null>(null)
+
+  // Reset cached high-res comparison images when source PDF changes
+  useEffect(() => {
+    const f = blueprintCrossCheck?.sourceFile ?? null
+    if (f !== lastSourceFileRef.current) {
+      lastSourceFileRef.current = f
+      setHiResSourceUrls({})
+      setCompareFloorIdx(0)
+      setCompareSource(false)
+    }
+  }, [blueprintCrossCheck])
+
+  // Lazily fetch high-resolution source blueprint page when side-by-side compare is visible
+  useEffect(() => {
+    if (!compareSource || !blueprintCrossCheck) return
+    const fl = blueprintCrossCheck.floors[compareFloorIdx] ?? blueprintCrossCheck.floors[0]
+    if (!fl || hiResSourceUrls[fl.pageNo]) return
+    let cancelled = false
+    const ac = new AbortController()
+    pdfPageImageApi(blueprintCrossCheck.sourceFile, fl.pageNo, session, ac.signal)
+      .then((res) => {
+        if (!cancelled) {
+          setHiResSourceUrls((prev) => ({ ...prev, [fl.pageNo]: res.image_data_url }))
+        }
+      })
+      .catch(() => {
+        // Keep thumbnail fallback on transient fetch errors
+      })
+    return () => {
+      cancelled = true
+      ac.abort()
+    }
+  }, [compareSource, compareFloorIdx, blueprintCrossCheck, hiResSourceUrls, session])
 
   const design = data?.result.design
   const spatial = data?.result.spatial
@@ -362,6 +403,32 @@ export function ResultsWorkspace({
                     {design.lumen_checks.length} {dict.compliantLabel}
                   </span>
                 )}
+                {blueprintCrossCheck && (
+                  <button
+                    id="btnCircuitsCrossCheckJump"
+                    type="button"
+                    className={`badge ${
+                      blueprintCrossCheck.status === 'pass'
+                        ? 'b-pass'
+                        : blueprintCrossCheck.status === 'incomplete'
+                          ? 'b-fail'
+                          : 'b-warn'
+                    }`}
+                    style={{ border: 'none', cursor: 'pointer' }}
+                    onClick={() => {
+                      setActiveTab('drawings')
+                      setCompareSource(true)
+                    }}
+                  >
+                    {blueprintCrossCheck.status === 'pass'
+                      ? dict.ccBadgePass
+                      : blueprintCrossCheck.status === 'incomplete'
+                        ? dict.ccBadgeIncomplete
+                        : dict.ccBadgeReview}{' '}
+                    · {blueprintCrossCheck.overallCoveragePct.toFixed(0)}% {dict.ccCoverage} →{' '}
+                    {dict.ccCompareBtn}
+                  </button>
+                )}
               </div>
 
               {design.lumen_checks && design.lumen_checks.length > 0 && (
@@ -499,87 +566,232 @@ export function ResultsWorkspace({
           </div>
         )}
 
-        {activeTab === 'drawings' && data && (
-          <SvgSheetViewer
-            id="floorplanSvg"
-            title={`Drawing Sheet (${planSheet.toUpperCase()})`}
-            svgMarkup={activeDrawingSvg}
-            relocateActive={relocateMode}
-            onRelocateClick={(xMm, yMm) => {
-              onRelocateAnchor(anchorTarget, xMm, yMm)
-              setRelocateMode(false)
-            }}
-            onOpenFullscreen={onOpenFullscreen}
-            extraToolbar={
-              <>
-                <button
-                  id="btnSheetCombined"
-                  type="button"
-                  className={`btn btn-xs ${planSheet === 'combined' ? 'btn-accent' : 'btn-secondary'}`}
-                  onClick={() => setPlanSheet('combined')}
+        {activeTab === 'drawings' && data && (() => {
+          const activeSrcFloor = blueprintCrossCheck
+            ? blueprintCrossCheck.floors[compareFloorIdx] ?? blueprintCrossCheck.floors[0] ?? null
+            : null
+          const activeSrcImg = activeSrcFloor
+            ? hiResSourceUrls[activeSrcFloor.pageNo] ?? activeSrcFloor.thumbnailUrl
+            : ''
+          const drawingViewer = (
+            <SvgSheetViewer
+              id="floorplanSvg"
+              title={`Drawing Sheet (${planSheet.toUpperCase()})`}
+              svgMarkup={activeDrawingSvg}
+              relocateActive={relocateMode}
+              onRelocateClick={(xMm, yMm) => {
+                onRelocateAnchor(anchorTarget, xMm, yMm)
+                setRelocateMode(false)
+              }}
+              onOpenFullscreen={onOpenFullscreen}
+              extraToolbar={
+                <>
+                  <button
+                    id="btnSheetCombined"
+                    type="button"
+                    className={`btn btn-xs ${planSheet === 'combined' ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => setPlanSheet('combined')}
+                  >
+                    E-100 Combined
+                  </button>
+                  <button
+                    id="btnSheetLighting"
+                    type="button"
+                    className={`btn btn-xs ${planSheet === 'lighting' ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => setPlanSheet('lighting')}
+                  >
+                    E-101 Lighting
+                  </button>
+                  <button
+                    id="btnSheetHeatmap"
+                    type="button"
+                    className={`btn btn-xs ${planSheet === 'heatmap' ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => setPlanSheet('heatmap')}
+                  >
+                    E-101 Lux Heatmap
+                  </button>
+                  <button
+                    id="btnSheetPower"
+                    type="button"
+                    className={`btn btn-xs ${planSheet === 'power' ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => setPlanSheet('power')}
+                  >
+                    E-102 Power
+                  </button>
+                  <button
+                    id="btnSheetElv"
+                    type="button"
+                    className={`btn btn-xs ${planSheet === 'elv' ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => setPlanSheet('elv')}
+                  >
+                    E-103 ELV
+                  </button>
+                  {blueprintCrossCheck && (
+                    <button
+                      id="btnToggleSourceCompare"
+                      type="button"
+                      className={`btn btn-xs ${compareSource ? 'btn-active' : 'btn-secondary'}`}
+                      onClick={() => setCompareSource((v) => !v)}
+                    >
+                      {compareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
+                    </button>
+                  )}
+                  <select
+                    id="anchorTargetSel"
+                    className="select"
+                    style={{ width: 'auto', padding: '3px 6px', fontSize: '11px' }}
+                    value={anchorTarget}
+                    onChange={(e) => setAnchorTarget(e.target.value as AnchorTarget)}
+                  >
+                    <option value="db">{dict.anchorDb}</option>
+                    <option value="meter">{dict.anchorMeter}</option>
+                    <option value="earth">{dict.anchorEarth}</option>
+                    <option value="telecom">{dict.anchorTelecom}</option>
+                  </select>
+                  <button
+                    id="btnDbMode"
+                    type="button"
+                    className={`btn btn-xs ${relocateMode ? 'btn-active' : 'btn-secondary'}`}
+                    onClick={() => setRelocateMode((m) => !m)}
+                  >
+                    {relocateMode
+                      ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
+                      : anchorTarget === 'db'
+                        ? dict.relocateDbBtn
+                        : `${dict.relocateCancel.split(' ')[0]} ${anchorLabelMap[anchorTarget]}`}
+                  </button>
+                </>
+              }
+            />
+          )
+          return (
+            <div>
+              {blueprintCrossCheck && (
+                <div
+                  id="sourceCrossCheckBar"
+                  className={`cc-banner cc-${blueprintCrossCheck.status}`}
                 >
-                  E-100 Combined
-                </button>
-                <button
-                  id="btnSheetLighting"
-                  type="button"
-                  className={`btn btn-xs ${planSheet === 'lighting' ? 'btn-accent' : 'btn-secondary'}`}
-                  onClick={() => setPlanSheet('lighting')}
-                >
-                  E-101 Lighting
-                </button>
-                <button
-                  id="btnSheetHeatmap"
-                  type="button"
-                  className={`btn btn-xs ${planSheet === 'heatmap' ? 'btn-accent' : 'btn-secondary'}`}
-                  onClick={() => setPlanSheet('heatmap')}
-                >
-                  E-101 Lux Heatmap
-                </button>
-                <button
-                  id="btnSheetPower"
-                  type="button"
-                  className={`btn btn-xs ${planSheet === 'power' ? 'btn-accent' : 'btn-secondary'}`}
-                  onClick={() => setPlanSheet('power')}
-                >
-                  E-102 Power
-                </button>
-                <button
-                  id="btnSheetElv"
-                  type="button"
-                  className={`btn btn-xs ${planSheet === 'elv' ? 'btn-accent' : 'btn-secondary'}`}
-                  onClick={() => setPlanSheet('elv')}
-                >
-                  E-103 ELV
-                </button>
-                <select
-                  id="anchorTargetSel"
-                  className="select"
-                  style={{ width: 'auto', padding: '3px 6px', fontSize: '11px' }}
-                  value={anchorTarget}
-                  onChange={(e) => setAnchorTarget(e.target.value as AnchorTarget)}
-                >
-                  <option value="db">{dict.anchorDb}</option>
-                  <option value="meter">{dict.anchorMeter}</option>
-                  <option value="earth">{dict.anchorEarth}</option>
-                  <option value="telecom">{dict.anchorTelecom}</option>
-                </select>
-                <button
-                  id="btnDbMode"
-                  type="button"
-                  className={`btn btn-xs ${relocateMode ? 'btn-active' : 'btn-secondary'}`}
-                  onClick={() => setRelocateMode((m) => !m)}
-                >
-                  {relocateMode
-                    ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
-                    : anchorTarget === 'db'
-                      ? dict.relocateDbBtn
-                      : `${dict.relocateCancel.split(' ')[0]} ${anchorLabelMap[anchorTarget]}`}
-                </button>
-              </>
-            }
-          />
-        )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <span
+                      className={`badge ${
+                        blueprintCrossCheck.status === 'pass'
+                          ? 'b-pass'
+                          : blueprintCrossCheck.status === 'incomplete'
+                            ? 'b-fail'
+                            : 'b-warn'
+                      }`}
+                    >
+                      {blueprintCrossCheck.status === 'pass'
+                        ? dict.ccBadgePass
+                        : blueprintCrossCheck.status === 'incomplete'
+                          ? dict.ccBadgeIncomplete
+                          : dict.ccBadgeReview}{' '}
+                      · {blueprintCrossCheck.overallCoveragePct.toFixed(0)}% {dict.ccCoverage}
+                    </span>
+                    {blueprintCrossCheck.floors.map((fl, idx) => (
+                      <button
+                        key={fl.pageNo}
+                        type="button"
+                        className="badge b-info"
+                        style={{ border: 'none', cursor: 'pointer' }}
+                        onClick={() => {
+                          setCompareFloorIdx(idx)
+                          setCompareSource(true)
+                        }}
+                      >
+                        {fl.floor} (P{fl.pageNo}): {fl.roomCount} rooms
+                        {fl.crossCheck
+                          ? ` · ${fl.crossCheck.footprint_coverage_pct.toFixed(0)}%`
+                          : ''}
+                        {fl.crossCheck && fl.crossCheck.voids_excluded_count > 0
+                          ? ` · ${fl.crossCheck.voids_excluded_count} void excl.`
+                          : ''}
+                      </button>
+                    ))}
+                    {blueprintCrossCheck.detectedFeatures.length > 0 && (
+                      <span style={{ fontSize: '11px', color: 'var(--navy-800)', fontWeight: 600 }}>
+                        {dict.ccFeaturesDetected}:{' '}
+                        {blueprintCrossCheck.detectedFeatures.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${compareSource ? 'btn-active' : 'btn-primary'}`}
+                    onClick={() => setCompareSource((v) => !v)}
+                  >
+                    {compareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
+                  </button>
+                </div>
+              )}
+
+              {compareSource && blueprintCrossCheck && activeSrcFloor ? (
+                <div id="sourceCompareSplit" className="cc-split-grid">
+                  <div className="cc-source-pane">
+                    <div className="cc-source-hdr">
+                      <strong>
+                        {dict.ccSourcePlanHdr}: {activeSrcFloor.floor} (P{activeSrcFloor.pageNo})
+                      </strong>
+                      <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                        {blueprintCrossCheck.floors.map((fl, idx) => (
+                          <button
+                            key={fl.pageNo}
+                            type="button"
+                            className={`btn btn-xs ${idx === compareFloorIdx ? 'btn-accent' : 'btn-secondary'}`}
+                            onClick={() => setCompareFloorIdx(idx)}
+                          >
+                            {fl.floor} (P{fl.pageNo})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {activeSrcFloor.crossCheck && (
+                      <div
+                        style={{
+                          padding: '6px 10px',
+                          background: '#f8fafc',
+                          borderBottom: '1px solid var(--slate-200)',
+                          fontSize: '11px',
+                          color: 'var(--slate-700)',
+                        }}
+                      >
+                        <strong>{dict.ccCoverage}:</strong>{' '}
+                        {activeSrcFloor.crossCheck.footprint_coverage_pct.toFixed(0)}% (
+                        {activeSrcFloor.crossCheck.extracted_rooms_m2.toFixed(0)} /{' '}
+                        {activeSrcFloor.crossCheck.source_footprint_m2.toFixed(0)} m²) ·{' '}
+                        {activeSrcFloor.crossCheck.ocr_confirmed_count} OCR +{' '}
+                        {activeSrcFloor.crossCheck.wall_inferred_count} Wall ·{' '}
+                        {activeSrcFloor.crossCheck.doors_detected_count} {dict.ccDoorsDetected}
+                        {activeSrcFloor.crossCheck.scale_deviation_pct !== null
+                          ? ` · ${
+                              activeSrcFloor.crossCheck.scale_verified
+                                ? dict.ccScaleVerified
+                                : dict.ccScaleCheck
+                            } (${activeSrcFloor.crossCheck.scale_deviation_pct.toFixed(1)}%)`
+                          : ''}
+                      </div>
+                    )}
+                    <div className="cc-source-body">
+                      {activeSrcImg ? (
+                        <img
+                          src={activeSrcImg}
+                          alt={`${dict.ccSourcePlanHdr} ${activeSrcFloor.floor}`}
+                        />
+                      ) : (
+                        <div style={{ padding: '24px', color: 'var(--slate-600)' }}>
+                          Loading source plan...
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div>{drawingViewer}</div>
+                </div>
+              ) : (
+                drawingViewer
+              )}
+            </div>
+          )
+        })()}
 
         {activeTab === 'site' && data && (
           <SvgSheetViewer

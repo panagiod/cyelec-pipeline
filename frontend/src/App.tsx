@@ -21,6 +21,7 @@ import { getDict } from './i18n'
 import {
   buildFloorsFromAutoDetect,
   buildTraceExportPayload,
+  getCalibratedFloorsWithRooms,
   resolvePrimaryAction,
   type InputStage,
 } from './state/inputPipeline'
@@ -29,6 +30,7 @@ import type {
   AnchorTarget,
   AuthSession,
   BenchmarkId,
+  BlueprintCrossCheckSnapshot,
   CyElecBootstrapConfig,
   EngineeringFormState,
   ExportedFloorDxf,
@@ -131,6 +133,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [isSolving, setIsSolving] = useState<boolean>(false)
   const [isDownloading, setIsDownloading] = useState<boolean>(false)
   const [blueprintModalOpen, setBlueprintModalOpen] = useState<boolean>(false)
+  const [blueprintCrossCheck, setBlueprintCrossCheck] =
+    useState<BlueprintCrossCheckSnapshot | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false)
   const [fsModal, setFsModal] = useState<{ title: string; svg: string | null }>({
     title: '',
@@ -282,6 +286,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         if (ac.signal.aborted || seq !== uploadSeqRef.current) return
 
         const { floors, activePageNo } = buildFloorsFromAutoDetect(preflight, autoRes)
+        const features = autoRes.detected_features ?? []
+        const poolDetected = features.includes('swimming_pool')
+        if (poolDetected) {
+          setForm((prev) => (prev.includePool ? prev : { ...prev, includePool: true }))
+        }
         setStage({
           kind: 'pdf_scanned_review',
           file,
@@ -290,8 +299,16 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           activePageNo,
           summary: autoRes.summary,
           ocrAvailable: autoRes.ocr_available,
+          overallCoveragePct: autoRes.overall_coverage_pct,
+          crossCheckStatus: autoRes.cross_check_status,
+          detectedFeatures: features,
+          crossCheckNotes: autoRes.cross_check_notes,
         })
-        setStatus({ msg: autoRes.summary || dict.pdfScannedHdr, tone: 'ok' })
+        const statusPrefix = autoRes.summary || dict.pdfScannedHdr
+        setStatus({
+          msg: poolDetected ? `${statusPrefix} · ${dict.ccPoolAutoEnabled}` : statusPrefix,
+          tone: 'ok',
+        })
         // Automatically surface Blueprint Review so the engineer immediately sees detected floors/rooms
         setBlueprintModalOpen(true)
       } catch (err) {
@@ -308,6 +325,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handleFilesSelected = useCallback(
     async (files: File[]) => {
       clearOverrides()
+      setBlueprintCrossCheck(null)
       if (files.length === 0) return
 
       const first = files[0]
@@ -345,6 +363,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     uploadAbortRef.current?.abort()
     uploadSeqRef.current += 1
     setBlueprintModalOpen(false)
+    setBlueprintCrossCheck(null)
     clearOverrides()
     setStage({ kind: 'benchmark', template: benchmark })
     void runSolveForTarget({ kind: 'benchmark', template: benchmark })
@@ -382,6 +401,35 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         setStatus({ msg: dict.bpNeedRoom, tone: 'err' })
         return
       }
+      const orderRank: Record<string, number> = { B2: 0, B1: 1, GF: 2, '1F': 3, '2F': 4, '3F': 5 }
+      const readyFloors = getCalibratedFloorsWithRooms(stage.floors).sort(
+        (a, b) => (orderRank[a.floor] ?? 9) - (orderRank[b.floor] ?? 9) || a.pageNo - b.pageNo,
+      )
+      const thumbByPage = new Map(stage.preflight.pages.map((p) => [p.page_no, p.thumbnail_data_url]))
+      const snapshotFloors = readyFloors.map((fl) => ({
+        pageNo: fl.pageNo,
+        floor: fl.floor,
+        titleHint: fl.titleHint,
+        roomCount: fl.rooms.length,
+        areaM2: fl.crossCheck?.extracted_rooms_m2 ?? 0,
+        crossCheck: fl.crossCheck,
+        thumbnailUrl: thumbByPage.get(fl.pageNo) ?? '',
+      }))
+      const avgCov =
+        stage.overallCoveragePct ??
+        (snapshotFloors.some((f) => f.crossCheck)
+          ? snapshotFloors.reduce((acc, f) => acc + (f.crossCheck?.footprint_coverage_pct ?? 0), 0) /
+            Math.max(1, snapshotFloors.filter((f) => f.crossCheck).length)
+          : 100)
+      setBlueprintCrossCheck({
+        sourcePdfName: stage.file.name,
+        sourceFile: stage.file,
+        overallCoveragePct: avgCov,
+        status: stage.crossCheckStatus ?? 'pass',
+        detectedFeatures: stage.detectedFeatures ?? [],
+        notes: stage.crossCheckNotes ?? [],
+        floors: snapshotFloors,
+      })
       const floorsList = await exportTracedDxfApi(payload, session)
       await loadExportedFloorsAndSolve(floorsList, stage.file.name, autoSolve)
     },
@@ -598,6 +646,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             benchmark={benchmark}
             onBenchmarkChange={(id) => {
               setBenchmark(id)
+              setBlueprintCrossCheck(null)
               setStage({ kind: 'benchmark', template: id })
               clearOverrides()
               void runSolveForTarget({ kind: 'benchmark', template: id })
@@ -690,6 +739,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           data={result}
           form={form}
           session={session}
+          blueprintCrossCheck={blueprintCrossCheck}
           phaseOverrides={phaseOverrides}
           cgOverrides={cgOverrides}
           pendingEditsCount={pendingEditsCount}
@@ -722,6 +772,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           activePageNo={stage.activePageNo}
           session={session}
           ocrAvailable={stage.ocrAvailable}
+          overallCoveragePct={stage.overallCoveragePct}
+          crossCheckStatus={stage.crossCheckStatus}
+          detectedFeatures={stage.detectedFeatures}
           onClose={() => setBlueprintModalOpen(false)}
           onSelectPage={(pageNo) =>
             setStage((prev) =>

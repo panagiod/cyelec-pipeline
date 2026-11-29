@@ -48,6 +48,9 @@ const SAMPLE_PREFLIGHT: PdfPreflightResult = {
 
 const SAMPLE_AUTO: AutoDetectedBlueprintResponse = {
   ocr_available: true,
+  overall_coverage_pct: 97.5,
+  cross_check_status: 'pass',
+  detected_features: ['garage', 'lift', 'swimming_pool'],
   summary: 'Auto-detected 2 floor plans and 2 rooms',
   detected_floors: [
     {
@@ -60,6 +63,29 @@ const SAMPLE_AUTO: AutoDetectedBlueprintResponse = {
       image_width_px: 1800,
       image_height_px: 1230,
       db_px: [520, 420],
+      doors_px: [
+        [480, 300],
+        [560, 450],
+      ],
+      void_polygons_px: [],
+      cross_check: {
+        source_footprint_m2: 35.0,
+        extracted_rooms_m2: 34.6,
+        footprint_coverage_pct: 98.9,
+        ocr_confirmed_count: 1,
+        wall_inferred_count: 0,
+        voids_excluded_count: 0,
+        voids_excluded_m2: 0,
+        doors_detected_count: 2,
+        unassigned_chambers: [],
+        detected_features: ['swimming_pool'],
+        printed_max_span_m: 23.65,
+        measured_footprint_span_m: 23.2,
+        scale_deviation_pct: 1.9,
+        scale_verified: true,
+        status: 'pass',
+        notes: [],
+      },
       rooms: [
         {
           label: 'LIVING ROOM',
@@ -68,6 +94,15 @@ const SAMPLE_AUTO: AutoDetectedBlueprintResponse = {
           y0_px: 300,
           x1_px: 600,
           y1_px: 450,
+          polygon_px: [
+            [400, 300],
+            [600, 300],
+            [600, 390],
+            [520, 390],
+            [520, 450],
+            [400, 450],
+          ],
+          source: 'ocr_wall',
           area_m2: 34.6,
           confidence: 0.91,
         },
@@ -83,6 +118,15 @@ const SAMPLE_AUTO: AutoDetectedBlueprintResponse = {
       image_width_px: 1800,
       image_height_px: 1230,
       db_px: [500, 410],
+      doors_px: [[460, 310]],
+      void_polygons_px: [
+        [
+          [620, 310],
+          [720, 310],
+          [720, 420],
+          [620, 420],
+        ],
+      ],
       rooms: [
         {
           label: 'MASTER BEDROOM',
@@ -91,6 +135,7 @@ const SAMPLE_AUTO: AutoDetectedBlueprintResponse = {
           y0_px: 310,
           x1_px: 610,
           y1_px: 450,
+          source: 'ocr_wall',
           area_m2: 30.7,
           confidence: 0.93,
         },
@@ -141,7 +186,7 @@ describe('Input Pipeline State Machine', () => {
     }
     expect(resolvePrimaryAction(emptyStage, false).action).toBe('open_blueprint_review')
 
-    // OCR-detected rooms ready -> exports traced DXFs and solves cleanly
+    // OCR-detected rooms ready -> exports traced DXFs with exact L-shaped polygons & doorways
     const autoFloors = buildFloorsFromAutoDetect(SAMPLE_PREFLIGHT, SAMPLE_AUTO)
     const readyStage: InputStage = {
       kind: 'pdf_scanned_review',
@@ -151,6 +196,9 @@ describe('Input Pipeline State Machine', () => {
       activePageNo: autoFloors.activePageNo,
       summary: SAMPLE_AUTO.summary,
       ocrAvailable: true,
+      overallCoveragePct: SAMPLE_AUTO.overall_coverage_pct,
+      crossCheckStatus: SAMPLE_AUTO.cross_check_status,
+      detectedFeatures: SAMPLE_AUTO.detected_features,
     }
     const action = resolvePrimaryAction(readyStage, false)
     expect(action.action).toBe('solve_confirmed_blueprint')
@@ -160,5 +208,10 @@ describe('Input Pipeline State Machine', () => {
     expect(payload).not.toBeNull()
     expect(payload?.floors.map((f) => f.floor)).toEqual(['GF', '1F'])
     expect(payload?.floors[0].rooms[0].label).toBe('LIVING ROOM')
+    // Preserves all 6 vertices of the wall-hugging L-shaped polygon + 2 doorways
+    expect(payload?.floors[0].rooms[0].polygon_mm).toHaveLength(6)
+    expect(payload?.floors[0].doors_mm).toHaveLength(2)
+    // Falls back cleanly to 4-corner rect when polygon_px is omitted
+    expect(payload?.floors[1].rooms[0].polygon_mm).toHaveLength(4)
   })
 })

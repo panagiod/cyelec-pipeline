@@ -31,6 +31,77 @@ const ROOM_OPTIONS: Array<{ value: RoomType; label: string }> = [
   { value: 'open_office', label: 'Commercial Office (Γραφείο)' },
 ]
 
+const SOURCE_STYLE: Record<
+  TracedRoomBox['source'],
+  { fill: string; stroke: string; badge: string; badgeCls: string }
+> = {
+  ocr_wall: {
+    fill: 'rgba(16, 185, 129, 0.22)',
+    stroke: '#059669',
+    badge: 'OCR',
+    badgeCls: 'b-pass',
+  },
+  ocr_auto: {
+    fill: 'rgba(16, 185, 129, 0.22)',
+    stroke: '#059669',
+    badge: 'OCR',
+    badgeCls: 'b-pass',
+  },
+  ocr_openplan: {
+    fill: 'rgba(37, 99, 235, 0.20)',
+    stroke: '#1d4ed8',
+    badge: 'OPEN',
+    badgeCls: 'b-info',
+  },
+  ocr_semiopen: {
+    fill: 'rgba(124, 58, 237, 0.18)',
+    stroke: '#7c3aed',
+    badge: 'EXT',
+    badgeCls: 'b-info',
+  },
+  wall_inferred: {
+    fill: 'rgba(245, 158, 11, 0.22)',
+    stroke: '#d97706',
+    badge: 'WALL',
+    badgeCls: 'b-warn',
+  },
+  manual: {
+    fill: 'rgba(2, 132, 199, 0.22)',
+    stroke: '#0284c7',
+    badge: 'USER',
+    badgeCls: 'b-info',
+  },
+}
+
+function pointInPolygon(x: number, y: number, poly: Array<[number, number]>): boolean {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]
+    const [xj, yj] = poly[j]
+    const intersect = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-9) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+function computeRoomAreaM2(r: TracedRoomBox, mmPerPx: number | null): number | null {
+  if (r.areaM2 !== undefined && r.areaM2 > 0) return r.areaM2
+  if (!mmPerPx) return null
+  if (r.polygonPx && r.polygonPx.length >= 3) {
+    let twiceArea = 0
+    for (let i = 0; i < r.polygonPx.length; i++) {
+      const [x1, y1] = r.polygonPx[i]
+      const [x2, y2] = r.polygonPx[(i + 1) % r.polygonPx.length]
+      twiceArea += x1 * y2 - x2 * y1
+    }
+    return (Math.abs(twiceArea) * 0.5 * mmPerPx * mmPerPx) / 1_000_000
+  }
+  return (
+    ((Math.abs(r.x1Px - r.x0Px) * mmPerPx) / 1000) *
+    ((Math.abs(r.y1Px - r.y0Px) * mmPerPx) / 1000)
+  )
+}
+
 interface BlueprintReviewModalProps {
   open: boolean
   dict: I18nDict
@@ -40,6 +111,9 @@ interface BlueprintReviewModalProps {
   activePageNo: number
   session: AuthSession
   ocrAvailable: boolean
+  overallCoveragePct?: number
+  crossCheckStatus?: 'pass' | 'review' | 'incomplete'
+  detectedFeatures?: string[]
   onClose: () => void
   onSelectPage: (pageNo: number) => void
   onUpdateFloor: (pageNo: number, updater: (fl: TracedFloorState) => TracedFloorState) => void
@@ -55,6 +129,9 @@ export function BlueprintReviewModal({
   activePageNo,
   session,
   ocrAvailable,
+  overallCoveragePct,
+  crossCheckStatus,
+  detectedFeatures,
   onClose,
   onSelectPage,
   onUpdateFloor,
@@ -65,7 +142,7 @@ export function BlueprintReviewModal({
   const imgRef = useRef<HTMLImageElement | null>(null)
   const pageImageCache = useRef<Map<number, { url: string; w: number; h: number }>>(new Map())
 
-  const [mode, setMode] = useState<ToolMode>('room')
+  const [mode, setMode] = useState<ToolMode>('select')
   const [zoom, setZoom] = useState<number>(0.65)
   const [imgDims, setImgDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
   const [knownMeters, setKnownMeters] = useState<string>('10.00')
@@ -90,6 +167,9 @@ export function BlueprintReviewModal({
         mmPerPx: null,
         calLine: null,
         dbPx: null,
+        doorsPx: [],
+        voidPolygonsPx: [],
+        crossCheck: null,
         rooms: [],
       },
     [floors, activePageNo, preflight.pages],
@@ -166,6 +246,11 @@ export function BlueprintReviewModal({
     const ctx = cv.getContext('2d')
     if (!ctx) return
 
+    const refW = activeFloor.imageWidthPx || imgDims.w
+    const refH = activeFloor.imageHeightPx || imgDims.h
+    const sx = cw / Math.max(refW, 1)
+    const sy = ch / Math.max(refH, 1)
+
     ctx.clearRect(0, 0, cw, ch)
     ctx.drawImage(img, 0, 0, cw, ch)
 
@@ -174,49 +259,102 @@ export function BlueprintReviewModal({
       ctx.strokeStyle = '#dc2626'
       ctx.lineWidth = 2.5
       ctx.beginPath()
-      ctx.moveTo(c.x1 * zoom, c.y1 * zoom)
-      ctx.lineTo(c.x2 * zoom, c.y2 * zoom)
+      ctx.moveTo(c.x1 * sx, c.y1 * sy)
+      ctx.lineTo(c.x2 * sx, c.y2 * sy)
       ctx.stroke()
     }
 
     if (calPt1) {
       ctx.fillStyle = '#dc2626'
       ctx.beginPath()
-      ctx.arc(calPt1.x * zoom, calPt1.y * zoom, 5, 0, Math.PI * 2)
+      ctx.arc(calPt1.x * sx, calPt1.y * sy, 5, 0, Math.PI * 2)
       ctx.fill()
     }
 
-    for (const r of activeFloor.rooms) {
-      const x = Math.min(r.x0Px, r.x1Px) * zoom
-      const y = Math.min(r.y0Px, r.y1Px) * zoom
-      const rw = Math.abs(r.x1Px - r.x0Px) * zoom
-      const rh = Math.abs(r.y1Px - r.y0Px) * zoom
-      const isSel = r.id === selectedRoomId
-      const isOcr = r.source === 'ocr_auto'
-      ctx.fillStyle = isSel
-        ? 'rgba(15, 76, 129, 0.30)'
-        : isOcr
-          ? 'rgba(16, 185, 129, 0.18)'
-          : 'rgba(37, 99, 235, 0.20)'
-      ctx.strokeStyle = isSel ? '#0f4c81' : isOcr ? '#059669' : '#1d4ed8'
-      ctx.lineWidth = isSel ? 3 : 2
-      ctx.fillRect(x, y, rw, rh)
-      ctx.strokeRect(x, y, rw, rh)
+    // Draw excluded double-height voids (OPEN DOWN / ATRIUM) with dashed outline
+    for (const vPoly of activeFloor.voidPolygonsPx ?? []) {
+      if (vPoly.length < 3) continue
+      ctx.save()
+      ctx.beginPath()
+      ctx.moveTo(vPoly[0][0] * sx, vPoly[0][1] * sy)
+      for (let i = 1; i < vPoly.length; i++) {
+        ctx.lineTo(vPoly[i][0] * sx, vPoly[i][1] * sy)
+      }
+      ctx.closePath()
+      ctx.fillStyle = 'rgba(100, 116, 139, 0.14)'
+      ctx.strokeStyle = '#64748b'
+      ctx.lineWidth = 2
+      ctx.setLineDash([6, 4])
+      ctx.fill()
+      ctx.stroke()
+      const vx = (vPoly.reduce((s, p) => s + p[0], 0) / vPoly.length) * sx
+      const vy = (vPoly.reduce((s, p) => s + p[1], 0) / vPoly.length) * sy
+      ctx.setLineDash([])
+      ctx.fillStyle = '#475569'
+      ctx.font = 'bold 10px Inter, sans-serif'
+      ctx.fillText('VOID (EXCLUDED)', vx - 42, vy)
+      ctx.restore()
+    }
 
-      const mm = activeFloor.mmPerPx
-      const areaTxt = mm
-        ? ` (${(((Math.abs(r.x1Px - r.x0Px) * mm) / 1000) * ((Math.abs(r.y1Px - r.y0Px) * mm) / 1000)).toFixed(1)} m²)`
-        : ''
+    // Draw wall-hugging room polygons (or rectangles for manual boxes)
+    for (const r of activeFloor.rooms) {
+      const isSel = r.id === selectedRoomId
+      const st = SOURCE_STYLE[r.source] ?? SOURCE_STYLE.ocr_auto
+      ctx.fillStyle = isSel ? 'rgba(15, 76, 129, 0.34)' : st.fill
+      ctx.strokeStyle = isSel ? '#0f4c81' : st.stroke
+      ctx.lineWidth = isSel ? 3 : 2
+
+      if (r.polygonPx && r.polygonPx.length >= 3) {
+        ctx.beginPath()
+        ctx.moveTo(r.polygonPx[0][0] * sx, r.polygonPx[0][1] * sy)
+        for (let i = 1; i < r.polygonPx.length; i++) {
+          ctx.lineTo(r.polygonPx[i][0] * sx, r.polygonPx[i][1] * sy)
+        }
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+      } else {
+        const x = Math.min(r.x0Px, r.x1Px) * sx
+        const y = Math.min(r.y0Px, r.y1Px) * sy
+        const rw = Math.abs(r.x1Px - r.x0Px) * sx
+        const rh = Math.abs(r.y1Px - r.y0Px) * sy
+        ctx.fillRect(x, y, rw, rh)
+        ctx.strokeRect(x, y, rw, rh)
+      }
+
+      const cx = ((r.x0Px + r.x1Px) * 0.5) * sx
+      const cy = ((r.y0Px + r.y1Px) * 0.5) * sy
+      const areaNum = computeRoomAreaM2(r, activeFloor.mmPerPx)
+      const areaTxt = areaNum !== null ? ` (${areaNum.toFixed(0)}m²)` : ''
+      const fullTxt = `${r.label}${areaTxt}`
+      ctx.font = 'bold 11px Inter, sans-serif'
+      const tw = ctx.measureText(fullTxt).width
+      const tx = Math.max(4, Math.min(cw - tw - 6, cx - tw * 0.5))
+      const ty = Math.max(13, Math.min(ch - 6, cy + 4))
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.82)'
+      ctx.fillRect(tx - 3, ty - 11, tw + 6, 14)
       ctx.fillStyle = '#0f172a'
-      ctx.font = 'bold 12px Inter, sans-serif'
-      ctx.fillText(`${r.label}${areaTxt}`, x + 5, y + 16)
+      ctx.fillText(fullTxt, tx, ty)
+    }
+
+    // Draw detected doorways as crisp green markers
+    if (activeFloor.doorsPx && activeFloor.doorsPx.length > 0) {
+      ctx.fillStyle = '#059669'
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 1.5
+      for (const [dx, dy] of activeFloor.doorsPx) {
+        ctx.beginPath()
+        ctx.arc(dx * sx, dy * sy, 3.5, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
     }
 
     if (dragStart && dragCur) {
-      const x = Math.min(dragStart.x, dragCur.x) * zoom
-      const y = Math.min(dragStart.y, dragCur.y) * zoom
-      const rw = Math.abs(dragCur.x - dragStart.x) * zoom
-      const rh = Math.abs(dragCur.y - dragStart.y) * zoom
+      const x = Math.min(dragStart.x, dragCur.x) * sx
+      const y = Math.min(dragStart.y, dragCur.y) * sy
+      const rw = Math.abs(dragCur.x - dragStart.x) * sx
+      const rh = Math.abs(dragCur.y - dragStart.y) * sy
       ctx.fillStyle = 'rgba(245, 158, 11, 0.22)'
       ctx.strokeStyle = '#d97706'
       ctx.lineWidth = 2
@@ -225,8 +363,8 @@ export function BlueprintReviewModal({
     }
 
     if (activeFloor.dbPx) {
-      const dx = activeFloor.dbPx.x * zoom
-      const dy = activeFloor.dbPx.y * zoom
+      const dx = activeFloor.dbPx.x * sx
+      const dy = activeFloor.dbPx.y * sy
       ctx.fillStyle = '#dc2626'
       ctx.fillRect(dx - 9, dy - 9, 18, 18)
       ctx.fillStyle = '#ffffff'
@@ -239,14 +377,16 @@ export function BlueprintReviewModal({
 
   const getImgCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()
+    const refW = activeFloor.imageWidthPx || imgDims.w || 1800
+    const refH = activeFloor.imageHeightPx || imgDims.h || 1200
     return {
-      x: Math.max(0, Math.min(imgDims.w, (e.clientX - rect.left) / zoom)),
-      y: Math.max(0, Math.min(imgDims.h, (e.clientY - rect.top) / zoom)),
+      x: Math.max(0, Math.min(refW, ((e.clientX - rect.left) / Math.max(rect.width, 1)) * refW)),
+      y: Math.max(0, Math.min(refH, ((e.clientY - rect.top) / Math.max(rect.height, 1)) * refH)),
     }
   }
 
   const applyPresetScale = (ratio: number) => {
-    const wPx = imgDims.w || 1800
+    const wPx = activeFloor.imageWidthPx || imgDims.w || 1800
     const paperWidthMm = (activeFloor.widthPt / 72.0) * 25.4
     const mmPerPx = Number(((paperWidthMm * ratio) / wPx).toFixed(3))
     onUpdateFloor(activePageNo, (fl) => ({ ...fl, mmPerPx, calLine: null }))
@@ -258,13 +398,17 @@ export function BlueprintReviewModal({
     if (imgDims.w === 0) return
     const pt = getImgCoords(e)
     if (mode === 'select') {
-      const hit = activeFloor.rooms.find(
-        (r) =>
+      const hit = activeFloor.rooms.find((r) => {
+        if (r.polygonPx && r.polygonPx.length >= 3) {
+          return pointInPolygon(pt.x, pt.y, r.polygonPx)
+        }
+        return (
           pt.x >= Math.min(r.x0Px, r.x1Px) &&
           pt.x <= Math.max(r.x0Px, r.x1Px) &&
           pt.y >= Math.min(r.y0Px, r.y1Px) &&
-          pt.y <= Math.max(r.y0Px, r.y1Px),
-      )
+          pt.y <= Math.max(r.y0Px, r.y1Px)
+        )
+      })
       setSelectedRoomId(hit ? hit.id : null)
       if (hit) {
         setRoomType(hit.roomType)
@@ -338,15 +482,20 @@ export function BlueprintReviewModal({
 
   const handleRerunPageOcr = async () => {
     setIsDetectingPage(true)
-    setStatusMsg(`Running EN+EL OCR on Page ${activePageNo}...`)
+    setStatusMsg(`Running wall segmentation & EN+EL OCR on Page ${activePageNo}...`)
     try {
       const res = await pdfAutoDetectApi(file, session, [activePageNo])
       const det = res.detected_floors.find((f) => f.page_no === activePageNo)
       if (det) {
         onUpdateFloor(activePageNo, (fl) => ({
           ...fl,
+          imageWidthPx: det.image_width_px,
+          imageHeightPx: det.image_height_px,
           mmPerPx: det.mm_per_px,
           dbPx: det.db_px ? { x: det.db_px[0], y: det.db_px[1] } : fl.dbPx,
+          doorsPx: det.doors_px ?? [],
+          voidPolygonsPx: det.void_polygons_px ?? [],
+          crossCheck: det.cross_check ?? null,
           rooms: det.rooms.map((r, idx) => ({
             id: `ocr_${det.page_no}_${idx}_${Math.round(r.x0_px)}`,
             label: r.label,
@@ -355,11 +504,14 @@ export function BlueprintReviewModal({
             y0Px: r.y0_px,
             x1Px: r.x1_px,
             y1Px: r.y1_px,
-            source: 'ocr_auto',
+            polygonPx: r.polygon_px && r.polygon_px.length >= 3 ? r.polygon_px : undefined,
+            areaM2: r.area_m2,
+            source: r.source ?? 'ocr_auto',
             confidence: r.confidence,
           })),
         }))
-        setStatusMsg(`OCR detected ${det.rooms.length} room(s) on Page ${activePageNo}.`)
+        const cov = det.cross_check ? ` (${det.cross_check.footprint_coverage_pct.toFixed(0)}% coverage)` : ''
+        setStatusMsg(`Detected ${det.rooms.length} wall-aligned room(s) on Page ${activePageNo}${cov}.`)
       } else {
         setStatusMsg('No text labels matched on this page — trace rooms manually.')
       }
@@ -386,6 +538,16 @@ export function BlueprintReviewModal({
   }
 
   const totalRoomsAllFloors = countTracedRooms(floors)
+  const cc = activeFloor.crossCheck
+  const hdrStatus = crossCheckStatus ?? cc?.status
+  const hdrBadgeCls =
+    hdrStatus === 'pass' ? 'b-pass' : hdrStatus === 'incomplete' ? 'b-fail' : 'b-warn'
+  const hdrBadgeLbl =
+    hdrStatus === 'pass'
+      ? dict.ccBadgePass
+      : hdrStatus === 'incomplete'
+        ? dict.ccBadgeIncomplete
+        : dict.ccBadgeReview
 
   return (
     <div
@@ -397,7 +559,7 @@ export function BlueprintReviewModal({
     >
       <div className="fs-modal">
         <div className="fs-hdr">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <strong style={{ fontSize: '13.5px' }}>{dict.bpModalTitle}</strong>
             <span
               id="tracerScaleBadge"
@@ -407,6 +569,16 @@ export function BlueprintReviewModal({
                 ? `${dict.bpScaleOk} (${activeFloor.mmPerPx.toFixed(1)} mm/px)`
                 : dict.bpScaleMissing}
             </span>
+            {hdrStatus && (
+              <span id="tracerCrossCheckBadge" className={`badge ${hdrBadgeCls}`}>
+                {hdrBadgeLbl}
+                {overallCoveragePct !== undefined
+                  ? ` · ${overallCoveragePct.toFixed(0)}% ${dict.ccCoverage}`
+                  : cc
+                    ? ` · ${cc.footprint_coverage_pct.toFixed(0)}% ${dict.ccCoverage}`
+                    : ''}
+              </span>
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
             <button
@@ -474,6 +646,7 @@ export function BlueprintReviewModal({
             {preflight.pages.map((pg) => {
               const fl = floors[pg.page_no]
               const rCnt = fl ? fl.rooms.length : 0
+              const flCov = fl?.crossCheck?.footprint_coverage_pct
               const isFloorPlan = pg.suggested_role === 'floor_plan'
               return (
                 <button
@@ -492,7 +665,12 @@ export function BlueprintReviewModal({
                     <span>
                       P{pg.page_no} {isFloorPlan ? `· ${pg.suggested_floor}` : ''}
                     </span>
-                    {rCnt > 0 && <span className="badge b-pass">{rCnt}</span>}
+                    {rCnt > 0 && (
+                      <span className="badge b-pass">
+                        {rCnt}
+                        {flCov !== undefined ? ` · ${flCov.toFixed(0)}%` : ''}
+                      </span>
+                    )}
                   </div>
                 </button>
               )
@@ -511,8 +689,64 @@ export function BlueprintReviewModal({
 
           <div className="bp-side">
             <strong style={{ fontSize: '12px', color: 'var(--navy-800)' }}>
-              {dict.bpActiveFloor} — P{activePageNo}
+              {dict.bpActiveFloor} — P{activePageNo} ({activeFloor.floor})
             </strong>
+
+            {cc && (
+              <div id="floorCrossCheckCard" className={`cc-card cc-${cc.status}`}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <strong>
+                    {dict.ccCoverage}: {cc.footprint_coverage_pct.toFixed(0)}%
+                  </strong>
+                  <span className={`badge ${cc.scale_verified ? 'b-pass' : 'b-warn'}`}>
+                    {cc.scale_verified ? dict.ccScaleVerified : dict.ccScaleCheck}
+                    {cc.scale_deviation_pct !== null ? ` (${cc.scale_deviation_pct.toFixed(1)}%)` : ''}
+                  </span>
+                </div>
+                <div style={{ color: 'var(--slate-700)' }}>
+                  {cc.extracted_rooms_m2.toFixed(0)} m² / {cc.source_footprint_m2.toFixed(0)} m² ·{' '}
+                  {cc.ocr_confirmed_count} OCR + {cc.wall_inferred_count} Wall ·{' '}
+                  {cc.doors_detected_count} {dict.ccDoorsDetected}
+                  {cc.voids_excluded_count > 0
+                    ? ` · ${cc.voids_excluded_count} ${dict.ccVoidsExcluded} (${cc.voids_excluded_m2.toFixed(0)} m²)`
+                    : ''}
+                </div>
+                {(detectedFeatures?.length || cc.detected_features.length) > 0 && (
+                  <div style={{ color: 'var(--navy-800)', fontWeight: 600 }}>
+                    {dict.ccFeaturesDetected}:{' '}
+                    {(detectedFeatures && detectedFeatures.length > 0
+                      ? detectedFeatures
+                      : cc.detected_features
+                    ).join(', ')}
+                  </div>
+                )}
+                <div className="cc-legend">
+                  <span>
+                    <span className="cc-dot" style={{ background: '#059669' }} />
+                    OCR Wall
+                  </span>
+                  <span>
+                    <span className="cc-dot" style={{ background: '#1d4ed8' }} />
+                    Open-Plan
+                  </span>
+                  <span>
+                    <span className="cc-dot" style={{ background: '#d97706' }} />
+                    Wall-Inferred
+                  </span>
+                  <span>
+                    <span className="cc-dot" style={{ background: '#7c3aed' }} />
+                    Semi-Open
+                  </span>
+                </div>
+              </div>
+            )}
 
             <label className="field-label" htmlFor="tracerFloorLbl">
               {dict.bpFloorLbl}
@@ -654,10 +888,9 @@ export function BlueprintReviewModal({
             </strong>
             <div className="bp-room-list">
               {activeFloor.rooms.map((r) => {
-                const mm = activeFloor.mmPerPx
-                const area = mm
-                  ? `${(((Math.abs(r.x1Px - r.x0Px) * mm) / 1000) * ((Math.abs(r.y1Px - r.y0Px) * mm) / 1000)).toFixed(1)} m²`
-                  : ''
+                const areaNum = computeRoomAreaM2(r, activeFloor.mmPerPx)
+                const area = areaNum !== null ? `${areaNum.toFixed(1)} m²` : ''
+                const st = SOURCE_STYLE[r.source] ?? SOURCE_STYLE.ocr_auto
                 return (
                   <div
                     key={r.id}
@@ -670,11 +903,9 @@ export function BlueprintReviewModal({
                   >
                     <span>
                       <strong>{r.label}</strong> · {r.roomType} {area}
-                      {r.source === 'ocr_auto' && (
-                        <span className="badge b-pass" style={{ marginLeft: '4px' }}>
-                          OCR
-                        </span>
-                      )}
+                      <span className={`badge ${st.badgeCls}`} style={{ marginLeft: '4px' }}>
+                        {st.badge}
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -718,7 +949,14 @@ export function BlueprintReviewModal({
                 type="button"
                 className="btn btn-secondary btn-xs"
                 onClick={() =>
-                  onUpdateFloor(activePageNo, (fl) => ({ ...fl, rooms: [], dbPx: null }))
+                  onUpdateFloor(activePageNo, (fl) => ({
+                    ...fl,
+                    rooms: [],
+                    doorsPx: [],
+                    voidPolygonsPx: [],
+                    crossCheck: null,
+                    dbPx: null,
+                  }))
                 }
               >
                 {dict.bpClearFloor}

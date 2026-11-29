@@ -40,6 +40,10 @@ export type InputStage =
       activePageNo: number
       summary: string
       ocrAvailable: boolean
+      overallCoveragePct?: number
+      crossCheckStatus?: 'pass' | 'review' | 'incomplete'
+      detectedFeatures?: string[]
+      crossCheckNotes?: string[]
     }
   | {
       kind: 'traced_cad_ready'
@@ -151,6 +155,9 @@ export function buildFloorsFromAutoDetect(
       mmPerPx: null,
       calLine: null,
       dbPx: null,
+      doorsPx: [],
+      voidPolygonsPx: [],
+      crossCheck: null,
       rooms: [],
     }
   }
@@ -164,7 +171,9 @@ export function buildFloorsFromAutoDetect(
       y0Px: r.y0_px,
       x1Px: r.x1_px,
       y1Px: r.y1_px,
-      source: 'ocr_auto',
+      polygonPx: r.polygon_px && r.polygon_px.length >= 3 ? r.polygon_px : undefined,
+      areaM2: r.area_m2,
+      source: r.source ?? 'ocr_auto',
       confidence: r.confidence,
     }))
     floors[det.page_no] = {
@@ -173,9 +182,14 @@ export function buildFloorsFromAutoDetect(
       titleHint: det.title_hint,
       submainM: det.submain_m,
       widthPt: floors[det.page_no]?.widthPt ?? 1735.0,
+      imageWidthPx: det.image_width_px,
+      imageHeightPx: det.image_height_px,
       mmPerPx: det.mm_per_px,
       calLine: null,
       dbPx: det.db_px ? { x: det.db_px[0], y: det.db_px[1] } : null,
+      doorsPx: det.doors_px ?? [],
+      voidPolygonsPx: det.void_polygons_px ?? [],
+      crossCheck: det.cross_check ?? null,
       rooms,
     }
   }
@@ -218,8 +232,16 @@ export function buildTraceExportPayload(
     building_type: 'independent_house',
     floors: ready.map((fl) => {
       const mm = fl.mmPerPx as number
-      const minX = Math.min(...fl.rooms.map((r) => Math.min(r.x0Px, r.x1Px)))
-      const maxY = Math.max(...fl.rooms.map((r) => Math.max(r.y0Px, r.y1Px)))
+      const allPts: Array<[number, number]> = []
+      for (const r of fl.rooms) {
+        if (r.polygonPx && r.polygonPx.length >= 3) {
+          for (const pt of r.polygonPx) allPts.push(pt)
+        } else {
+          allPts.push([r.x0Px, r.y0Px], [r.x1Px, r.y1Px])
+        }
+      }
+      const minX = Math.min(...allPts.map((p) => p[0]))
+      const maxY = Math.max(...allPts.map((p) => p[1]))
       const toMm = (px: number, py: number): [number, number] => [
         Math.round((px - minX) * mm),
         Math.round((maxY - py) * mm),
@@ -229,7 +251,15 @@ export function buildTraceExportPayload(
         submain_m: fl.submainM,
         ceiling_height_mm: 3000,
         db_location_mm: fl.dbPx ? toMm(fl.dbPx.x, fl.dbPx.y) : null,
+        doors_mm: (fl.doorsPx ?? []).slice(0, 60).map(([dx, dy]) => toMm(dx, dy)),
         rooms: fl.rooms.map((r) => {
+          if (r.polygonPx && r.polygonPx.length >= 3) {
+            return {
+              label: r.label,
+              room_type: r.roomType,
+              polygon_mm: r.polygonPx.slice(0, 64).map(([px, py]) => toMm(px, py)),
+            }
+          }
           const x0 = Math.min(r.x0Px, r.x1Px)
           const y0 = Math.min(r.y0Px, r.y1Px)
           const x1 = Math.max(r.x0Px, r.x1Px)

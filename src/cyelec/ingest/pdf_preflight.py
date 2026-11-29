@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from shapely.geometry import Point as ShapelyPoint
 from shapely.geometry import Polygon
 
 from cyelec.ingest.pdf_vector_ingest import (
@@ -21,6 +22,7 @@ from cyelec.models.building import (
     BuildingModel,
     BuildingType,
     DistributionBoardAnchor,
+    DoorOpening,
     PlumbingFixture,
     Point2D,
     Room,
@@ -75,7 +77,7 @@ class TracedRoomSpec(BaseModel):
 
     label: str = Field(min_length=1, max_length=120)
     room_type: RoomType
-    polygon_mm: list[tuple[float, float]] = Field(min_length=3, max_length=32)
+    polygon_mm: list[tuple[float, float]] = Field(min_length=3, max_length=64)
 
     @field_validator("polygon_mm")
     @classmethod
@@ -97,6 +99,7 @@ class TracedFloorSpec(BaseModel):
     submain_m: float = Field(default=10.0, ge=1.0, le=200.0)
     ceiling_height_mm: float = Field(default=3000.0, ge=2100.0, le=8000.0)
     db_location_mm: tuple[float, float] | None = None
+    doors_mm: list[tuple[float, float]] = Field(default_factory=list, max_length=60)
     rooms: list[TracedRoomSpec] = Field(min_length=1, max_length=60)
 
 
@@ -377,15 +380,27 @@ def build_dxf_from_traced_floors(
         min_x, min_y = min(all_xs), min(all_ys)
 
         rooms: list[Room] = []
+        room_polys: list[Polygon] = []
         for r_idx, rm in enumerate(fl.rooms, 1):
             shifted = [(round(x - min_x, 1), round(y - min_y, 1)) for x, y in rm.polygon_mm]
-            poly = Polygon(shifted)
-            if not poly.is_valid:
-                poly = poly.buffer(0)
+            poly_raw = Polygon(shifted)
+            if not poly_raw.is_valid:
+                poly_raw = poly_raw.buffer(0)
+            if poly_raw.geom_type == "MultiPolygon":
+                poly = max(poly_raw.geoms, key=lambda g: g.area)
+            elif poly_raw.geom_type == "Polygon":
+                poly = poly_raw
+            else:
+                continue
             area_m2 = round(float(poly.area) / 1_000_000.0, 2)
             if area_m2 < 1.0:
                 continue
-            pts_mm = [Point2D(x_mm=x, y_mm=y) for x, y in shifted]
+            clean_coords = [
+                (round(float(x), 1), round(float(y), 1)) for x, y in list(poly.exterior.coords)[:-1]
+            ]
+            if len(clean_coords) < 3:
+                continue
+            pts_mm = [Point2D(x_mm=x, y_mm=y) for x, y in clean_coords]
             rt = std.room_templates.rooms[rm.room_type]
             fixtures: list[PlumbingFixture] = []
             if rm.room_type in (RoomType.BATHROOM, RoomType.ENSUITE):
@@ -422,8 +437,29 @@ def build_dxf_from_traced_floors(
                     fixtures=fixtures,
                 )
             )
+            room_polys.append(poly)
         if not rooms:
             raise ValueError(f"Floor {floor} has no valid traced rooms (>= 1.0 m²).")
+
+        doors: list[DoorOpening] = []
+        for d_idx, (dx, dy) in enumerate(fl.doors_mm, 1):
+            sx, sy = round(dx - min_x, 1), round(dy - min_y, 1)
+            dpt = ShapelyPoint(sx, sy)
+            best_i = min(
+                range(len(room_polys)),
+                key=lambda i: float(room_polys[i].exterior.distance(dpt)),
+            )
+            if float(room_polys[best_i].exterior.distance(dpt)) <= 1200.0:
+                doors.append(
+                    DoorOpening(
+                        id=f"{floor}-D{d_idx}",
+                        room_id=rooms[best_i].id,
+                        hinge=Point2D(x_mm=sx, y_mm=sy),
+                        width_mm=900.0,
+                        angle_deg=0.0,
+                        swing_dir="ccw",
+                    )
+                )
 
         if fl.db_location_mm is not None:
             db_pt = Point2D(
@@ -440,6 +476,7 @@ def build_dxf_from_traced_floors(
             total_floor_area_m2=round(sum(r.area_m2 for r in rooms), 2),
             rooms=rooms,
             walls=_deduplicated_walls(rooms),
+            doors=doors,
             db_anchor=DistributionBoardAnchor(id=f"DB-{floor}", location_mm=db_pt),
         )
         out.append(
