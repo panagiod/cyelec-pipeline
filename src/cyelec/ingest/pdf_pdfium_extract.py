@@ -378,7 +378,9 @@ def extract_pdfium_words(
 def inspect_pdfium_page(page: pdfium.PdfPage) -> PdfiumPageStats:
     """Return fast C++ PDFium structural vector, raster-image & text summary for one page."""
     w_pt, h_pt = page.get_size()
-    segs, img_cnt, max_cov = extract_pdfium_page_segments_and_images(page, max_total_segs=15_000)
+    segs, img_cnt, max_cov = extract_pdfium_page_segments_and_images(
+        page, max_total_segs=4_000, max_objects=35_000
+    )
     thick_cnt = sum(1 for _a, _b, lw in segs if lw >= 0.35)
     words = extract_pdfium_words(page)
     return PdfiumPageStats(
@@ -400,8 +402,18 @@ def render_pdfium_page_jpeg_data_url(
 ) -> tuple[str, int, int]:
     """Render a PDFium page directly to a compact RGB JPEG data URL."""
     w_pt, _h_pt = page.get_size()
-    scale = max(0.30, min(2.5, float(max_width_px) / max(float(w_pt), 72.0)))
-    img = page.render(scale=scale).to_pil().convert("RGB")
+    min_scale = 0.15 if max_width_px <= 400 else 0.30
+    scale = max(min_scale, min(2.5, float(max_width_px) / max(float(w_pt), 72.0)))
+    is_thumb = max_width_px <= 400
+    img = (
+        page.render(
+            scale=scale,
+            no_smoothpath=is_thumb,
+            no_smoothtext=is_thumb,
+        )
+        .to_pil()
+        .convert("RGB")
+    )
     if img.width > max_width_px:
         new_h = max(1, round(img.height * (max_width_px / float(img.width))))
         img = img.resize((max_width_px, new_h))

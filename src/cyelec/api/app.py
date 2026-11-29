@@ -15,6 +15,7 @@ from cyelec.api.routes import (
     build_pdf_tools_router,
     build_solve_router,
     build_ui_assets_router,
+    build_uploads_router,
     build_workspace_router,
 )
 from cyelec.api.schemas import (
@@ -45,6 +46,10 @@ from cyelec.api.schemas import (
     TenantDeletedResponse,
     TenantUpdateRequest,
     UpdateMemberRoleRequest,
+)
+from cyelec.api.staged_uploads import (
+    StagedUploadStoreProtocol,
+    build_staged_upload_store_from_env,
 )
 from cyelec.api.workers import env_flag, is_ifc_available, sanitize_client_error
 from cyelec.saas.auth import verify_google_id_token
@@ -113,9 +118,11 @@ def create_app(
     db_path: Path | None = None,
     *,
     store: WorkspaceStoreProtocol | None = None,
+    upload_store: StagedUploadStoreProtocol | None = None,
 ) -> FastAPI:
     """Create the Multi-Tenant EU B2B SaaS FastAPI application with strict tenant isolation."""
     active_store, store_backend = _resolve_store(db_path, store)
+    active_upload_store = upload_store or build_staged_upload_store_from_env()
     disable_openapi = env_flag("CYELEC_DISABLE_OPENAPI")
 
     api = FastAPI(
@@ -137,9 +144,11 @@ def create_app(
         store=active_store,
         store_backend=store_backend,
         disable_openapi=disable_openapi,
+        upload_store=active_upload_store,
     )
     register_security_middleware(api, ctx)
     api.include_router(build_ui_assets_router(ctx))
+    api.include_router(build_uploads_router(ctx))
     api.include_router(build_solve_router(ctx))
     api.include_router(build_pdf_tools_router(ctx))
     api.include_router(build_workspace_router(ctx))

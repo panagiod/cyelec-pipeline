@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 import anyio
 from fastapi import Request
 
+from cyelec.api.staged_uploads import (
+    StagedUploadStoreProtocol,
+    build_staged_upload_store_from_env,
+)
 from cyelec.api.workers import validate_safe_id
 from cyelec.models.electrical import DesignOverrides, ReportLanguage
 from cyelec.saas.store import WorkspaceStoreProtocol
@@ -25,6 +29,9 @@ class AppContext:
     store: WorkspaceStoreProtocol
     store_backend: str
     disable_openapi: bool
+    upload_store: StagedUploadStoreProtocol = field(
+        default_factory=build_staged_upload_store_from_env
+    )
     rate_buckets: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
     # Bounded 60s TTL cache mapping SHA-256(api_key) -> (tenant_id, expires_monotonic)
     auth_cache: dict[str, tuple[str, float]] = field(default_factory=dict)

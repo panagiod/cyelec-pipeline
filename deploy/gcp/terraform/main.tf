@@ -42,6 +42,23 @@ resource "google_storage_bucket" "revision_blobs" {
     enabled = local.is_prod
   }
 
+  cors {
+    origin          = ["*"]
+    method          = ["PUT", "OPTIONS"]
+    response_header = ["Content-Type", "ETag", "x-goog-resumable"]
+    max_age_seconds = 3600
+  }
+
+  lifecycle_rule {
+    condition {
+      age            = 1
+      matches_prefix = ["uploads/"]
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
   dynamic "lifecycle_rule" {
     for_each = local.is_prod ? [1] : []
     content {
@@ -90,6 +107,14 @@ resource "google_storage_bucket_iam_member" "blobs_admin" {
   bucket = google_storage_bucket.revision_blobs.name
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${google_service_account.runtime.email}"
+}
+
+# Allow Cloud Run runtime SA to call IAM Credentials signBlob on ITSELF to mint V4 GCS signed
+# PUT URLs for >32 MiB architectural PDF/CAD brochures (keyless Workload Identity, zero key JSON)
+resource "google_service_account_iam_member" "runtime_token_creator" {
+  service_account_id = google_service_account.runtime.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:${google_service_account.runtime.email}"
 }
 
 # Prod-only Secret Manager access for CYELEC_ADMIN_KEY (populated by bootstrap_wif.sh)

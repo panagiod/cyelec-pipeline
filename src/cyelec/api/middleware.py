@@ -42,7 +42,7 @@ def _is_privileged_tenant_mutation(method: str, path: str) -> bool:
 def _is_rate_limited_route(method: str, path: str) -> bool:
     return method == "POST" and (
         path.startswith(("/v1/solve/", "/v1/admin/", "/v1/auth/"))
-        or path in ("/v1/dxf/layers", "/v1/tenants/me/api-key")
+        or path in ("/v1/dxf/layers", "/v1/tenants/me/api-key", "/v1/uploads/init")
         or "/revisions" in path
     )
 

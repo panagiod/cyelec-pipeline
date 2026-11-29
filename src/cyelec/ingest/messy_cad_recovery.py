@@ -117,15 +117,16 @@ def extract_parallel_double_wall_lines(
     num_buckets = round(180.0 / angle_tol_deg)
 
     for b_id, group in buckets.items():
-        # Include adjacent angular bucket to avoid boundary misses
+        # Include both adjacent angular buckets so partner detection is symmetric and each
+        # segment can break immediately on its first valid double-wall match.
         neighbors = list(group)
+        prev_b = (b_id - 1) % num_buckets
         nxt_b = (b_id + 1) % num_buckets
-        if nxt_b in buckets and nxt_b != b_id:
+        if prev_b in buckets and prev_b != b_id:
+            neighbors.extend(buckets[prev_b])
+        if nxt_b in buckets and nxt_b not in (b_id, prev_b):
             neighbors.extend(buckets[nxt_b])
 
-        # Exact O(G log G) spatial pruning along bucket reference normal:
-        # For any overlapping pair (a, b) separated by <= max_cavity_mm, their midpoint
-        # projections onto ref_n differ by at most max_cavity_mm + half_span_a + half_span_b.
         b_rad = math.radians(b_id * angle_tol_deg)
         ref_nx, ref_ny = -math.sin(b_rad), math.cos(b_rad)
         nbr_proj: list[tuple[float, int, Point2D, Point2D, float, float, float]] = []
@@ -138,8 +139,11 @@ def extract_parallel_double_wall_lines(
             nbr_proj.append((mid_p, idx_b, b0, b1, len_b, ang_b, half_sp))
         nbr_proj.sort(key=lambda item: item[0])
         nbr_keys = [item[0] for item in nbr_proj]
+        n_nbr = len(nbr_proj)
 
         for idx_a, a0, a1, len_a, ang_a, ux, uy in group:
+            if idx_a in matched_indices:
+                continue
             nx, ny = -uy, ux
             proj_a0 = a0.x_mm * ux + a0.y_mm * uy
             proj_a1 = proj_a0 + len_a
@@ -150,8 +154,25 @@ def extract_parallel_double_wall_lines(
             win = max_cavity_mm + half_a + max_half_span + 10.0
             lo_idx = bisect.bisect_left(nbr_keys, mid_pa - win)
             hi_idx = bisect.bisect_right(nbr_keys, mid_pa + win)
+            center = bisect.bisect_left(nbr_keys, mid_pa, lo_idx, hi_idx)
 
-            for k in range(lo_idx, hi_idx):
+            # Outward probe from center finds 75-340 mm wall partners in O(1) checks on hatches
+            right = center
+            left = center - 1
+            probes = 0
+            max_probes = 600
+            while (right < hi_idx or left >= lo_idx) and probes < max_probes:
+                if right < hi_idx and (
+                    left < lo_idx or (nbr_keys[right] - mid_pa) <= (mid_pa - nbr_keys[left])
+                ):
+                    k = right
+                    right += 1
+                else:
+                    k = left
+                    left -= 1
+                probes += 1
+                if k < 0 or k >= n_nbr:
+                    continue
                 _mp, idx_b, b0, b1, len_b, ang_b, _hsp = nbr_proj[k]
                 if idx_b == idx_a:
                     continue
@@ -170,6 +191,7 @@ def extract_parallel_double_wall_lines(
                 if overlap >= max(250.0, min_req_ov):
                     matched_indices.add(idx_a)
                     matched_indices.add(idx_b)
+                    break
 
     return [segments[i] for i in sorted(matched_indices)]
 

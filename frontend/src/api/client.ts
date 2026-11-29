@@ -171,13 +171,142 @@ export function buildOverridesPayload(
   return overrides
 }
 
+export const DIRECT_UPLOAD_THRESHOLD_BYTES = 20 * 1024 * 1024 // >20 MiB bypasses Cloud Run 32 MiB HTTP/1.1 cap
+export const MAX_STAGED_UPLOAD_BYTES = 100 * 1024 * 1024
+
+interface StagedUploadInitResponse {
+  upload_id: string
+  tenant_id: string
+  filename: string
+  mode: 'gcs_signed_put' | 'local_chunked'
+  upload_url: string
+  method: 'PUT'
+  headers: Record<string, string>
+  chunk_size_bytes: number | null
+  max_bytes: number
+  expires_in_seconds: number
+}
+
+const stagedUploadCache = new WeakMap<File, { sessionKey: string; promise: Promise<string> }>()
+
+function sessionCacheKey(session: AuthSession): string {
+  return `${session.tenantId.trim()}|${session.token ? 'jwt' : session.apiKey.trim()}`
+}
+
+async function performStagedUpload(
+  file: File,
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (file.size > MAX_STAGED_UPLOAD_BYTES) {
+    throw new ApiError(
+      413,
+      `File "${file.name}" exceeds maximum allowed size (${MAX_STAGED_UPLOAD_BYTES / (1024 * 1024)} MB).`,
+    )
+  }
+  const contentType = file.type || 'application/octet-stream'
+  const { data: init } = await requestJson<StagedUploadInitResponse>('/v1/uploads/init', {
+    method: 'POST',
+    headers: buildAuthHeaders(session, true),
+    body: JSON.stringify({
+      filename: file.name,
+      size_bytes: file.size,
+      content_type: contentType,
+    }),
+    signal,
+  })
+
+  if (init.mode === 'gcs_signed_put') {
+    const putResp = await fetch(init.upload_url, {
+      method: 'PUT',
+      headers: init.headers,
+      body: file,
+      signal,
+    })
+    if (!putResp.ok) {
+      throw new ApiError(putResp.status, `Cloud storage upload failed (HTTP ${putResp.status}).`)
+    }
+    return init.upload_id
+  }
+
+  const chunkSize = init.chunk_size_bytes ?? 8 * 1024 * 1024
+  const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize))
+  for (let idx = 0; idx < totalChunks; idx += 1) {
+    const slice = file.slice(idx * chunkSize, Math.min(file.size, (idx + 1) * chunkSize))
+    const headers: Record<string, string> = {
+      ...(buildAuthHeaders(session, false) as Record<string, string>),
+      'Content-Type': 'application/octet-stream',
+    }
+    const resp = await fetch(`${init.upload_url}?chunk_index=${idx}`, {
+      method: 'PUT',
+      headers,
+      body: slice,
+      signal,
+    })
+    if (!resp.ok) {
+      throw new ApiError(resp.status, await parseErrorDetail(resp))
+    }
+  }
+  return init.upload_id
+}
+
+export async function ensureStagedUpload(
+  file: File,
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<string> {
+  const key = sessionCacheKey(session)
+  const cached = stagedUploadCache.get(file)
+  if (cached && cached.sessionKey === key) {
+    return cached.promise
+  }
+  const promise = performStagedUpload(file, session, signal).catch((err) => {
+    const cur = stagedUploadCache.get(file)
+    if (cur?.promise === promise) stagedUploadCache.delete(file)
+    throw err
+  })
+  stagedUploadCache.set(file, { sessionKey: key, promise })
+  return promise
+}
+
+export function releaseStagedUploadApi(file: File | null | undefined, session: AuthSession): void {
+  if (!file) return
+  const cached = stagedUploadCache.get(file)
+  if (!cached) return
+  stagedUploadCache.delete(file)
+  void cached.promise
+    .then((uploadId) =>
+      fetch(`/v1/uploads/${encodeURIComponent(uploadId)}`, {
+        method: 'DELETE',
+        headers: buildAuthHeaders(session, false),
+      }),
+    )
+    .catch(() => {
+      // Best-effort cleanup; GCS 1-day lifecycle rule guarantees deletion
+    })
+}
+
+async function appendFileOrStagedUpload(
+  fd: FormData,
+  file: File,
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (file.size > DIRECT_UPLOAD_THRESHOLD_BYTES) {
+    const uploadId = await ensureStagedUpload(file, session, signal)
+    fd.append('upload_id', uploadId)
+    return
+  }
+  fd.append('file', file)
+}
+
 export async function inspectDxfLayersApi(
   file: File,
   session: AuthSession,
   signal?: AbortSignal,
 ): Promise<DxfLayerInfo[]> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   const { data } = await requestJson<{ layers: DxfLayerInfo[] }>('/v1/dxf/layers', {
     method: 'POST',
     headers: buildAuthHeaders(session, false),
@@ -193,7 +322,7 @@ export async function pdfPreflightApi(
   signal?: AbortSignal,
 ): Promise<PdfPreflightResult> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   const { data } = await requestJson<PdfPreflightResult>('/v1/pdf/preflight', {
     method: 'POST',
     headers: buildAuthHeaders(session, false),
@@ -210,7 +339,7 @@ export async function pdfAutoDetectApi(
   signal?: AbortSignal,
 ): Promise<AutoDetectedBlueprintResponse> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   if (targetPages && targetPages.length > 0) {
     fd.append('pages_json', JSON.stringify(targetPages))
   }
@@ -230,7 +359,7 @@ export async function pdfPageImageApi(
   signal?: AbortSignal,
 ): Promise<PdfPageImageResponse> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   fd.append('page_no', String(pageNo))
   const { data } = await requestJson<PdfPageImageResponse>('/v1/pdf/page-image', {
     method: 'POST',
@@ -247,7 +376,7 @@ export async function extractVectorPdfFloorsApi(
   session: AuthSession,
 ): Promise<ExportedFloorDxf[]> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session)
   fd.append('pages_json', JSON.stringify(specs))
   const { data } = await requestJson<{ floors: ExportedFloorDxf[] }>('/v1/pdf/extract-floors-dxf', {
     method: 'POST',
@@ -318,7 +447,7 @@ export async function solveCadFilesApi(
     })
   }
 
-  fd.append('file', files[0])
+  await appendFileOrStagedUpload(fd, files[0], session, signal)
   fd.append('overrides_json', JSON.stringify(overrides))
   if (Object.keys(layerMapping).length > 0) {
     fd.append('layer_mapping_json', JSON.stringify(layerMapping))
@@ -360,7 +489,7 @@ export async function downloadBundleApi(
     })
   } else {
     const fd = new FormData()
-    fd.append('file', mode.files[0])
+    await appendFileOrStagedUpload(fd, mode.files[0], session)
     fd.append('overrides_json', JSON.stringify(overrides))
     resp = await fetch('/v1/solve/dxf/bundle', {
       method: 'POST',

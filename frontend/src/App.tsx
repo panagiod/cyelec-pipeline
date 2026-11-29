@@ -7,6 +7,7 @@ import {
   inspectDxfLayersApi,
   pdfAutoDetectApi,
   pdfPreflightApi,
+  releaseStagedUploadApi,
   solveBenchmarkApi,
   solveCadFilesApi,
 } from './api/client'
@@ -362,12 +363,17 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handleClearFiles = useCallback(() => {
     uploadAbortRef.current?.abort()
     uploadSeqRef.current += 1
+    if ('file' in stage) {
+      releaseStagedUploadApi(stage.file, session)
+    } else if (stage.kind === 'cad_ready' && stage.files.length === 1) {
+      releaseStagedUploadApi(stage.files[0], session)
+    }
     setBlueprintModalOpen(false)
     setBlueprintCrossCheck(null)
     clearOverrides()
     setStage({ kind: 'benchmark', template: benchmark })
     void runSolveForTarget({ kind: 'benchmark', template: benchmark })
-  }, [benchmark, clearOverrides, runSolveForTarget])
+  }, [benchmark, clearOverrides, runSolveForTarget, session, stage])
 
   const loadExportedFloorsAndSolve = useCallback(
     async (floorsList: ExportedFloorDxf[], sourcePdfName: string, autoSolve: boolean) => {

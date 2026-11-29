@@ -393,27 +393,183 @@ def _safe_lines_buffer(lines: list[LineString], buffer_mm: float) -> Any:
     """Buffer a line collection in one C++ GEOS MultiLineString call with precision fallback."""
     multi = MultiLineString(lines)
     try:
-        return multi.buffer(buffer_mm, quad_segs=2, cap_style=2, join_style=2)
+        return multi.buffer(buffer_mm, quad_segs=1, cap_style=2, join_style=2)
     except GEOSException:
         cleaned = set_precision(multi, 10.0)
-        return make_valid(cleaned.buffer(buffer_mm, quad_segs=2, cap_style=2, join_style=2))
+        return make_valid(cleaned.buffer(buffer_mm, quad_segs=1, cap_style=2, join_style=2))
+
+
+def _dedup_and_cap_wall_segs(
+    segs: list[tuple[Point2D, Point2D]],
+    *,
+    grid_mm: float = 25.0,
+    min_len_mm: float = 60.0,
+    max_segs: int = 2200,
+) -> list[tuple[Point2D, Point2D]]:
+    """Deduplicate overlapping/multi-pass PDF CAD strokes on a 25 mm grid and keep longest walls."""
+    seen: set[tuple[int, int, int, int]] = set()
+    kept: list[tuple[float, tuple[Point2D, Point2D]]] = []
+    for p0, p1 in segs:
+        seg_len = math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm)
+        if seg_len < min_len_mm:
+            continue
+        q0 = (round(p0.x_mm / grid_mm), round(p0.y_mm / grid_mm))
+        q1 = (round(p1.x_mm / grid_mm), round(p1.y_mm / grid_mm))
+        if q0 == q1:
+            continue
+        key = (q0[0], q0[1], q1[0], q1[1]) if q0 <= q1 else (q1[0], q1[1], q0[0], q0[1])
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append((seg_len, (p0, p1)))
+    if len(kept) > max_segs:
+        kept.sort(key=lambda item: item[0], reverse=True)
+        kept = kept[:max_segs]
+    return [seg for _ln, seg in kept]
+
+
+def _isolate_floorplan_island_fast(
+    struct_segs: list[tuple[Point2D, Point2D]],
+    labels: list[tuple[str, Point2D, bool]],
+    room_hint_pts: list[Point],
+    *,
+    cell_mm: float = 650.0,
+) -> tuple[list[tuple[Point2D, Point2D]], list[tuple[str, Point2D, bool]]]:
+    """Isolate main floorplan island: exact GEOS <=1000 segs (<0.25s), O(N) grid UF >1000 segs."""
+    n = len(struct_segs)
+    if n <= 1:
+        return struct_segs, labels
+
+    if n <= 1000:
+        struct_lines = [
+            LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]) for p0, p1 in struct_segs
+        ]
+        island_union = _safe_lines_buffer(struct_lines, 750.0)
+        islands = (
+            list(island_union.geoms)
+            if isinstance(island_union, MultiPolygon)
+            else ([island_union] if isinstance(island_union, Polygon) else [])
+        )
+        if len(islands) <= 1:
+            return struct_segs, labels
+
+        def _island_score(isl: Polygon) -> float:
+            isl_prep = prep(isl.buffer(400.0))
+            hits = sum(1 for pt in room_hint_pts if isl_prep.contains(pt))
+            return float(hits * 1000.0 + (float(isl.area) / 1_000_000.0))
+
+        plan_island = max(islands, key=_island_score)
+        keep_prep = prep(Polygon(plan_island.exterior).buffer(650.0))
+        kept_segs = [
+            (p0, p1)
+            for p0, p1 in struct_segs
+            if keep_prep.intersects(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
+        ]
+        kept_labels = [
+            (txt, pt, hint)
+            for txt, pt, hint in labels
+            if keep_prep.contains(Point(pt.x_mm, pt.y_mm))
+        ]
+        return kept_segs, kept_labels
+
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    cell_owner: dict[tuple[int, int], int] = {}
+    for idx, (p0, p1) in enumerate(struct_segs):
+        dx = p1.x_mm - p0.x_mm
+        dy = p1.y_mm - p0.y_mm
+        dist = math.hypot(dx, dy)
+        steps = max(1, min(60, int(dist / (cell_mm * 0.85)) + 1))
+        for s in range(steps + 1):
+            t = s / steps
+            gx = math.floor((p0.x_mm + dx * t) / cell_mm)
+            gy = math.floor((p0.y_mm + dy * t) / cell_mm)
+            key = (gx, gy)
+            prev = cell_owner.get(key)
+            if prev is None:
+                cell_owner[key] = idx
+            else:
+                _union(idx, prev)
+            for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+                nbr = cell_owner.get((gx + ox, gy + oy))
+                if nbr is not None:
+                    _union(idx, nbr)
+
+    clusters: dict[int, list[int]] = {}
+    for idx in range(n):
+        clusters.setdefault(_find(idx), []).append(idx)
+    if len(clusters) <= 1:
+        return struct_segs, labels
+
+    cluster_info: list[tuple[int, list[int], float, float, float, float, float]] = []
+    for root, idxs in clusters.items():
+        xs = [c for i in idxs for c in (struct_segs[i][0].x_mm, struct_segs[i][1].x_mm)]
+        ys = [c for i in idxs for c in (struct_segs[i][0].y_mm, struct_segs[i][1].y_mm)]
+        bx0, bx1, by0, by1 = min(xs), max(xs), min(ys), max(ys)
+        area_m2 = ((bx1 - bx0) * (by1 - by0)) / 1_000_000.0
+        cluster_info.append((root, idxs, bx0, by0, bx1, by1, area_m2))
+
+    has_major_plan = any(
+        len(idxs) >= 40 and area_m2 >= 20.0 for _, idxs, *_, area_m2 in cluster_info
+    )
+
+    def _cluster_score(item: tuple[int, list[int], float, float, float, float, float]) -> float:
+        _root, idxs, bx0, by0, bx1, by1, area_m2 = item
+        if has_major_plan and len(idxs) < 20:
+            return -1.0
+        hits = sum(
+            1
+            for pt in room_hint_pts
+            if (bx0 - 400.0) <= pt.x <= (bx1 + 400.0) and (by0 - 400.0) <= pt.y <= (by1 + 400.0)
+        )
+        return float(hits * 1000.0 + area_m2)
+
+    best = max(cluster_info, key=_cluster_score)
+    _root, best_idxs, kx0, ky0, kx1, ky1, _area = best
+    keep_set = set(best_idxs)
+    for _r, idxs, bx0, by0, bx1, by1, _a in cluster_info:
+        if bx0 >= kx0 - 200.0 and bx1 <= kx1 + 200.0 and by0 >= ky0 - 200.0 and by1 <= ky1 + 200.0:
+            keep_set.update(idxs)
+
+    kept_segs = [struct_segs[i] for i in sorted(keep_set)]
+    kept_labels = [
+        (txt, pt, hint)
+        for txt, pt, hint in labels
+        if (kx0 - 650.0) <= pt.x_mm <= (kx1 + 650.0) and (ky0 - 650.0) <= pt.y_mm <= (ky1 + 650.0)
+    ]
+    return kept_segs, kept_labels
 
 
 def _extract_cavities_from_lines(
     lines: list[LineString],
     *,
     buffer_mm: float,
-    subtract_thin_mm: float = 70.0,
+    subtract_thin_mm: float = 65.0,
+    precomputed_thin: Any | None = None,
 ) -> list[Polygon]:
     """Morphologically seal double walls / doorway gaps and recover interior room cavities."""
     if not lines:
         return []
     wall_band = _safe_lines_buffer(lines, buffer_mm)
-    wall_thin = (
-        _safe_lines_buffer(lines, subtract_thin_mm)
-        if subtract_thin_mm > 0.0 and len(lines) <= 4000
-        else None
-    )
+    if precomputed_thin is not None:
+        wall_thin = precomputed_thin
+    else:
+        wall_thin = (
+            _safe_lines_buffer(lines, subtract_thin_mm)
+            if subtract_thin_mm > 0.0 and len(lines) <= 3500
+            else None
+        )
     geoms = (
         list(wall_band.geoms)
         if isinstance(wall_band, MultiPolygon)
@@ -426,12 +582,12 @@ def _extract_cavities_from_lines(
             if hole.area < 150_000.0:
                 continue
             try:
-                exp = hole.buffer(max(20.0, buffer_mm - 20.0), quad_segs=2, join_style=2)
+                exp = hole.buffer(max(20.0, buffer_mm - 20.0), quad_segs=1, join_style=2)
                 if wall_thin is not None:
                     exp = exp.difference(wall_thin)
             except GEOSException:
                 exp = make_valid(set_precision(hole, 10.0)).buffer(
-                    max(20.0, buffer_mm - 20.0), quad_segs=2, join_style=2
+                    max(20.0, buffer_mm - 20.0), quad_segs=1, join_style=2
                 )
             if isinstance(exp, MultiPolygon):
                 exp = max(exp.geoms, key=lambda p: p.area)
@@ -453,55 +609,16 @@ def _polygonize_pdf_wall_subset(
     room_hint_pts: list[Point],
 ) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], int]:
     """Isolate main floorplan island from a wall-segment subset and polygonize room cavities."""
-    # Cap dense hatch/furniture clouds to longest 3,000 structural wall candidates
-    if len(struct_segs) > 3000:
-        struct_segs = sorted(
-            struct_segs,
-            key=lambda s: math.hypot(s[1].x_mm - s[0].x_mm, s[1].y_mm - s[0].y_mm),
-            reverse=True,
-        )[:3000]
-
-    struct_lines = [
-        LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
-        for p0, p1 in struct_segs
-        if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 60.0
-    ]
-    if not struct_lines:
+    struct_segs = _dedup_and_cap_wall_segs(
+        struct_segs, grid_mm=20.0, min_len_mm=60.0, max_segs=2600
+    )
+    if not struct_segs:
         return [], labels, 0
 
-    island_union = _safe_lines_buffer(struct_lines, 750.0)
-    islands = (
-        list(island_union.geoms)
-        if isinstance(island_union, MultiPolygon)
-        else ([island_union] if isinstance(island_union, Polygon) else [])
+    struct_segs, filtered_labels = _isolate_floorplan_island_fast(
+        struct_segs, labels, room_hint_pts
     )
-
-    filtered_labels = labels
-    if len(islands) > 1:
-
-        def _island_score(isl: Polygon) -> float:
-            isl_prep = prep(isl.buffer(400.0))
-            hits = sum(1 for pt in room_hint_pts if isl_prep.contains(pt))
-            return float(hits * 1000.0 + (float(isl.area) / 1_000_000.0))
-
-        plan_island = max(islands, key=_island_score)
-        keep_zone = Polygon(plan_island.exterior).buffer(650.0)
-        keep_prep = prep(keep_zone)
-        struct_segs = [
-            (p0, p1)
-            for p0, p1 in struct_segs
-            if keep_prep.intersects(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
-        ]
-        struct_lines = [
-            LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
-            for p0, p1 in struct_segs
-            if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 60.0
-        ]
-        filtered_labels = [
-            (txt, pt, hint)
-            for txt, pt, hint in labels
-            if keep_prep.contains(Point(pt.x_mm, pt.y_mm))
-        ]
+    struct_lines = [LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]) for p0, p1 in struct_segs]
     if not struct_lines:
         return [], filtered_labels, 0
 
@@ -518,18 +635,19 @@ def _polygonize_pdf_wall_subset(
             Point(p1.x_mm, p1.y_mm)
         ):
             bridging_thin.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
-            if len(bridging_thin) >= 1200:
+            if len(bridging_thin) >= 900:
                 break
 
     gap_bridges = bridge_nearby_wall_endpoints(struct_segs, min_gap_mm=10.0, max_gap_mm=150.0)
     gap_lines = [LineString([(a.x_mm, a.y_mm), (b.x_mm, b.y_mm)]) for a, b in gap_bridges]
     combined_lines = struct_lines + bridging_thin + gap_lines
 
+    shared_thin = _safe_lines_buffer(combined_lines, 65.0) if len(combined_lines) <= 3500 else None
     tight_polys = _extract_cavities_from_lines(
-        combined_lines, buffer_mm=160.0, subtract_thin_mm=65.0
+        combined_lines, buffer_mm=160.0, subtract_thin_mm=65.0, precomputed_thin=shared_thin
     )
     bridged_polys = _extract_cavities_from_lines(
-        combined_lines, buffer_mm=480.0, subtract_thin_mm=75.0
+        combined_lines, buffer_mm=480.0, subtract_thin_mm=65.0, precomputed_thin=shared_thin
     )
 
     def _eval_polys(polys: list[Polygon]) -> tuple[int, float]:

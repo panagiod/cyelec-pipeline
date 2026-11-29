@@ -11,7 +11,8 @@ from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Uploa
 from pydantic import BaseModel, ConfigDict, Field
 
 from cyelec.api.context import AppContext
-from cyelec.api.workers import read_upload_bounded, run_cad_sync, sanitize_client_error
+from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
+from cyelec.api.workers import run_cad_sync, sanitize_client_error
 from cyelec.ingest.ocr_blueprint import (
     AutoDetectedBlueprintResponse,
     auto_analyze_scanned_pdf,
@@ -109,14 +110,23 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
     @router.post("/v1/pdf/preflight", response_model=PdfPreflightResult)
     async def pdf_preflight(
         request: Request,
-        file: Annotated[UploadFile, File(description="Architectural .pdf to inspect")],
+        file: Annotated[
+            UploadFile | None, File(description="Architectural .pdf to inspect")
+        ] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> PdfPreflightResult:
-        ctx.effective_tenant(request, x_tenant_id)
-        fname = file.filename or "plan.pdf"
-        if not fname.lower().endswith(".pdf"):
-            raise HTTPException(status_code=422, detail="Preflight requires a .pdf file.")
-        data = await read_upload_bounded(file)
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        data, fname, _ = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=(".pdf",),
+            invalid_suffix_status=422,
+            invalid_suffix_detail="Preflight requires a .pdf file.",
+            default_filename="plan.pdf",
+        )
         try:
             return await run_cad_sync(_preflight_pdf_bytes_sync, data, fname)
         except ValueError as exc:
@@ -125,14 +135,12 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
     @router.post("/v1/pdf/auto-detect", response_model=AutoDetectedBlueprintResponse)
     async def pdf_auto_detect(
         request: Request,
-        file: Annotated[UploadFile, File(description="Scanned architectural .pdf")],
+        file: Annotated[UploadFile | None, File(description="Scanned architectural .pdf")] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         pages_json: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> AutoDetectedBlueprintResponse:
-        ctx.effective_tenant(request, x_tenant_id)
-        fname = file.filename or "plan.pdf"
-        if not fname.lower().endswith(".pdf"):
-            raise HTTPException(status_code=422, detail="Auto-detect requires a .pdf file.")
+        tid = ctx.effective_tenant(request, x_tenant_id)
         target_pages: list[int] | None = None
         if pages_json and pages_json.strip():
             try:
@@ -146,7 +154,16 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
                 raise HTTPException(
                     status_code=422, detail=f"Invalid pages_json payload: {exc}"
                 ) from exc
-        data = await read_upload_bounded(file)
+        data, _, _ = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=(".pdf",),
+            invalid_suffix_status=422,
+            invalid_suffix_detail="Auto-detect requires a .pdf file.",
+            default_filename="plan.pdf",
+        )
         try:
             return await run_cad_sync(_auto_detect_pdf_sync, data, target_pages)
         except ValueError as exc:
@@ -155,15 +172,22 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
     @router.post("/v1/pdf/page-image", response_model=PdfPageImageResponse)
     async def pdf_page_image(
         request: Request,
-        file: Annotated[UploadFile, File(description="Architectural .pdf")],
         page_no: Annotated[int, Form(ge=1, le=50)],
+        file: Annotated[UploadFile | None, File(description="Architectural .pdf")] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> PdfPageImageResponse:
-        ctx.effective_tenant(request, x_tenant_id)
-        fname = file.filename or "plan.pdf"
-        if not fname.lower().endswith(".pdf"):
-            raise HTTPException(status_code=422, detail="Page image requires a .pdf file.")
-        data = await read_upload_bounded(file)
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        data, _, _ = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=(".pdf",),
+            invalid_suffix_status=422,
+            invalid_suffix_detail="Page image requires a .pdf file.",
+            default_filename="plan.pdf",
+        )
         try:
             return await run_cad_sync(_render_pdf_page_bytes_sync, data, page_no)
         except ValueError as exc:
@@ -172,14 +196,14 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
     @router.post("/v1/pdf/extract-floors-dxf", response_model=ExportedFloorsDxfResponse)
     async def pdf_extract_floors_dxf(
         request: Request,
-        file: Annotated[UploadFile, File(description="Multi-page vector architectural .pdf")],
         pages_json: Annotated[str, Form()],
+        file: Annotated[
+            UploadFile | None, File(description="Multi-page vector architectural .pdf")
+        ] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> ExportedFloorsDxfResponse:
-        ctx.effective_tenant(request, x_tenant_id)
-        fname = file.filename or "plan.pdf"
-        if not fname.lower().endswith(".pdf"):
-            raise HTTPException(status_code=422, detail="Floor extraction requires a .pdf file.")
+        tid = ctx.effective_tenant(request, x_tenant_id)
         try:
             raw_list = json.loads(pages_json)
             if not isinstance(raw_list, list) or not raw_list or len(raw_list) > 6:
@@ -196,7 +220,16 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(
                 status_code=422, detail=f"Invalid pages_json payload: {exc}"
             ) from exc
-        data = await read_upload_bounded(file)
+        data, fname, _ = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=(".pdf",),
+            invalid_suffix_status=422,
+            invalid_suffix_detail="Floor extraction requires a .pdf file.",
+            default_filename="plan.pdf",
+        )
         proj = Path(fname).stem.replace("_", " ").replace("-", " ").title()
         try:
             return await run_cad_sync(_extract_vector_floors_sync, data, specs, proj)

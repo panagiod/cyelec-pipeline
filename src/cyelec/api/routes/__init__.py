@@ -7,6 +7,7 @@ from cyelec.api.routes.billing import build_billing_router
 from cyelec.api.routes.pdf_tools import build_pdf_tools_router
 from cyelec.api.routes.solve import build_solve_router
 from cyelec.api.routes.ui_assets import build_ui_assets_router
+from cyelec.api.routes.uploads import build_uploads_router
 from cyelec.api.routes.workspace import build_workspace_router
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "build_pdf_tools_router",
     "build_solve_router",
     "build_ui_assets_router",
+    "build_uploads_router",
     "build_workspace_router",
 ]

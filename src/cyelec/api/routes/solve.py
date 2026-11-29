@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import (
@@ -12,7 +11,6 @@ from fastapi import (
     File,
     Form,
     Header,
-    HTTPException,
     Request,
     Response,
     UploadFile,
@@ -25,13 +23,13 @@ from cyelec.api.schemas import (
     SolvePreviewEnvelope,
     SolveResponseEnvelope,
 )
+from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
 from cyelec.api.workers import (
     SUPPORTED_CAD_SUFFIXES,
     inspect_dxf_layers_sync,
     parse_layer_mapping_json,
     parse_multifloor_uploads,
     parse_overrides_json,
-    read_upload_bounded,
     render_preview_envelope_async,
     render_preview_envelope_sync,
     run_cad_sync,
@@ -119,20 +117,25 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     @router.post("/v1/dxf/layers", response_model=DxfLayersResponse)
     async def inspect_dxf_layers_upload(
         request: Request,
-        file: Annotated[UploadFile, File(description="Architectural .dxf or .dwg floorplan")],
+        file: Annotated[
+            UploadFile | None, File(description="Architectural .dxf or .dwg floorplan")
+        ] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> DxfLayersResponse:
         """Inspect layers, entity counts, and inferred roles of an uploaded DXF or DWG."""
         tid = ctx.effective_tenant(request, x_tenant_id)
-        filename = file.filename or "upload.dxf"
-        suffix = Path(filename).suffix.lower()
-        if suffix not in (".dxf", ".dwg"):
-            raise HTTPException(
-                status_code=400, detail="Only .dxf or .dwg files support layer inspection."
-            )
-
         t0 = time.perf_counter()
-        data = await read_upload_bounded(file)
+        data, filename, suffix = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=(".dxf", ".dwg"),
+            invalid_suffix_status=400,
+            invalid_suffix_detail="Only .dxf or .dwg files support layer inspection.",
+            default_filename="upload.dxf",
+        )
         layers = await run_cad_sync(inspect_dxf_layers_sync, data, suffix)
         ctx.store.record_usage(
             tid, "dxf_layer_inspect", (time.perf_counter() - t0) * 1000.0, len(data)
@@ -143,24 +146,27 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     async def solve_dxf_upload(
         request: Request,
         file: Annotated[
-            UploadFile, File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan")
-        ],
+            UploadFile | None,
+            File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan"),
+        ] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         overrides_json: Annotated[str | None, Form()] = None,
         building_type: Annotated[BuildingType | None, Form()] = None,
         layer_mapping_json: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> SolveResponseEnvelope:
         tid = ctx.effective_tenant(request, x_tenant_id)
-        filename = file.filename or "upload.dxf"
-        suffix = Path(filename).suffix.lower()
-        if suffix not in SUPPORTED_CAD_SUFFIXES:
-            raise HTTPException(
-                status_code=400,
-                detail="Only .dxf, .dwg, .ifc, or vector .pdf uploads are supported.",
-            )
-
         t0 = time.perf_counter()
-        data = await read_upload_bounded(file)
+        data, _filename, suffix = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=SUPPORTED_CAD_SUFFIXES,
+            invalid_suffix_status=400,
+            invalid_suffix_detail="Only .dxf, .dwg, .ifc, or vector .pdf uploads are supported.",
+            default_filename="upload.dxf",
+        )
         overrides = ctx.merge_tenant_defaults(tid, parse_overrides_json(overrides_json))
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
         p2 = await run_cad_sync(
@@ -173,8 +179,10 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     async def solve_dxf_preview(
         request: Request,
         file: Annotated[
-            UploadFile, File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan")
-        ],
+            UploadFile | None,
+            File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan"),
+        ] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         overrides_json: Annotated[str | None, Form()] = None,
         building_type: Annotated[BuildingType | None, Form()] = None,
         layer_mapping_json: Annotated[str | None, Form()] = None,
@@ -183,6 +191,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         envelope = await solve_dxf_upload(
             request=request,
             file=file,
+            upload_id=upload_id,
             overrides_json=overrides_json,
             building_type=building_type,
             layer_mapping_json=layer_mapping_json,
@@ -194,8 +203,10 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     async def solve_dxf_bundle(
         request: Request,
         file: Annotated[
-            UploadFile, File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan")
-        ],
+            UploadFile | None,
+            File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan"),
+        ] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         overrides_json: Annotated[str | None, Form()] = None,
         building_type: Annotated[BuildingType | None, Form()] = None,
         layer_mapping_json: Annotated[str | None, Form()] = None,
@@ -203,16 +214,17 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     ) -> Response:
         """Run full Phase 0-3 pipeline and return a ZIP archive of the EAC submission pack."""
         tid = ctx.effective_tenant(request, x_tenant_id)
-        filename = file.filename or "upload.dxf"
-        suffix = Path(filename).suffix.lower()
-        if suffix not in SUPPORTED_CAD_SUFFIXES:
-            raise HTTPException(
-                status_code=400,
-                detail="Only .dxf, .dwg, .ifc, or vector .pdf uploads are supported.",
-            )
-
         t0 = time.perf_counter()
-        data = await read_upload_bounded(file)
+        data, _filename, suffix = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=SUPPORTED_CAD_SUFFIXES,
+            invalid_suffix_status=400,
+            invalid_suffix_detail="Only .dxf, .dwg, .ifc, or vector .pdf uploads are supported.",
+            default_filename="upload.dxf",
+        )
         overrides = ctx.merge_tenant_defaults(tid, parse_overrides_json(overrides_json))
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
         p2, zip_bytes = await run_cad_sync(
