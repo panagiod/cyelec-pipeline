@@ -10,8 +10,8 @@ from typing import Literal
 
 from ezdxf.entities.dxfgfx import DXFGraphic
 from ezdxf.entities.insert import Insert
-from ezdxf.filemanagement import readfile as read_dxf
 
+from cyelec.ingest.dxf_sanitize import read_dxf_resilient
 from cyelec.models.building import (
     DxfLayerInfo,
     DxfLayerMapping,
@@ -68,11 +68,54 @@ _INSUNITS_TO_MM: dict[int, float] = {
 }
 
 _ROOM_LAYER_TOKENS = ("A-ROOM", "ROOM", "SPACE", "AREA", "ZONE")
-_WALL_LAYER_TOKENS = ("A-WALL", "WALL", "ΤΟΙΧ")
-_DOOR_LAYER_TOKENS = ("A-DOOR", "DOOR", "OPENING", "ΠΟΡΤ")
-_WIND_LAYER_TOKENS = ("A-WIND", "WIND", "GLAZ", "ΠΑΡΑΘ")
+_WALL_LAYER_TOKENS = (
+    "A-WALL",
+    "WALL",
+    "ΤΟΙΧ",
+    "MUR",
+    "CLOISON",
+    "WAND",
+    "PARETE",
+    "DUVAR",
+    "MUUR",
+)
+_DOOR_LAYER_TOKENS = (
+    "A-DOOR",
+    "DOOR",
+    "OPENING",
+    "ΠΟΡΤ",
+    "PORTE",
+    "TUER",
+    "PORTA",
+    "PUERTA",
+    "KAPI",
+    "DEUR",
+)
+_WIND_LAYER_TOKENS = (
+    "A-WIND",
+    "WIND",
+    "GLAZ",
+    "ΠΑΡΑΘ",
+    "FENETRE",
+    "FENSTER",
+    "FINESTRA",
+    "VENTANA",
+    "PENCERE",
+    "RAAM",
+)
 _FIXT_LAYER_TOKENS = ("A-FIXT", "FIXT", "SANIT", "PLUMB", "BATH", "ΕΙΔΗ")
-_TEXT_LAYER_TOKENS = ("A-TEXT", "TEXT", "LABEL", "ANNO", "NOTE", "ROOM-TXT", "NAME", "IDEN")
+_TEXT_LAYER_TOKENS = (
+    "A-TEXT",
+    "TEXT",
+    "TEXTE",
+    "LABEL",
+    "ANNO",
+    "NOTE",
+    "ROOM-TXT",
+    "NAME",
+    "IDEN",
+    "BESCHR",
+)
 _DB_LAYER_TOKENS = ("A-DB", "E-DB", "E-BOARD", "BOARD", "DB", "PANEL", "ΠΙΝΑΚ")
 
 _LayerRole = Literal["rooms", "walls", "doors", "windows", "fixtures", "text", "db", "unknown"]
@@ -162,7 +205,7 @@ def inspect_dxf_layers(dxf_path: Path) -> list[DxfLayerInfo]:
     """Inspect all layers in a DXF file with entity counts and inferred architectural roles."""
     if not dxf_path.is_file():
         raise FileNotFoundError(f"DXF file not found: {dxf_path}")
-    doc = read_dxf(str(dxf_path))
+    doc, _recovered, _errs = read_dxf_resilient(dxf_path)
     msp = doc.modelspace()
 
     counts_by_layer: dict[str, Counter[str]] = defaultdict(Counter)

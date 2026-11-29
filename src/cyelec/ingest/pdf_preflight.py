@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
-import base64
 import io
 import math
 import re
 from pathlib import Path
 from typing import Any, Literal
 
+import pypdfium2 as pdfium
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from shapely.geometry import Point as ShapelyPoint
 from shapely.geometry import Polygon
 
+from cyelec.ingest.pdf_pdfium_extract import (
+    inspect_pdfium_page,
+    render_pdfium_page_jpeg_data_url,
+)
 from cyelec.ingest.pdf_vector_ingest import (
     _detect_pdf_scale,
-    _extract_page_segments_pt,
     ingest_vector_pdf,
 )
 from cyelec.models.building import (
@@ -34,6 +37,29 @@ from cyelec.synth.sample_plan import render_building_to_dxf
 
 _SAFE_FLOOR_RE = re.compile(r"[^A-Z0-9_-]")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+_FLOOR_ROOM_WORD_HINTS = (
+    "bedroom",
+    "kitchen",
+    "living",
+    "lounge",
+    "bathroom",
+    "office",
+    "wc",
+    "dining",
+    "corridor",
+    "hall",
+    "veranda",
+    "σαλονι",
+    "κουζινα",
+    "υπνοδωματ",
+    "μπανιο",
+    "βεραντα",
+    "kuche",
+    "flur",
+    "buro",
+    "schlaf",
+)
 
 
 class PdfPagePreflight(BaseModel):
@@ -119,43 +145,32 @@ class ExportedFloorDxf(BaseModel):
 def _classify_page_role(
     words: list[dict[str, Any]], page_no: int
 ) -> tuple[str, Literal["floor_plan", "site_plan", "elevation_section", "unknown"], str]:
-    joined = " ".join(str(w.get("text", "")) for w in words[:120])
+    joined = " ".join(str(w.get("text", "")) for w in words[:200])
     norm = normalize_label(joined)
+    room_hint_cnt = sum(1 for tok in _FLOOR_ROOM_WORD_HINTS if tok in norm)
 
+    # Check explicit floor-level titles BEFORE incidental elevation/section callout references
+    if any(k in norm for k in ("basement", "υπογει", "keller")):
+        return f"Page {page_no} (Basement B1)", "floor_plan", "B1"
+    if any(k in norm for k in ("ground floor", "ισογει", "erdgeschoss", "rez de chaussee")):
+        return f"Page {page_no} (Ground Floor GF)", "floor_plan", "GF"
+    if any(k in norm for k in ("first floor", "1st floor", "α οροφ", "πρωτ", "1 og", "1er etage")):
+        return f"Page {page_no} (First Floor 1F)", "floor_plan", "1F"
+    if any(k in norm for k in ("second floor", "2nd floor", "β οροφ", "δευτερ", "2 og")):
+        return f"Page {page_no} (Second Floor 2F)", "floor_plan", "2F"
+    if any(k in norm for k in ("third floor", "3rd floor", "γ οροφ", "3 og")):
+        return f"Page {page_no} (Third Floor 3F)", "floor_plan", "3F"
+    if any(k in norm for k in ("floor plan", "κατοψη")) or room_hint_cnt >= 3:
+        return f"Page {page_no} (Floor Plan)", "floor_plan", "GF" if page_no == 1 else f"{page_no}F"
     if any(k in norm for k in ("elevation", "section", "οψη", "προσοψη", "τομη")):
         return f"Page {page_no} (Elevation / Section)", "elevation_section", f"F{page_no}"
     if any(k in norm for k in ("site plan", "general plan", "χωροταξικ", "τοπογραφικ")):
         return f"Page {page_no} (Site / General Plan)", "site_plan", "SITE"
-    if any(k in norm for k in ("basement", "υπογει")):
-        return f"Page {page_no} (Basement B1)", "floor_plan", "B1"
-    if any(k in norm for k in ("ground floor", "ισογει")):
-        return f"Page {page_no} (Ground Floor GF)", "floor_plan", "GF"
-    if any(k in norm for k in ("first floor", "1st floor", "α οροφ", "πρωτ")):
-        return f"Page {page_no} (First Floor 1F)", "floor_plan", "1F"
-    if any(k in norm for k in ("second floor", "2nd floor", "β οροφ", "δευτερ")):
-        return f"Page {page_no} (Second Floor 2F)", "floor_plan", "2F"
     if any(k in norm for k in ("roof", "δωμα", "στεγ", "drainage")):
         return f"Page {page_no} (Roof Plan)", "elevation_section", "RF"
-    if any(k in norm for k in ("floor plan", "κατοψη", "bedroom", "kitchen", "living", "σαλονι")):
+    if room_hint_cnt >= 1:
         return f"Page {page_no} (Floor Plan)", "floor_plan", "GF" if page_no == 1 else f"{page_no}F"
     return f"Page {page_no}", "unknown", "GF" if page_no == 1 else f"F{page_no}"
-
-
-def _render_page_jpeg_data_url(
-    page: Any, *, max_width_px: int, quality: int = 75
-) -> tuple[str, int, int]:
-    """Render a pdfplumber Page to a compact RGB JPEG data URL via bundled pypdfium2."""
-    w_pt = max(float(page.width), 72.0)
-    target_dpi = max(24, min(180, round(max_width_px * 72.0 / w_pt)))
-    rendered = page.to_image(resolution=target_dpi)
-    img = rendered.original.convert("RGB")
-    if img.width > max_width_px:
-        new_h = max(1, round(img.height * (max_width_px / float(img.width))))
-        img = img.resize((max_width_px, new_h))
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=True)
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return f"data:image/jpeg;base64,{b64}", int(img.width), int(img.height)
 
 
 def inspect_pdf_document(
@@ -165,35 +180,42 @@ def inspect_pdf_document(
     max_pages: int = 20,
     thumb_width_px: int = 320,
 ) -> PdfPreflightResult:
-    """Inspect an uploaded PDF to distinguish vector CAD exports from scanned raster blueprints."""
-    import pdfplumber
-
+    """Inspect an uploaded PDF via C++ PDFium to separate vector CAD exports from scanned scans."""
     pages_out: list[PdfPagePreflight] = []
-    vector_pages: list[int] = []
-    with pdfplumber.open(str(pdf_path)) as pdf:
-        total_pages = len(pdf.pages)
+    explicit_floor_vec_pages: list[int] = []
+    fallback_unknown_vec_pages: list[int] = []
+
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        total_pages = len(doc)
         if total_pages == 0:
             raise ValueError("Uploaded PDF contains zero pages.")
         limit = min(total_pages, max_pages)
         for idx in range(limit):
-            page = pdf.pages[idx]
             pno = idx + 1
-            raw_segs = _extract_page_segments_pt(page)
-            words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
-            is_vec = len(raw_segs) >= 25
-            scale_n, scale_found = _detect_pdf_scale(words) if words else (100, False)
-            title_hint, role, floor_lbl = _classify_page_role(words, pno)
-            if is_vec and role in ("floor_plan", "unknown"):
-                vector_pages.append(pno)
-            thumb_url, _, _ = _render_page_jpeg_data_url(
-                page, max_width_px=thumb_width_px, quality=68
-            )
+            pg = doc[idx]
+            try:
+                stats = inspect_pdfium_page(pg)
+                words = stats.text_words
+                is_raster_wrapped = stats.max_image_coverage >= 0.40 and stats.segment_count < 250
+                is_vec = stats.segment_count >= 25 and not is_raster_wrapped
+                scale_n, scale_found = _detect_pdf_scale(words) if words else (100, False)
+                title_hint, role, floor_lbl = _classify_page_role(words, pno)
+                if is_vec and role == "floor_plan":
+                    explicit_floor_vec_pages.append(pno)
+                elif is_vec and role == "unknown":
+                    fallback_unknown_vec_pages.append(pno)
+                thumb_url, _, _ = render_pdfium_page_jpeg_data_url(
+                    pg, max_width_px=thumb_width_px, quality=68
+                )
+            finally:
+                pg.close()
             pages_out.append(
                 PdfPagePreflight(
                     page_no=pno,
-                    width_pt=round(float(page.width), 1),
-                    height_pt=round(float(page.height), 1),
-                    vector_segments=len(raw_segs),
+                    width_pt=round(stats.width_pt, 1),
+                    height_pt=round(stats.height_pt, 1),
+                    vector_segments=stats.segment_count,
                     text_words=len(words),
                     is_vector=is_vec,
                     detected_scale=scale_n if scale_found else None,
@@ -203,6 +225,10 @@ def inspect_pdf_document(
                     thumbnail_data_url=thumb_url,
                 )
             )
+    finally:
+        doc.close()
+
+    vector_pages = explicit_floor_vec_pages or fallback_unknown_vec_pages
 
     from cyelec.ingest.ocr_blueprint import is_ocr_available, ocr_classify_scanned_pages
 
@@ -270,15 +296,18 @@ def render_pdf_page_image(
     *,
     max_width_px: int = 1800,
 ) -> tuple[str, int, int]:
-    """Render one specific 1-indexed PDF page at high resolution for the interactive tracer."""
-    import pdfplumber
-
-    with pdfplumber.open(str(pdf_path)) as pdf:
-        if page_no < 1 or page_no > len(pdf.pages):
-            raise ValueError(f"Requested page {page_no} out of range (1..{len(pdf.pages)}).")
-        return _render_page_jpeg_data_url(
-            pdf.pages[page_no - 1], max_width_px=max_width_px, quality=82
-        )
+    """Render one specific 1-indexed PDF page at high resolution via C++ PDFium."""
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        if page_no < 1 or page_no > len(doc):
+            raise ValueError(f"Requested page {page_no} out of range (1..{len(doc)}).")
+        pg = doc[page_no - 1]
+        try:
+            return render_pdfium_page_jpeg_data_url(pg, max_width_px=max_width_px, quality=82)
+        finally:
+            pg.close()
+    finally:
+        doc.close()
 
 
 def _model_to_dxf_text(model: BuildingModel) -> str:

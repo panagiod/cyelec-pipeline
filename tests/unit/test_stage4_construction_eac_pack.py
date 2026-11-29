@@ -144,7 +144,9 @@ def test_w2_separate_discipline_dxfs_details_sheet_and_pdfs(tmp_path: Path) -> N
             ),
         ),
     )
-    outputs = export_phase3_deliverables(p2, tmp_path / "stage4_pack")
+    outputs = export_phase3_deliverables(
+        p2, tmp_path / "stage4_pack", export_pdf=is_weasyprint_available()
+    )
 
     # All required Stage 4 + backward-compatible files generated
     for key in (

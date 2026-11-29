@@ -275,6 +275,7 @@ def _build_and_classify_rooms(
     room_raw_polys = scan.room_raw_polys
     wall_lines = scan.wall_lines
     layer0_lines = scan.layer0_lines
+    unmatched_lines = scan.unmatched_lines
     door_arcs = scan.door_arcs
     fallback_door_arcs = scan.fallback_door_arcs
     door_leaves = scan.door_leaves
@@ -282,12 +283,19 @@ def _build_and_classify_rooms(
     text_labels = scan.text_labels
     leader_arrows = scan.leader_arrows
 
-    if not room_raw_polys and not wall_lines and layer0_lines:
-        if len(layer0_lines) >= 80:
-            paired_walls = extract_parallel_double_wall_lines(layer0_lines)
-            wall_lines = paired_walls if len(paired_walls) >= 16 else layer0_lines
+    unfiltered_fallback_lines: list[tuple[Point2D, Point2D]] = []
+    if not room_raw_polys and not wall_lines and (layer0_lines or unmatched_lines):
+        src_lines = layer0_lines if layer0_lines else unmatched_lines
+        if len(src_lines) >= 80:
+            paired_walls = extract_parallel_double_wall_lines(src_lines)
+            if len(paired_walls) >= 16:
+                wall_lines = paired_walls
+                unfiltered_fallback_lines = src_lines
+            else:
+                wall_lines = src_lines
         else:
-            wall_lines = layer0_lines
+            wall_lines = src_lines
+        src_desc = "default layer '0'" if layer0_lines else "unmatched structural CAD layer(s)"
         flags.append(
             ReviewFlag(
                 code="WALLS_INFERRED_FROM_LAYER_0",
@@ -295,7 +303,7 @@ def _build_and_classify_rooms(
                 category="geometry",
                 message=(
                     f"No dedicated wall or room layer found; inferred {len(wall_lines)} wall "
-                    "segment(s) from default layer '0'. Verify room geometry or supply "
+                    f"segment(s) from {src_desc}. Verify room geometry or supply "
                     "DxfLayerMapping."
                 ),
             )
@@ -308,6 +316,25 @@ def _build_and_classify_rooms(
         room_raw_polys = _polygonize_rooms_from_walls(
             wall_lines, door_arcs, window_lines, door_leaves=door_leaves, flags=flags
         )
+        # If double-wall pairing stripped single-line interior partitions / windows and left
+        # zero or very few rooms, retry with all unfiltered structural segments (bounded <=600).
+        if unfiltered_fallback_lines and (
+            not room_raw_polys
+            or (len(room_raw_polys) <= 3 and len(unfiltered_fallback_lines) <= 600)
+        ):
+            alt_polys = _polygonize_rooms_from_walls(
+                unfiltered_fallback_lines,
+                door_arcs,
+                window_lines,
+                door_leaves=door_leaves,
+                flags=flags,
+            )
+            if len(alt_polys) > len(room_raw_polys) and (
+                not room_raw_polys
+                or sum(p.area for p in alt_polys) >= sum(p.area for p in room_raw_polys)
+            ):
+                room_raw_polys = alt_polys
+                wall_lines = unfiltered_fallback_lines
         if room_raw_polys:
             flags.append(
                 ReviewFlag(

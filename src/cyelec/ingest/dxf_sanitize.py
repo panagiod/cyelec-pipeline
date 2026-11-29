@@ -1,0 +1,387 @@
+"""Resilient DXF text sanitization & ezdxf recovery helpers for third-party/LibreDWG CAD files."""
+
+from __future__ import annotations
+
+import logging
+import re
+import tempfile
+from pathlib import Path
+
+from ezdxf import recover as ezdxf_recover
+from ezdxf.document import Drawing
+from ezdxf.filemanagement import new as new_dxf
+from ezdxf.filemanagement import readfile as read_dxf
+from ezdxf.lldxf.const import DXFError
+
+_logger = logging.getLogger(__name__)
+
+_DXF_GROUP_CODE_RE = re.compile(r"^\s*-?\d{1,5}\s*$")
+_STREAM_BYPASS_SIZE_BYTES = 14_000_000
+
+
+def _decode_dxf_bytes(raw: bytes) -> tuple[str, bool]:
+    """Decode ASCII/UTF-8/legacy-codepage DXF bytes safely without UnicodeDecodeError."""
+    if b"ANSI_936" in raw[:4096]:
+        try:
+            return raw.decode("gb18030"), True
+        except UnicodeDecodeError:
+            pass
+    try:
+        return raw.decode("utf-8"), False
+    except UnicodeDecodeError:
+        pass
+    for enc in ("gb18030", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc), True
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace"), True
+
+
+def has_dxf_entities_section(dxf_path: Path) -> bool:
+    """Fast check (<5ms) whether an ASCII DXF actually contains an ENTITIES section."""
+    raw = dxf_path.read_bytes()
+    if raw.startswith(b"AutoCAD Binary DXF"):
+        return True
+    return b"\nENTITIES\n" in raw or b"\r\nENTITIES\r\n" in raw or b"\nENTITIES\r\n" in raw
+
+
+def sanitize_dxf_text_file(dxf_path: Path) -> bool:
+    """Repair common LibreDWG/third-party ASCII DXF defects in place.
+
+    Fixes:
+      1. Non-UTF-8 codepage bytes (GBK/CP1252) -> clean UTF-8.
+      2. Raw unescaped newlines inside TEXT/MTEXT value lines that break DXF group-code pairing.
+      3. Truncated files missing the terminating `0 / EOF` marker.
+
+    Returns True if the file was modified.
+    """
+    if dxf_path.stat().st_size > _STREAM_BYPASS_SIZE_BYTES:
+        return False
+    raw = dxf_path.read_bytes()
+    # Never alter binary DXF files (start with 'AutoCAD Binary DXF')
+    if raw.startswith(b"AutoCAD Binary DXF"):
+        return False
+
+    text, reencoded = _decode_dxf_bytes(raw)
+    lines = text.splitlines()
+    if not lines:
+        return False
+
+    fixed: list[str] = []
+    expect_code = True
+    repaired_newlines = False
+
+    for line in lines:
+        if expect_code:
+            if _DXF_GROUP_CODE_RE.match(line):
+                fixed.append(line)
+                expect_code = False
+            elif fixed:
+                # Stray continuation line from a raw newline inside a string value
+                fixed[-1] = f"{fixed[-1]}\\P{line}"
+                repaired_newlines = True
+            else:
+                fixed.append(line)
+        else:
+            fixed.append(line)
+            expect_code = True
+
+    if not expect_code:
+        # Odd trailing group code with no value; drop dangling code
+        fixed.pop()
+        repaired_newlines = True
+
+    has_eof = len(fixed) >= 2 and fixed[-1].strip() == "EOF" and fixed[-2].strip() == "0"
+    appended_eof = False
+    if not has_eof:
+        # Close any open section cleanly if truncated before EOF
+        fixed.extend(["0", "EOF"])
+        appended_eof = True
+
+    modified = reencoded or repaired_newlines or appended_eof
+    if modified:
+        dxf_path.write_text("\n".join(fixed) + "\n", encoding="utf-8")
+    return modified
+
+
+def _safe_float(val: str) -> float | None:
+    try:
+        return float(val)
+    except ValueError:
+        return None
+
+
+def _safe_int(val: str, default: int | None = None) -> int | None:
+    try:
+        return int(val)
+    except ValueError:
+        return default
+
+
+def _emit_streamed_entity(
+    msp: object,
+    etype: str,
+    pairs: list[tuple[str, str]],
+) -> bool:
+    """Write one parsed ASCII DXF ENTITIES record into a clean ezdxf modelspace."""
+    from ezdxf.layouts.layout import Modelspace
+
+    if not isinstance(msp, Modelspace):
+        return False
+    layer = "0"
+    in_paperspace = False
+    for code, val in pairs:
+        if code == "8" and val:
+            layer = val[:120]
+        elif code == "67" and val == "1":
+            in_paperspace = True
+    if in_paperspace:
+        return False
+
+    attrs = {"layer": layer}
+    if etype == "LINE":
+        coords: dict[str, float] = {}
+        for code, val in pairs:
+            if code in ("10", "20", "11", "21"):
+                f = _safe_float(val)
+                if f is not None:
+                    coords[code] = f
+        if all(k in coords for k in ("10", "20", "11", "21")):
+            msp.add_line(
+                (coords["10"], coords["20"]), (coords["11"], coords["21"]), dxfattribs=attrs
+            )
+            return True
+        return False
+
+    if etype == "LWPOLYLINE":
+        pts: list[tuple[float, float]] = []
+        closed = False
+        cur_x: float | None = None
+        for code, val in pairs:
+            if code == "70":
+                iv = _safe_int(val)
+                if iv is not None:
+                    closed = bool(iv & 1)
+            elif code == "10":
+                cur_x = _safe_float(val)
+            elif code == "20" and cur_x is not None:
+                y = _safe_float(val)
+                if y is not None:
+                    pts.append((cur_x, y))
+                cur_x = None
+        if len(pts) >= 2:
+            msp.add_lwpolyline(pts, close=closed, dxfattribs=attrs)
+            return True
+        return False
+
+    if etype == "ARC":
+        arc_d: dict[str, float] = {}
+        for code, val in pairs:
+            if code in ("10", "20", "40", "50", "51"):
+                f = _safe_float(val)
+                if f is not None:
+                    arc_d[code] = f
+        if all(k in arc_d for k in ("10", "20", "40", "50", "51")) and arc_d["40"] > 0.0:
+            msp.add_arc(
+                (arc_d["10"], arc_d["20"]),
+                radius=arc_d["40"],
+                start_angle=arc_d["50"],
+                end_angle=arc_d["51"],
+                dxfattribs=attrs,
+            )
+            return True
+        return False
+
+    if etype == "CIRCLE":
+        cir_d: dict[str, float] = {}
+        for code, val in pairs:
+            if code in ("10", "20", "40"):
+                f = _safe_float(val)
+                if f is not None:
+                    cir_d[code] = f
+        if all(k in cir_d for k in ("10", "20", "40")) and cir_d["40"] > 0.0:
+            msp.add_circle((cir_d["10"], cir_d["20"]), radius=cir_d["40"], dxfattribs=attrs)
+            return True
+        return False
+
+    if etype in ("TEXT", "MTEXT"):
+        chunks: list[str] = []
+        tx: float | None = None
+        ty: float | None = None
+        ax: float | None = None
+        ay: float | None = None
+        halign = 0
+        valign = 0
+        for code, val in pairs:
+            if code in ("3", "1"):
+                chunks.append(val)
+            elif code == "10":
+                tx = _safe_float(val)
+            elif code == "20":
+                ty = _safe_float(val)
+            elif code == "11":
+                ax = _safe_float(val)
+            elif code == "21":
+                ay = _safe_float(val)
+            elif code == "72":
+                iv = _safe_int(val)
+                if iv is not None:
+                    halign = iv
+            elif code == "73":
+                iv = _safe_int(val)
+                if iv is not None:
+                    valign = iv
+        content = "".join(chunks).strip()
+        px = ax if (etype == "TEXT" and (halign != 0 or valign != 0) and ax is not None) else tx
+        py = ay if (etype == "TEXT" and (halign != 0 or valign != 0) and ay is not None) else ty
+        if content and px is not None and py is not None:
+            if etype == "MTEXT":
+                mt = msp.add_mtext(content, dxfattribs=attrs)
+                mt.dxf.insert = (px, py)
+            else:
+                msp.add_text(content, dxfattribs={**attrs, "insert": (px, py)})
+            return True
+        return False
+
+    if etype == "SPLINE":
+        spts: list[tuple[float, float]] = []
+        sx: float | None = None
+        for code, val in pairs:
+            if code == "10":
+                sx = _safe_float(val)
+            elif code == "20" and sx is not None:
+                sy = _safe_float(val)
+                if sy is not None:
+                    spts.append((sx, sy))
+                sx = None
+        if len(spts) >= 2:
+            msp.add_lwpolyline(spts, close=False, dxfattribs=attrs)
+            return True
+        return False
+
+    return False
+
+
+_SUPPORTED_STREAM_ENTITIES = frozenset(
+    {"LINE", "LWPOLYLINE", "ARC", "CIRCLE", "TEXT", "MTEXT", "SPLINE"}
+)
+
+
+def extract_clean_dxf_from_entities_section(dxf_path: Path) -> Drawing:
+    """Stream-extract 2D architectural entities from a corrupt or giant (>25MB) ASCII DXF.
+
+    Self-synchronizes around malformed group codes / raw MTEXT newlines and bypasses
+    corrupt BLOCKS/OBJECTS/handle tables to build a spotless R2018 ezdxf Drawing.
+    """
+    raw = dxf_path.read_bytes()
+    text, _ = _decode_dxf_bytes(raw)
+    lines = text.splitlines()
+
+    doc = new_dxf("R2018")
+    msp = doc.modelspace()
+
+    # Extract $INSUNITS from HEADER (first 25k lines)
+    hdr_limit = min(len(lines) - 3, 25_000)
+    for i in range(hdr_limit):
+        if lines[i].strip() == "9" and lines[i + 1].strip() == "$INSUNITS":
+            if lines[i + 2].strip() == "70":
+                ins_val = _safe_int(lines[i + 3].strip())
+                if ins_val is not None:
+                    doc.header["$INSUNITS"] = ins_val
+            break
+
+    # Locate ENTITIES section robustly even if earlier sections had line-parity shifts
+    ent_start: int | None = None
+    for i in range(len(lines) - 3):
+        if (
+            lines[i].strip() == "0"
+            and lines[i + 1].strip() == "SECTION"
+            and lines[i + 2].strip() == "2"
+            and lines[i + 3].strip() == "ENTITIES"
+        ):
+            ent_start = i + 4
+            break
+
+    if ent_start is None:
+        return doc
+
+    cur_type: str | None = None
+    cur_pairs: list[tuple[str, str]] = []
+    i = ent_start
+    n = len(lines)
+    while i + 1 < n:
+        c = lines[i].strip()
+        if not _DXF_GROUP_CODE_RE.match(c):
+            # Self-synchronize past stray unescaped newline continuation inside text
+            if cur_pairs and cur_pairs[-1][0] in ("1", "3"):
+                prev_c, prev_v = cur_pairs[-1]
+                cur_pairs[-1] = (prev_c, f"{prev_v}\\P{lines[i]}")
+            i += 1
+            continue
+        v = lines[i + 1].strip()
+        i += 2
+        if c == "0":
+            if cur_type in _SUPPORTED_STREAM_ENTITIES:
+                _emit_streamed_entity(msp, cur_type, cur_pairs)
+            if v == "ENDSEC" or v == "EOF":
+                break
+            cur_type = v
+            cur_pairs = []
+        elif cur_type in _SUPPORTED_STREAM_ENTITIES:
+            cur_pairs.append((c, v))
+
+    return doc
+
+
+def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
+    """Read a DXF via ezdxf, falling back to streaming/sanitized recovery on malformed exports.
+
+    Returns `(doc, was_recovered, recover_error_count)`.
+    """
+    # Fast streaming bypass for massive (>25 MB) ASCII DXFs (avoids >60s OBJECTS/handle O(N^2))
+    if dxf_path.stat().st_size > _STREAM_BYPASS_SIZE_BYTES and has_dxf_entities_section(dxf_path):
+        doc = extract_clean_dxf_from_entities_section(dxf_path)
+        if len(doc.modelspace()) > 0:
+            return doc, True, 1
+
+    try:
+        return read_dxf(str(dxf_path)), False, 0
+    except (DXFError, UnicodeDecodeError, ValueError) as primary_exc:
+        _logger.debug("Primary ezdxf.readfile failed on '%s': %s", dxf_path.name, primary_exc)
+
+    # Suppress verbose duplicate-handle log floods from ezdxf during recovery
+    ez_logger = logging.getLogger("ezdxf")
+    prev_level = ez_logger.level
+    ez_logger.setLevel(logging.CRITICAL)
+    try:
+        # Pass 2: Try ezdxf.recover directly
+        try:
+            doc, auditor = ezdxf_recover.readfile(str(dxf_path))
+            if len(doc.modelspace()) > 0:
+                return doc, True, len(auditor.errors)
+        except Exception as recover_exc:
+            _logger.debug("Direct ezdxf.recover failed on '%s': %s", dxf_path.name, recover_exc)
+
+        # Pass 3: Self-synchronizing ENTITIES-section streaming extractor (handles invalid handles &
+        # malformed BLOCKS/POLYLINEs emitted by LibreDWG without hanging)
+        if has_dxf_entities_section(dxf_path):
+            try:
+                streamed = extract_clean_dxf_from_entities_section(dxf_path)
+                if len(streamed.modelspace()) > 0:
+                    return streamed, True, 1
+            except Exception as stream_exc:
+                _logger.debug("Streaming DXF extract failed on '%s': %s", dxf_path.name, stream_exc)
+
+        # Pass 4: Sanitize a temporary copy (encoding, stray newlines, missing EOF) & retry
+        with tempfile.TemporaryDirectory(prefix="cyelec_dxfsan_") as tmp_dir:
+            san_path = Path(tmp_dir) / dxf_path.name
+            san_path.write_bytes(dxf_path.read_bytes())
+            sanitize_dxf_text_file(san_path)
+            try:
+                return read_dxf(str(san_path)), True, 0
+            except Exception:
+                doc, auditor = ezdxf_recover.readfile(str(san_path))
+                return doc, True, len(auditor.errors)
+    finally:
+        ez_logger.setLevel(prev_level)

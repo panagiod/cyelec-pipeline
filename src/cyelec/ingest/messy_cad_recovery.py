@@ -12,6 +12,7 @@ Handles unlayered or inconsistently structured AutoCAD DXF/DWG architectural dra
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
 from typing import Literal
@@ -122,16 +123,36 @@ def extract_parallel_double_wall_lines(
         if nxt_b in buckets and nxt_b != b_id:
             neighbors.extend(buckets[nxt_b])
 
-        for i in range(len(group)):
-            idx_a, a0, _a1, len_a, ang_a, ux, uy = group[i]
+        # Exact O(G log G) spatial pruning along bucket reference normal:
+        # For any overlapping pair (a, b) separated by <= max_cavity_mm, their midpoint
+        # projections onto ref_n differ by at most max_cavity_mm + half_span_a + half_span_b.
+        b_rad = math.radians(b_id * angle_tol_deg)
+        ref_nx, ref_ny = -math.sin(b_rad), math.cos(b_rad)
+        nbr_proj: list[tuple[float, int, Point2D, Point2D, float, float, float]] = []
+        max_half_span = 0.0
+        for idx_b, b0, b1, len_b, ang_b, _bx, _by in neighbors:
+            mid_p = 0.5 * ((b0.x_mm + b1.x_mm) * ref_nx + (b0.y_mm + b1.y_mm) * ref_ny)
+            half_sp = 0.5 * abs((b1.x_mm - b0.x_mm) * ref_nx + (b1.y_mm - b0.y_mm) * ref_ny)
+            if half_sp > max_half_span:
+                max_half_span = half_sp
+            nbr_proj.append((mid_p, idx_b, b0, b1, len_b, ang_b, half_sp))
+        nbr_proj.sort(key=lambda item: item[0])
+        nbr_keys = [item[0] for item in nbr_proj]
+
+        for idx_a, a0, a1, len_a, ang_a, ux, uy in group:
             nx, ny = -uy, ux
-            # Projection along wall axis u and perpendicular axis n
             proj_a0 = a0.x_mm * ux + a0.y_mm * uy
             proj_a1 = proj_a0 + len_a
             perp_a = a0.x_mm * nx + a0.y_mm * ny
 
-            for j in range(len(neighbors)):
-                idx_b, b0, b1, len_b, ang_b, _bx, _by = neighbors[j]
+            mid_pa = 0.5 * ((a0.x_mm + a1.x_mm) * ref_nx + (a0.y_mm + a1.y_mm) * ref_ny)
+            half_a = 0.5 * abs((a1.x_mm - a0.x_mm) * ref_nx + (a1.y_mm - a0.y_mm) * ref_ny)
+            win = max_cavity_mm + half_a + max_half_span + 10.0
+            lo_idx = bisect.bisect_left(nbr_keys, mid_pa - win)
+            hi_idx = bisect.bisect_right(nbr_keys, mid_pa + win)
+
+            for k in range(lo_idx, hi_idx):
+                _mp, idx_b, b0, b1, len_b, ang_b, _hsp = nbr_proj[k]
                 if idx_b == idx_a:
                     continue
                 diff_ang = abs(ang_a - ang_b)

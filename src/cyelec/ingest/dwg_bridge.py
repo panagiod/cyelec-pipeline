@@ -7,6 +7,7 @@ import subprocess  # nosec B404
 import tempfile
 from pathlib import Path
 
+from cyelec.ingest.dxf_sanitize import has_dxf_entities_section, sanitize_dxf_text_file
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 
 
@@ -22,6 +23,17 @@ def find_dwg_converter() -> tuple[str, str] | None:
 def is_dwg_converter_available() -> bool:
     """Return True if an isolated external DWG-to-DXF CLI converter is available on PATH."""
     return find_dwg_converter() is not None
+
+
+def _run_converter_cmd(cmd: list[str], timeout_s: float) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(  # nosec B603
+        cmd,
+        shell=False,
+        capture_output=True,
+        text=False,
+        timeout=timeout_s,
+        check=False,
+    )
 
 
 def convert_dwg_to_dxf(
@@ -65,24 +77,10 @@ def convert_dwg_to_dxf(
                 "1",
                 dwg_path.name,
             ]
-            proc = subprocess.run(  # nosec B603
-                cmd,
-                shell=False,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-            )
+            proc = _run_converter_cmd(cmd, timeout_s)
     else:
         cmd = [exe, "-y", "-o", str(target_dxf), str(dwg_path)]
-        proc = subprocess.run(  # nosec B603
-            cmd,
-            shell=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        proc = _run_converter_cmd(cmd, timeout_s)
 
     if not target_dxf.is_file() or target_dxf.stat().st_size == 0:
         # Check if ODA wrote uppercase .DXF or alternative casing
@@ -90,11 +88,29 @@ def convert_dwg_to_dxf(
         if candidates:
             target_dxf = candidates[0]
         else:
-            err_tail = (proc.stderr or proc.stdout or "").strip()[-240:]
+            raw_err = proc.stderr or proc.stdout or b""
+            err_tail = raw_err.decode("utf-8", errors="replace").strip()[-240:]
             raise ValueError(
                 f"DWG-to-DXF conversion via '{tool}' failed (exit {proc.returncode})"
                 + (f": {err_tail}" if err_tail else ".")
             )
+
+    # LibreDWG default output can silently truncate right after BLOCKS (missing ENTITIES);
+    # re-export targeting R2000 ASCII DXF immediately when ENTITIES is absent.
+    if tool == "dwg2dxf" and not has_dxf_entities_section(target_dxf):
+        fallback_dxf = out_dir / f"{dwg_path.stem}_r2000.dxf"
+        _run_converter_cmd(
+            [exe, "--as", "r2000", "-y", "-o", str(fallback_dxf), str(dwg_path)],
+            timeout_s,
+        )
+        if (
+            fallback_dxf.is_file()
+            and fallback_dxf.stat().st_size > 0
+            and has_dxf_entities_section(fallback_dxf)
+        ):
+            target_dxf = fallback_dxf
+
+    sanitize_dxf_text_file(target_dxf)
 
     flag = ReviewFlag(
         code="DWG_CONVERTED_VIA_SUBPROCESS",

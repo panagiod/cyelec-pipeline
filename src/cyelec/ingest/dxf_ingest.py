@@ -6,7 +6,6 @@ import hashlib
 import logging
 from pathlib import Path
 
-from ezdxf.filemanagement import readfile as read_dxf
 from shapely.geometry import Point
 from shapely.ops import unary_union
 
@@ -18,6 +17,7 @@ from cyelec.ingest.dxf.rooms_and_openings import (
     _build_walls_openings_and_db,
 )
 from cyelec.ingest.dxf.scanner import _scan_dxf_entities
+from cyelec.ingest.dxf_sanitize import read_dxf_resilient
 from cyelec.ingest.plan_splitter import split_side_by_side_plans
 from cyelec.ingest.room_classifier import (
     RoomClassifierFallback,
@@ -61,9 +61,21 @@ def ingest_dxf(
 
     std = standards or load_standards(standards_dir)
     sha256 = hashlib.sha256(dxf_path.read_bytes()).hexdigest()
-    doc = read_dxf(str(dxf_path))
+    doc, was_recovered, recover_errs = read_dxf_resilient(dxf_path)
 
     flags: list[ReviewFlag] = []
+    if was_recovered:
+        flags.append(
+            ReviewFlag(
+                code="DXF_RECOVERED",
+                severity=ReviewSeverity.WARNING,
+                category="geometry",
+                message=(
+                    f"Input DXF '{dxf_path.name}' required automatic structure/encoding recovery "
+                    f"({recover_errs} recovery audit issue(s)); verify geometry overlay."
+                ),
+            )
+        )
     auditor = doc.audit()
     if auditor.errors:
         flags.append(

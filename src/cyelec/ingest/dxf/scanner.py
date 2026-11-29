@@ -51,11 +51,79 @@ class _DxfScanResult:
     furniture_polys: list[tuple[Polygon, _FurnitureKind]]
     wall_lines: list[tuple[Point2D, Point2D]]
     layer0_lines: list[tuple[Point2D, Point2D]]
+    unmatched_lines: list[tuple[Point2D, Point2D]]
     door_arcs: list[tuple[Point2D, float, float, float]]
     fallback_door_arcs: list[tuple[Point2D, float, float, float]]
     door_leaves: list[tuple[Point2D, Point2D]]
     window_lines: list[tuple[Point2D, Point2D]]
     db_points: list[tuple[str, Point2D]]
+
+
+_NON_STRUCTURAL_LAYER_TOKENS: tuple[str, ...] = (
+    "HATCH",
+    "DIM",
+    "GRID",
+    "AXIS",
+    "ANNO",
+    "TEXT",
+    "NOTE",
+    "PLANT",
+    "TREE",
+    "LAND",
+    "FURN",
+    "EQUIP",
+    "TITLE",
+    "BORDER",
+    "SHEET",
+    "DEFPOINTS",
+    "VIEWPORT",
+    "SHAD",
+    "SECT",
+    "ELEV",
+    "ROOF",
+    "SYMB",
+    "LEGEND",
+    "AIR",
+    "HVAC",
+    "PIPE",
+    "ELEC",
+    "LIGHT",
+    "POWER",
+    "CLG",
+    "CEIL",
+    "STAIR",
+)
+
+_FURNITURE_BLOCK_EXCLUSION_TOKENS: tuple[str, ...] = (
+    "TABLE",
+    "DESK",
+    "CHAIR",
+    "BENCH",
+    "SEAT",
+    "FURN",
+    "EQUIP",
+    "MED_",
+    "PROC_",
+)
+
+
+def _is_furniture_room_block(block_hint: str | None, poly_area_mm2: float) -> bool:
+    """Skip furniture/equipment INSERT blocks accidentally placed on room-named layers."""
+    if not block_hint:
+        return False
+    if poly_area_mm2 < 4_000_000.0:
+        return True
+    hint_up = block_hint.upper()
+    if _classify_furniture_hint("", block_hint) is not None:
+        return True
+    return any(tok in hint_up for tok in _FURNITURE_BLOCK_EXCLUSION_TOKENS)
+
+
+def _is_unmatched_structural_layer(layer_up: str) -> bool:
+    """Return True if an unmatched CAD layer may carry architectural wall/partition linework."""
+    if not layer_up or layer_up == "0":
+        return False
+    return not any(tok in layer_up for tok in _NON_STRUCTURAL_LAYER_TOKENS)
 
 
 def _compute_dxf_scale(
@@ -64,28 +132,63 @@ def _compute_dxf_scale(
     layer_mapping: DxfLayerMapping | None,
     flags: list[ReviewFlag],
 ) -> float:
-    """Compute raw coordinate span & door arc radii and infer metric scale to mm."""
-    xs: list[float] = []
-    ys: list[float] = []
+    """Compute raw coordinate span, door arc radii & metric text hints to infer mm scale."""
+    top_xs: list[float] = []
+    top_ys: list[float] = []
+    all_xs: list[float] = []
+    all_ys: list[float] = []
     raw_arc_radii: list[float] = []
-    for ent, layer_name, _hint in resolved_entities:
+    fallback_arc_radii: list[float] = []
+    sample_texts: list[str] = []
+    for ent, layer_name, block_hint in resolved_entities:
         t = ent.dxftype()
         if t == "LINE":
-            xs.extend([float(ent.dxf.start.x), float(ent.dxf.end.x)])
-            ys.extend([float(ent.dxf.start.y), float(ent.dxf.end.y)])
+            ex = (float(ent.dxf.start.x), float(ent.dxf.end.x))
+            ey = (float(ent.dxf.start.y), float(ent.dxf.end.y))
+            all_xs.extend(ex)
+            all_ys.extend(ey)
+            if block_hint is None:
+                top_xs.extend(ex)
+                top_ys.extend(ey)
         elif isinstance(ent, LWPolyline):
             for px, py in ent.get_points("xy"):
-                xs.append(float(px))
-                ys.append(float(py))
+                fx, fy = float(px), float(py)
+                all_xs.append(fx)
+                all_ys.append(fy)
+                if block_hint is None:
+                    top_xs.append(fx)
+                    top_ys.append(fy)
         elif isinstance(ent, Spline):
             for cp in ent.control_points:
-                xs.append(float(cp[0]))
-                ys.append(float(cp[1]))
-        elif t == "ARC" and _role_matches(layer_name, "doors", layer_mapping):
-            raw_arc_radii.append(float(ent.dxf.radius))
+                fx, fy = float(cp[0]), float(cp[1])
+                all_xs.append(fx)
+                all_ys.append(fy)
+                if block_hint is None:
+                    top_xs.append(fx)
+                    top_ys.append(fy)
+        elif t == "ARC":
+            r = float(ent.dxf.radius)
+            if _role_matches(layer_name, "doors", layer_mapping):
+                raw_arc_radii.append(r)
+            elif r > 0.0 and block_hint is None:
+                sweep = (float(ent.dxf.end_angle) - float(ent.dxf.start_angle)) % 360.0
+                if 75.0 <= sweep <= 105.0:
+                    fallback_arc_radii.append(r)
+        elif t in ("TEXT", "MTEXT") and len(sample_texts) < 60:
+            txt = _extract_text_item(ent, 1.0)
+            if txt is not None:
+                sample_texts.append(txt[0])
+    xs = top_xs if len(top_xs) >= 8 else all_xs
+    ys = top_ys if len(top_ys) >= 8 else all_ys
     span = max((max(xs) - min(xs)) if xs else 0.0, (max(ys) - min(ys)) if ys else 0.0)
     insunits = int(doc.header.get("$INSUNITS", 0))
-    return _infer_unit_scale(insunits, span, flags, raw_door_arc_radii=raw_arc_radii)
+    return _infer_unit_scale(
+        insunits,
+        span,
+        flags,
+        raw_door_arc_radii=raw_arc_radii or fallback_arc_radii,
+        sample_texts=sample_texts,
+    )
 
 
 def _append_entity_segments(
@@ -230,6 +333,7 @@ def _scan_dxf_entities(
     furniture_texts: list[tuple[str, Point]] = []
     wall_lines: list[tuple[Point2D, Point2D]] = []
     layer0_lines: list[tuple[Point2D, Point2D]] = []
+    unmatched_lines: list[tuple[Point2D, Point2D]] = []
     door_arcs: list[tuple[Point2D, float, float, float]] = []
     fallback_door_arcs: list[tuple[Point2D, float, float, float]] = []
     door_leaves: list[tuple[Point2D, Point2D]] = []
@@ -282,7 +386,11 @@ def _scan_dxf_entities(
                 poly = Polygon(coords)
                 if not poly.is_valid:
                     poly = poly.buffer(0.0)
-                if isinstance(poly, Polygon) and poly.area >= 500_000.0:
+                if (
+                    isinstance(poly, Polygon)
+                    and poly.area >= 500_000.0
+                    and not _is_furniture_room_block(block_hint, float(poly.area))
+                ):
                     room_raw_polys.append(poly)
         elif _role_matches(layer, "walls", layer_mapping):
             _append_entity_segments(ent, scale, wall_lines, include_spline=True)
@@ -360,7 +468,12 @@ def _scan_dxf_entities(
             if dtype == "ARC":
                 _maybe_record_fallback_door_arc(ent)
             else:
-                _append_entity_segments(ent, scale, layer0_lines)
+                _append_entity_segments(ent, scale, layer0_lines, include_spline=True)
+        elif not block_hint and _is_unmatched_structural_layer(layer_up):
+            if dtype == "ARC":
+                _maybe_record_fallback_door_arc(ent)
+            else:
+                _append_entity_segments(ent, scale, unmatched_lines, include_spline=True)
 
         _record_dxf_text_or_appliance(
             ent, layer, layer_up, scale, layer_mapping, furniture_polys, text_labels
@@ -384,6 +497,7 @@ def _scan_dxf_entities(
         furniture_polys=furniture_polys,
         wall_lines=wall_lines,
         layer0_lines=layer0_lines,
+        unmatched_lines=unmatched_lines,
         door_arcs=door_arcs,
         fallback_door_arcs=fallback_door_arcs,
         door_leaves=door_leaves,

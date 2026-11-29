@@ -1,7 +1,7 @@
-"""Direct CAD-exported vector architectural PDF ingestion (MIT-licensed pdfplumber).
+"""Direct CAD-exported vector architectural PDF ingestion (C++ PDFium via pypdfium2).
 
 Extracts real floor-plan wall geometry, door/window openings, architectural scale (1:50 /
-1:100 / 1:200), and Greek/English room text coordinates directly from vector PDF plans
+1:100 / 1:200), and multilingual room text coordinates directly from vector PDF plans
 exported from AutoCAD/Revit/ArchiCAD — with ZERO manual redrawing and strict fail-fast
 rejection (`ValueError`) on scanned bitmap/raster PDFs.
 """
@@ -9,20 +9,28 @@ rejection (`ValueError`) on scanned bitmap/raster PDFs.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import math
 import re
 from pathlib import Path
 from typing import Any, Literal
 
-from shapely.geometry import LineString, MultiPolygon, Point, Polygon
+import pypdfium2 as pdfium
+from shapely import GEOSException, make_valid, set_precision
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
+from shapely.prepared import prep
 
+from cyelec.ingest.dxf.geometry import _infer_building_type
 from cyelec.ingest.messy_cad_recovery import (
     bridge_nearby_wall_endpoints,
     extract_parallel_double_wall_lines,
     score_room_detection_confidence,
     strip_mtext_formatting,
+)
+from cyelec.ingest.pdf_pdfium_extract import (
+    extract_pdfium_page_segments_and_images,
+    extract_pdfium_words,
+    inspect_pdfium_page,
 )
 from cyelec.ingest.room_classifier import classify_room_label, clean_room_label
 from cyelec.models.building import (
@@ -41,7 +49,19 @@ _SCALE_RE = re.compile(r"\b1\s*:\s*(20|25|50|75|100|125|150|200|250|500)\b")
 _CID_RE = re.compile(r"\(cid:\d+\)")
 _NUMERIC_OR_ELEV_RE = re.compile(r"^[±+\-.,0-9/\s%()°m²]+$", re.IGNORECASE)
 
-_PLAN_TITLE_TOKENS = ("κατοψη", "κάτοψη", "floor plan", "ground floor", "first floor", "layout")
+_PLAN_TITLE_TOKENS = (
+    "κατοψη",
+    "κάτοψη",
+    "floor plan",
+    "ground floor",
+    "first floor",
+    "second floor",
+    "basement",
+    "layout",
+    "erdgeschoss",
+    "obergeschoss",
+    "etage",
+)
 _ELEV_NOISE_TOKENS = (
     "προσοψη",
     "πρόσοψη",
@@ -92,17 +112,63 @@ _ROOM_HINT_STEMS = (
     "bedroom",
     "kitchen",
     "living",
+    "lounge",
     "dining",
     "bath",
     "corridor",
     "hall",
+    "foyer",
+    "lobby",
     "veranda",
     "balcony",
+    "terrace",
     "office",
+    "meeting",
+    "conference",
+    "reception",
+    "waiting",
+    "exam",
+    "consult",
+    "treatment",
+    "surgery",
+    "pharmacy",
+    "laboratory",
+    "retail",
+    "shop",
+    "cafe",
+    "restaurant",
+    "warehouse",
+    "workshop",
+    "plant",
+    "boiler",
+    "server",
+    "stair",
+    "lift",
+    "elevator",
+    "garage",
     "utility",
+    "laundry",
     "storage",
+    "store",
+    "pantry",
+    "closet",
     "toilet",
     "ensuite",
+    "study",
+    "kuche",
+    "kueche",
+    "flur",
+    "buro",
+    "buero",
+    "wohnen",
+    "schlaf",
+    "zimmer",
+    "technik",
+    "keller",
+    "cuisine",
+    "chambre",
+    "sejour",
+    "bureau",
 )
 
 
@@ -130,64 +196,46 @@ def _is_noise_word(word: str) -> bool:
 
 
 def _extract_page_segments_pt(
-    page: Any,
+    page: pdfium.PdfPage,
+    *,
+    max_total_segs: int = 25_000,
+    max_objects: int = 80_000,
 ) -> list[tuple[tuple[float, float], tuple[float, float], float]]:
-    """Extract all vector segments ((x0, y0), (x1, y1), linewidth_pt) from a pdfplumber page."""
-    w_pg = float(page.width)
-    h_pg = float(page.height)
-    segs: list[tuple[tuple[float, float], tuple[float, float], float]] = []
-
-    def _add(x0: float, y0: float, x1: float, y1: float, lw: float) -> None:
-        seg_len = math.hypot(x1 - x0, y1 - y0)
-        if seg_len < 1.5:
-            return
-        # Skip outer sheet border frames spanning >86% of full page edge
-        if seg_len > 0.86 * max(w_pg, h_pg):
-            return
-        segs.append(((x0, y0), (x1, y1), lw))
-
-    for ln in page.lines or []:
-        lw = float(ln.get("linewidth") or 0.0)
-        _add(float(ln["x0"]), float(ln["top"]), float(ln["x1"]), float(ln["bottom"]), lw)
-
-    for rc in page.rects or []:
-        if not rc.get("stroke", True) and not rc.get("fill", False):
-            continue
-        lw = float(rc.get("linewidth") or 0.0)
-        x0, y0 = float(rc["x0"]), float(rc["top"])
-        x1, y1 = float(rc["x1"]), float(rc["bottom"])
-        if (x1 - x0) > 0.86 * w_pg or (y1 - y0) > 0.86 * h_pg:
-            continue
-        _add(x0, y0, x1, y0, lw)
-        _add(x1, y0, x1, y1, lw)
-        _add(x1, y1, x0, y1, lw)
-        _add(x0, y1, x0, y0, lw)
-
-    for cv in page.curves or []:
-        pts = cv.get("pts") or []
-        if len(pts) < 2 or len(pts) > 64:
-            continue
-        lw = float(cv.get("linewidth") or 0.0)
-        for a, b in itertools.pairwise(pts):
-            _add(float(a[0]), float(a[1]), float(b[0]), float(b[1]), lw)
-
+    """Extract vector segments ((x0, y0), (x1, y1), linewidth_pt) from a PDFium page."""
+    segs, _img_cnt, _max_cov = extract_pdfium_page_segments_and_images(
+        page,
+        max_total_segs=max_total_segs,
+        max_objects=max_objects,
+    )
     return segs
 
 
-def _select_best_floorplan_page(pdf: Any) -> tuple[int, Any, list[dict[str, Any]], int]:
-    """Score every PDF page and pick the architectural floor-plan sheet."""
+def _select_best_floorplan_page(
+    doc: pdfium.PdfDocument,
+) -> tuple[int, list[dict[str, Any]], int]:
+    """Score PDF pages via C++ PDFium and pick the primary architectural floor-plan sheet."""
     best_idx = -1
     best_score = -(10**9)
     best_words: list[dict[str, Any]] = []
     max_vec_segs = 0
 
-    for idx, pg in enumerate(pdf.pages):
-        n_vecs = len(pg.lines or []) + 4 * len(pg.rects or []) + len(pg.curves or [])
+    limit = min(len(doc), 25)
+    for idx in range(limit):
+        pg = doc[idx]
+        try:
+            stats = inspect_pdfium_page(pg)
+        finally:
+            pg.close()
+
+        # Treat raster-dominant pages wrapped in a thin vector border as scanned raster
+        if stats.max_image_coverage >= 0.40 and stats.segment_count < 250:
+            continue
+        n_vecs = stats.segment_count
         max_vec_segs = max(max_vec_segs, n_vecs)
         if n_vecs < 25:
             continue
 
-        words = pg.extract_words(keep_blank_chars=False, use_text_flow=False) or []
+        words = stats.text_words
         cleaned = [_clean_pdf_word(str(w.get("text", ""))) for w in words]
         norm_all = " ".join(normalize_label(t) for t in cleaned if t)
 
@@ -196,7 +244,7 @@ def _select_best_floorplan_page(pdf: Any) -> tuple[int, Any, list[dict[str, Any]
             {stem for t in cleaned for stem in _ROOM_HINT_STEMS if stem in normalize_label(t)}
         )
         has_plan_title = any(tok in norm_all for tok in _PLAN_TITLE_TOKENS)
-        thick_cnt = sum(1 for ln in (pg.lines or []) if float(ln.get("linewidth") or 0.0) >= 0.35)
+        thick_cnt = stats.thick_segment_count
 
         score = (
             uniq_room_stems * 35
@@ -205,7 +253,6 @@ def _select_best_floorplan_page(pdf: Any) -> tuple[int, Any, list[dict[str, Any]
             + (20 if thick_cnt >= 40 else 0)
             + min(30, n_vecs // 20)
         )
-        # Penalize text-heavy exam instruction / specification pages
         if len(words) > 150 and uniq_room_stems < 3:
             score -= 60
         if score > best_score:
@@ -219,7 +266,7 @@ def _select_best_floorplan_page(pdf: Any) -> tuple[int, Any, list[dict[str, Any]
             "CAD vector linework (<25 vector segments). Export a vector PDF directly from "
             "AutoCAD/Revit/ArchiCAD or upload a .dxf / .dwg file."
         )
-    return best_idx, pdf.pages[best_idx], best_words, max_vec_segs
+    return best_idx, best_words, max_vec_segs
 
 
 def _detect_pdf_scale(
@@ -342,6 +389,16 @@ def _merge_room_words(
     return final_labels
 
 
+def _safe_lines_buffer(lines: list[LineString], buffer_mm: float) -> Any:
+    """Buffer a line collection in one C++ GEOS MultiLineString call with precision fallback."""
+    multi = MultiLineString(lines)
+    try:
+        return multi.buffer(buffer_mm, quad_segs=2, cap_style=2, join_style=2)
+    except GEOSException:
+        cleaned = set_precision(multi, 10.0)
+        return make_valid(cleaned.buffer(buffer_mm, quad_segs=2, cap_style=2, join_style=2))
+
+
 def _extract_cavities_from_lines(
     lines: list[LineString],
     *,
@@ -351,10 +408,10 @@ def _extract_cavities_from_lines(
     """Morphologically seal double walls / doorway gaps and recover interior room cavities."""
     if not lines:
         return []
-    wall_band = unary_union([ln.buffer(buffer_mm, cap_style=2, join_style=2) for ln in lines])
+    wall_band = _safe_lines_buffer(lines, buffer_mm)
     wall_thin = (
-        unary_union([ln.buffer(subtract_thin_mm, cap_style=2, join_style=2) for ln in lines])
-        if subtract_thin_mm > 0.0
+        _safe_lines_buffer(lines, subtract_thin_mm)
+        if subtract_thin_mm > 0.0 and len(lines) <= 4000
         else None
     )
     geoms = (
@@ -368,40 +425,41 @@ def _extract_cavities_from_lines(
             hole = Polygon(interior)
             if hole.area < 150_000.0:
                 continue
-            exp = hole.buffer(max(20.0, buffer_mm - 20.0), quad_segs=2, join_style=2)
-            if wall_thin is not None:
-                exp = exp.difference(wall_thin)
-                if isinstance(exp, MultiPolygon):
-                    exp = max(exp.geoms, key=lambda p: p.area)
+            try:
+                exp = hole.buffer(max(20.0, buffer_mm - 20.0), quad_segs=2, join_style=2)
+                if wall_thin is not None:
+                    exp = exp.difference(wall_thin)
+            except GEOSException:
+                exp = make_valid(set_precision(hole, 10.0)).buffer(
+                    max(20.0, buffer_mm - 20.0), quad_segs=2, join_style=2
+                )
+            if isinstance(exp, MultiPolygon):
+                exp = max(exp.geoms, key=lambda p: p.area)
             if isinstance(exp, Polygon) and exp.is_valid:
                 simp = exp.simplify(35.0, preserve_topology=True)
                 if isinstance(simp, Polygon) and simp.is_valid:
                     area_m2 = simp.area / 1_000_000.0
                     perim_m = max(simp.length / 1000.0, 0.1)
                     compact = (4.0 * math.pi * area_m2) / (perim_m * perim_m)
-                    if 1.2 <= area_m2 <= 250.0 and compact >= 0.14:
+                    if 1.2 <= area_m2 <= 650.0 and compact >= 0.12:
                         cavities.append(simp)
     return cavities
 
 
-def _extract_pdf_wall_cavities(
+def _polygonize_pdf_wall_subset(
+    struct_segs: list[tuple[Point2D, Point2D]],
     all_segs_mm: list[tuple[Point2D, Point2D, float]],
     labels: list[tuple[str, Point2D, bool]],
     room_hint_pts: list[Point],
-    *,
-    page_idx: int,
-    scale_n: int,
-) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], str]:
-    """Separate structural walls, isolate main floorplan island, and polygonize room cavities."""
-    thick_segs = [(p0, p1) for p0, p1, lw in all_segs_mm if lw >= 0.35]
-    if len(thick_segs) >= 30:
-        struct_segs = thick_segs
-        wall_method = "CAD pen-weight (>=0.35 pt)"
-    else:
-        plain_segs = [(p0, p1) for p0, p1, _lw in all_segs_mm]
-        paired = extract_parallel_double_wall_lines(plain_segs)
-        struct_segs = paired if len(paired) >= 16 else plain_segs
-        wall_method = "parallel double-wall cavity pairing"
+) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], int]:
+    """Isolate main floorplan island from a wall-segment subset and polygonize room cavities."""
+    # Cap dense hatch/furniture clouds to longest 3,000 structural wall candidates
+    if len(struct_segs) > 3000:
+        struct_segs = sorted(
+            struct_segs,
+            key=lambda s: math.hypot(s[1].x_mm - s[0].x_mm, s[1].y_mm - s[0].y_mm),
+            reverse=True,
+        )[:3000]
 
     struct_lines = [
         LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
@@ -409,9 +467,9 @@ def _extract_pdf_wall_cavities(
         if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 60.0
     ]
     if not struct_lines:
-        raise ValueError("No structural wall line segments recovered from PDF vector geometry.")
+        return [], labels, 0
 
-    island_union = unary_union([ln.buffer(750.0, cap_style=2) for ln in struct_lines])
+    island_union = _safe_lines_buffer(struct_lines, 750.0)
     islands = (
         list(island_union.geoms)
         if isinstance(island_union, MultiPolygon)
@@ -422,15 +480,17 @@ def _extract_pdf_wall_cavities(
     if len(islands) > 1:
 
         def _island_score(isl: Polygon) -> float:
-            hits = sum(1 for pt in room_hint_pts if isl.buffer(400.0).contains(pt))
+            isl_prep = prep(isl.buffer(400.0))
+            hits = sum(1 for pt in room_hint_pts if isl_prep.contains(pt))
             return float(hits * 1000.0 + (float(isl.area) / 1_000_000.0))
 
         plan_island = max(islands, key=_island_score)
         keep_zone = Polygon(plan_island.exterior).buffer(650.0)
+        keep_prep = prep(keep_zone)
         struct_segs = [
             (p0, p1)
             for p0, p1 in struct_segs
-            if keep_zone.intersects(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
+            if keep_prep.intersects(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
         ]
         struct_lines = [
             LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
@@ -440,10 +500,13 @@ def _extract_pdf_wall_cavities(
         filtered_labels = [
             (txt, pt, hint)
             for txt, pt, hint in labels
-            if keep_zone.contains(Point(pt.x_mm, pt.y_mm))
+            if keep_prep.contains(Point(pt.x_mm, pt.y_mm))
         ]
+    if not struct_lines:
+        return [], filtered_labels, 0
 
-    wall_union_thin = unary_union([ln.buffer(160.0) for ln in struct_lines])
+    wall_union_thin = _safe_lines_buffer(struct_lines, 160.0)
+    wall_union_prep = prep(wall_union_thin)
     bridging_thin: list[LineString] = []
     for p0, p1, lw in all_segs_mm:
         if lw >= 0.35:
@@ -451,10 +514,12 @@ def _extract_pdf_wall_cavities(
         seg_len = math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm)
         if not (550.0 <= seg_len <= 2800.0):
             continue
-        if wall_union_thin.contains(Point(p0.x_mm, p0.y_mm)) and wall_union_thin.contains(
+        if wall_union_prep.contains(Point(p0.x_mm, p0.y_mm)) and wall_union_prep.contains(
             Point(p1.x_mm, p1.y_mm)
         ):
             bridging_thin.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
+            if len(bridging_thin) >= 1200:
+                break
 
     gap_bridges = bridge_nearby_wall_endpoints(struct_segs, min_gap_mm=10.0, max_gap_mm=150.0)
     gap_lines = [LineString([(a.x_mm, a.y_mm), (b.x_mm, b.y_mm)]) for a, b in gap_bridges]
@@ -470,9 +535,8 @@ def _extract_pdf_wall_cavities(
     def _eval_polys(polys: list[Polygon]) -> tuple[int, float]:
         if not polys:
             return (0, 0.0)
-        matched_hints = sum(
-            1 for pt in room_hint_pts if any(p.buffer(150.0).contains(pt) for p in polys)
-        )
+        prepped = [prep(p.buffer(150.0)) for p in polys]
+        matched_hints = sum(1 for pt in room_hint_pts if any(pp.contains(pt) for pp in prepped))
         return (matched_hints * 10 + len(polys), sum(p.area for p in polys))
 
     raw_polys = (
@@ -480,9 +544,68 @@ def _extract_pdf_wall_cavities(
     )
     if not raw_polys:
         raw_polys = tight_polys or bridged_polys
+    if len(raw_polys) > 150:
+        raw_polys.sort(key=lambda p: p.area, reverse=True)
+        raw_polys = raw_polys[:150]
+    return raw_polys, filtered_labels, len(struct_segs)
+
+
+def _extract_pdf_wall_cavities(
+    all_segs_mm: list[tuple[Point2D, Point2D, float]],
+    labels: list[tuple[str, Point2D, bool]],
+    room_hint_pts: list[Point],
+    *,
+    page_idx: int,
+    scale_n: int,
+) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], str]:
+    """Separate structural walls, isolate main floorplan island, and polygonize room cavities."""
+    thick_segs = [(p0, p1) for p0, p1, lw in all_segs_mm if lw >= 0.35]
+    raw_polys: list[Polygon] = []
+    filtered_labels = labels
+    wall_method = "parallel double-wall cavity pairing"
+    used_seg_count = 0
+
+    used_thick = len(thick_segs) >= 30
+    if used_thick:
+        raw_polys, filtered_labels, used_seg_count = _polygonize_pdf_wall_subset(
+            thick_segs, all_segs_mm, labels, room_hint_pts
+        )
+        wall_method = "CAD pen-weight (>=0.35 pt)"
+
+    # Automatic fallback when pen-weight filtering only captured title-block borders or failed
+    # to enclose rooms (e.g. hairline 0.05–0.30 pt AutoCAD/Revit vector exports)
+    need_all_fallback = (not raw_polys) or (
+        used_thick
+        and len(thick_segs) < int(len(all_segs_mm) * 0.35)
+        and (len(raw_polys) < 2 or used_seg_count < 40)
+    )
+    if need_all_fallback:
+        plain_segs = [(p0, p1) for p0, p1, _lw in all_segs_mm]
+        paired = extract_parallel_double_wall_lines(plain_segs)
+        alt_input = paired if len(paired) >= 16 else plain_segs
+        alt_polys, alt_labels, alt_cnt = _polygonize_pdf_wall_subset(
+            alt_input, all_segs_mm, labels, room_hint_pts
+        )
+        # If parallel pairing still found 0 rooms, try all non-tiny segments directly
+        if not alt_polys and alt_input is not plain_segs and plain_segs:
+            alt_polys, alt_labels, alt_cnt = _polygonize_pdf_wall_subset(
+                plain_segs, all_segs_mm, labels, room_hint_pts
+            )
+        if len(alt_polys) > len(raw_polys) or (
+            alt_polys and sum(p.area for p in alt_polys) > sum(p.area for p in raw_polys) * 1.4
+        ):
+            raw_polys = alt_polys
+            filtered_labels = alt_labels
+            used_seg_count = alt_cnt
+            wall_method = (
+                "parallel double-wall cavity pairing"
+                if alt_input is paired and len(paired) >= 16
+                else "all-stroke CAD vector wall recovery"
+            )
+
     if not raw_polys:
         raise ValueError(
-            f"Vector PDF page {page_idx + 1} parsed {len(struct_segs)} wall segments "
+            f"Vector PDF page {page_idx + 1} parsed {used_seg_count} wall segments "
             f"(scale 1:{scale_n}), but no enclosed architectural rooms (>=1.2 m²) could be "
             "polygonized. Verify the PDF contains closed floor-plan wall geometry."
         )
@@ -604,6 +727,29 @@ def _build_pdf_rooms_and_walls(
     return rooms, walls, low_conf_rooms
 
 
+def _extract_at_scale(
+    raw_segs_pt: list[tuple[tuple[float, float], tuple[float, float], float]],
+    words: list[dict[str, Any]],
+    page_h_pt: float,
+    page_idx: int,
+    scale_n: int,
+) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], str]:
+    mm_per_pt = (25.4 / 72.0) * float(scale_n)
+    all_segs_mm: list[tuple[Point2D, Point2D, float]] = [
+        (
+            Point2D(x_mm=round(x0 * mm_per_pt, 1), y_mm=round((page_h_pt - y0) * mm_per_pt, 1)),
+            Point2D(x_mm=round(x1 * mm_per_pt, 1), y_mm=round((page_h_pt - y1) * mm_per_pt, 1)),
+            lw,
+        )
+        for (x0, y0), (x1, y1), lw in raw_segs_pt
+    ]
+    labels = _merge_room_words(words, page_h_pt, mm_per_pt)
+    room_hint_pts = [Point(pt.x_mm, pt.y_mm) for _txt, pt, is_hint in labels if is_hint]
+    return _extract_pdf_wall_cavities(
+        all_segs_mm, labels, room_hint_pts, page_idx=page_idx, scale_n=scale_n
+    )
+
+
 def ingest_vector_pdf(
     pdf_path: Path,
     *,
@@ -618,26 +764,39 @@ def ingest_vector_pdf(
     if not pdf_path.is_file():
         raise FileNotFoundError(f"PDF file not found: {pdf_path}")
 
-    import pdfplumber
-
     std = standards or load_standards(standards_dir)
     sha256 = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
     flags: list[ReviewFlag] = []
 
     try:
-        with pdfplumber.open(str(pdf_path)) as pdf:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            n_pages = len(doc)
             if page_index is not None:
-                if page_index < 0 or page_index >= len(pdf.pages):
+                if page_index < 0 or page_index >= n_pages:
                     raise ValueError(
-                        f"Requested PDF page {page_index + 1} out of range (1..{len(pdf.pages)})."
+                        f"Requested PDF page {page_index + 1} out of range (1..{n_pages})."
                     )
                 page_idx = page_index
-                page = pdf.pages[page_idx]
-                words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
+                pg = doc[page_idx]
+                try:
+                    _w_pt, h_pt = pg.get_size()
+                    page_h_pt = float(h_pt)
+                    words = extract_pdfium_words(pg)
+                    raw_segs_pt = _extract_page_segments_pt(pg)
+                finally:
+                    pg.close()
             else:
-                page_idx, page, words, _ = _select_best_floorplan_page(pdf)
-            page_h_pt = float(page.height)
-            raw_segs_pt = _extract_page_segments_pt(page)
+                page_idx, words, _ = _select_best_floorplan_page(doc)
+                pg = doc[page_idx]
+                try:
+                    _w_pt, h_pt = pg.get_size()
+                    page_h_pt = float(h_pt)
+                    raw_segs_pt = _extract_page_segments_pt(pg)
+                finally:
+                    pg.close()
+        finally:
+            doc.close()
     except ValueError:
         raise
     except Exception as exc:
@@ -652,7 +811,31 @@ def ingest_vector_pdf(
         )
 
     scale_n, scale_detected = _detect_pdf_scale(words)
-    mm_per_pt = (25.4 / 72.0) * float(scale_n)
+    raw_polys: list[Polygon] = []
+    labels: list[tuple[str, Point2D, bool]] = []
+    wall_method = ""
+    candidate_scales = [scale_n] if scale_detected else [100, 200, 50]
+    last_err: ValueError | None = None
+    for cand_sc in candidate_scales:
+        try:
+            cand_polys, cand_labels, cand_method = _extract_at_scale(
+                raw_segs_pt, words, page_h_pt, page_idx, cand_sc
+            )
+            tot_m2 = sum(p.area for p in cand_polys) / 1_000_000.0
+            if not raw_polys or (tot_m2 >= 12.0 and len(cand_polys) >= len(raw_polys)):
+                raw_polys, labels, wall_method = cand_polys, cand_labels, cand_method
+                scale_n = cand_sc
+            if tot_m2 >= 12.0:
+                break
+        except ValueError as exc:
+            last_err = exc
+            continue
+    if not raw_polys:
+        if last_err is not None:
+            raise last_err
+        raise ValueError(
+            f"Vector PDF page {page_idx + 1} yielded no enclosed architectural rooms (>=1.2 m²)."
+        )
 
     if not scale_detected:
         flags.append(
@@ -668,33 +851,14 @@ def ingest_vector_pdf(
             )
         )
 
-    all_segs_mm: list[tuple[Point2D, Point2D, float]] = [
-        (
-            Point2D(x_mm=round(x0 * mm_per_pt, 1), y_mm=round((page_h_pt - y0) * mm_per_pt, 1)),
-            Point2D(x_mm=round(x1 * mm_per_pt, 1), y_mm=round((page_h_pt - y1) * mm_per_pt, 1)),
-            lw,
-        )
-        for (x0, y0), (x1, y1), lw in raw_segs_pt
-    ]
-    labels = _merge_room_words(words, page_h_pt, mm_per_pt)
-    room_hint_pts = [Point(pt.x_mm, pt.y_mm) for _txt, pt, is_hint in labels if is_hint]
-
-    raw_polys, labels, wall_method = _extract_pdf_wall_cavities(
-        all_segs_mm, labels, room_hint_pts, page_idx=page_idx, scale_n=scale_n
-    )
     rooms, walls, low_conf_rooms = _build_pdf_rooms_and_walls(raw_polys, labels, std)
 
-    corridor = next((r for r in rooms if r.normalized_type == RoomType.CORRIDOR), None)
-    db_room = corridor or max(rooms, key=lambda r: r.area_m2)
+    dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
+    corridor = next((r for r in dry_indoor if r.normalized_type == RoomType.CORRIDOR), None)
+    db_room = corridor or (max(dry_indoor, key=lambda r: r.area_m2) if dry_indoor else rooms[0])
     db_pt = db_room.centroid_mm()
 
-    if building_type is not None:
-        inferred_bt = building_type
-    else:
-        tot_area = sum(r.area_m2 for r in rooms)
-        inferred_bt = (
-            BuildingType.INDEPENDENT_HOUSE if tot_area >= 90.0 else BuildingType.APARTMENT_2BED
-        )
+    inferred_bt = building_type if building_type is not None else _infer_building_type(rooms)
 
     high_or_med = sum(1 for r in rooms if r.detection_confidence in ("high", "medium"))
     flags.append(

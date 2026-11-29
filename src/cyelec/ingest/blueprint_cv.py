@@ -96,20 +96,27 @@ class WallSegmentationResult:
 
 
 def detect_drawing_bounds(gray_arr: np.ndarray) -> tuple[int, int, int, int]:
-    """Locate the main architectural drawing frame, excluding the right title block & footer."""
+    """Locate the main architectural drawing frame, excluding title block & footer when present."""
     h, w = gray_arr.shape
-    margin_x = max(8, int(w * 0.025))
-    margin_y = max(8, int(h * 0.025))
+    margin_x = max(8, int(w * 0.02))
+    margin_y = max(8, int(h * 0.02))
     dark = gray_arr < 185
 
     # Find strong vertical title-block divider line in rightmost 26% of sheet
     col_density = dark[margin_y : max(margin_y + 1, h - margin_y), :].mean(axis=0)
     x_start = int(w * 0.74)
-    x_end = int(w * 0.92)
+    x_end = int(w * 0.94)
     tb_candidates = [x for x in range(x_start, x_end) if float(col_density[x]) > 0.50]
-    draw_x1 = min(tb_candidates) - 10 if tb_candidates else int(w * 0.76)
+    draw_x1 = min(tb_candidates) - 10 if tb_candidates else (w - margin_x)
     draw_x1 = max(margin_x + 40, min(w - margin_x, draw_x1))
-    draw_y1 = max(margin_y + 40, int(h * 0.87))
+
+    # Find strong horizontal footer divider line in bottom 20% of sheet
+    row_density = dark[:, margin_x : max(margin_x + 1, draw_x1)].mean(axis=1)
+    y_start = int(h * 0.80)
+    y_end = int(h * 0.96)
+    ft_candidates = [y for y in range(y_start, y_end) if float(row_density[y]) > 0.45]
+    draw_y1 = min(ft_candidates) - 8 if ft_candidates else (h - margin_y)
+    draw_y1 = max(margin_y + 40, min(h - margin_y, draw_y1))
     return (margin_x, margin_y, draw_x1, draw_y1)
 
 
@@ -222,23 +229,42 @@ def _extract_underlay_segments(
     return segs[:max_segments]
 
 
-def segment_blueprint_walls_and_chambers(
+def _run_wall_segmentation_pass(
     gray_arr: np.ndarray,
     *,
     mm_per_px: float,
+    draw_bounds: tuple[int, int, int, int],
+    dark_thresh: int = 185,
+    min_bar_factor: float = 0.58,
+    solid_thick: int = 2,
+    door_m: float = 1.25,
 ) -> WallSegmentationResult:
-    """Segment double-line/solid structural walls, doorways & enclosed architectural chambers."""
+    """Execute one morphological wall-barrier + doorway-closing + chamber flood-fill pass."""
     px_per_m = 1000.0 / max(mm_per_px, 1.0)
-    margin_x, margin_y, draw_x1, draw_y1 = detect_drawing_bounds(gray_arr)
+    margin_x, margin_y, draw_x1, draw_y1 = draw_bounds
 
-    dark = gray_arr < 185
+    dark = gray_arr < dark_thresh
     roi = np.zeros_like(dark)
     roi[margin_y:draw_y1, margin_x:draw_x1] = dark[margin_y:draw_y1, margin_x:draw_x1]
+    roi_area_px = max(1, (draw_x1 - margin_x) * (draw_y1 - margin_y))
+
+    if int(roi.sum()) < 200:
+        empty = np.zeros_like(roi)
+        return WallSegmentationResult(
+            roi=roi,
+            barriers=empty,
+            sealed=empty,
+            draw_bounds=draw_bounds,
+            chambers=[],
+            doors_px=[],
+            underlay_segments_px=[],
+            measured_footprint_span_m=None,
+        )
 
     # 1. Double-line glazing/partition + thick masonry barrier detector:
     # Single 1px dimension lines & furniture edges fail the 3px opening after perpendicular closing;
     # 10cm double-line partitions, 25cm walls & multi-line glass sliders fuse into solid >=3px bars!
-    min_bar = max(14, round(px_per_m * 0.58))
+    min_bar = max(12, round(px_per_m * min_bar_factor))
     fuse_gap = max(7, min(11, round(px_per_m * 0.30)))
     h_fused = ndimage.binary_closing(roi, structure=np.ones((fuse_gap, 1), dtype=bool))
     h_bars = ndimage.binary_opening(h_fused, structure=np.ones((3, min_bar), dtype=bool))
@@ -250,11 +276,10 @@ def segment_blueprint_walls_and_chambers(
     dist_v = ndimage.distance_transform_edt(v_bars)
     hatch_fill = ndimage.binary_dilation((dist_h > 8.0) | (dist_v > 8.0), iterations=7)
 
+    solid_len = max(10, int(px_per_m * 0.40))
     true_solid = ndimage.binary_opening(
-        roi, structure=np.ones((2, max(10, int(px_per_m * 0.40))), dtype=bool)
-    ) | ndimage.binary_opening(
-        roi, structure=np.ones((max(10, int(px_per_m * 0.40)), 2), dtype=bool)
-    )
+        roi, structure=np.ones((solid_thick, solid_len), dtype=bool)
+    ) | ndimage.binary_opening(roi, structure=np.ones((solid_len, solid_thick), dtype=bool))
     barriers = true_solid | ((h_bars | v_bars) & (~hatch_fill))
 
     # Drop tiny disconnected specks (< 80 px area)
@@ -262,13 +287,14 @@ def segment_blueprint_walls_and_chambers(
     if n_b > 0:
         sizes_b = ndimage.sum(barriers, lbl_b, range(1, n_b + 1))
         keep = np.zeros(n_b + 1, dtype=bool)
+        min_speck = 80.0 if solid_thick >= 2 else 40.0
         for i, sz in enumerate(sizes_b, 1):
-            if float(sz) >= 80.0:
+            if float(sz) >= min_speck:
                 keep[i] = True
         barriers = keep[lbl_b]
 
-    # 2. Collinearly seal standard 0.8-1.25 m doorway gaps
-    door_px = max(18, round(px_per_m * 1.25))
+    # 2. Collinearly seal standard 0.8-1.35 m doorway gaps
+    door_px = max(16, round(px_per_m * door_m))
     sealed = (
         barriers
         | ndimage.binary_closing(barriers, structure=np.ones((3, door_px), dtype=bool))
@@ -299,7 +325,11 @@ def segment_blueprint_walls_and_chambers(
     px_area_m2 = (mm_per_px / 1000.0) ** 2
     for cid in range(1, n_ch + 1):
         m = lbl_ch == cid
-        area_m2 = float(m.sum()) * px_area_m2
+        area_px = float(m.sum())
+        if area_px > 0.78 * roi_area_px:
+            # Reject outer sheet border frame mistakenly enclosed as one giant room
+            continue
+        area_m2 = area_px * px_area_m2
         if area_m2 < 1.4:
             continue
         ys, xs = np.where(m)
@@ -339,12 +369,50 @@ def segment_blueprint_walls_and_chambers(
         roi=roi,
         barriers=barriers,
         sealed=sealed,
-        draw_bounds=(margin_x, margin_y, draw_x1, draw_y1),
+        draw_bounds=draw_bounds,
         chambers=chambers,
         doors_px=doors_px,
         underlay_segments_px=underlay_segs,
         measured_footprint_span_m=measured_span,
     )
+
+
+def segment_blueprint_walls_and_chambers(
+    gray_arr: np.ndarray,
+    *,
+    mm_per_px: float,
+) -> WallSegmentationResult:
+    """Segment double-line/solid structural walls, doorways & enclosed architectural chambers."""
+    draw_bounds = detect_drawing_bounds(gray_arr)
+    primary = _run_wall_segmentation_pass(
+        gray_arr,
+        mm_per_px=mm_per_px,
+        draw_bounds=draw_bounds,
+        dark_thresh=185,
+        min_bar_factor=0.58,
+        solid_thick=2,
+        door_m=1.25,
+    )
+    if primary.chambers:
+        return primary
+    if gray_arr.size == 0 or (int(gray_arr.max()) - int(gray_arr.min())) < 10:
+        return primary
+
+    # Adaptive fallback for faint grey-wall or thin-line raster floor plans
+    mx0, my0, mx1, my1 = draw_bounds
+    sub = gray_arr[my0:my1, mx0:mx1]
+    bg_p75 = float(np.percentile(sub, 75)) if sub.size > 0 else 250.0
+    alt_thresh = min(218, max(165, int(bg_p75 - 26)))
+    fallback = _run_wall_segmentation_pass(
+        gray_arr,
+        mm_per_px=mm_per_px,
+        draw_bounds=draw_bounds,
+        dark_thresh=alt_thresh,
+        min_bar_factor=0.42,
+        solid_thick=1,
+        door_m=1.40,
+    )
+    return fallback if fallback.chambers else primary
 
 
 def mask_to_orthogonal_polygon(mask: np.ndarray, *, step: int = 4) -> list[tuple[float, float]]:

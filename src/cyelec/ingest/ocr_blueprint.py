@@ -193,16 +193,158 @@ def _run_tesseract_pil(img: Image.Image, *, psm: str = "11", tsv: bool = True) -
         tmp_p.unlink(missing_ok=True)
 
 
+_ALPHA_WORD_RE = re.compile(r"[A-Za-zΑ-Ωα-ωΆ-Ώά-ώÄÖÜäöüßÀ-ÿ]{3,}")
+_PROSE_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "with",
+        "from",
+        "that",
+        "which",
+        "this",
+        "have",
+        "your",
+        "our",
+        "into",
+        "will",
+        "offers",
+        "where",
+        "just",
+        "only",
+        "their",
+        "been",
+        "are",
+        "for",
+        "all",
+        "not",
+        "you",
+    }
+)
+_FLOOR_TEXT_ROOM_STEMS = (
+    "bedroom",
+    "bed 1",
+    "bed 2",
+    "kitchen",
+    "bathroom",
+    "bath",
+    "living",
+    "lounge",
+    "dining",
+    "hall",
+    "corridor",
+    "ensuite",
+    "wc",
+    "w.c",
+    "toilet",
+    "veranda",
+    "balcony",
+    "garage",
+    "utility",
+    "laundry",
+    "store",
+    "storage",
+    "office",
+    "study",
+    "υπνοδωματ",
+    "κουζιν",
+    "μπανι",
+    "σαλον",
+    "καθιστικ",
+    "βεραντ",
+    "αποθηκ",
+    "διαδρομ",
+)
+
+
+def _ocr_workers() -> int:
+    """Return bounded worker count for Tesseract calls to prevent CPU thrashing."""
+    return max(1, min(2, os.cpu_count() or 2))
+
+
+def _is_readable_embedded_text(text: str) -> bool:
+    """Return True if embedded PDF text is genuine human-readable text (not custom-SHX garbage)."""
+    stripped = text.strip()
+    if len(stripped) < 4:
+        return False
+    # Control chars (\x01-\x08, \x0e-\x1f) indicate broken /ToUnicode CMap subset fonts
+    ctrl_cnt = sum(1 for ch in stripped if ord(ch) < 32 and ch not in ("\n", "\r", "\t"))
+    if ctrl_cnt >= 2:
+        return False
+    non_ws = [ch for ch in stripped if not ch.isspace()]
+    if not non_ws:
+        return False
+    weird = sum(
+        1 for ch in non_ws if not ch.isalnum() and ch not in ".,:/-()[]²³'\"°+±%&|•–—’‘“”@#*!?"
+    )
+    if (weird / len(non_ws)) > 0.18:
+        return False
+    words = _ALPHA_WORD_RE.findall(stripped)
+    return len(words) >= 2
+
+
+def _strip_footer_noise(text: str) -> str:
+    """Remove boilerplate contact/address footers that mention office floor numbers."""
+    cleaned = re.sub(r"\boffice\s+\d+\s*\|[^\n]*", " ", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"https?://\S+|www\.\S+|\S+@\S+", " ", cleaned, flags=re.IGNORECASE)
+    return cleaned
+
+
+def _count_room_stem_hits(norm_text: str) -> int:
+    """Count distinct architectural room keywords present in normalized page text."""
+    return sum(
+        1 for stem in _FLOOR_TEXT_ROOM_STEMS if re.search(rf"(?:^|\b){re.escape(stem)}", norm_text)
+    )
+
+
 def classify_ocr_title_text(
     text: str, page_no: int
 ) -> tuple[
     str, Literal["floor_plan", "site_plan", "elevation_section", "unknown"], str, int | None
 ]:
     """Classify a scanned blueprint page title string into role, floor code & detected scale."""
-    norm = normalize_label(text)
-    scale_match = _SCALE_RE.search(text)
+    cleaned = _strip_footer_noise(text)
+    norm = normalize_label(cleaned)
+    scale_match = _SCALE_RE.search(cleaned)
     det_scale = int(scale_match.group(1)) if scale_match else None
 
+    # 1. Explicit non-habitable roof / site plans first
+    if any(
+        k in norm
+        for k in (
+            "roof plan",
+            "roof garden",
+            "roof layout",
+            "roof framing",
+            "κατοψη δωματ",
+            "κατοψη στεγ",
+        )
+    ):
+        return f"Page {page_no} (Roof Plan)", "elevation_section", "RF", det_scale
+    if any(
+        k in norm for k in ("site plan", "general plan", "χωροταξικ", "τοπογραφικ", "scale 1200")
+    ):
+        return f"Page {page_no} (Site / General Plan)", "site_plan", "SITE", det_scale
+
+    # 2. Explicit habitable floor plan titles take priority over incidental section cut callouts
+    if any(k in norm for k in ("basement", "υπογει", "untergeschoss", "sous sol")):
+        return f"Page {page_no} (Basement B1)", "floor_plan", "B1", det_scale or 100
+    if any(k in norm for k in ("ground floor", "ισογει", "erdgeschoss", "rez de chaussee")):
+        return f"Page {page_no} (Ground Floor GF)", "floor_plan", "GF", det_scale or 100
+    if any(k in norm for k in ("first floor", "1st floor", "α οροφ", "πρωτ")):
+        return f"Page {page_no} (First Floor 1F)", "floor_plan", "1F", det_scale or 100
+    if any(k in norm for k in ("second floor", "2nd floor", "β οροφ", "δευτερ")):
+        return f"Page {page_no} (Second Floor 2F)", "floor_plan", "2F", det_scale or 100
+    if any(k in norm for k in ("third floor", "3rd floor", "γ οροφ", "τριτ")):
+        return f"Page {page_no} (Third Floor 3F)", "floor_plan", "3F", det_scale or 100
+    if any(k in norm for k in ("fourth floor", "4th floor", "δ οροφ")):
+        return f"Page {page_no} (Fourth Floor 4F)", "floor_plan", "4F", det_scale or 100
+    if any(k in norm for k in ("fifth floor", "5th floor", "penthouse")):
+        return f"Page {page_no} (Fifth Floor 5F)", "floor_plan", "5F", det_scale or 100
+    if any(k in norm for k in ("typical floor", "mezzanine", "μεσοπατωμ")):
+        return f"Page {page_no} (Typical Floor)", "floor_plan", "1F", det_scale or 100
+
+    # 3. Elevations / sections / generic roof sheets
     if re.search(
         r"(?:^|\b)(?:elevation|eleyation|eleyalioun|section|οψη|οψεις|προσοψη|τομη|τομες)(?:\b|$)",
         norm,
@@ -215,37 +357,86 @@ def classify_ocr_title_text(
         )
     if any(k in norm for k in ("roof", "drainage", "δωμα", "στεγ")):
         return f"Page {page_no} (Roof Plan)", "elevation_section", "RF", det_scale
-    if any(
-        k in norm for k in ("site plan", "general plan", "χωροταξικ", "τοπογραφικ", "scale 1200")
+
+    # 4. Generic singular "floor plan" / "κατοψη" (exclude plural brochure divider "FLOOR PLANS")
+    if (
+        ("floor plan" in norm and "floor plans" not in norm)
+        or "κατοψη" in norm
+        or "grundriss" in norm
     ):
-        return f"Page {page_no} (Site / General Plan)", "site_plan", "SITE", det_scale
-    if any(k in norm for k in ("basement", "υπογει")):
-        return f"Page {page_no} (Basement B1)", "floor_plan", "B1", det_scale or 100
-    if any(k in norm for k in ("ground floor", "ισογει")):
-        return f"Page {page_no} (Ground Floor GF)", "floor_plan", "GF", det_scale or 100
-    if any(k in norm for k in ("first floor", "1st floor", "α οροφ", "πρωτ")):
-        return f"Page {page_no} (First Floor 1F)", "floor_plan", "1F", det_scale or 100
-    if any(k in norm for k in ("second floor", "2nd floor", "β οροφ", "δευτερ")):
-        return f"Page {page_no} (Second Floor 2F)", "floor_plan", "2F", det_scale or 100
-    if any(k in norm for k in ("floor plan", "κατοψη")):
         return (
             f"Page {page_no} (Floor Plan)",
             "floor_plan",
-            "GF" if page_no == 1 else f"{page_no}F",
+            "GF" if page_no == 1 else f"F{page_no}",
             det_scale or 100,
         )
     return f"Page {page_no}", "unknown", "GF" if page_no == 1 else f"F{page_no}", det_scale
 
 
+def _classify_embedded_page_text(
+    text: str, page_no: int
+) -> (
+    tuple[str, Literal["floor_plan", "site_plan", "elevation_section", "unknown"], str, int | None]
+    | None
+):
+    """Classify a PDF page from its embedded PDFium text, or return None if OCR is needed."""
+    if not _is_readable_embedded_text(text):
+        return None
+    cleaned = _strip_footer_noise(text)
+    norm = normalize_label(cleaned)
+    words = _ALPHA_WORD_RE.findall(norm)
+    stop_cnt = sum(1 for w in words if w in _PROSE_STOPWORDS)
+    room_hits = _count_room_stem_hits(norm)
+
+    # Brochure section divider ("FLOOR PLANS") or short cover headline with zero rooms
+    if "floor plans" in norm and len(words) < 18 and room_hits == 0:
+        return (f"Page {page_no} (Section Divider)", "unknown", f"F{page_no}", None)
+    # Building specifications, disclaimers, council forms, marketing brochure copy
+    if any(
+        k in norm
+        for k in (
+            "building specifications",
+            "disclaimer",
+            "material key",
+            "copyright authority",
+            "folio plan",
+            "recorder of titles",
+            "project facts",
+        )
+    ):
+        return (f"Page {page_no} (Specs / Notes)", "unknown", f"F{page_no}", None)
+    if stop_cnt >= 6 and room_hits < 3:
+        return (f"Page {page_no} (Document Text)", "unknown", f"F{page_no}", None)
+
+    title_res = classify_ocr_title_text(cleaned, page_no)
+    if title_res[1] != "unknown":
+        return title_res
+
+    # Floor plans with rich embedded room labels (even without a literal "FLOOR PLAN" title)
+    if room_hits >= 3:
+        scale_m = _SCALE_RE.search(cleaned)
+        det_sc = int(scale_m.group(1)) if scale_m else 100
+        fl_code = "GF" if page_no == 1 else f"F{page_no}"
+        return (f"Page {page_no} (Floor Plan)", "floor_plan", fl_code, det_sc)
+
+    # Multi-unit brochure floor sheets with flat area schedules (e.g. "FLAT NO. BEDROOMS ... m2")
+    if "flat no" in norm and ("indoor area" in norm or "veranda" in norm or "bedroom" in norm):
+        return (f"Page {page_no} (Apartment Floor)", "floor_plan", f"F{page_no}", 100)
+
+    # Publisher CAD floor-plan pages without explicit title text
+    if "gspublisherversion" in norm and "roof" not in norm:
+        return (f"Page {page_no} (Floor Plan)", "floor_plan", f"F{page_no}", 100)
+
+    return (f"Page {page_no}", "unknown", "GF" if page_no == 1 else f"F{page_no}", None)
+
+
 def ocr_classify_scanned_pages(
-    pdf_path: Path, page_count: int, *, max_pages: int = 20
+    pdf_path: Path, page_count: int, *, max_pages: int = 60
 ) -> dict[
     int,
     tuple[str, Literal["floor_plan", "site_plan", "elevation_section", "unknown"], str, int | None],
 ]:
-    """Run fast parallel bottom-band title OCR across scanned PDF pages."""
-    if not is_ocr_available():
-        return {}
+    """Classify scanned PDF pages via fast embedded text pre-pass + bounded title-band OCR."""
     import pypdfium2 as pdfium
 
     limit = min(page_count, max_pages)
@@ -255,29 +446,96 @@ def ocr_classify_scanned_pages(
             str, Literal["floor_plan", "site_plan", "elevation_section", "unknown"], str, int | None
         ],
     ] = {}
+    ocr_needed_indices: list[int] = []
+
     doc = pdfium.PdfDocument(str(pdf_path))
     try:
+        # Phase 1: Instant embedded text scan across up to 60 pages (<0.15s total)
+        for idx in range(limit):
+            pg = doc[idx]
+            try:
+                tp = pg.get_textpage()
+                try:
+                    emb_txt = tp.get_text_range()
+                finally:
+                    tp.close()
+            finally:
+                pg.close()
+            emb_res = _classify_embedded_page_text(emb_txt, idx + 1)
+            if emb_res is not None:
+                results[idx + 1] = emb_res
+            else:
+                ocr_needed_indices.append(idx)
+
+        # If embedded text already located >=1 real floor plan page, skip slow OCR on blank covers
+        has_emb_floors = any(role == "floor_plan" for _, role, _, _ in results.values())
+        if has_emb_floors or not ocr_needed_indices or not is_ocr_available():
+            return results
+
+        # Single-page raster PDF: avoid title-OCR latency and treat page 1 directly as floor plan
+        if page_count == 1:
+            results[1] = ("Page 1 (Floor Plan)", "floor_plan", "GF", 100)
+            return results
+
+        # Phase 2: Bounded Tesseract title-band OCR for pure raster / custom-SHX PDFs
+        ocr_subset = ocr_needed_indices[:16]
         with tempfile.TemporaryDirectory(prefix="cyelec_ocr_titles_") as td:
-            tasks: list[tuple[int, Path]] = []
-            for idx in range(limit):
+            tasks: list[tuple[int, Path, Path]] = []
+            for idx in ocr_subset:
                 pg = doc[idx]
-                w_pt, _ = pg.get_size()
-                scale = min(1.4, 1400.0 / max(float(w_pt), 1.0))
-                img = pg.render(scale=scale).to_pil().convert("L")
+                try:
+                    w_pt, _ = pg.get_size()
+                    scale = min(1.4, 1400.0 / max(float(w_pt), 1.0))
+                    img = pg.render(scale=scale).to_pil().convert("L")
+                finally:
+                    pg.close()
                 w, h = img.size
-                band = ImageOps.autocontrast(
-                    img.crop((0, int(h * 0.78), int(w * 0.58), int(h * 0.96)))
-                )
+                raw_bot = img.crop((0, int(h * 0.78), int(w * 0.62), int(h * 0.98)))
+                raw_right = img.crop((int(w * 0.72), int(h * 0.45), w, h))
+                b_lo, b_hi = raw_bot.getextrema()
+                r_lo, r_hi = raw_right.getextrema()
+                if (int(b_hi) - int(b_lo)) < 10 and (int(r_hi) - int(r_lo)) < 10:
+                    results[idx + 1] = (
+                        f"Page {idx + 1}",
+                        "unknown",
+                        "GF" if idx == 0 else f"F{idx + 1}",
+                        None,
+                    )
+                    continue
+                bot_band = ImageOps.autocontrast(raw_bot)
+                right_band = ImageOps.autocontrast(raw_right)
                 bp = Path(td) / f"title_{idx + 1}.png"
-                band.save(bp)
-                tasks.append((idx + 1, bp))
+                rp = Path(td) / f"title_r_{idx + 1}.png"
+                bot_band.save(bp)
+                right_band.save(rp)
+                tasks.append((idx + 1, bp, rp))
 
-            def _worker(item: tuple[int, Path]) -> tuple[int, str]:
-                return item[0], _run_tesseract(item[1], psm="11", tsv=False)
+            def _worker(
+                item: tuple[int, Path, Path],
+            ) -> tuple[
+                int,
+                tuple[
+                    str,
+                    Literal["floor_plan", "site_plan", "elevation_section", "unknown"],
+                    str,
+                    int | None,
+                ],
+            ]:
+                pno, bot_p, right_p = item
+                txt = _run_tesseract(bot_p, psm="11", tsv=False)
+                res = classify_ocr_title_text(txt, pno)
+                if res[1] == "unknown":
+                    txt_r = _run_tesseract(right_p, psm="11", tsv=False)
+                    res_r = classify_ocr_title_text(txt_r, pno)
+                    if res_r[1] != "unknown":
+                        return pno, res_r
+                return pno, res
 
-            with ThreadPoolExecutor(max_workers=min(4, max(1, len(tasks)))) as pool:
-                for pno, raw_txt in pool.map(_worker, tasks):
-                    results[pno] = classify_ocr_title_text(raw_txt, pno)
+            if tasks:
+                with ThreadPoolExecutor(
+                    max_workers=min(_ocr_workers(), max(1, len(tasks)))
+                ) as pool:
+                    results.update(pool.map(_worker, tasks))
     finally:
         doc.close()
     return results
@@ -500,13 +758,60 @@ def _expand_semi_open_box(
     )
 
 
+def _merge_ocr_batch(
+    results: list[tuple[list[OcrRoomLabel], list[str]]],
+    all_labels: list[OcrRoomLabel],
+    all_raw_tokens: list[str],
+    detected_features: set[str],
+) -> None:
+    """Deduplicate and merge a batch of OCR job detections into shared accumulators."""
+    for found, raw_toks in results:
+        all_raw_tokens.extend(raw_toks)
+        for lb in found:
+            if lb["kind"] == "pool":
+                detected_features.add("swimming_pool")
+                continue
+            dup_idx = next(
+                (
+                    i
+                    for i, e in enumerate(all_labels)
+                    if abs(lb["cx"] - e["cx"]) < 36.0 and abs(lb["cy"] - e["cy"]) < 30.0
+                ),
+                None,
+            )
+            if dup_idx is None:
+                all_labels.append(lb)
+            elif len(lb["text"]) > len(all_labels[dup_idx]["text"]) or (
+                len(lb["text"]) == len(all_labels[dup_idx]["text"])
+                and lb["conf"] > all_labels[dup_idx]["conf"]
+            ):
+                all_labels[dup_idx] = lb
+
+
+def _chamber_has_label(
+    ch_mask: np.ndarray, labels: list[OcrRoomLabel], canvas_w: int, canvas_h: int
+) -> bool:
+    """Return True if any already-detected OCR label falls inside or near the chamber mask."""
+    for lb in labels:
+        ix = max(0, min(canvas_w - 1, round(lb["cx"])))
+        iy = max(0, min(canvas_h - 1, round(lb["cy"])))
+        if bool(
+            ch_mask[
+                max(0, iy - 12) : min(canvas_h, iy + 13),
+                max(0, ix - 12) : min(canvas_w, ix + 13),
+            ].any()
+        ):
+            return True
+    return False
+
+
 def _run_multiscale_chamber_ocr(
     canvas_img: Image.Image,
     hi_img: Image.Image,
     seg: WallSegmentationResult,
     rt_std: Any,
 ) -> tuple[list[OcrRoomLabel], list[str], set[str]]:
-    """Run global multi-scale (1800px + 2800px) and 2x2 tiled per-chamber EN+EL OCR passes."""
+    """Run global multi-scale OCR first, then targeted zoom only for unlabeled/open-plan rooms."""
     canvas_w, canvas_h = canvas_img.size
     hi_w, hi_h = hi_img.size
     sx_to_c = float(canvas_w) / max(float(hi_w), 1.0)
@@ -521,44 +826,10 @@ def _run_multiscale_chamber_ocr(
         (max(1, int(hi_crop.size[0] * 0.78)), max(1, int(hi_crop.size[1] * 0.78))),
         Image.Resampling.BICUBIC,
     )
-    ocr_jobs: list[tuple[Image.Image, float, float, float, int, str]] = [
+    global_jobs: list[tuple[Image.Image, float, float, float, int, str]] = [
         (mid_crop, float(mx0), float(my0), 1.0, 0, "11"),
         (hi_2800, float(mx0), float(my0), sx_to_c / 0.78, 0, "11"),
     ]
-
-    for ch in seg.chambers:
-        x0, y0, x1, y1 = ch.box
-        if ch.area_m2 >= 26.0:
-            mx, my = (x0 + x1) // 2, (y0 + y1) // 2
-            pad = 22
-            for tx0, ty0, tx1, ty1 in (
-                (x0, y0, mx + pad, my + pad),
-                (mx - pad, y0, x1, my + pad),
-                (x0, my - pad, mx + pad, y1),
-                (mx - pad, my - pad, x1, y1),
-            ):
-                hx0, hy0 = max(0, int(tx0 / sx_to_c)), max(0, int(ty0 / sy_to_c))
-                hx1, hy1 = min(hi_w, int(tx1 / sx_to_c)), min(hi_h, int(ty1 / sy_to_c))
-                if hx1 - hx0 < 30 or hy1 - hy0 < 30:
-                    continue
-                cr = hi_img.crop((hx0, hy0, hx1, hy1))
-                up = cr.resize(
-                    (int(cr.size[0] * 1.5), int(cr.size[1] * 1.5)), Image.Resampling.BICUBIC
-                )
-                ocr_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / 1.5, 0, "11"))
-        else:
-            hx0, hy0 = max(0, int((x0 - 8) / sx_to_c)), max(0, int((y0 - 8) / sy_to_c))
-            hx1, hy1 = min(hi_w, int((x1 + 8) / sx_to_c)), min(hi_h, int((y1 + 8) / sy_to_c))
-            if hx1 - hx0 < 24 or hy1 - hy0 < 24:
-                continue
-            cr = hi_img.crop((hx0, hy0, hx1, hy1))
-            z = 2.0 if max(cr.size) < 380 else 1.4
-            up = cr.resize((int(cr.size[0] * z), int(cr.size[1] * z)), Image.Resampling.BICUBIC)
-            ocr_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 0, "11"))
-            if ch.area_m2 < 4.5:
-                ocr_jobs.append(
-                    (up.rotate(180), hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 180, "11")
-                )
 
     def _exec_ocr(
         job: tuple[Image.Image, float, float, float, int, str],
@@ -592,28 +863,64 @@ def _run_multiscale_chamber_ocr(
     all_labels: list[OcrRoomLabel] = []
     all_raw_tokens: list[str] = []
     detected_features: set[str] = set()
-    with ThreadPoolExecutor(max_workers=min(4, max(1, len(ocr_jobs)))) as pool:
-        for found, raw_toks in pool.map(_exec_ocr, ocr_jobs):
-            all_raw_tokens.extend(raw_toks)
-            for lb in found:
-                if lb["kind"] == "pool":
-                    detected_features.add("swimming_pool")
+    workers = _ocr_workers()
+
+    # Phase 1: Global multi-scale passes
+    with ThreadPoolExecutor(max_workers=min(workers, len(global_jobs))) as pool:
+        _merge_ocr_batch(
+            list(pool.map(_exec_ocr, global_jobs)), all_labels, all_raw_tokens, detected_features
+        )
+
+    # Phase 2: Targeted zoomed OCR only for large open-plan chambers & unlabeled chambers
+    zoom_jobs: list[tuple[Image.Image, float, float, float, int, str]] = []
+    sorted_chambers = sorted(seg.chambers, key=lambda c: -c.area_m2)
+    openplan_cnt = 0
+    unlabeled_cnt = 0
+    for ch in sorted_chambers:
+        if len(zoom_jobs) >= 18:
+            break
+        x0, y0, x1, y1 = ch.box
+        already_labeled = _chamber_has_label(ch.mask, all_labels, canvas_w, canvas_h)
+        if ch.area_m2 >= 26.0 and openplan_cnt < 3:
+            openplan_cnt += 1
+            mx, my = (x0 + x1) // 2, (y0 + y1) // 2
+            pad = 22
+            for tx0, ty0, tx1, ty1 in (
+                (x0, y0, mx + pad, my + pad),
+                (mx - pad, y0, x1, my + pad),
+                (x0, my - pad, mx + pad, y1),
+                (mx - pad, my - pad, x1, y1),
+            ):
+                hx0, hy0 = max(0, int(tx0 / sx_to_c)), max(0, int(ty0 / sy_to_c))
+                hx1, hy1 = min(hi_w, int(tx1 / sx_to_c)), min(hi_h, int(ty1 / sy_to_c))
+                if hx1 - hx0 < 30 or hy1 - hy0 < 30:
                     continue
-                dup_idx = next(
-                    (
-                        i
-                        for i, e in enumerate(all_labels)
-                        if abs(lb["cx"] - e["cx"]) < 36.0 and abs(lb["cy"] - e["cy"]) < 30.0
-                    ),
-                    None,
+                cr = hi_img.crop((hx0, hy0, hx1, hy1))
+                up = cr.resize(
+                    (int(cr.size[0] * 1.5), int(cr.size[1] * 1.5)), Image.Resampling.BICUBIC
                 )
-                if dup_idx is None:
-                    all_labels.append(lb)
-                elif len(lb["text"]) > len(all_labels[dup_idx]["text"]) or (
-                    len(lb["text"]) == len(all_labels[dup_idx]["text"])
-                    and lb["conf"] > all_labels[dup_idx]["conf"]
-                ):
-                    all_labels[dup_idx] = lb
+                zoom_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / 1.5, 0, "11"))
+        elif not already_labeled and unlabeled_cnt < 10:
+            unlabeled_cnt += 1
+            hx0, hy0 = max(0, int((x0 - 8) / sx_to_c)), max(0, int((y0 - 8) / sy_to_c))
+            hx1, hy1 = min(hi_w, int((x1 + 8) / sx_to_c)), min(hi_h, int((y1 + 8) / sy_to_c))
+            if hx1 - hx0 < 24 or hy1 - hy0 < 24:
+                continue
+            cr = hi_img.crop((hx0, hy0, hx1, hy1))
+            z = 2.0 if max(cr.size) < 380 else 1.4
+            up = cr.resize((int(cr.size[0] * z), int(cr.size[1] * z)), Image.Resampling.BICUBIC)
+            zoom_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 0, "11"))
+            if ch.area_m2 < 4.5 and len(zoom_jobs) < 18:
+                zoom_jobs.append(
+                    (up.rotate(180), hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 180, "11")
+                )
+
+    if zoom_jobs:
+        with ThreadPoolExecutor(max_workers=min(workers, len(zoom_jobs))) as pool:
+            _merge_ocr_batch(
+                list(pool.map(_exec_ocr, zoom_jobs)), all_labels, all_raw_tokens, detected_features
+            )
+
     return all_labels, all_raw_tokens, detected_features
 
 
@@ -896,6 +1203,162 @@ def _build_rooms_from_chambers(
     return final_rooms, void_polygons, voids_area_m2
 
 
+_AREA_SUFFIX_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:m2|m²|sq\.?\s*m|sqm)\b", re.IGNORECASE)
+
+
+def _extract_embedded_page_labels(
+    pg: Any,
+    *,
+    w_pt: float,
+    h_pt: float,
+    canvas_w: int,
+    canvas_h: int,
+    rt_std: Any,
+) -> tuple[list[OcrRoomLabel], list[str], set[str], int | None]:
+    """Extract positioned room labels from readable embedded PDF text (zero Tesseract cost)."""
+    tp = pg.get_textpage()
+    try:
+        full_text = tp.get_text_range()
+        if not _is_readable_embedded_text(full_text):
+            return [], [], set(), None
+
+        scale_m = _SCALE_RE.search(_strip_footer_noise(full_text))
+        det_scale = int(scale_m.group(1)) if scale_m else None
+        raw_tokens = [tok.strip(".,;:-_()[]{}\"'") for tok in full_text.split() if tok.strip()]
+
+        sx = float(canvas_w) / max(w_pt, 1.0)
+        sy = float(canvas_h) / max(h_pt, 1.0)
+        labels: list[OcrRoomLabel] = []
+        features: set[str] = set()
+
+        n_rects = min(tp.count_rects(), 600)
+        for ri in range(n_rects):
+            left, bottom, right, top = tp.get_rect(ri)
+            snippet = " ".join(tp.get_text_bounded(left, bottom, right, top).split()).strip()
+            if not snippet or len(snippet) > 52:
+                continue
+            cleaned_snip = _AREA_SUFFIX_RE.sub("", snippet).strip(" .,:;-/()")
+            if not cleaned_snip or len(cleaned_snip) < 2:
+                continue
+            if normalize_label(cleaned_snip) in _NON_ROOM_TOKENS:
+                continue
+            kind, rtype = _classify_arch_phrase(cleaned_snip, rt_std)
+            if kind == "ignore":
+                continue
+            if kind == "pool":
+                features.add("swimming_pool")
+                continue
+            cx = (left + right) * 0.5 * sx
+            cy = (h_pt - (bottom + top) * 0.5) * sy
+            if not (0.0 <= cx <= float(canvas_w) and 0.0 <= cy <= float(canvas_h)):
+                continue
+            dup = any(abs(cx - e["cx"]) < 28.0 and abs(cy - e["cy"]) < 24.0 for e in labels)
+            if not dup:
+                labels.append(
+                    OcrRoomLabel(
+                        text=cleaned_snip,
+                        kind=kind,
+                        rtype=rtype,
+                        cx=cx,
+                        cy=cy,
+                        conf=0.96,
+                    )
+                )
+        return labels, raw_tokens, features, det_scale
+    finally:
+        tp.close()
+
+
+def _build_label_partition_rooms(
+    room_labels: list[OcrRoomLabel],
+    *,
+    canvas_w: int,
+    canvas_h: int,
+    draw_bounds: tuple[int, int, int, int],
+    mm_per_px: float,
+    px_per_m: float,
+) -> list[AutoDetectedRoom]:
+    """Build non-overlapping orthogonal rooms from verified room labels when walls fail to seal."""
+    if len(room_labels) < 2:
+        return []
+    mx0, my0, mx1, my1 = draw_bounds
+    pad_px = max(24, round(px_per_m * 1.9))
+    xs = [lb["cx"] for lb in room_labels]
+    ys = [lb["cy"] for lb in room_labels]
+    bx0 = max(mx0, int(min(xs) - pad_px))
+    by0 = max(my0, int(min(ys) - pad_px))
+    bx1 = min(mx1, int(max(xs) + pad_px))
+    by1 = min(my1, int(max(ys) + pad_px))
+    if bx1 - bx0 < 20 or by1 - by0 < 20:
+        return []
+
+    hull_mask = np.zeros((canvas_h, canvas_w), dtype=bool)
+    hull_mask[by0:by1, bx0:bx1] = True
+    px_area_m2 = (mm_per_px / 1000.0) ** 2
+
+    rooms: list[AutoDetectedRoom] = []
+    for lb, sub_m in orthogonal_partition_chamber(hull_mask, room_labels[:24]):
+        lb_rtype = lb["rtype"]
+        if lb_rtype is None or not bool(sub_m.any()):
+            continue
+        sy, sx = np.where(sub_m)
+        x0, x1 = int(sx.min()), int(sx.max())
+        y0, y1 = int(sy.min()), int(sy.max())
+        # Cap oversized peripheral slices to realistic architectural room span around the label
+        max_half = max(30, round(px_per_m * 3.6))
+        cx_i, cy_i = round(lb["cx"]), round(lb["cy"])
+        x0 = max(x0, cx_i - max_half)
+        x1 = min(x1, cx_i + max_half)
+        y0 = max(y0, cy_i - max_half)
+        y1 = min(y1, cy_i + max_half)
+        if x1 - x0 < 10 or y1 - y0 < 10:
+            continue
+        area_m2 = float((x1 - x0) * (y1 - y0)) * px_area_m2
+        if area_m2 < 1.5:
+            continue
+        poly = [
+            (float(x0), float(y0)),
+            (float(x1), float(y0)),
+            (float(x1), float(y1)),
+            (float(x0), float(y1)),
+        ]
+        rooms.append(
+            AutoDetectedRoom(
+                label=_clean_room_label(lb["text"], lb_rtype),
+                room_type=lb_rtype,
+                x0_px=float(x0),
+                y0_px=float(y0),
+                x1_px=float(x1),
+                y1_px=float(y1),
+                polygon_px=poly,
+                source="ocr_auto",
+                area_m2=round(max(1.5, area_m2), 2),
+                confidence=round(min(0.95, max(0.50, lb["conf"])), 2),
+            )
+        )
+    rooms.sort(key=lambda r: -r.area_m2)
+    return rooms
+
+
+def _select_db_room(final_rooms: list[AutoDetectedRoom]) -> AutoDetectedRoom:
+    """Select an indoor dry room suitable for the floor Distribution Board."""
+    preferred_types = (
+        RoomType.CORRIDOR,
+        RoomType.UTILITY,
+        RoomType.PLANT_ROOM,
+        RoomType.STORAGE,
+        RoomType.LIVING_ROOM,
+        RoomType.OPEN_OFFICE,
+        RoomType.BEDROOM,
+        RoomType.KITCHEN,
+    )
+    for rtype in preferred_types:
+        match = next((r for r in final_rooms if r.room_type == rtype), None)
+        if match is not None:
+            return match
+    return final_rooms[0]
+
+
 def detect_floor_rooms_on_page(
     pdf_path: Path,
     page_no: int,
@@ -906,55 +1369,117 @@ def detect_floor_rooms_on_page(
     submain_m: float = 10.0,
     canvas_max_width_px: int = 1800,
 ) -> AutoDetectedFloor:
-    """Segment walls, run multi-scale/tiled EN+EL OCR, and cross-check floor vs source plan."""
+    """Segment walls, run embedded-text or multi-scale EN+EL OCR, and cross-check vs source plan."""
     import pypdfium2 as pdfium
+
+    rt_std = load_standards().room_templates
+    emb_labels: list[OcrRoomLabel] = []
+    emb_raw_tokens: list[str] = []
+    emb_features: set[str] = set()
 
     doc = pdfium.PdfDocument(str(pdf_path))
     try:
         if page_no < 1 or page_no > len(doc):
             raise ValueError(f"Requested page {page_no} out of range (1..{len(doc)}).")
         pg = doc[page_no - 1]
-        w_pt, h_pt = pg.get_size()
-        canvas_scale = min(2.5, float(canvas_max_width_px) / max(float(w_pt), 1.0))
-
-        if not is_ocr_available():
+        try:
+            w_pt, h_pt = pg.get_size()
+            canvas_scale = min(2.5, float(canvas_max_width_px) / max(float(w_pt), 1.0))
             est_w = max(1, round(float(w_pt) * canvas_scale))
             est_h = max(1, round(float(h_pt) * canvas_scale))
-            paper_w_mm = (float(w_pt) / 72.0) * 25.4
-            mm_per_px = round((paper_w_mm * float(detected_scale)) / float(est_w), 3)
-            return AutoDetectedFloor(
-                page_no=page_no,
-                floor=floor_label,
-                title_hint=title_hint or f"Page {page_no}",
-                submain_m=submain_m,
-                detected_scale=detected_scale,
-                mm_per_px=mm_per_px,
-                image_width_px=est_w,
-                image_height_px=est_h,
-                rooms=[],
+
+            emb_labels, emb_raw_tokens, emb_features, emb_scale = _extract_embedded_page_labels(
+                pg,
+                w_pt=float(w_pt),
+                h_pt=float(h_pt),
+                canvas_w=est_w,
+                canvas_h=est_h,
+                rt_std=rt_std,
             )
+            if emb_scale is not None:
+                detected_scale = emb_scale
 
-        # Render directly at native PDFium scale (no bicubic resize blur on 1px structural lines!)
-        canvas_img = pg.render(scale=canvas_scale).to_pil().convert("L")
-        canvas_w, canvas_h = canvas_img.size
-        paper_w_mm = (float(w_pt) / 72.0) * 25.4
-        mm_per_px = round((paper_w_mm * float(detected_scale)) / max(float(canvas_w), 1.0), 3)
-        px_per_m = 1000.0 / max(mm_per_px, 1.0)
+            if not is_ocr_available() and len(emb_labels) < 2:
+                paper_w_mm = (float(w_pt) / 72.0) * 25.4
+                mm_per_px = round((paper_w_mm * float(detected_scale)) / float(est_w), 3)
+                return AutoDetectedFloor(
+                    page_no=page_no,
+                    floor=floor_label,
+                    title_hint=title_hint or f"Page {page_no}",
+                    submain_m=submain_m,
+                    detected_scale=detected_scale,
+                    mm_per_px=mm_per_px,
+                    image_width_px=est_w,
+                    image_height_px=est_h,
+                    rooms=[],
+                )
 
-        hi_scale = min(3.4, 3600.0 / max(float(w_pt), 1.0))
-        hi_img = pg.render(scale=hi_scale).to_pil().convert("L")
+            # Render directly at native PDFium scale (no bicubic resize blur on 1px lines!)
+            canvas_img = pg.render(scale=canvas_scale).to_pil().convert("L")
+            canvas_w, canvas_h = canvas_img.size
+            paper_w_mm = (float(w_pt) / 72.0) * 25.4
+            if paper_w_mm > 1300.0:
+                # Oversized pixel-as-point banner PDF (> ISO A0): normalize to ~18 m building span
+                mm_per_px = round(18000.0 / max(float(canvas_w), float(canvas_h), 1.0), 3)
+            else:
+                mm_per_px = round(
+                    (paper_w_mm * float(detected_scale)) / max(float(canvas_w), 1.0), 3
+                )
+
+            # Recompute embedded label coordinates if rendered size differed by 1px from estimate
+            if emb_labels and (canvas_w != est_w or canvas_h != est_h):
+                emb_labels, emb_raw_tokens, emb_features, _ = _extract_embedded_page_labels(
+                    pg,
+                    w_pt=float(w_pt),
+                    h_pt=float(h_pt),
+                    canvas_w=canvas_w,
+                    canvas_h=canvas_h,
+                    rt_std=rt_std,
+                )
+
+            hi_img: Image.Image | None = None
+            if len(emb_labels) < 2:
+                hi_scale = min(3.4, 3600.0 / max(float(w_pt), 1.0))
+                hi_img = pg.render(scale=hi_scale).to_pil().convert("L")
+        finally:
+            pg.close()
     finally:
         doc.close()
 
-    # 1. Wall-first architectural barrier, doorway & chamber segmentation
-    seg = segment_blueprint_walls_and_chambers(
-        np.asarray(canvas_img, dtype=np.uint8), mm_per_px=mm_per_px
-    )
-    # 2. Multi-scale global + 2x2 tiled chamber OCR
-    rt_std = load_standards().room_templates
-    all_labels, all_raw_tokens, detected_features = _run_multiscale_chamber_ocr(
-        canvas_img, hi_img, seg, rt_std
-    )
+    # 1. Wall-first architectural barrier, doorway & chamber segmentation (+ adaptive scale retry)
+    gray_arr = np.asarray(canvas_img, dtype=np.uint8)
+    is_blank_raster = gray_arr.size == 0 or (int(gray_arr.max()) - int(gray_arr.min())) < 10
+    seg = segment_blueprint_walls_and_chambers(gray_arr, mm_per_px=mm_per_px)
+    seg_area = sum(c.area_m2 for c in seg.chambers)
+    if not is_blank_raster and (not seg.chambers or seg_area < 8.0 or seg_area > 2500.0):
+        alt_mm = round(18000.0 / max(float(canvas_w), float(canvas_h), 1.0), 3)
+        if abs(alt_mm - mm_per_px) / max(mm_per_px, 0.1) > 0.20:
+            alt_seg = segment_blueprint_walls_and_chambers(gray_arr, mm_per_px=alt_mm)
+            alt_area = sum(c.area_m2 for c in alt_seg.chambers)
+            if alt_seg.chambers and (not seg.chambers or 10.0 <= alt_area <= 1800.0):
+                seg = alt_seg
+                mm_per_px = alt_mm
+    px_per_m = 1000.0 / max(mm_per_px, 1.0)
+
+    # 2. Use crisp embedded PDF text when available (>=2 room labels), else 2-phase Tesseract OCR
+    if len(emb_labels) >= 2 or is_blank_raster:
+        all_labels = emb_labels
+        all_raw_tokens = emb_raw_tokens
+        detected_features = set(emb_features)
+    else:
+        assert_hi = hi_img if hi_img is not None else canvas_img
+        all_labels, all_raw_tokens, detected_features = _run_multiscale_chamber_ocr(
+            canvas_img, assert_hi, seg, rt_std
+        )
+        detected_features |= emb_features
+        all_raw_tokens.extend(emb_raw_tokens)
+        for lb in emb_labels:
+            if not any(
+                abs(lb["cx"] - e["cx"]) < 30.0 and abs(lb["cy"] - e["cy"]) < 26.0
+                for e in all_labels
+            ):
+                all_labels.append(lb)
+
     assigned_label_ids = _map_labels_to_chambers(seg, all_labels, canvas_w, canvas_h)
 
     # 3. Build polygonal wall-aligned rooms, exclude double-height voids & merge verandas
@@ -966,6 +1491,18 @@ def detect_floor_rooms_on_page(
         mm_per_px=mm_per_px,
         px_per_m=px_per_m,
     )
+
+    # Fallback: if morphological walls did not seal, partition verified detected room labels
+    if not final_rooms:
+        room_lbs = [lb for lb in all_labels if lb["kind"] == "room" and lb["rtype"] is not None]
+        final_rooms = _build_label_partition_rooms(
+            room_lbs,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+            draw_bounds=seg.draw_bounds,
+            mm_per_px=mm_per_px,
+            px_per_m=px_per_m,
+        )
 
     for rm in final_rooms:
         if rm.room_type == RoomType.LIFT_SHAFT:
@@ -1002,14 +1539,7 @@ def detect_floor_rooms_on_page(
 
     db_px: tuple[float, float] | None = None
     if final_rooms:
-        pref = next(
-            (
-                r
-                for r in final_rooms
-                if r.room_type in (RoomType.CORRIDOR, RoomType.UTILITY, RoomType.PLANT_ROOM)
-            ),
-            final_rooms[0],
-        )
+        pref = _select_db_room(final_rooms)
         db_px = (
             round((pref.x0_px + pref.x1_px) * 0.5, 1),
             round((pref.y0_px + pref.y1_px) * 0.5, 1),
@@ -1033,6 +1563,24 @@ def detect_floor_rooms_on_page(
     )
 
 
+def _unique_floor_code(proposed: str, used: set[str], fallback_idx: int) -> str:
+    """Guarantee every selected floor receives a unique floor identifier."""
+    code = proposed.strip().upper() or ("GF" if fallback_idx == 0 else f"{fallback_idx}F")
+    if code not in used:
+        used.add(code)
+        return code
+    for cand in ("GF", "1F", "2F", "3F", "4F", "5F", "6F"):
+        if cand not in used:
+            used.add(cand)
+            return cand
+    suffix = 2
+    while f"{code}_{suffix}" in used:
+        suffix += 1
+    out = f"{code}_{suffix}"
+    used.add(out)
+    return out
+
+
 def auto_analyze_scanned_pdf(
     pdf_path: Path,
     *,
@@ -1043,12 +1591,16 @@ def auto_analyze_scanned_pdf(
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument(str(pdf_path))
-    page_count = len(doc)
-    doc.close()
+    try:
+        page_count = len(doc)
+    finally:
+        doc.close()
     if page_count == 0:
         raise ValueError("Uploaded PDF contains zero pages.")
 
-    if not is_ocr_available():
+    title_map = ocr_classify_scanned_pages(pdf_path, page_count)
+    has_emb_floors = any(role == "floor_plan" for _, role, _, _ in title_map.values())
+    if not is_ocr_available() and not has_emb_floors:
         return AutoDetectedBlueprintResponse(
             ocr_available=False,
             detected_floors=[],
@@ -1059,20 +1611,19 @@ def auto_analyze_scanned_pdf(
             ),
         )
 
-    title_map = ocr_classify_scanned_pages(pdf_path, page_count)
     if target_pages:
-        selected = [p for p in target_pages if 1 <= p <= page_count][:max_floors]
+        candidates = [p for p in target_pages if 1 <= p <= page_count]
     else:
         floor_pages = [
             p for p, (_, role, _, _) in sorted(title_map.items()) if role == "floor_plan"
         ]
         if not floor_pages:
-            floor_pages = [2] if page_count >= 2 else [1]
-        order_rank = {"B2": 0, "B1": 1, "GF": 2, "1F": 3, "2F": 4, "3F": 5}
+            floor_pages = [2, 1] if page_count >= 2 else [1]
+        order_rank = {"B2": 0, "B1": 1, "GF": 2, "1F": 3, "2F": 4, "3F": 5, "4F": 6, "5F": 7}
         floor_pages.sort(
             key=lambda p: (order_rank.get(title_map.get(p, ("", "unknown", "GF", None))[2], 9), p)
         )
-        selected = floor_pages[:max_floors]
+        candidates = floor_pages
 
     def _submain_for(fl: str, idx: int) -> float:
         if fl == "B1":
@@ -1083,12 +1634,20 @@ def auto_analyze_scanned_pdf(
             return 16.0
         return 10.0 + idx * 5.0
 
-    def _run_floor(args: tuple[int, int]) -> AutoDetectedFloor:
-        idx, pno = args
-        hint, _, fl_lbl, det_sc = title_map.get(
+    # Sequential per-floor analysis prevents nested Tesseract thread-pool CPU thrashing
+    floors: list[AutoDetectedFloor] = []
+    empty_fallback: list[AutoDetectedFloor] = []
+    used_codes: set[str] = set()
+    max_attempts = min(len(candidates), max_floors + 2)
+    for pno in candidates[:max_attempts]:
+        if len(floors) >= max_floors:
+            break
+        idx = len(floors)
+        hint, _, raw_fl_lbl, det_sc = title_map.get(
             pno, (f"Page {pno}", "floor_plan", "GF" if idx == 0 else f"{idx}F", 100)
         )
-        return detect_floor_rooms_on_page(
+        fl_lbl = _unique_floor_code(raw_fl_lbl, used_codes, idx)
+        fl_res = detect_floor_rooms_on_page(
             pdf_path,
             pno,
             floor_label=fl_lbl,
@@ -1096,9 +1655,14 @@ def auto_analyze_scanned_pdf(
             detected_scale=det_sc or 100,
             submain_m=_submain_for(fl_lbl, idx),
         )
+        if fl_res.rooms:
+            floors.append(fl_res)
+        else:
+            used_codes.discard(fl_lbl)
+            empty_fallback.append(fl_res)
 
-    with ThreadPoolExecutor(max_workers=min(3, max(1, len(selected)))) as pool:
-        floors = list(pool.map(_run_floor, list(enumerate(selected))))
+    if not floors and empty_fallback:
+        floors = empty_fallback[:max_floors]
 
     total_rooms = sum(len(f.rooms) for f in floors)
     total_src_m2 = sum(f.cross_check.source_footprint_m2 for f in floors if f.cross_check)
@@ -1150,7 +1714,7 @@ def auto_analyze_scanned_pdf(
         )
     )
     return AutoDetectedBlueprintResponse(
-        ocr_available=True,
+        ocr_available=is_ocr_available(),
         detected_floors=floors,
         overall_coverage_pct=weighted_cov,
         cross_check_status=overall_status,

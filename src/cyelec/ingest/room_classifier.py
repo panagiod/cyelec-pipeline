@@ -20,6 +20,23 @@ _INLINE_DIM_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _SEP_SPLIT_RE = re.compile(r"[/|\n]+")
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_ALPHA_DIGIT_RE = re.compile(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
+_TRAILING_CODE_RE = re.compile(
+    r"[\s\-_]+(?:\d+[a-z]?|[ivx]{1,4})(?:[\s\-_]+\d+[a-z]?)*$", flags=re.IGNORECASE
+)
+
+
+def _split_identifier_tokens(text: str) -> str:
+    """Split camelCase, underscore, hyphen-digit and alpha-digit CAD/BIM room codes into words."""
+    s = text.replace("_", " ")
+    s = _CAMEL_BOUNDARY_RE.sub(" ", s)
+    s = _ALPHA_DIGIT_RE.sub(" ", s)
+    # Replace hyphens separating numeric suffixes (e.g. 'FLUR-02-1' -> 'FLUR 02 1') while preserving
+    # hyphenated words like 'en-suite' or 'walk-in'.
+    s = re.sub(r"(?<=\w)-(?=\d)", " ", s)
+    s = re.sub(r"(?<=\d)-(?=\w)", " ", s)
+    return " ".join(s.split())
 
 
 class RoomClassifierFallback(Protocol):
@@ -57,21 +74,56 @@ def clean_room_label(raw_label: str) -> str:
 
 
 def _extract_candidate_segments(cleaned: str) -> list[str]:
-    """Split bilingual labels like 'ΣΑΛΟΝΙ / Living Room' into normalized candidate segments."""
+    """Split bilingual & coded labels like 'ΣΑΛΟΝΙ / Living Room' or 'FLUR-02-1' into segments."""
     segments: list[str] = []
-    full_norm = normalize_label(cleaned)
-    if full_norm:
-        segments.append(full_norm)
-    for part in _SEP_SPLIT_RE.split(cleaned):
-        norm = normalize_label(part)
+
+    def _add(raw_part: str) -> None:
+        norm = normalize_label(raw_part)
         if norm and norm not in segments:
             segments.append(norm)
+        split_norm = normalize_label(_split_identifier_tokens(raw_part))
+        if split_norm and split_norm not in segments:
+            segments.append(split_norm)
+        stripped = _TRAILING_CODE_RE.sub("", split_norm).strip()
+        if stripped and len(stripped) >= 2 and stripped not in segments:
+            segments.append(stripped)
+
+    _add(cleaned)
+    for part in _SEP_SPLIT_RE.split(cleaned):
+        _add(part)
     # Also handle ' - ' separated bilingual labels without breaking hyphenated words like 'en-suite'
     for part in cleaned.split(" - "):
-        norm = normalize_label(part)
-        if norm and norm not in segments:
-            segments.append(norm)
+        _add(part)
     return segments
+
+
+_COMPILED_ALIAS_PATTERNS: dict[str, re.Pattern[str]] = {}
+_ALIAS_INDEX_CACHE: dict[
+    int, tuple[RoomTemplatesStandards, dict[str, RoomType], tuple[tuple[str, RoomType], ...]]
+] = {}
+
+
+def _boundary_pattern(alias: str) -> re.Pattern[str]:
+    pat = _COMPILED_ALIAS_PATTERNS.get(alias)
+    if pat is None:
+        pat = re.compile(rf"(?<!\w){re.escape(alias)}(?!\w)")
+        _COMPILED_ALIAS_PATTERNS[alias] = pat
+    return pat
+
+
+def _get_alias_index(
+    room_templates: RoomTemplatesStandards,
+) -> tuple[dict[str, RoomType], tuple[tuple[str, RoomType], ...]]:
+    key = id(room_templates)
+    cached = _ALIAS_INDEX_CACHE.get(key)
+    if cached is not None and cached[0] is room_templates:
+        return cached[1], cached[2]
+    alias_lookup = room_templates.build_alias_lookup()
+    sorted_aliases = tuple(sorted(alias_lookup.items(), key=lambda kv: len(kv[0]), reverse=True))
+    if len(_ALIAS_INDEX_CACHE) >= 16:
+        _ALIAS_INDEX_CACHE.clear()
+    _ALIAS_INDEX_CACHE[key] = (room_templates, alias_lookup, sorted_aliases)
+    return alias_lookup, sorted_aliases
 
 
 def classify_room_label(
@@ -83,7 +135,7 @@ def classify_room_label(
 ) -> RoomClassificationResult:
     """Classify an English/Greek room label deterministically (Tier-1) with optional Tier-2 hook."""
     cleaned = clean_room_label(raw_label)
-    alias_lookup = room_templates.build_alias_lookup()
+    alias_lookup, sorted_aliases = _get_alias_index(room_templates)
     segments = _extract_candidate_segments(cleaned)
 
     # 1. Exact segment match (prefer longest matching alias across segments so
@@ -115,11 +167,9 @@ def classify_room_label(
         )
 
     # 2. Word-boundary substring match sorted longest alias first
-    sorted_aliases = sorted(alias_lookup.items(), key=lambda kv: len(kv[0]), reverse=True)
     for seg in segments:
         for alias, rtype in sorted_aliases:
-            pattern = rf"(?<!\w){re.escape(alias)}(?!\w)"
-            if re.search(pattern, seg):
+            if alias in seg and _boundary_pattern(alias).search(seg):
                 return RoomClassificationResult(
                     raw_label=raw_label,
                     cleaned_label=cleaned,

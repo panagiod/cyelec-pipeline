@@ -92,7 +92,11 @@ def test_dxf_ingest_meters_and_unitless_scaling(tmp_path: Path) -> None:
     assert any(f.code == "DB_ANCHOR_INFERRED" for f in flags_u)
 
 
-def test_ifc_record_mapping_and_optional_import_guard(tmp_path: Path) -> None:
+def test_ifc_record_mapping_and_optional_import_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
     spaces = [
         IfcSpaceRecord(
             global_id="SP1",
@@ -136,5 +140,6 @@ def test_ifc_record_mapping_and_optional_import_guard(tmp_path: Path) -> None:
     assert any(f.code == "DB_ANCHOR_INFERRED" for f in flags)
 
     # Without optional [bim] extra installed, ingest_ifc gives clear installation guidance
+    monkeypatch.setitem(sys.modules, "ifcopenshell", None)
     with pytest.raises(ImportError, match=r"cyelec-pipeline\[bim\]"):
         ingest_ifc(tmp_path / "dummy.ifc")

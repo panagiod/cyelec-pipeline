@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from typing import Literal
 
 from ezdxf.entities.dxfgfx import DXFGraphic
@@ -12,7 +13,7 @@ from ezdxf.entities.mtext import MText
 from ezdxf.entities.polyline import Polyline
 from ezdxf.entities.spline import Spline
 from ezdxf.entities.text import Text
-from shapely import set_precision
+from shapely import GEOSException, make_valid, set_precision
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, snap, unary_union
 
@@ -30,6 +31,10 @@ from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.standards_loader import normalize_label
 
 _logger = logging.getLogger(__name__)
+_METRIC_MM_DIM_RE = re.compile(
+    r"\b[1-9]\d{3}\s*[x×]\s*[1-9]\d{3}\b|\b\d{4}\s*mm\b",
+    flags=re.IGNORECASE,
+)
 
 
 def _flatten_spline_xy(entity: Spline, scale: float) -> list[tuple[float, float]]:
@@ -90,8 +95,13 @@ def _extract_text_item(entity: DXFGraphic, scale: float) -> tuple[str, tuple[flo
     if isinstance(entity, Text):
         raw = str(entity.dxf.text).strip()
         text = strip_mtext_formatting(raw) or raw
-        ins = entity.dxf.insert
-        return (text, (float(ins.x) * scale, float(ins.y) * scale)) if text else None
+        halign = int(entity.dxf.get("halign", 0))
+        valign = int(entity.dxf.get("valign", 0))
+        if (halign != 0 or valign != 0) and entity.dxf.hasattr("align_point"):
+            pt = entity.dxf.align_point
+        else:
+            pt = entity.dxf.insert
+        return (text, (float(pt.x) * scale, float(pt.y) * scale)) if text else None
     return None
 
 
@@ -101,12 +111,49 @@ def _infer_unit_scale(
     flags: list[ReviewFlag],
     *,
     raw_door_arc_radii: list[float] | None = None,
+    sample_texts: list[str] | None = None,
 ) -> float:
     radii = raw_door_arc_radii or []
     median_arc = sorted(radii)[len(radii) // 2] if radii else 0.0
 
     if insunits in _INSUNITS_TO_MM:
         declared_scale = _INSUNITS_TO_MM[insunits]
+        # AutoCAD templates in India/Europe frequently leave default $INSUNITS=1 (inches) on
+        # metric millimetre drawings (e.g. '3000 X 4000' room dimensions, span > 6000 units).
+        if insunits == 1 and raw_extents_max > 6000.0:
+            has_mm_text = any(_METRIC_MM_DIM_RE.search(t) for t in (sample_texts or ()))
+            if has_mm_text or median_arc >= 500.0:
+                flags.append(
+                    ReviewFlag(
+                        code="DXF_SCALE_AUTO_CORRECTED",
+                        severity=ReviewSeverity.WARNING,
+                        category="geometry",
+                        message=(
+                            f"DXF declared $INSUNITS=1 (inches) but geometry span "
+                            f"({raw_extents_max:.0f} units) and metric annotations indicate "
+                            "millimetres; auto-corrected to 1 mm/unit. Verify drawing scale."
+                        ),
+                    )
+                )
+                return 1.0
+
+        # AutoCAD drawings in metres are occasionally saved with $INSUNITS=5 (cm), collapsing a
+        # 20 m building to 200 mm. Correct to metres (1000 mm/unit) when scaled span < 1.5 m.
+        if insunits == 5 and 0.0 < raw_extents_max < 150.0:
+            flags.append(
+                ReviewFlag(
+                    code="DXF_SCALE_AUTO_CORRECTED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"DXF declared $INSUNITS=5 (cm) but building span is only "
+                        f"{raw_extents_max:.1f} units (<1.5 m scaled); auto-corrected to "
+                        "metres (1000 mm/unit). Verify drawing scale."
+                    ),
+                )
+            )
+            return 1000.0
+
         # Sanity check: real architectural buildings span >= 3000 mm (3.0 m).
         # AutoCAD files often leave $INSUNITS=4 (mm) even when drawn in inches, cm, or metres.
         if declared_scale == 1.0 and 0.0 < raw_extents_max < 2500.0:
@@ -236,14 +283,22 @@ def _extract_wall_cavities(
     """Morphological wall-cavity extractor for double-line walls and doorless partition gaps."""
     if not lines:
         return []
-    merged_lines = unary_union(lines)
     jstyle = "bevel" if len(lines) > 250 else "mitre"
-    wall_band = merged_lines.buffer(buffer_mm, quad_segs=2, join_style=jstyle)
-    wall_thin = (
-        merged_lines.buffer(subtract_thin_mm, quad_segs=2, join_style=jstyle)
-        if subtract_thin_mm > 0.0 and len(lines) <= 600
-        else None
-    )
+    from shapely.geometry import MultiLineString
+
+    try:
+        mls = MultiLineString(lines)
+        wall_band = mls.buffer(buffer_mm, quad_segs=2, join_style=jstyle)
+        wall_thin = (
+            mls.buffer(subtract_thin_mm, quad_segs=2, join_style=jstyle)
+            if subtract_thin_mm > 0.0 and len(lines) <= 900
+            else None
+        )
+    except GEOSException:
+        mls = MultiLineString([set_precision(ln, 10.0) for ln in lines])
+        wall_band = make_valid(mls.buffer(buffer_mm, quad_segs=2, join_style="bevel"))
+        wall_thin = None
+
     geoms = list(wall_band.geoms) if hasattr(wall_band, "geoms") else [wall_band]
     cavities: list[Polygon] = []
     for geom in geoms:
@@ -251,14 +306,19 @@ def _extract_wall_cavities(
             continue
         for interior in geom.interiors:
             hole = Polygon(interior)
-            expanded = hole.buffer(max(10.0, buffer_mm - 20.0), quad_segs=2, join_style=jstyle)
-            if wall_thin is not None:
-                expanded = expanded.difference(wall_thin)
-                if hasattr(expanded, "geoms"):
-                    poly_parts = [g for g in expanded.geoms if isinstance(g, Polygon)]
-                    if not poly_parts:
-                        continue
-                    expanded = max(poly_parts, key=lambda g: g.area)
+            try:
+                expanded = hole.buffer(max(10.0, buffer_mm - 20.0), quad_segs=2, join_style=jstyle)
+                if wall_thin is not None:
+                    expanded = expanded.difference(wall_thin)
+            except GEOSException:
+                expanded = make_valid(set_precision(hole, 10.0)).buffer(
+                    max(10.0, buffer_mm - 20.0), quad_segs=2, join_style="bevel"
+                )
+            if hasattr(expanded, "geoms"):
+                poly_parts = [g for g in expanded.geoms if isinstance(g, Polygon)]
+                if not poly_parts:
+                    continue
+                expanded = max(poly_parts, key=lambda g: g.area)
             if isinstance(expanded, Polygon) and expanded.is_valid:
                 simplified = expanded.simplify(25.0, preserve_topology=True)
                 if (
@@ -324,31 +384,40 @@ def _polygonize_rooms_from_walls(
                 )
             )
 
-    merged = unary_union(lines)
-    if dense_raw:
-        # O(N log N) fixed-precision grid noding instead of O(V^2) GEOS snap
-        noded = unary_union(set_precision(merged, 25.0))
-    else:
-        # Snap tiny drafting tolerances (<= 80 mm) so nearly touching wall corners close cleanly
-        snapped = snap(merged, merged, 80.0)
-        noded = unary_union(snapped)
+    try:
+        merged = unary_union(lines)
+        if dense_raw:
+            noded = unary_union(set_precision(merged, 25.0))
+        else:
+            snapped = snap(merged, merged, 80.0)
+            noded = unary_union(snapped)
+    except GEOSException:
+        noded = unary_union([set_precision(ln, 25.0) for ln in lines])
 
     raw_polys = [
         p for p in polygonize(noded) if isinstance(p, Polygon) and 1_200_000.0 <= p.area <= 5e8
     ]
-    if len(raw_polys) < 2 and len(lines) <= 800:
+    if len(raw_polys) < 2 and len(lines) <= 2200:
         cavities = _extract_wall_cavities(lines, buffer_mm=140.0)
         if len(cavities) > len(raw_polys):
             raw_polys = cavities
 
     # Morphological doorway-gap closing (<= 960 mm door openings) when drawing has no door
     # geometry OR walls severely under-segmented due to open/unbridged interior doorways.
+    # Skip when 40+ polygons (or 12+ on dense raw vector soups) are already closed.
     has_doors = bool(door_arcs or door_leaves)
-    if len(lines) <= 800 and ((not has_doors) or (len(raw_polys) <= 3 and len(wall_lines) >= 20)):
+    allow_door_bridge = len(lines) <= 2200 and len(raw_polys) < (12 if dense_raw else 40)
+    if allow_door_bridge and ((not has_doors) or (len(raw_polys) <= 4 and len(wall_lines) >= 20)):
         bridged = _extract_wall_cavities(lines, buffer_mm=480.0, subtract_thin_mm=80.0)
         raw_area = sum(p.area for p in raw_polys)
         bridged_area = sum(p.area for p in bridged)
-        if len(bridged) > len(raw_polys) and (raw_area <= 0.0 or bridged_area >= 0.70 * raw_area):
+        improved_count = len(bridged) > len(raw_polys) and (
+            raw_area <= 0.0 or bridged_area >= 0.70 * raw_area
+        )
+        improved_area = (
+            not has_doors and len(bridged) >= 2 and bridged_area > max(raw_area * 1.35, 10e6)
+        )
+        if improved_count or improved_area:
             raw_polys = bridged
             if flags is not None:
                 flags.append(
@@ -363,6 +432,20 @@ def _polygonize_rooms_from_walls(
                         ),
                     )
                 )
+
+    # Secondary wide-doorway closing pass (<= 1160 mm) ONLY when standard closing still left <=1
+    # room or tiny area on a genuine multi-segment floorplan (e.g. wide imperial/archway openings).
+    if (
+        len(lines) <= 2200
+        and len(wall_lines) >= 15
+        and (len(raw_polys) <= 1 or sum(p.area for p in raw_polys) < 8_000_000.0)
+    ):
+        wide_bridged = _extract_wall_cavities(lines, buffer_mm=580.0, subtract_thin_mm=80.0)
+        if len(wide_bridged) > len(raw_polys) or (
+            wide_bridged
+            and sum(p.area for p in wide_bridged) > sum(p.area for p in raw_polys) * 1.5
+        ):
+            raw_polys = wide_bridged
 
     if not raw_polys:
         return []

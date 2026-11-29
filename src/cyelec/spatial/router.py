@@ -18,6 +18,7 @@ from cyelec.models.electrical import (
     ReviewSeverity,
 )
 from cyelec.models.spatial import ConduitSegment, DeviceType, PlacedDevice, RoutedCircuit
+from cyelec.spatial.graph_accel import EdgeSpatialGrid, connect_components_prim_mst
 
 _SNAP_MM = 10.0  # Snap tolerance when merging identical graph vertices
 _SNAP_INT = int(_SNAP_MM)
@@ -84,6 +85,7 @@ def _attach_node_to_graph(
     pt: Point2D,
     *,
     kind: str = "drop",
+    edge_grid: EdgeSpatialGrid | None = None,
 ) -> tuple[int, int]:
     """Attach a 2D point to the nearest existing graph edge (splitting it cleanly)."""
     node = _node_key(pt)
@@ -95,43 +97,46 @@ def _attach_node_to_graph(
     best_edge: tuple[tuple[int, int], tuple[int, int]] | None = None
     best_px = 0.0
     best_py = 0.0
-    best_d_sq = float("inf")
 
-    for u, v in graph.edges():
-        ax, ay = u
-        bx, by = v
-        # Exact AABB lower-bound rejection skips distant edges without float division
-        dx_box = (ax - x) if x < ax else ((x - bx) if x > bx else 0.0)
-        if ax > bx:
-            dx_box = (bx - x) if x < bx else ((x - ax) if x > ax else 0.0)
-        dy_box = (ay - y) if y < ay else ((y - by) if y > by else 0.0)
-        if ay > by:
-            dy_box = (by - y) if y < by else ((y - ay) if y > ay else 0.0)
-        if dx_box * dx_box + dy_box * dy_box > best_d_sq:
-            continue
+    if edge_grid is not None:
+        best_edge, best_px, best_py = edge_grid.nearest_edge(graph, x, y)
+    else:
+        best_d_sq = float("inf")
+        for u, v in graph.edges():
+            ax, ay = u
+            bx, by = v
+            # Exact AABB lower-bound rejection skips distant edges without float division
+            dx_box = (ax - x) if x < ax else ((x - bx) if x > bx else 0.0)
+            if ax > bx:
+                dx_box = (bx - x) if x < bx else ((x - ax) if x > ax else 0.0)
+            dy_box = (ay - y) if y < ay else ((y - by) if y > by else 0.0)
+            if ay > by:
+                dy_box = (by - y) if y < by else ((y - ay) if y > ay else 0.0)
+            if dx_box * dx_box + dy_box * dy_box > best_d_sq:
+                continue
 
-        dx = bx - ax
-        dy = by - ay
-        seg_len_sq = dx * dx + dy * dy
-        if seg_len_sq < 1e-6:
-            px, py = float(ax), float(ay)
-        else:
-            t = ((x - ax) * dx + (y - ay) * dy) / seg_len_sq
-            if t <= 0.0:
+            dx = bx - ax
+            dy = by - ay
+            seg_len_sq = dx * dx + dy * dy
+            if seg_len_sq < 1e-6:
                 px, py = float(ax), float(ay)
-            elif t >= 1.0:
-                px, py = float(bx), float(by)
             else:
-                px = ax + t * dx
-                py = ay + t * dy
-        ddx = x - px
-        ddy = y - py
-        d_sq = ddx * ddx + ddy * ddy
-        if d_sq < best_d_sq:
-            best_d_sq = d_sq
-            best_edge = (u, v)
-            best_px = px
-            best_py = py
+                t = ((x - ax) * dx + (y - ay) * dy) / seg_len_sq
+                if t <= 0.0:
+                    px, py = float(ax), float(ay)
+                elif t >= 1.0:
+                    px, py = float(bx), float(by)
+                else:
+                    px = ax + t * dx
+                    py = ay + t * dy
+            ddx = x - px
+            ddy = y - py
+            d_sq = ddx * ddx + ddy * ddy
+            if d_sq < best_d_sq:
+                best_d_sq = d_sq
+                best_edge = (u, v)
+                best_px = px
+                best_py = py
 
     graph.add_node(node)
     if best_edge is not None:
@@ -143,10 +148,17 @@ def _attach_node_to_graph(
         old_pen = float(old_data.get("weight", old_len)) / max(old_len, 1e-6)
         if best_proj != u and best_proj != v:
             graph.remove_edge(u, v)
+            if edge_grid is not None:
+                edge_grid.remove_edge(u, v)
             _add_weighted_edge(graph, u, best_proj, penalty=old_pen, kind=old_kind)
             _add_weighted_edge(graph, best_proj, v, penalty=old_pen, kind=old_kind)
+            if edge_grid is not None:
+                edge_grid.add_edge(u, best_proj)
+                edge_grid.add_edge(best_proj, v)
         if best_proj != node:
             _add_weighted_edge(graph, node, best_proj, penalty=1.0, kind=kind)
+            if edge_grid is not None:
+                edge_grid.add_edge(node, best_proj)
     return node
 
 
@@ -214,41 +226,21 @@ def build_conduit_graph(
             DeviceType.OUTDOOR_PIR_LIGHT,
         }
     )
-    db_node = _attach_node_to_graph(graph, building.db_anchor.location_mm, kind="db")
+    edge_grid = EdgeSpatialGrid(graph) if graph.number_of_edges() >= 1000 else None
+    db_node = _attach_node_to_graph(
+        graph, building.db_anchor.location_mm, kind="db", edge_grid=edge_grid
+    )
     device_nodes: dict[str, tuple[int, int]] = {}
     for dev in devices:
         if dev.device_type in _NON_ROUTED_TYPES:
             continue
-        device_nodes[dev.device_id] = _attach_node_to_graph(graph, dev.location_mm, kind="device")
+        device_nodes[dev.device_id] = _attach_node_to_graph(
+            graph, dev.location_mm, kind="device", edge_grid=edge_grid
+        )
 
-    # 4. Ensure global connectivity via closest-pair MST (keeps intra-floor detached rooms local
-    # before bridging across wide empty gaps between side-by-side floor clusters)
-    components = [list(c) for c in nx.connected_components(graph)]
-    while len(components) > 1:
-        best_d_sq = float("inf")
-        best_i, best_j = 0, 1
-        best_pair: tuple[tuple[int, int], tuple[int, int]] | None = None
-        for i in range(len(components)):
-            comp_i = components[i]
-            for j in range(i + 1, len(components)):
-                comp_j = components[j]
-                for u in comp_i:
-                    ux, uy = u
-                    for v in comp_j:
-                        dx = ux - v[0]
-                        dy = uy - v[1]
-                        d_sq = dx * dx + dy * dy
-                        if d_sq < best_d_sq:
-                            best_d_sq = d_sq
-                            best_i, best_j = i, j
-                            best_pair = (u, v)
-        if best_pair is None:
-            break
-        best_dist = math.sqrt(best_d_sq) / 1000.0
-        bridge_pen = 5.0 if best_dist > 1.5 else 1.25
-        _add_weighted_edge(graph, best_pair[0], best_pair[1], penalty=bridge_pen, kind="bridge")
-        components[best_i].extend(components[best_j])
-        components.pop(best_j)
+    # 4. Ensure global connectivity via exact cKDTree Euclidean Prim MST (keeps intra-floor
+    # detached rooms local before bridging across wide gaps between side-by-side floor clusters)
+    connect_components_prim_mst(graph, _add_weighted_edge)
 
     return graph, db_node, device_nodes
 
