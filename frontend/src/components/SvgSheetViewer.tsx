@@ -1,11 +1,29 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { measureDistanceMm } from '../state/useCadOverrides'
 import type {
   CadLayerKey,
   CadSelection,
   CadTool,
   CustomDeviceDraft,
+  PlacedDeviceModel,
 } from '../types/cyelec'
+
+const SYMBOL_SHORT_CODE: Record<string, string> = {
+  luminaire: 'LED',
+  light_switch: '1G',
+  emergency_luminaire: 'EM',
+  exit_sign: 'EXIT',
+  socket_twin: '13A',
+  shaver_socket: 'SHV',
+  ac_isolator: 'AC',
+  shutter_switch: 'SH',
+  ev_charger: 'EV',
+  smoke_detector: 'SD',
+  heat_detector: 'HD',
+  fire_mcp: 'MCP',
+  data_rj45: 'RJ45',
+  wifi_ap: 'AP',
+}
 
 interface SvgSheetViewerProps {
   id: string
@@ -15,9 +33,14 @@ interface SvgSheetViewerProps {
   isFloorplan?: boolean
   activeTool?: CadTool
   relocateActive?: boolean
+  modeBanner?: string | null
+  onCancelMode?: () => void
   selection?: CadSelection
   hiddenLayers?: Partial<Record<CadLayerKey, boolean>>
   pendingCustomDevices?: CustomDeviceDraft[]
+  movedDevicesMm?: Record<string, [number, number]>
+  deletedDeviceIds?: string[]
+  placedDevices?: PlacedDeviceModel[]
   onSelectEntity?: (sel: CadSelection) => void
   onPlaceAt?: (xMm: number, yMm: number, roomId: string) => void
   onMoveAt?: (xMm: number, yMm: number) => void
@@ -45,9 +68,14 @@ export function SvgSheetViewer({
   isFloorplan = false,
   activeTool = 'select',
   relocateActive = false,
+  modeBanner = null,
+  onCancelMode,
   selection = { kind: 'none' },
   hiddenLayers = {},
   pendingCustomDevices = [],
+  movedDevicesMm = {},
+  deletedDeviceIds = [],
+  placedDevices = [],
   onSelectEntity,
   onPlaceAt,
   onMoveAt,
@@ -56,11 +84,33 @@ export function SvgSheetViewer({
   onOpenFullscreen,
 }: SvgSheetViewerProps) {
   const [zoomPct, setZoomPct] = useState<number>(100)
+  const [fitToViewport, setFitToViewport] = useState<boolean>(isFloorplan)
   const [rulerStart, setRulerStart] = useState<RulerPoint | null>(null)
   const [rulerEnd, setRulerEnd] = useState<RulerPoint | null>(null)
   const [isPanning, setIsPanning] = useState(false)
+  const [spaceHeld, setSpaceHeld] = useState(false)
   const panOriginRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
+  const didDragRef = useRef<boolean>(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.code === 'Space' && !e.repeat) {
+        setSpaceHeld(true)
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [])
 
   const handleDownloadSvg = () => {
     const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
@@ -102,7 +152,13 @@ export function SvgSheetViewer({
   }
 
   const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    // 1. Explicit legacy anchor relocate mode (or active Move tool)
+    if (didDragRef.current) {
+      didDragRef.current = false
+      return
+    }
+    if (activeTool === 'pan' || spaceHeld) return
+
+    // 1. Explicit anchor relocate mode
     if (relocateActive && onRelocateClick) {
       const pt = getArchCoords(e.clientX, e.clientY)
       if (pt) onRelocateClick(pt.xMm, pt.yMm)
@@ -132,6 +188,16 @@ export function SvgSheetViewer({
     }
 
     if (isFloorplan && activeTool === 'move' && onMoveAt) {
+      // Smart 2-step Move: if no device is selected yet, clicking a device picks it up first!
+      const target = e.target as Element | null
+      const clickedDev = target?.closest('[data-device-id]')
+      if (selection.kind !== 'device' && clickedDev && onSelectEntity) {
+        const deviceId = clickedDev.getAttribute('data-device-id')
+        if (deviceId) {
+          onSelectEntity({ kind: 'device', deviceId })
+          return
+        }
+      }
       const pt = getArchCoords(e.clientX, e.clientY)
       if (pt) onMoveAt(pt.xMm, pt.yMm)
       return
@@ -182,6 +248,9 @@ export function SvgSheetViewer({
     if (isPanning && panOriginRef.current && containerRef.current) {
       const dx = e.clientX - panOriginRef.current.x
       const dy = e.clientY - panOriginRef.current.y
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        didDragRef.current = true
+      }
       containerRef.current.scrollLeft = panOriginRef.current.sl - dx
       containerRef.current.scrollTop = panOriginRef.current.st - dy
       return
@@ -193,9 +262,12 @@ export function SvgSheetViewer({
   }
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button === 1 || (e.button === 0 && e.altKey)) {
+    const wantPan =
+      e.button === 1 || (e.button === 0 && (activeTool === 'pan' || spaceHeld || e.altKey))
+    if (wantPan) {
       if (!containerRef.current) return
       e.preventDefault()
+      didDragRef.current = false
       setIsPanning(true)
       panOriginRef.current = {
         x: e.clientX,
@@ -214,19 +286,35 @@ export function SvgSheetViewer({
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!e.ctrlKey && !e.metaKey) return
     e.preventDefault()
+    setFitToViewport(false)
     setZoomPct((z) => {
-      const delta = e.deltaY < 0 ? 15 : -15
-      return Math.min(300, Math.max(50, z + delta))
+      const delta = e.deltaY < 0 ? 20 : -20
+      return Math.min(350, Math.max(50, z + delta))
     })
   }
 
   const scopedDynamicCss = useMemo(() => {
     const rules: string[] = []
     if (isFloorplan) {
+      // Hover discoverability so users immediately see rooms and symbols are interactive
+      if (activeTool === 'select' && !relocateActive) {
+        rules.push(
+          `#${id} .room-poly:hover { stroke: #2563eb !important; stroke-width: 1.8 !important; cursor: pointer; }`,
+        )
+        rules.push(
+          `#${id} [data-device-id]:hover { filter: drop-shadow(0 0 3px #0284c7); cursor: pointer; }`,
+        )
+      }
       for (const [layer, hidden] of Object.entries(hiddenLayers)) {
         if (hidden) {
           rules.push(`#${id} [data-layer="${escapeCssAttr(layer)}"] { display: none !important; }`)
         }
+      }
+      for (const delId of deletedDeviceIds) {
+        const d = escapeCssAttr(delId)
+        rules.push(
+          `#${id} [data-device-id="${d}"] { opacity: 0.2 !important; filter: grayscale(1); }`,
+        )
       }
     }
     if (selection.kind === 'room' && isFloorplan) {
@@ -261,11 +349,14 @@ export function SvgSheetViewer({
       )
     }
     return rules.join('\n')
-  }, [hiddenLayers, id, isFloorplan, selection])
+  }, [activeTool, deletedDeviceIds, hiddenLayers, id, isFloorplan, relocateActive, selection])
 
-  // Parse SVG projection header so pending custom device preview markers align accurately
+  const movedEntries = useMemo(() => Object.entries(movedDevicesMm), [movedDevicesMm])
+  const needsProjectionMeta =
+    isFloorplan && (pendingCustomDevices.length > 0 || movedEntries.length > 0)
+
   const svgMeta = useMemo(() => {
-    if (!isFloorplan || pendingCustomDevices.length === 0) return null
+    if (!needsProjectionMeta) return null
     const getAttr = (name: string) => {
       const m = svgMarkup.match(new RegExp(`${name}="([^"]+)"`))
       return m ? Number.parseFloat(m[1]) : Number.NaN
@@ -294,23 +385,32 @@ export function SvgSheetViewer({
       padLeft: Number.isFinite(padLeft) ? padLeft : 60,
       padTop: Number.isFinite(padTop) ? padTop : 64,
     }
-  }, [isFloorplan, pendingCustomDevices.length, svgMarkup])
+  }, [needsProjectionMeta, svgMarkup])
 
   const rulerMeasurement =
     rulerStart && rulerEnd ? measureDistanceMm(rulerStart, rulerEnd) : null
 
   const viewportCursor = isPanning
     ? 'grabbing'
-    : relocateActive || activeTool === 'place' || activeTool === 'move' || activeTool === 'measure'
-      ? 'crosshair'
-      : 'default'
+    : activeTool === 'pan' || spaceHeld
+      ? 'grab'
+      : relocateActive || activeTool === 'place' || activeTool === 'move' || activeTool === 'measure'
+        ? 'crosshair'
+        : 'default'
+
+  const toPct = (xMm: number, yMm: number) => {
+    if (!svgMeta) return { leftPct: 0, topPct: 0 }
+    const sx = svgMeta.padLeft + (xMm - svgMeta.minx) * svgMeta.scale
+    const sy = svgMeta.padTop + (svgMeta.maxy - yMm) * svgMeta.scale
+    return { leftPct: (sx / svgMeta.vbW) * 100, topPct: (sy / svgMeta.vbH) * 100 }
+  }
 
   return (
     <div className="svg-sheet-shell">
       {scopedDynamicCss && <style>{scopedDynamicCss}</style>}
       <div className="svg-toolbar">
         <div className="svg-tb-group">
-          <strong className="svg-tb-title">{title}</strong>
+          {title && <strong className="svg-tb-title">{title}</strong>}
           {extraToolbar}
         </div>
         <div className="svg-tb-group">
@@ -347,7 +447,11 @@ export function SvgSheetViewer({
             type="button"
             className="btn btn-secondary btn-xs"
             data-zoom="out"
-            onClick={() => setZoomPct((z) => Math.max(50, z - 25))}
+            title="Zoom Out"
+            onClick={() => {
+              setFitToViewport(false)
+              setZoomPct((z) => Math.max(50, z - 25))
+            }}
           >
             −
           </button>
@@ -362,22 +466,30 @@ export function SvgSheetViewer({
             type="button"
             className="btn btn-secondary btn-xs"
             data-zoom="in"
-            onClick={() => setZoomPct((z) => Math.min(300, z + 25))}
+            title="Zoom In"
+            onClick={() => {
+              setFitToViewport(false)
+              setZoomPct((z) => Math.min(350, z + 25))
+            }}
           >
             +
           </button>
           <button
             type="button"
-            className="btn btn-secondary btn-xs"
+            className={`btn btn-xs ${fitToViewport ? 'btn-accent' : 'btn-secondary'}`}
             data-zoom="fit"
-            onClick={() => setZoomPct(100)}
+            title="Fit drawing to viewport"
+            onClick={() => {
+              setZoomPct(100)
+              setFitToViewport(true)
+            }}
           >
             Fit
           </button>
           <button
             type="button"
             className="btn btn-secondary btn-xs"
-            onClick={() => onOpenFullscreen(title, svgMarkup)}
+            onClick={() => onOpenFullscreen(title || id, svgMarkup)}
           >
             Fullscreen
           </button>
@@ -390,7 +502,7 @@ export function SvgSheetViewer({
       <div
         id={id}
         ref={containerRef}
-        className="svg-viewport"
+        className={`svg-viewport ${isFloorplan ? 'is-floorplan-vp' : ''} ${fitToViewport ? 'is-fit' : ''}`}
         style={{ cursor: viewportCursor }}
         onClick={handleViewportClick}
         onMouseMove={handleMouseMove}
@@ -402,28 +514,49 @@ export function SvgSheetViewer({
         }}
         onWheel={handleWheel}
       >
+        {modeBanner && (
+          <div className="cad-mode-banner" id="cadModeBanner">
+            <span>{modeBanner}</span>
+            {onCancelMode && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onCancelMode()
+                }}
+              >
+                Esc
+              </button>
+            )}
+          </div>
+        )}
+
         <div
-          className="svg-canvas-stage"
-          style={{
-            width: `${zoomPct}%`,
-            minWidth: '100%',
-            position: 'relative',
-            transformOrigin: 'top left',
-          }}
+          className={`svg-canvas-stage ${fitToViewport ? 'is-fit' : ''}`}
+          style={
+            fitToViewport
+              ? { position: 'relative' }
+              : {
+                  width: `${zoomPct}%`,
+                  minWidth: '100%',
+                  position: 'relative',
+                  transformOrigin: 'top left',
+                }
+          }
         >
           <div
+            className="svg-markup-host"
             // Server-generated deterministic SVG from trusted FastAPI backend
             dangerouslySetInnerHTML={{ __html: svgMarkup }}
           />
 
-          {/* Ghost markers for unsaved engineer-placed devices prior to Re-Solve */}
+          {/* Ghost markers for unsaved engineer-placed devices prior to Recalculate */}
           {svgMeta && pendingCustomDevices.length > 0 && (
             <div className="cad-overlay-layer" aria-hidden="true">
               {pendingCustomDevices.map((d) => {
-                const sx = svgMeta.padLeft + (d.x_mm - svgMeta.minx) * svgMeta.scale
-                const sy = svgMeta.padTop + (svgMeta.maxy - d.y_mm) * svgMeta.scale
-                const leftPct = (sx / svgMeta.vbW) * 100
-                const topPct = (sy / svgMeta.vbH) * 100
+                const { leftPct, topPct } = toPct(d.x_mm, d.y_mm)
+                const code = SYMBOL_SHORT_CODE[d.device_type] ?? '+'
                 return (
                   <span
                     key={d.device_id}
@@ -431,11 +564,43 @@ export function SvgSheetViewer({
                     style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                     title={`Pending: ${d.device_type} (${Math.round(d.x_mm)}, ${Math.round(d.y_mm)} mm)`}
                   >
-                    +
+                    {code}
                   </span>
                 )
               })}
             </div>
+          )}
+
+          {/* Dashed move vectors & destination badges for unsaved moved devices */}
+          {svgMeta && movedEntries.length > 0 && (
+            <svg
+              className="cad-ruler-overlay"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {movedEntries.map(([devId, [nx, ny]]) => {
+                const dst = toPct(nx, ny)
+                const orig = placedDevices.find((d) => d.device_id === devId)
+                const src = orig ? toPct(orig.location_mm.x_mm, orig.location_mm.y_mm) : null
+                return (
+                  <g key={devId}>
+                    {src && (
+                      <line
+                        x1={src.leftPct}
+                        y1={src.topPct}
+                        x2={dst.leftPct}
+                        y2={dst.topPct}
+                        stroke="#2563eb"
+                        strokeWidth="0.35"
+                        strokeDasharray="1.1,0.8"
+                      />
+                    )}
+                    <circle cx={dst.leftPct} cy={dst.topPct} r="0.9" fill="#2563eb" />
+                  </g>
+                )
+              })}
+            </svg>
           )}
 
           {/* Live vector ruler overlay */}
@@ -456,7 +621,7 @@ export function SvgSheetViewer({
                     y2={rulerEnd.yPct}
                     stroke="#dc2626"
                     strokeWidth="0.35"
-                    strokeDasharray="1,0.6"
+                    strokeDasharray="1.2,0.8"
                   />
                   <circle cx={rulerEnd.xPct} cy={rulerEnd.yPct} r="0.7" fill="#dc2626" />
                 </>

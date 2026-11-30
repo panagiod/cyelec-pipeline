@@ -125,7 +125,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             ),
         )
 
-        # 1. Load React SPA Workbench & verify auto-solve + Stage 5 Photometrics + 0 overflow
+        # 1. Load React SPA Studio & verify auto-solve + Floorplan CAD landing + 0 overflow
         page.goto(workbench_url, wait_until="networkidle", timeout=60000)
         page.wait_for_function(
             "() => { const el = document.getElementById('kpiSupply'); "
@@ -141,18 +141,23 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         }""")
         assert desktop_metrics["overflowX"] is False
         assert desktop_metrics["row2Display"] == "grid"
+        assert page.locator("#floorplanSvg svg").is_visible()
+        assert page.locator("#demoStrip").is_visible()
+        page.screenshot(path=str(shot_dir / "v3_01_landing_floorplan.png"), full_page=False)
 
+        # Open Stage 3 (Calcs & Boards -> Circuit Schedule) & verify Photometrics + Circuits
+        page.click("#stageBtn_3")
         s5_txt = page.locator("#stage5EngSummary").inner_text()
         assert "DIN-Rail DBs" in s5_txt
         assert "Compliant" in s5_txt
         assert "undefined" not in s5_txt and "NaN" not in s5_txt
+        page.screenshot(path=str(shot_dir / "01_desktop_circuits.png"), full_page=False)
         page.click("#stage5EngSummary details summary")
         phot_txt = page.locator("#stage5EngSummary").inner_text()
         assert "undefined" not in phot_txt and "NaN" not in phot_txt
-        page.screenshot(path=str(shot_dir / "01_desktop_circuits.png"), full_page=False)
         page.click("#stage5EngSummary details summary")
 
-        # 2. Interactive Pass-2 circuit override + Apply & Re-Solve
+        # 2. Interactive circuit override + Apply & Recalculate
         page.locator("#circuitsBody select").first.select_option("L3")
         cg_inp = page.locator("#circuitsBody input[type='number']").first
         cg_inp.fill("2")
@@ -181,7 +186,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.check("#briefKnx")
         page.fill("#pvKvaInput", "6")
         page.fill("#briefHeightM", "12")
-        page.click("button.tab:has-text('Bill of Quantities')")
+        page.click("#stageBtn_4")
         page.check("#tenderBlankChk")
         prev_st = page.locator("#statusLine").text_content() or ""
         page.click("#btnRunSolve")
@@ -200,12 +205,13 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.screenshot(path=str(shot_dir / "02_boq_tender.png"), full_page=False)
         page.uncheck("#tenderBlankChk")
 
-        # 4. Drawing Set (E-100..E-103) + Click-to-Relocate DB1 + Zoom + Fullscreen ESC
-        page.click("button.tab:has-text('Drawing Set')")
+        # 4. Floorplan CAD (Stage 2) + Click-to-Relocate DB1 + Zoom + Fullscreen ESC
+        page.click("#stageBtn_2")
         page.click("#btnSheetElv")
         page.screenshot(path=str(shot_dir / "03_sheet_E103_elv.png"), full_page=False)
         page.click("#btnSheetCombined")
         page.click("#btnDbMode")
+        assert page.locator("#cadModeBanner").is_visible()
         svg_box = page.locator("#floorplanSvg svg").bounding_box()
         assert svg_box is not None
         prev_st = page.locator("#statusLine").text_content() or ""
@@ -226,13 +232,15 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.keyboard.press("Escape")
         assert page.locator("#fsModal").count() == 0
 
-        # 5. E-104, E-201, E-202, E-204, E-301 & live Chrome computed white header CSS check
+        # 5. E-104 Site (Stage 2) + E-201, E-202, E-204, E-301 (Stage 3) & white header CSS check
+        page.click("#tabSite")
+        time.sleep(0.15)
+        page.click("#stageBtn_3")
         for tab_name in (
-            "Site & Earthing",
             "SLD (E-201)",
-            "Riser & DIN-Rail",
-            "Board Designs",
-            "Details & Notes",
+            "Riser & DB (E-202)",
+            "Boards (E-204)",
+            "Details (E-301)",
         ):
             page.click(f"button.tab:has-text('{tab_name}')")
             time.sleep(0.15)
@@ -327,7 +335,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         time.sleep(0.2)
 
         # 7. Responsive Tablet 768x1024 & Mobile 390x844 (0 horizontal overflow) + /guide
-        page.click("button.tab:has-text('Circuits')")
+        page.click("#stageBtn_3")
         for label, w, h in (("tablet_768", 768, 1024), ("mobile_390", 390, 844)):
             page.set_viewport_size({"width": w, "height": h})
             time.sleep(0.2)
@@ -394,13 +402,16 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         )
         assert page.locator("#reportLangSel").input_value() == "el"
         assert "Επιτυχής επίλυση" in (page.locator("#statusLine").text_content() or "")
+        assert page.locator("#floorplanSvg svg").is_visible()
+        page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
+
+        page.click("#stageBtn_3")
         s5_txt = page.locator("#stage5EngSummary").inner_text()
         assert "Ηλεκτρικοί Πίνακες" in s5_txt
         assert "Συμμόρφωση" in s5_txt
-        page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
 
         # 2. Greek BOQ sections (ΕΝΟΤΗΤΑ 01..10)
-        page.click("button.tab:has-text('Προμέτρηση')")
+        page.click("#stageBtn_4")
         sec_headers = page.locator("#boqBody tr.boq-sec-row").all_inner_texts()
         assert len(sec_headers) >= 7
         assert sec_headers[0].startswith("ΕΝΟΤΗΤΑ 01"), f"Greek BOQ headers: {sec_headers[:3]}"
@@ -419,7 +430,7 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
             arg=prev_st,
             timeout=45000,
         )
-        page.click("button.tab:has-text('Κυκλώματα')")
+        page.click("#stageBtn_3")
         assert "Type 1+2" in page.locator("#stage5EngSummary").inner_text()
         page.click("button.tab:has-text('Μονογραμμικό')")
         sld_html = page.locator("#sldSvg").inner_html() or ""
@@ -431,13 +442,14 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert "F-L1" in boards_html and "F-L2" in boards_html and "F-L3" in boards_html
 
         # 4. Anchor selector updates #btnDbMode even while relocate mode is active
-        page.click("button.tab:has-text('Κατόψεις')")
+        page.click("#stageBtn_2")
         page.click("#btnDbMode")
         page.select_option("#anchorTargetSel", "meter")
         assert "Ερμάριο Μετρητή" in (page.locator("#btnDbMode").text_content() or "")
         page.click("#btnDbMode")
 
         # 5. Workspace empty #projectSel shows Greek placeholder
+        page.click("#stageBtn_4")
         page.click("button.tab:has-text('Έργα')")
         page.wait_for_function(
             "() => { const s = document.getElementById('projectSel'); "
@@ -455,9 +467,11 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         page.goto(f"{workbench_url}/el/guide", wait_until="networkidle", timeout=30000)
         assert "Οδηγός Χρήσης" in page.content()
 
-        page.goto(f"{workbench_url}/el", wait_until="networkidle", timeout=30000)
-        page.click("#langSwitch a[href='/']")
-        page.wait_for_function("() => document.documentElement.lang === 'en'", timeout=20000)
+        page2 = ctx.new_page()
+        page2.goto(f"{workbench_url}/el", wait_until="networkidle", timeout=30000)
+        page2.click("#langSwitch a[href='/']")
+        page2.wait_for_function("() => document.documentElement.lang === 'en'", timeout=20000)
+        page2.close()
 
         browser.close()
 
@@ -508,7 +522,26 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
 
-        # 1. Click a circuit row -> BS 7671 Calculation Card opens in Right Property Inspector
+        # 0. Studio v3: How to Use guide modal, 1. Setup Studio & 4. Export Pack deliverables
+        page.click("#btnHowToUse")
+        page.wait_for_selector("#howToUseModal", timeout=10000)
+        page.screenshot(path=str(shot_dir / "v3_02_how_to_use_modal.png"), full_page=False)
+        page.keyboard.press("Escape")
+        assert page.locator("#howToUseModal").count() == 0
+
+        page.click("#stageBtn_1")
+        page.wait_for_selector("#projectSetupStudio", timeout=10000)
+        assert page.locator("#setupDropzone").is_visible()
+        assert page.locator("[data-demo-card]").count() == 4
+        page.screenshot(path=str(shot_dir / "v3_03_setup_studio.png"), full_page=False)
+
+        page.click("#stageBtn_4")
+        page.click("#tabBtn_export")
+        page.wait_for_selector("#exportPackView", timeout=10000)
+        page.screenshot(path=str(shot_dir / "v3_04_export_pack.png"), full_page=False)
+
+        # 1. Stage 3 -> Click a circuit row -> BS 7671 Calculation Card opens in Right Inspector
+        page.click("#stageBtn_3")
         page.locator("#circuitsBody tr").first.click()
         page.wait_for_selector("#inspCircuitCalcCard", timeout=10000)
         calc_txt = page.locator("#inspCircuitCalcCard").inner_text()
@@ -541,9 +574,15 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert "Target:" in kb_room_txt
         page.screenshot(path=str(shot_dir / "08_v2_model_tree_room_cad.png"), full_page=False)
 
-        # 4. CAD Layers (0ms instant toggle) + Symbol Placement + Apply & Re-Solve
+        # 4. CAD Layers (0ms instant toggle) + Left Relocate Anchor + Symbol Place + Apply
         page.click("#railBtn_cad")
         page.wait_for_selector("#layersPalettePanel", timeout=10000)
+        page.locator("#layersPalettePanel button:has-text('Meter')").click()
+        page.wait_for_selector("#cadModeBanner", timeout=10000)
+        assert "Meter" in (page.locator("#cadModeBanner").text_content() or "")
+        page.keyboard.press("Escape")
+        assert page.locator("#cadModeBanner").count() == 0
+
         page.uncheck("input[data-layer-toggle='conduits']")
         conduit_disp = page.evaluate("""() => {
             const el = document.querySelector('#floorplanSvg [data-layer="conduits"]');
@@ -553,6 +592,7 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.check("input[data-layer-toggle='conduits']")
 
         page.click("[data-palette-symbol='emergency_luminaire']")
+        page.wait_for_selector("#cadModeBanner", timeout=10000)
         svg_box = page.locator("#floorplanSvg svg").bounding_box()
         assert svg_box is not None
         page.mouse.click(

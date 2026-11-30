@@ -225,13 +225,13 @@ describe('Scanned PDF real-user regression (never hits /v1/solve/dxf/preview 422
       calledUrls.indexOf('/v1/solve/dxf/preview'),
     )
 
-    // Jump from Cross-Check chip to Drawing Set side-by-side comparison!
-    await waitFor(() => {
-      expect(document.getElementById('btnCircuitsCrossCheckJump')).toBeInTheDocument()
-    })
-    fireEvent.click(document.getElementById('btnCircuitsCrossCheckJump') as HTMLButtonElement)
+    // Default Floorplan CAD view shows Cross-Check bar immediately; toggle side-by-side comparison!
     await waitFor(() => {
       expect(document.getElementById('sourceCrossCheckBar')).toBeInTheDocument()
+      expect(document.getElementById('btnToggleSourceCompare')).toBeInTheDocument()
+    })
+    fireEvent.click(document.getElementById('btnToggleSourceCompare') as HTMLButtonElement)
+    await waitFor(() => {
       expect(document.getElementById('sourceCompareSplit')).toBeInTheDocument()
     })
   })

@@ -1,8 +1,5 @@
 import type { I18nDict } from '../i18n'
-import type {
-  AuthSession,
-  CyElecBootstrapConfig,
-} from '../types/cyelec'
+import type { AuthSession, CyElecBootstrapConfig } from '../types/cyelec'
 
 export type WorkflowStage = 1 | 2 | 3 | 4
 
@@ -16,6 +13,7 @@ interface HeaderProps {
   canRedo: boolean
   primaryButtonText: string
   primaryDisabled: boolean
+  pendingCount: number
   isDownloading: boolean
   downloadDisabled: boolean
   showInspector: boolean
@@ -25,6 +23,7 @@ interface HeaderProps {
   onPrimaryAction: () => void
   onDownloadZip: () => void
   onToggleInspector: () => void
+  onOpenHowToUse: () => void
   onOpenAuth: () => void
   onLogout: () => void
 }
@@ -39,6 +38,7 @@ export function Header({
   canRedo,
   primaryButtonText,
   primaryDisabled,
+  pendingCount,
   isDownloading,
   downloadDisabled,
   showInspector,
@@ -48,22 +48,27 @@ export function Header({
   onPrimaryAction,
   onDownloadZip,
   onToggleInspector,
+  onOpenHowToUse,
   onOpenAuth,
   onLogout,
 }: HeaderProps) {
-  const guideHref = config.uiLang === 'el' ? '/el/guide' : '/guide'
   return (
     <header className="wb-header">
       <div className="wb-hdr-left">
-        <div className="wb-brand" title={dict.appTitle}>
+        <button
+          type="button"
+          className="wb-brand wb-brand-btn"
+          title={dict.appTitle}
+          onClick={() => onSelectStage(1)}
+        >
           <img src="/logo.png" alt="CyElec" width={26} height={26} />
           <div className="wb-brand-txt">
-            <h1>CyElec CAD</h1>
+            <h1>CyElec</h1>
             {activeProjectLabel && <span className="wb-project-pill">{activeProjectLabel}</span>}
           </div>
-        </div>
+        </button>
 
-        <nav className="wb-stepper" aria-label="Workflow stages">
+        <nav className="wb-stepper" aria-label="Workspaces">
           {(
             [
               [1, dict.stage1],
@@ -74,6 +79,7 @@ export function Header({
           ).map(([num, lbl]) => (
             <button
               key={num}
+              id={`stageBtn_${num}`}
               type="button"
               className={`step-pill ${activeStage === num ? 'active' : ''}`}
               onClick={() => onSelectStage(num)}
@@ -111,7 +117,7 @@ export function Header({
         <button
           id="btnRunSolve"
           type="button"
-          className="hdr-cta-primary"
+          className={`hdr-cta-primary ${pendingCount > 0 ? 'has-pending' : ''}`}
           disabled={primaryDisabled}
           onClick={onPrimaryAction}
         >
@@ -129,13 +135,23 @@ export function Header({
         </button>
 
         <button
+          id="btnHowToUse"
+          type="button"
+          className="hdr-link"
+          onClick={onOpenHowToUse}
+          title={dict.howToUseBtn}
+        >
+          ? {dict.howToUseBtn}
+        </button>
+
+        <button
           id="btnToggleInspector"
           type="button"
           className={`hdr-link ${showInspector ? 'is-on' : ''}`}
           onClick={onToggleInspector}
           title={dict.inspectorTitle}
         >
-          {dict.toggleInspector}
+          ◧ {dict.toggleInspector}
         </button>
 
         <div id="langSwitch" className="lang-switch" role="group" aria-label="Language">
@@ -161,15 +177,6 @@ export function Header({
           <button id="hdrAccountBtn" type="button" className="acct-pill" onClick={onOpenAuth}>
             {dict.signInRegister}
           </button>
-        )}
-
-        <a className="hdr-link hdr-hide-md" href={guideHref} target="_blank" rel="noopener noreferrer">
-          {dict.userGuide}
-        </a>
-        {config.showApiDocs && (
-          <a className="hdr-link hdr-hide-md" href="/docs" target="_blank" rel="noopener noreferrer">
-            {dict.apiDocs}
-          </a>
         )}
       </div>
     </header>

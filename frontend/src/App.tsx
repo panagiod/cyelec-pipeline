@@ -16,6 +16,7 @@ import { BlueprintReviewModal } from './components/BlueprintReviewModal'
 import { EngineeringSidebar } from './components/EngineeringSidebar'
 import { FullscreenSvgModal } from './components/FullscreenSvgModal'
 import { Header, type WorkflowStage } from './components/Header'
+import { HowItWorksModal } from './components/HowItWorksModal'
 import { KnowledgeDrawerPanel } from './components/KnowledgeDrawerPanel'
 import { LayersPalettePanel } from './components/LayersPalettePanel'
 import { ModelTreePanel } from './components/ModelTreePanel'
@@ -135,8 +136,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [form, setForm] = useState<EngineeringFormState>(() => defaultForm(config.uiLang))
   const [isDirty, setIsDirty] = useState<boolean>(false)
 
-  // Workbench v2 CAD State
-  const [activeTab, setActiveTab] = useState<WorkbenchTabId>('circuits')
+  // Workbench Studio CAD State (default to interactive Floorplan CAD)
+  const [activeTab, setActiveTab] = useState<WorkbenchTabId>('drawings')
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [leftRailTab, setLeftRailTab] = useState<LeftRailTab>('spec')
   const [showLeftPanel, setShowLeftPanel] = useState<boolean>(true)
@@ -144,9 +145,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [selection, setSelection] = useState<CadSelection>({ kind: 'none' })
   const [activeTool, setActiveTool] = useState<CadTool>('select')
   const [placeDeviceType, setPlaceDeviceType] = useState<string>('socket_twin')
+  const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
+  const [relocateMode, setRelocateMode] = useState<boolean>(false)
   const [hiddenLayers, setHiddenLayers] = useState<Partial<Record<CadLayerKey, boolean>>>({})
   const [cursorMm, setCursorMm] = useState<{ xMm: number; yMm: number } | null>(null)
   const [kbQuery, setKbQuery] = useState<string>('')
+  const [howToUseOpen, setHowToUseOpen] = useState<boolean>(false)
 
   const cad = useCadOverrides()
   const [appliedOverridesKey, setAppliedOverridesKey] = useState<string>(() =>
@@ -264,13 +268,15 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keyboard shortcuts: Escape closes modals, Ctrl+Z / Ctrl+Y undo/redo, V/A/M/R CAD tools
+  // Keyboard shortcuts: Escape closes modals & cancels active CAD mode, Ctrl+Z/Y undo/redo, V/H/A/M/R tools
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setFsModal({ title: '', svg: null })
         setBlueprintModalOpen(false)
         setAuthModalOpen(false)
+        setHowToUseOpen(false)
+        setRelocateMode(false)
         setActiveTool('select')
         return
       }
@@ -293,10 +299,22 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       }
       if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey && activeTab === 'drawings') {
         const k = e.key.toLowerCase()
-        if (k === 'v') setActiveTool('select')
-        else if (k === 'a') setActiveTool('place')
-        else if (k === 'm') setActiveTool('move')
-        else if (k === 'r') setActiveTool('measure')
+        if (k === 'v') {
+          setRelocateMode(false)
+          setActiveTool('select')
+        } else if (k === 'h') {
+          setRelocateMode(false)
+          setActiveTool('pan')
+        } else if (k === 'a') {
+          setRelocateMode(false)
+          setActiveTool('place')
+        } else if (k === 'm') {
+          setRelocateMode(false)
+          setActiveTool('move')
+        } else if (k === 'r') {
+          setRelocateMode(false)
+          setActiveTool('measure')
+        }
       }
     }
     window.addEventListener('keydown', onKey)
@@ -693,6 +711,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleSelectStage = (st: WorkflowStage) => {
     if (st === 1) {
+      setActiveTab('setup')
       setShowLeftPanel(true)
       setLeftRailTab('spec')
     } else if (st === 2) {
@@ -702,6 +721,29 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     } else {
       setActiveTab('boq')
     }
+  }
+
+  const handleSelectDemo = (id: BenchmarkId) => {
+    setBenchmark(id)
+    setBlueprintCrossCheck(null)
+    setStage({ kind: 'benchmark', template: id })
+    clearOverrides()
+    setActiveTab('drawings')
+    void runSolveForTarget({ kind: 'benchmark', template: id }, form, EMPTY_CAD_OVERRIDES)
+  }
+
+  const handleTriggerFilePicker = () => {
+    setShowLeftPanel(true)
+    setLeftRailTab('spec')
+    window.setTimeout(() => {
+      const inp = document.getElementById('dxfFile') as HTMLInputElement | null
+      inp?.click()
+    }, 20)
+  }
+
+  const handleCancelCadMode = () => {
+    setRelocateMode(false)
+    setActiveTool('select')
   }
 
   const handleSelectEntity = (sel: CadSelection) => {
@@ -757,15 +799,19 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   ].join(' ')
 
   const activeStage: WorkflowStage =
-    activeTab === 'drawings' || activeTab === 'site'
-      ? 2
-      : activeTab === 'circuits' ||
-          activeTab === 'sld' ||
-          activeTab === 'riser' ||
-          activeTab === 'selectivity' ||
-          activeTab === 'boards'
-        ? 3
-        : 4
+    activeTab === 'setup'
+      ? 1
+      : activeTab === 'drawings' || activeTab === 'site'
+        ? 2
+        : activeTab === 'circuits' ||
+            activeTab === 'sld' ||
+            activeTab === 'riser' ||
+            activeTab === 'selectivity' ||
+            activeTab === 'boards' ||
+            activeTab === 'flags' ||
+            activeTab === 'details'
+          ? 3
+          : 4
 
   return (
     <div className="wb-app-frame">
@@ -779,6 +825,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         canRedo={cad.canRedo}
         primaryButtonText={primaryButtonText}
         primaryDisabled={primaryAction.disabled}
+        pendingCount={unappliedPendingCount}
         isDownloading={isDownloading}
         downloadDisabled={
           isSolving ||
@@ -794,6 +841,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         onPrimaryAction={() => void handlePrimaryCtaClick()}
         onDownloadZip={() => void handleDownloadZip()}
         onToggleInspector={() => setShowInspector((v) => !v)}
+        onOpenHowToUse={() => setHowToUseOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
         onLogout={() => {
           window.localStorage.removeItem('cyelec_jwt')
@@ -948,14 +996,18 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                   onToggleLayer={handleToggleLayer}
                   onResetLayers={() => setHiddenLayers({})}
                   onSelectPlaceSymbol={(deviceType) => {
+                    setRelocateMode(false)
                     setPlaceDeviceType(deviceType)
                     setActiveTool('place')
                     setActiveTab('drawings')
                   }}
                   onStartRelocateAnchor={(anchor) => {
+                    setAnchorTarget(anchor)
+                    setRelocateMode(true)
+                    setActiveTool('select')
                     setActiveTab('drawings')
                     setStatus({
-                      msg: `Click on the Floorplan to relocate ${anchor.toUpperCase()} anchor.`,
+                      msg: `Click anywhere on the Floorplan to relocate ${anchor.toUpperCase()} anchor (Esc to cancel).`,
                       tone: '',
                     })
                   }}
@@ -976,10 +1028,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
         <ResultsWorkspace
           dict={dict}
+          uiLang={config.uiLang}
           guideTabHtml={config.guideTabHtml}
           data={result}
           form={form}
           session={session}
+          stage={stage}
+          benchmark={benchmark}
+          activeStage={activeStage}
           activeTab={activeTab}
           onActiveTabChange={setActiveTab}
           planSheet={planSheet}
@@ -992,10 +1048,17 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           selection={selection}
           activeTool={activeTool}
           placeDeviceType={placeDeviceType}
+          anchorTarget={anchorTarget}
+          relocateMode={relocateMode}
           hiddenLayers={hiddenLayers}
+          isDownloading={isDownloading}
           onSelect={handleSelectEntity}
           onToolChange={setActiveTool}
-          onToggleLayer={handleToggleLayer}
+          onAnchorTargetChange={setAnchorTarget}
+          onToggleRelocateMode={(next) =>
+            setRelocateMode((cur) => (typeof next === 'boolean' ? next : !cur))
+          }
+          onCancelCadMode={handleCancelCadMode}
           onOpenLayersPalette={() => {
             setShowLeftPanel(true)
             setLeftRailTab('cad')
@@ -1009,6 +1072,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onMoveAt={handleMoveAt}
           onRelocateAnchor={handleRelocateAnchor}
           onCursorMm={setCursorMm}
+          onFilesSelected={(files) => void handleFilesSelected(files)}
+          onSelectDemo={handleSelectDemo}
+          onTriggerFilePicker={handleTriggerFilePicker}
+          onDownloadZip={() => void handleDownloadZip()}
+          onOpenHowToUse={() => setHowToUseOpen(true)}
           onApiKeyChange={(apiKey) => setSession((s) => ({ ...s, apiKey }))}
           onFormChange={updateFormField}
           onOpenFullscreen={(title, svg) => setFsModal({ title, svg })}
@@ -1024,29 +1092,49 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               session={session}
               selection={selection}
               overrides={cad.overrides}
+              pendingEditsCount={unappliedPendingCount}
               onSelect={handleSelectEntity}
               onSetRoomType={cad.setRoomType}
               onSetRoomCeiling={cad.setRoomCeiling}
               onPatchCircuit={cad.patchCircuit}
               onReassignDeviceCircuit={cad.reassignDeviceCircuit}
               onStartMoveDevice={(devId) => {
+                setRelocateMode(false)
                 setSelection({ kind: 'device', deviceId: devId })
                 setActiveTool('move')
                 setStatus({
-                  msg: `Click anywhere on the Floorplan to relocate device ${devId}.`,
+                  msg: `Click anywhere on the Floorplan to relocate device ${devId} (Esc to cancel).`,
                   tone: '',
                 })
               }}
               onDeleteDevice={(devId) => {
                 cad.deleteDevice(devId)
                 setStatus({
-                  msg: `Marked ${devId} for deletion — click Apply & Re-Solve (or Undo).`,
+                  msg: `Marked ${devId} for deletion — click Apply & Recalculate (or Undo).`,
                   tone: 'ok',
                 })
               }}
+              onApplyOverrides={() => void handlePrimaryCtaClick()}
               onJumpToDrawings={() => setActiveTab('drawings')}
               onJumpToSld={() => setActiveTab('sld')}
               onSearchKnowledge={handleSearchKnowledge}
+              onQuickAddSymbol={() => {
+                setActiveTab('drawings')
+                setShowLeftPanel(true)
+                setLeftRailTab('cad')
+                setRelocateMode(false)
+                setActiveTool('place')
+              }}
+              onQuickViewHeatmap={() => {
+                setActiveTab('drawings')
+                handlePlanSheetChange('heatmap')
+              }}
+              onQuickMeasureRuler={() => {
+                setActiveTab('drawings')
+                setRelocateMode(false)
+                setActiveTool('measure')
+              }}
+              onQuickViewExport={() => setActiveTab('export')}
             />
           </aside>
         )}
@@ -1062,7 +1150,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               X: {cursorMm.xMm} mm · Y: {cursorMm.yMm} mm
             </span>
           )}
-          <span className="sb-pill">Tool: {activeTool.toUpperCase()}</span>
+          <span className="sb-pill">
+            Tool: {relocateMode ? `RELOCATE ${anchorTarget.toUpperCase()}` : activeTool.toUpperCase()}
+          </span>
           {unappliedPendingCount > 0 ? (
             <span className="sb-pill sb-warn">{unappliedPendingCount} pending</span>
           ) : cad.pendingCount > 0 ? (
@@ -1104,6 +1194,19 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onExportAndSolve={handleExportBlueprint}
         />
       )}
+
+      <HowItWorksModal
+        open={howToUseOpen}
+        config={config}
+        dict={dict}
+        onClose={() => setHowToUseOpen(false)}
+        onStartUpload={() => {
+          setActiveTab('setup')
+          setShowLeftPanel(true)
+          setLeftRailTab('spec')
+        }}
+        onStartEditing={() => setActiveTab('drawings')}
+      />
 
       <AuthModal
         open={authModalOpen}

@@ -46,33 +46,6 @@ export function EngineeringSidebar({ dict, form, onChange }: EngineeringSidebarP
 
         <div className="row2">
           <div>
-            <label className="field-label" htmlFor="zeInput">
-              {dict.zeLabel}
-            </label>
-            <input
-              id="zeInput"
-              className="input"
-              placeholder="TT=80, TN-S=0.8"
-              value={form.zeOhm}
-              onChange={(e) => onChange('zeOhm', e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="field-label" htmlFor="ambInput">
-              {dict.ambLabel}
-            </label>
-            <input
-              id="ambInput"
-              className="input"
-              placeholder="40°C / 45°C"
-              value={form.ambientC}
-              onChange={(e) => onChange('ambientC', e.target.value)}
-            />
-          </div>
-        </div>
-
-        <div className="row2">
-          <div>
             <label className="field-label" htmlFor="reportLangSel">
               {dict.reportLangLabel}
             </label>
@@ -119,25 +92,55 @@ export function EngineeringSidebar({ dict, form, onChange }: EngineeringSidebarP
           <option value="25">Luxury / Future EV+PV (+25%)</option>
         </select>
 
-        <label className="chk-item" style={{ marginTop: '6px' }}>
-          <input
-            id="corridorCgChk"
-            type="checkbox"
-            checked={form.applyCorridorCg}
-            onChange={(e) => onChange('applyCorridorCg', e.target.checked)}
-          />
-          {dict.corridorCgLabel}
-        </label>
+        <details id="advOverridesBox" className="collapsible-box" style={{ marginTop: '8px' }}>
+          <summary>{dict.advOverridesHdr}</summary>
+          <div className="row2" style={{ marginTop: '6px' }}>
+            <div>
+              <label className="field-label" htmlFor="zeInput">
+                {dict.zeLabel}
+              </label>
+              <input
+                id="zeInput"
+                className="input"
+                placeholder="TT=80, TN-S=0.8"
+                value={form.zeOhm}
+                onChange={(e) => onChange('zeOhm', e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="ambInput">
+                {dict.ambLabel}
+              </label>
+              <input
+                id="ambInput"
+                className="input"
+                placeholder="40°C / 45°C"
+                value={form.ambientC}
+                onChange={(e) => onChange('ambientC', e.target.value)}
+              />
+            </div>
+          </div>
 
-        <label className="chk-item" style={{ marginTop: '4px' }}>
-          <input
-            id="ttMainRcdChk"
-            type="checkbox"
-            checked={form.includeTtMainRcdS}
-            onChange={(e) => onChange('includeTtMainRcdS', e.target.checked)}
-          />
-          {dict.ttMainRcdLabel}
-        </label>
+          <label className="chk-item" style={{ marginTop: '6px' }}>
+            <input
+              id="corridorCgChk"
+              type="checkbox"
+              checked={form.applyCorridorCg}
+              onChange={(e) => onChange('applyCorridorCg', e.target.checked)}
+            />
+            {dict.corridorCgLabel}
+          </label>
+
+          <label className="chk-item" style={{ marginTop: '4px' }}>
+            <input
+              id="ttMainRcdChk"
+              type="checkbox"
+              checked={form.includeTtMainRcdS}
+              onChange={(e) => onChange('includeTtMainRcdS', e.target.checked)}
+            />
+            {dict.ttMainRcdLabel}
+          </label>
+        </details>
       </section>
 
       <details id="briefBox" className="collapsible-box" open>

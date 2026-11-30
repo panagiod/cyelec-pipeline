@@ -1336,3 +1336,730 @@
   font-size: 10.5px;
 }
 
+/* ==========================================================================
+   CyElec Studio v3 — Clean Guided Workflow & Full-Bleed Interactive CAD
+   ========================================================================== */
+
+.wb-brand-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hdr-cta-primary.has-pending {
+  box-shadow: 0 0 0 2px #fde68a;
+}
+
+/* Slim 42px Live Engineering Telemetry Ribbon (zero truncation) */
+.telemetry-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.telem-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  background: var(--bg-surface);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-md);
+  padding: 5px 9px;
+  min-width: 0;
+  text-align: left;
+}
+
+.telem-lbl {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--slate-500);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.telem-item strong {
+  font-size: 12px;
+  color: var(--navy-900);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.telem-navy {
+  border-left: 3px solid var(--navy-800);
+}
+
+.telem-ok {
+  border-left: 3px solid var(--ok-border);
+}
+
+.telem-warn {
+  border-left: 3px solid var(--warn-border);
+}
+
+.telem-err {
+  border-left: 3px solid var(--err-border);
+}
+
+.telem-btn {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.telem-btn:hover {
+  border-color: var(--accent);
+  background: #f8fafc;
+}
+
+/* Dismissible Demo / Upload Quick-Start Strip */
+.demo-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  color: var(--navy-900);
+}
+
+.demo-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.demo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #0284c7;
+  flex-shrink: 0;
+}
+
+.demo-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.demo-strip .btn,
+.setup-hero-actions .btn,
+.setup-active-summary .btn,
+.export-pack-hdr .btn,
+.guide-modal-footer .btn {
+  width: auto;
+  white-space: nowrap;
+}
+
+.demo-dismiss-btn {
+  background: transparent;
+  border: none;
+  color: var(--slate-500);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.demo-dismiss-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--navy-900);
+}
+
+/* Single-Row Contextual Sub-Bar */
+.sub-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 7px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid var(--slate-200);
+}
+
+.sub-bar-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.sub-bar .tab-btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.cad-studio-card {
+  padding: 9px 11px;
+}
+
+.cad-studio-card .svg-toolbar {
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.cad-studio-card .cad-tool-group {
+  gap: 4px;
+}
+
+.tb-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--slate-300);
+  margin: 0 2px;
+}
+
+/* Full-Bleed Floorplan CAD Viewport & True Fit */
+.svg-viewport {
+  position: relative;
+}
+
+.svg-viewport.is-floorplan-vp {
+  height: calc(100vh - 246px);
+  min-height: 500px;
+  max-height: none;
+  background: #f8fafc;
+  padding: 8px;
+}
+
+.svg-viewport.is-fit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.svg-canvas-stage.is-fit {
+  max-width: 100%;
+  max-height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.svg-canvas-stage.is-fit .svg-markup-host {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.svg-canvas-stage.is-fit .svg-markup-host > svg {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(100vh - 266px);
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.cad-mode-banner {
+  position: sticky;
+  top: 4px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  margin: 0 auto 6px;
+  background: #0f172a;
+  color: #ffffff;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22);
+}
+
+.svg-viewport.is-fit .cad-mode-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+}
+
+.cad-ghost-pin {
+  width: auto;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+}
+
+/* Stage 1: Project Setup Studio */
+.setup-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.setup-hero-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow-sm);
+}
+
+.setup-hero-copy {
+  max-width: 680px;
+}
+
+.setup-kicker {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: var(--accent);
+  margin-bottom: 5px;
+}
+
+.setup-hero-copy h2 {
+  margin: 0 0 6px;
+  font-size: 19px;
+  line-height: 1.25;
+  color: var(--navy-950);
+  letter-spacing: -0.015em;
+}
+
+.setup-hero-copy p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--slate-700);
+}
+
+.setup-hero-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setup-dropzone {
+  background: #ffffff;
+  border: 2px dashed var(--slate-300);
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.setup-dropzone:hover,
+.setup-dropzone.is-dragging {
+  border-color: var(--accent);
+  background: #f0f9ff;
+}
+
+.setup-drop-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: var(--navy-800);
+  font-size: 20px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.setup-drop-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.setup-drop-main strong {
+  font-size: 14px;
+  color: var(--navy-950);
+}
+
+.setup-drop-main span {
+  font-size: 12px;
+  color: var(--slate-500);
+}
+
+.setup-fmt-row {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.fmt-chip {
+  background: var(--slate-100);
+  border: 1px solid var(--slate-200);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--navy-800);
+  font-family: var(--font-mono);
+}
+
+.setup-active-summary {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #065f46;
+}
+
+.setup-active-kicker {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #047857;
+}
+
+.setup-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setup-sec-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--navy-800);
+}
+
+.demo-cards-grid,
+.deliverables-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.demo-card {
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.demo-card:hover {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.demo-card.active {
+  border-color: var(--navy-800);
+  background: #f0f9ff;
+}
+
+.demo-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.demo-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--navy-800);
+  background: #dbeafe;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.demo-meta {
+  font-size: 10.5px;
+  color: var(--slate-500);
+}
+
+.demo-card strong {
+  font-size: 13.5px;
+  color: var(--navy-950);
+}
+
+.demo-card p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--slate-700);
+  line-height: 1.4;
+}
+
+.deliverable-tile {
+  background: var(--bg-surface);
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.deliv-code {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.deliverable-tile strong {
+  font-size: 13px;
+  color: var(--navy-950);
+}
+
+.deliverable-tile p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--slate-700);
+  line-height: 1.4;
+}
+
+/* Stage 4: Export Pack View */
+.export-pack-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.export-pack-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  background: #f8fafc;
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-md);
+}
+
+.export-pack-hdr h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: var(--navy-950);
+}
+
+.export-pack-hdr p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--slate-700);
+}
+
+/* Inspector Quick Actions */
+.insp-qa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.insp-qa-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  background: #ffffff;
+  border: 1px solid var(--slate-200);
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--navy-900);
+  cursor: pointer;
+}
+
+.insp-qa-btn:hover {
+  border-color: var(--accent);
+  background: #eff6ff;
+}
+
+/* How It Works Guide Modal */
+.guide-modal-card {
+  max-width: 780px;
+  width: min(94vw, 780px);
+}
+
+.guide-modal-card .modal-hdr {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--slate-200);
+}
+
+.guide-modal-card .modal-hdr .btn {
+  width: auto;
+  flex-shrink: 0;
+}
+
+.guide-modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 80vh;
+  overflow-y: auto;
+}
+
+.guide-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.guide-step-card {
+  background: #f8fafc;
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.guide-step-num {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--navy-800);
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-bottom: 6px;
+}
+
+.guide-step-card h4 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--navy-950);
+}
+
+.guide-step-card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--slate-700);
+  line-height: 1.45;
+}
+
+.guide-shortcuts-box {
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.guide-sub-hdr {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--navy-800);
+  margin-bottom: 8px;
+}
+
+.guide-shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+}
+
+.guide-shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--slate-700);
+}
+
+.guide-shortcut-row kbd {
+  background: var(--slate-100);
+  border: 1px solid var(--slate-300);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--navy-900);
+  min-width: 44px;
+  text-align: center;
+}
+
+.guide-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--slate-200);
+}
+
+@media (max-width: 1120px) {
+  .telemetry-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 820px) {
+  .telemetry-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .demo-cards-grid,
+  .deliverables-grid,
+  .guide-steps-grid,
+  .guide-shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
+  .svg-viewport.is-floorplan-vp {
+    height: 460px;
+    min-height: 360px;
+  }
+  .setup-dropzone {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .telemetry-strip {
+    grid-template-columns: 1fr;
+  }
+}
+
+

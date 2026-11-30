@@ -489,7 +489,7 @@ export type CadSelection =
   | { kind: 'circuit'; circuitId: string }
   | { kind: 'board'; boardId: string }
 
-export type CadTool = 'select' | 'place' | 'move' | 'measure'
+export type CadTool = 'select' | 'pan' | 'place' | 'move' | 'measure'
 
 export type CadLayerKey =
   | 'rooms'
@@ -508,6 +508,7 @@ export type CadLayerKey =
 export type LeftRailTab = 'spec' | 'tree' | 'cad' | 'kb'
 
 export type WorkbenchTabId =
+  | 'setup'
   | 'circuits'
   | 'drawings'
   | 'site'
@@ -517,6 +518,7 @@ export type WorkbenchTabId =
   | 'boards'
   | 'details'
   | 'boq'
+  | 'export'
   | 'flags'
   | 'workspace'
   | 'guide'

@@ -18,6 +18,7 @@ interface PropertyInspectorProps {
   session: AuthSession
   selection: CadSelection
   overrides: CadOverridesState
+  pendingEditsCount: number
   onSelect: (sel: CadSelection) => void
   onSetRoomType: (roomId: string, roomType: RoomType | null) => void
   onSetRoomCeiling: (roomId: string, ceilingMm: number | null) => void
@@ -25,9 +26,14 @@ interface PropertyInspectorProps {
   onReassignDeviceCircuit: (deviceId: string, circuitId: string | null) => void
   onStartMoveDevice: (deviceId: string) => void
   onDeleteDevice: (deviceId: string) => void
+  onApplyOverrides: () => void
   onJumpToDrawings: () => void
   onJumpToSld: () => void
   onSearchKnowledge: (q: string) => void
+  onQuickAddSymbol: () => void
+  onQuickViewHeatmap: () => void
+  onQuickMeasureRuler: () => void
+  onQuickViewExport: () => void
 }
 
 const STANDARD_BREAKERS = [6, 10, 16, 20, 25, 32, 40, 50, 63]
@@ -39,6 +45,7 @@ export function PropertyInspector({
   session,
   selection,
   overrides,
+  pendingEditsCount,
   onSelect,
   onSetRoomType,
   onSetRoomCeiling,
@@ -46,9 +53,14 @@ export function PropertyInspector({
   onReassignDeviceCircuit,
   onStartMoveDevice,
   onDeleteDevice,
+  onApplyOverrides,
   onJumpToDrawings,
   onJumpToSld,
   onSearchKnowledge,
+  onQuickAddSymbol,
+  onQuickViewHeatmap,
+  onQuickMeasureRuler,
+  onQuickViewExport,
 }: PropertyInspectorProps) {
   const [roomKbState, setRoomKbState] = useState<{
     roomType: string
@@ -776,6 +788,17 @@ export function PropertyInspector({
       <div className="insp-hdr">{dict.inspectorOverview}</div>
       <p className="insp-muted">{dict.inspectorClickHint}</p>
 
+      {pendingEditsCount > 0 && (
+        <button
+          type="button"
+          className="btn btn-primary btn-xs"
+          style={{ width: '100%' }}
+          onClick={onApplyOverrides}
+        >
+          ✓ {dict.applyOverrides} ({pendingEditsCount})
+        </button>
+      )}
+
       <div className="insp-kv-grid">
         <div className="insp-kv">
           <span>Rooms</span>
@@ -794,6 +817,30 @@ export function PropertyInspector({
           <strong className="mono">
             {luxOk}/{luxTot}
           </strong>
+        </div>
+      </div>
+
+      <div className="insp-card">
+        <div className="insp-card-hdr">
+          <span>{dict.quickActionsHdr}</span>
+        </div>
+        <div className="insp-qa-list">
+          <button type="button" className="insp-qa-btn" onClick={onQuickAddSymbol}>
+            <span>＋ {dict.qaAddSymbol}</span>
+            <span>→</span>
+          </button>
+          <button type="button" className="insp-qa-btn" onClick={onQuickViewHeatmap}>
+            <span>☀ {dict.qaViewHeatmap}</span>
+            <span>→</span>
+          </button>
+          <button type="button" className="insp-qa-btn" onClick={onQuickMeasureRuler}>
+            <span>⌖ {dict.qaMeasureRuler}</span>
+            <span>→</span>
+          </button>
+          <button type="button" className="insp-qa-btn" onClick={onQuickViewExport}>
+            <span>⬇ {dict.qaViewDeliverables}</span>
+            <span>→</span>
+          </button>
         </div>
       </div>
 
