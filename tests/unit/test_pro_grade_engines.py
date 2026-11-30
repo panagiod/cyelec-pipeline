@@ -675,7 +675,7 @@ def test_greek_workbench_and_guide_routes(tmp_path: Path) -> None:
     assert '<html lang="en">' in en_spa.html
     assert en_spa.config["uiLang"] == "en"
     assert "/el" in en_spa.js
-    assert "Run Deterministic Solve" in en_spa.js
+    assert "Recalculate Plan" in en_spa.js
 
     # Greek Workbench at /el and /?lang=el
     for path in ("/el", "/?lang=el"):
@@ -684,7 +684,7 @@ def test_greek_workbench_and_guide_routes(tmp_path: Path) -> None:
         assert '<html lang="el">' in el_spa.html
         assert el_spa.config["uiLang"] == "el"
         assert "Πλατφόρμα Μελετών" in el_spa.js
-        assert "Εκτέλεση Επίλυσης" in el_spa.js
+        assert "Επανυπολογισμός" in el_spa.js
         assert "Σχέδια Πινάκων (E-204)" in el_spa.js
         assert "ΕΝΟΤΗΤΑ 01 — Ηλεκτρικοί Πίνακες" in el_spa.js
         assert "/el/guide" in el_spa.js
