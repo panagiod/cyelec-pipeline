@@ -464,3 +464,146 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
     assert console_errors == [], f"Greek UI console errors: {console_errors}"
     assert page_errors == [], f"Greek UI uncaught page errors: {page_errors}"
     assert http_errors == [], f"Greek UI HTTP >=400 errors: {http_errors}"
+
+
+@pytest.mark.ui
+def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Path) -> None:
+    """E2E Chrome test for Workbench v2: Model Tree, Inspector, Layers, Symbol Place, Ruler & KB."""
+    shot_dir = Path(os.environ.get("CYELEC_SCREENSHOT_DIR", str(tmp_path / "screenshots")))
+    shot_dir.mkdir(parents=True, exist_ok=True)
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    http_errors: list[str] = []
+
+    with playwright_sync.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(**_chrome_launch_kwargs())
+        except Exception:
+            browser = p.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+            )
+
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = ctx.new_page()
+        page.on(
+            "console",
+            lambda m: console_errors.append(f"{m.type}: {m.text}") if m.type == "error" else None,
+        )
+        page.on("pageerror", lambda e: page_errors.append(str(e)))
+        page.on(
+            "response",
+            lambda r: (
+                http_errors.append(f"HTTP {r.status} {r.url}")
+                if r.status >= 400 and not r.url.endswith("/favicon.ico")
+                else None
+            ),
+        )
+
+        page.goto(workbench_url, wait_until="networkidle", timeout=60000)
+        page.wait_for_function(
+            "() => { const el = document.getElementById('kpiSupply'); "
+            "return el && el.textContent && el.textContent.trim() !== '—'; }",
+            timeout=45000,
+        )
+
+        # 1. Click a circuit row -> BS 7671 Calculation Card opens in Right Property Inspector
+        page.locator("#circuitsBody tr").first.click()
+        page.wait_for_selector("#inspCircuitCalcCard", timeout=10000)
+        calc_txt = page.locator("#inspCircuitCalcCard").inner_text()
+        assert "Design Ib / Breaker In" in calc_txt
+        assert "Voltage Drop" in calc_txt
+        page.screenshot(path=str(shot_dir / "07_v2_circuit_inspector.png"), full_page=False)
+
+        # 2. Inline Breaker override + Undo / Redo verification
+        page.select_option("#inspCircBreaker", "16")
+        assert page.locator("#pendingEditsBar").is_visible()
+        page.click("#btnUndo")
+        assert page.locator("#pendingEditsBar").count() == 0
+        page.click("#btnRedo")
+        assert page.locator("#pendingEditsBar").is_visible()
+        prev_st = page.locator("#statusLine").text_content() or ""
+        page.click("#pendingEditsBar button:has-text('Apply')")
+        page.wait_for_function(
+            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
+            "return t !== prev && t.includes('Solved cleanly'); }",
+            arg=prev_st,
+            timeout=45000,
+        )
+
+        # 3. Model Tree -> click Room -> Drawing Set + Room Inspector + live Knowledge DB card
+        page.click("#railBtn_tree")
+        page.wait_for_selector("#modelTreePanel", timeout=10000)
+        page.locator("[data-tree-room]").first.click()
+        page.wait_for_selector("#inspRoomKnowledgeCard", timeout=15000)
+        kb_room_txt = page.locator("#inspRoomKnowledgeCard").inner_text()
+        assert "Target:" in kb_room_txt
+        page.screenshot(path=str(shot_dir / "08_v2_model_tree_room_cad.png"), full_page=False)
+
+        # 4. CAD Layers (0ms instant toggle) + Symbol Placement + Apply & Re-Solve
+        page.click("#railBtn_cad")
+        page.wait_for_selector("#layersPalettePanel", timeout=10000)
+        page.uncheck("input[data-layer-toggle='conduits']")
+        conduit_disp = page.evaluate("""() => {
+            const el = document.querySelector('#floorplanSvg [data-layer="conduits"]');
+            return el ? getComputedStyle(el).display : 'missing';
+        }""")
+        assert conduit_disp == "none", f"Expected conduits hidden, got {conduit_disp}"
+        page.check("input[data-layer-toggle='conduits']")
+
+        page.click("[data-palette-symbol='emergency_luminaire']")
+        svg_box = page.locator("#floorplanSvg svg").bounding_box()
+        assert svg_box is not None
+        page.mouse.click(
+            svg_box["x"] + svg_box["width"] * 0.35,
+            svg_box["y"] + svg_box["height"] * 0.42,
+        )
+        page.wait_for_selector(".cad-ghost-pin", timeout=10000)
+        assert page.locator("#propertyInspector").get_attribute("data-inspector-kind") == "device"
+        page.screenshot(path=str(shot_dir / "09_v2_layers_symbol_place.png"), full_page=False)
+
+        prev_st = page.locator("#statusLine").text_content() or ""
+        page.click("#pendingEditsBar button:has-text('Apply')")
+        page.wait_for_function(
+            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
+            "return t !== prev && t.includes('Solved cleanly'); }",
+            arg=prev_st,
+            timeout=45000,
+        )
+
+        # 5. Interactive Ruler tool + Split Floorplan & SLD view
+        page.click("#cadToolMeasure")
+        svg_box = page.locator("#floorplanSvg svg").bounding_box()
+        assert svg_box is not None
+        page.mouse.click(
+            svg_box["x"] + svg_box["width"] * 0.25,
+            svg_box["y"] + svg_box["height"] * 0.40,
+        )
+        page.mouse.click(
+            svg_box["x"] + svg_box["width"] * 0.55,
+            svg_box["y"] + svg_box["height"] * 0.40,
+        )
+        page.wait_for_selector("#rulerReadout", timeout=10000)
+        ruler_txt = page.locator("#rulerReadout").inner_text()
+        assert "m (" in ruler_txt and "mm)" in ruler_txt
+
+        page.click("#btnSplitPlanSld")
+        page.wait_for_selector("#splitPlanSldGrid", timeout=10000)
+        page.screenshot(path=str(shot_dir / "10_v2_split_plan_sld_ruler.png"), full_page=False)
+        page.click("#btnSplitPlanSld")
+
+        # 6. Live Knowledge DB Search Drawer
+        page.click("#railBtn_kb")
+        page.wait_for_selector("#knowledgeDrawerPanel", timeout=10000)
+        page.fill("#kbSearchInput", "stairwell emergency")
+        page.wait_for_selector("#kbSearchResults .kb-hit-card", timeout=15000)
+        kb_hits = page.locator("#kbSearchResults .kb-hit-card").count()
+        assert kb_hits >= 1
+        page.screenshot(path=str(shot_dir / "11_v2_knowledge_db.png"), full_page=False)
+
+        browser.close()
+
+    assert console_errors == [], f"Workbench v2 console errors: {console_errors}"
+    assert page_errors == [], f"Workbench v2 uncaught page errors: {page_errors}"
+    assert http_errors == [], f"Workbench v2 HTTP >=400 errors: {http_errors}"

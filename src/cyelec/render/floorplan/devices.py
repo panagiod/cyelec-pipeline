@@ -7,15 +7,26 @@ import math
 from cyelec.models.spatial import DeviceType, PlacedDevice
 from cyelec.render.floorplan.canvas import _FloorplanCanvas
 from cyelec.render.floorplan.symbols import (
+    _ELV_TYPES,
+    _LIGHTING_TYPES,
     _render_iec_switch,
     _render_iec_twin_socket,
 )
 from cyelec.render.i18n import localize_room_label
 from cyelec.render.svg_utils import esc as _esc
+from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 from cyelec.render.text_fit import (
     svg_text_mask,
     wrap_text_to_width,
 )
+
+
+def _device_layer_name(dt: DeviceType) -> str:
+    if dt in _LIGHTING_TYPES:
+        return "lighting"
+    if dt in _ELV_TYPES:
+        return "elv"
+    return "power"
 
 
 def _render_placed_devices_and_tags(
@@ -36,7 +47,9 @@ def _render_placed_devices_and_tags(
         dx = tx(dev.location_mm.x_mm)
         dy = ty(dev.location_mm.y_mm)
         cid = dev.circuit_id or "?"
+        cid_attr = dev.circuit_id or ""
         dt = dev.device_type
+        s_dev = len(parts)
         if dt == DeviceType.LUMINAIRE:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
@@ -52,7 +65,7 @@ def _render_placed_devices_and_tags(
                 f'x2="{dx + 3.9:.1f}" y2="{dy - 3.9:.1f}" stroke="#92400e" stroke-width="1.2" />'
             )
             if discipline == "lighting" and dev.switch_group:
-                deferred_tags.append((dx, dy, f"{cid}({dev.switch_group})", "#78350f"))
+                deferred_tags.append((dx, dy, f"{cid}({dev.switch_group})", "#78350f", cid_attr))
         elif dt == DeviceType.PENDANT_LIGHT:
             layout.register_obstacle((dx - 8.0, dy - 8.0, dx + 8.0, dy + 8.0))
             parts.append(
@@ -64,7 +77,7 @@ def _render_placed_devices_and_tags(
                 'fill="#f59e0b" stroke="#78350f" stroke-width="1.0" />'
             )
             if discipline == "lighting":
-                deferred_tags.append((dx, dy, "PD", "#78350f"))
+                deferred_tags.append((dx, dy, "PD", "#78350f", cid_attr))
         elif dt == DeviceType.OUTDOOR_PIR_LIGHT:
             _badge(dx, dy, "PIR-L", fill="#fef3c7", stroke="#d97706", fg="#92400e", w=24.0)
         elif dt == DeviceType.GARDEN_BOLLARD:
@@ -73,14 +86,14 @@ def _render_placed_devices_and_tags(
                 f'  <circle cx="{dx:.1f}" cy="{dy:.1f}" r="4.6" '
                 'fill="#fde68a" stroke="#b45309" stroke-width="1.4" />'
             )
-            deferred_tags.append((dx, dy, "BOL", "#92400e"))
+            deferred_tags.append((dx, dy, "BOL", "#92400e", cid_attr))
         elif dt == DeviceType.MIRROR_LIGHT:
             layout.register_obstacle((dx - 7.0, dy - 5.0, dx + 7.0, dy + 5.0))
             parts.append(
                 f'  <rect x="{dx - 6:.1f}" y="{dy - 3.2:.1f}" width="12" height="6.4" '
                 'fill="#fef08a" stroke="#a16207" stroke-width="1.35" rx="1.5" />'
             )
-            deferred_tags.append((dx, dy, "ML(b)", "#92400e"))
+            deferred_tags.append((dx, dy, "ML(b)", "#92400e", cid_attr))
         elif dt == DeviceType.WALL_SCONCE:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
@@ -92,7 +105,9 @@ def _render_placed_devices_and_tags(
                 'stroke="#92400e" stroke-width="1.2" />'
             )
             if discipline == "lighting":
-                deferred_tags.append((dx, dy, f"WS({dev.switch_group or 'b'})", "#92400e"))
+                deferred_tags.append(
+                    (dx, dy, f"WS({dev.switch_group or 'b'})", "#92400e", cid_attr)
+                )
         elif dt == DeviceType.EXHAUST_FAN:
             _badge(dx, dy, "EF", fill="#e0f2fe", stroke="#0369a1", fg="#0369a1", w=15.0, h=11.0)
         elif dt in (DeviceType.SWITCH, DeviceType.DIMMER_SWITCH):
@@ -108,7 +123,7 @@ def _render_placed_devices_and_tags(
             )
             if discipline == "lighting":
                 grp = dev.switch_group or "a"
-                deferred_tags.append((dx, dy, f"{st}({grp})", "#166534"))
+                deferred_tags.append((dx, dy, f"{st}({grp})", "#166534", cid_attr))
         elif dt == DeviceType.FAN_ISOLATOR_3P:
             layout.register_obstacle((dx - 6.0, dy - 6.0, dx + 6.0, dy + 6.0))
             parts.append(
@@ -119,13 +134,13 @@ def _render_placed_devices_and_tags(
                 f'  <line x1="{dx - 3.2:.1f}" y1="{dy + 3.2:.1f}" '
                 f'x2="{dx + 3.2:.1f}" y2="{dy - 3.2:.1f}" stroke="#166534" stroke-width="1.15" />'
             )
-            deferred_tags.append((dx, dy, "3P-FAN", "#166534"))
+            deferred_tags.append((dx, dy, "3P-FAN", "#166534", cid_attr))
         elif dt == DeviceType.SOCKET_TWIN:
             layout.register_obstacle((dx - 7.0, dy - 7.0, dx + 7.0, dy + 7.0))
             parts.extend(_render_iec_twin_socket(dx, dy, dev.wall_angle_deg))
         elif dt == DeviceType.SPLIT_AC:
             fx, fy = _badge(dx, dy, "AC", fill="#ebf8ff", stroke="#2b6cb0", fg="#2b6cb0", w=18.0)
-            deferred_tags.append((fx, fy, cid, "#1d4ed8"))
+            deferred_tags.append((fx, fy, cid, "#1d4ed8", cid_attr))
         elif dt == DeviceType.COOKER_CONTROL_UNIT:
             _badge(dx, dy, "CCU", fill="#fee2e2", stroke="#b91c1c", fg="#991b1b", w=20.0)
         elif dt == DeviceType.WATER_HEATER_DP_SWITCH:
@@ -243,7 +258,19 @@ def _render_placed_devices_and_tags(
                 f'  <rect x="{dx - 5.5:.1f}" y="{dy - 5.5:.1f}" width="11" height="11" '
                 'fill="#faf5ff" stroke="#6b46c1" stroke-width="1.5" />'
             )
-            deferred_tags.append((dx, dy, cid, "#6b46c1"))
+            deferred_tags.append((dx, dy, cid, "#6b46c1", cid_attr))
+
+        _tag_svg_lines(
+            parts,
+            s_dev,
+            {
+                "data-layer": _device_layer_name(dt),
+                "data-device-id": dev.device_id,
+                "data-device-type": dt.value,
+                "data-room-id": dev.room_id,
+                "data-circuit-id": cid_attr,
+            },
+        )
 
     # 8b. Place Room Bilingual Titles + Area via LabelLayoutEngine (avoiding DB1, badges & lights!)
     lang = ctx.result.design.report_language
@@ -277,6 +304,7 @@ def _render_placed_devices_and_tags(
         blk_cx, _blk_top, line_boxes, used_callout = layout.place_multiline_block(
             cx, cy, spec_lines, room_bounds=r_bbox
         )
+        s_rlbl = len(parts)
         if used_callout and math.hypot(blk_cx - cx, (line_boxes[0][1] + 5.0) - cy) > 26.0:
             # Subtle hairline callout connecting micro-room centroid to its shifted title
             parts.append(
@@ -301,10 +329,12 @@ def _render_placed_devices_and_tags(
                     f'  <text x="{blk_cx:.1f}" y="{base_y:.1f}" text-anchor="middle" '
                     f'class="room-area">{_esc(txt_s)}</text>'
                 )
+        _tag_svg_lines(parts, s_rlbl, {"data-layer": "labels", "data-room-id": room.id})
 
     # 8c. Emit all deferred device & home-run tags via strict zero-overlap LabelLayoutEngine
-    for tx0, ty0, t_str, t_col in deferred_tags:
+    for tx0, ty0, t_str, t_col, t_cid in deferred_tags:
         placed = layout.place_point_tag(tx0, ty0, t_str, font_px=6.6, bold=True)
+        s_tag = len(parts)
         if placed.needs_leader:
             parts.append(
                 f'  <line x1="{placed.leader_start[0]:.1f}" y1="{placed.leader_start[1]:.1f}" '
@@ -321,3 +351,4 @@ def _render_placed_devices_and_tags(
             f'  <text x="{placed.text_x:.1f}" y="{placed.text_y:.1f}" '
             f'class="dev-tag"{style_attr}>{_esc(t_str)}</text>'
         )
+        _tag_svg_lines(parts, s_tag, {"data-layer": "labels", "data-circuit-id": t_cid})

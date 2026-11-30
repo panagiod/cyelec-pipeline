@@ -25,7 +25,7 @@ export function EngineeringSidebar({ dict, form, onChange }: EngineeringSidebarP
           }
         >
           <option value="cyprus_eac_17th_a3">{dict.profile17}</option>
-          <option value="bs7671_18th_a2">{dict.profile18}</option>
+          <option value="cyprus_eac_18th_a2">{dict.profile18}</option>
         </select>
 
         <label className="field-label" htmlFor="earthingSel">

@@ -434,6 +434,21 @@ class LightningRiskAssessment(BaseModel):
     standard_ref: str = "IEC 62305-2 / CYS EN 62305-2"
 
 
+class CustomDeviceSpec(BaseModel):
+    """Engineer-placed electrical accessory or equipment point added in the CAD Workbench."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    device_id: str = Field(min_length=1, max_length=64)
+    room_id: str = ""
+    device_type: str = Field(min_length=1, max_length=64)
+    x_mm: float
+    y_mm: float
+    mounting_height_mm: float | None = Field(default=None, ge=0.0, le=6000.0)
+    circuit_id: str | None = None
+    label: str | None = Field(default=None, max_length=120)
+
+
 class DesignOverrides(BaseModel):
     """Structured stateless engineer overrides accepted by every pipeline run."""
 
@@ -449,6 +464,11 @@ class DesignOverrides(BaseModel):
     min_main_breaker_a: int | None = Field(default=None, ge=30, le=400)
     circuit_overrides: dict[str, CircuitOverride] = Field(default_factory=dict)
     room_type_overrides: dict[str, RoomType] = Field(default_factory=dict)
+    room_ceiling_overrides_mm: dict[str, float] = Field(default_factory=dict)
+    custom_devices: list[CustomDeviceSpec] = Field(default_factory=list)
+    moved_devices_mm: dict[str, Point2D] = Field(default_factory=dict)
+    deleted_device_ids: list[str] = Field(default_factory=list)
+    device_circuit_overrides: dict[str, str] = Field(default_factory=dict)
     db_location_override_mm: Point2D | None = None
     meter_location_override_mm: Point2D | None = None
     earth_pit_location_override_mm: Point2D | None = None

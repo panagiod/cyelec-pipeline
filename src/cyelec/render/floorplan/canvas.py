@@ -14,6 +14,7 @@ from cyelec.render.floorplan.symbols import (
 )
 from cyelec.render.label_layout import LabelLayoutEngine, estimate_text_size
 from cyelec.render.svg_utils import esc as _esc
+from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 from cyelec.solver.photometrics import render_lux_heatmap_svg_group
 
 
@@ -33,7 +34,7 @@ class _FloorplanCanvas:
     canvas_bounds: tuple[float, float, float, float]
     layout: LabelLayoutEngine
     parts: list[str]
-    deferred_tags: list[tuple[float, float, str, str]] = field(default_factory=list)
+    deferred_tags: list[tuple[float, float, str, str, str]] = field(default_factory=list)
 
     def tx(self, x_mm: float) -> float:
         return self.pad_left + (x_mm - self.minx) * self.scale
@@ -133,9 +134,10 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
     for room in building.rooms:
         fill = "#f1f5f9" if room.is_wet_room else ("#f0fdf4" if room.is_outdoor else "#fafbfc")
         parts.append(
-            f'  <polygon class="room-poly" data-room-id="{_esc(room.id)}" '
+            f'  <polygon class="room-poly" data-layer="rooms" data-room-id="{_esc(room.id)}" '
             f'data-room-type="{_esc(room.normalized_type.value)}" '
             f'data-room-label="{_esc(room.raw_label)}" '
+            f'data-floor="{_esc(room.floor)}" '
             f'points="{poly_points(room.polygon_mm)}" '
             f'fill="{fill}" stroke="#cbd5e1" stroke-width="0.9" />'
         )
@@ -151,12 +153,15 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
                 scale_px_per_mm=scale,
             )
             if hm_svg:
+                s0 = len(parts)
                 parts.append(hm_svg)
+                _tag_svg_lines(parts, s0, {"data-layer": "heatmap"})
         except Exception:
             _logger.debug("Skipping photometric lux heatmap overlay on error.", exc_info=True)
 
     # 2. BS 7671 Section 701 Wet Zones (Power & Combined sheets)
     if discipline in ("combined", "power"):
+        s0 = len(parts)
         for wz in spatial.wet_zones:
             for ring in wz.socket_exclusion_polygons_mm:
                 parts.append(
@@ -176,8 +181,10 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
                     'fill="#fecaca" fill-opacity="0.72" stroke="#dc2626" '
                     'stroke-width="1.3" style="pointer-events:none;" />'
                 )
+        _tag_svg_lines(parts, s0, {"data-layer": "wet_zones"})
 
     # 3. Plumbing fixtures & auto-detected architectural furniture outlines
+    s0 = len(parts)
     for room in building.rooms:
         for fixt in room.fixtures:
             parts.append(
@@ -192,6 +199,7 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
                     'fill="#f1f5f9" fill-opacity="0.5" stroke="#94a3b8" '
                     'stroke-width="0.85" stroke-dasharray="3,2" style="pointer-events:none;" />'
                 )
+    _tag_svg_lines(parts, s0, {"data-layer": "furniture"})
 
 
 def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
@@ -204,6 +212,7 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
     # 4. AutoCAD-Style Double-Line Masonry Walls, Glazed Windows, and Quarter-Circle Door Swings
     ext_thick_px = max(4.4, min(11.0, 200.0 * scale))
     int_thick_px = max(2.4, min(6.5, 100.0 * scale))
+    s_walls = len(parts)
     for wall in building.walls:
         wx1, wy1 = tx(wall.start.x_mm), ty(wall.start.y_mm)
         wx2, wy2 = tx(wall.end.x_mm), ty(wall.end.y_mm)
@@ -215,8 +224,10 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
             parts.extend(
                 _render_double_wall(wx1, wy1, wx2, wy2, int_thick_px, "#e2e8f0", "#475569")
             )
+    _tag_svg_lines(parts, s_walls, {"data-layer": "walls"})
 
     # Architectural double-glazed windows (clean sill break + twin glass panes)
+    s_open = len(parts)
     for win in building.windows:
         x1, y1 = tx(win.start.x_mm), ty(win.start.y_mm)
         x2, y2 = tx(win.end.x_mm), ty(win.end.y_mm)
@@ -267,3 +278,4 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
             f'{slx:.1f} {sly:.1f}" fill="none" stroke="#94a3b8" stroke-width="0.9" '
             'stroke-dasharray="3,2" style="pointer-events:none;" />'
         )
+    _tag_svg_lines(parts, s_open, {"data-layer": "openings"})

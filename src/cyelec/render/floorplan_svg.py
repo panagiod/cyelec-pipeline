@@ -162,6 +162,8 @@ def render_floorplan_svg(
         "    .cy-plan .fp-sub { font-size: 9.8px; fill: #475569; }",
         "    .cy-plan .room-poly { cursor: pointer; transition: fill-opacity 0.12s; }",
         "    .cy-plan .room-poly:hover { stroke: #1b365d; stroke-width: 2; }",
+        "    .cy-plan [data-device-id] { cursor: pointer; }",
+        "    .cy-plan [data-board-id] { cursor: pointer; }",
         (
             "    .cy-plan .room-lbl { font-weight: 600; fill: #334155; pointer-events: none; "
             "paint-order: stroke; stroke: #ffffff; stroke-width: 2.2px; stroke-linejoin: round; }"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ from cyelec.models.building import (
     BuildingModel,
     BuildingType,
     DxfLayerMapping,
+    Point2D,
     RoomType,
     SubBoardSpec,
 )
@@ -37,7 +39,12 @@ from cyelec.models.electrical import (
     SolvedCircuit,
     SolvedSubMain,
 )
-from cyelec.models.spatial import Phase2DesignResult, SpatialLayoutResult
+from cyelec.models.spatial import (
+    DeviceType,
+    Phase2DesignResult,
+    PlacedDevice,
+    SpatialLayoutResult,
+)
 from cyelec.render.board_designs import export_board_designs_deliverables
 from cyelec.render.calc_report import export_calc_reports
 from cyelec.render.details_dxf import export_details_notes
@@ -576,6 +583,27 @@ def _apply_building_overrides(
                 new_rooms.append(room)
         updated = updated.model_copy(update={"rooms": new_rooms})
 
+    if overrides.room_ceiling_overrides_mm:
+        new_rooms = []
+        for room in updated.rooms:
+            new_h = overrides.room_ceiling_overrides_mm.get(room.id)
+            if new_h is not None and 2000.0 <= new_h <= 12000.0 and new_h != room.ceiling_height_mm:
+                new_rooms.append(room.model_copy(update={"ceiling_height_mm": float(new_h)}))
+                flags.append(
+                    ReviewFlag(
+                        code="ROOM_CEILING_OVERRIDDEN",
+                        severity=ReviewSeverity.INFO,
+                        category="geometry",
+                        message=(
+                            f"Room {room.id} ('{room.raw_label}') ceiling height overridden by "
+                            f"engineer: {room.ceiling_height_mm:.0f} mm -> {new_h:.0f} mm."
+                        ),
+                    )
+                )
+            else:
+                new_rooms.append(room)
+        updated = updated.model_copy(update={"rooms": new_rooms})
+
     if overrides.db_location_override_mm is not None:
         loc = overrides.db_location_override_mm
         updated = updated.model_copy(
@@ -616,6 +644,216 @@ def _apply_building_overrides(
             )
 
     return updated, flags
+
+
+def _point_in_poly_mm(x_mm: float, y_mm: float, poly: list[Point2D]) -> bool:
+    """Standard ray-casting point-in-polygon check in architectural mm coordinates."""
+    n = len(poly)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i].x_mm, poly[i].y_mm
+        xj, yj = poly[j].x_mm, poly[j].y_mm
+        if ((yi > y_mm) != (yj > y_mm)) and (
+            x_mm < (xj - xi) * (y_mm - yi) / ((yj - yi) or 1e-9) + xi
+        ):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _resolve_room_id_for_point(
+    building: BuildingModel,
+    preferred_room_id: str,
+    x_mm: float,
+    y_mm: float,
+) -> str:
+    """Resolve the enclosing room ID for an engineer-placed device, or fall back to nearest room."""
+    room_ids = {r.id for r in building.rooms}
+    if preferred_room_id and preferred_room_id in room_ids:
+        return preferred_room_id
+    for room in building.rooms:
+        if _point_in_poly_mm(x_mm, y_mm, room.polygon_mm):
+            return room.id
+    if not building.rooms:
+        return preferred_room_id or "R1"
+    nearest = min(
+        building.rooms,
+        key=lambda r: math.hypot(r.centroid_mm().x_mm - x_mm, r.centroid_mm().y_mm - y_mm),
+    )
+    return nearest.id
+
+
+_DEFAULT_CUSTOM_HEIGHT_MM: dict[DeviceType, float] = {
+    DeviceType.LUMINAIRE: 2900.0,
+    DeviceType.PENDANT_LIGHT: 2400.0,
+    DeviceType.EMERGENCY_LUMINAIRE: 2900.0,
+    DeviceType.EXIT_SIGN: 2300.0,
+    DeviceType.SMOKE_DETECTOR: 2900.0,
+    DeviceType.HEAT_DETECTOR: 2900.0,
+    DeviceType.WIFI_AP: 2900.0,
+    DeviceType.PIR_OCCUPANCY_SENSOR: 2900.0,
+    DeviceType.SWITCH: 1200.0,
+    DeviceType.DIMMER_SWITCH: 1200.0,
+    DeviceType.SHUTTER_SWITCH: 1200.0,
+    DeviceType.SHAVER_SOCKET: 1200.0,
+    DeviceType.KNX_KEYPAD: 1200.0,
+    DeviceType.FIRE_CALL_POINT: 1400.0,
+    DeviceType.SOCKET_TWIN: 450.0,
+    DeviceType.DATA_RJ45: 450.0,
+    DeviceType.TV_OUTLET: 450.0,
+    DeviceType.SPLIT_AC: 2200.0,
+    DeviceType.FAN_ISOLATOR_3P: 2200.0,
+    DeviceType.EXHAUST_FAN: 2400.0,
+    DeviceType.MIRROR_LIGHT: 2000.0,
+    DeviceType.WALL_SCONCE: 1800.0,
+    DeviceType.COOKER_CONTROL_UNIT: 1150.0,
+    DeviceType.WATER_HEATER_DP_SWITCH: 1200.0,
+    DeviceType.KITCHEN_FCU: 1150.0,
+    DeviceType.EV_WALLBOX: 1200.0,
+}
+
+
+def _apply_device_overrides(
+    building: BuildingModel,
+    placed_devices: list[PlacedDevice],
+    overrides: DesignOverrides | None,
+) -> tuple[list[PlacedDevice], dict[str, str], list[ReviewFlag]]:
+    """Apply interactive CAD device delete, move, add & circuit reassignment overrides."""
+    if overrides is None:
+        return placed_devices, {}, []
+
+    flags: list[ReviewFlag] = []
+    explicit_circuit_map: dict[str, str] = dict(overrides.device_circuit_overrides)
+    deleted_set = set(overrides.deleted_device_ids)
+    moved_map = overrides.moved_devices_mm
+    rooms_by_id = {r.id: r for r in building.rooms}
+
+    out: list[PlacedDevice] = []
+    removed_ids: list[str] = []
+    moved_ids: list[str] = []
+
+    for dev in placed_devices:
+        if dev.device_id in deleted_set:
+            removed_ids.append(dev.device_id)
+            continue
+        if dev.device_id in moved_map:
+            new_pt = moved_map[dev.device_id]
+            new_rid = _resolve_room_id_for_point(building, "", new_pt.x_mm, new_pt.y_mm)
+            out.append(dev.model_copy(update={"location_mm": new_pt, "room_id": new_rid}))
+            moved_ids.append(dev.device_id)
+        else:
+            out.append(dev)
+
+    if removed_ids:
+        flags.append(
+            ReviewFlag(
+                code="DEVICE_DELETED_BY_ENGINEER",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Engineer removed {len(removed_ids)} auto-placed device(s) in CAD Workbench: "
+                    f"{', '.join(removed_ids[:8])}{'…' if len(removed_ids) > 8 else ''}."
+                ),
+            )
+        )
+    if moved_ids:
+        flags.append(
+            ReviewFlag(
+                code="DEVICE_MOVED_BY_ENGINEER",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Engineer relocated {len(moved_ids)} device(s) on plan; conduits & lengths "
+                    f"re-routed ({', '.join(moved_ids[:8])}{'…' if len(moved_ids) > 8 else ''})."
+                ),
+            )
+        )
+
+    existing_ids = {d.device_id for d in out}
+    added_ids: list[str] = []
+    for spec in overrides.custom_devices:
+        try:
+            dt = DeviceType(spec.device_type)
+        except ValueError:
+            flags.append(
+                ReviewFlag(
+                    code="CUSTOM_DEVICE_TYPE_INVALID",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"Ignored custom device '{spec.device_id}': unknown device_type "
+                        f"'{spec.device_type}'."
+                    ),
+                )
+            )
+            continue
+        rid = _resolve_room_id_for_point(building, spec.room_id, spec.x_mm, spec.y_mm)
+        room = rooms_by_id.get(rid)
+        is_wet = bool(room and room.is_wet_room)
+        is_ext = bool(room and room.is_outdoor)
+        ip = "IP65" if is_ext else ("IP44" if is_wet else "IP20")
+        mh = (
+            spec.mounting_height_mm
+            if spec.mounting_height_mm is not None
+            else _DEFAULT_CUSTOM_HEIGHT_MM.get(dt, 1200.0)
+        )
+        dev_id = spec.device_id
+        if dev_id in existing_ids:
+            dev_id = f"{dev_id}_c{len(added_ids) + 1}"
+        existing_ids.add(dev_id)
+
+        is_light = dt in (
+            DeviceType.LUMINAIRE,
+            DeviceType.PENDANT_LIGHT,
+            DeviceType.WALL_SCONCE,
+            DeviceType.MIRROR_LIGHT,
+        )
+        placed = PlacedDevice(
+            device_id=dev_id,
+            room_id=rid,
+            device_type=dt,
+            label=spec.label or dt.value.replace("_", " ").title(),
+            location_mm=Point2D(x_mm=spec.x_mm, y_mm=spec.y_mm),
+            mounting_height_mm=mh,
+            ip_rating=ip,
+            luminaire_wattage_w=12.0 if is_light else None,
+            luminaire_fixture_type="LED Downlight (Engineer Added)" if is_light else None,
+            lumens=1100 if is_light else None,
+        )
+        out.append(placed)
+        added_ids.append(dev_id)
+        if spec.circuit_id:
+            explicit_circuit_map[dev_id] = spec.circuit_id
+
+    if added_ids:
+        flags.append(
+            ReviewFlag(
+                code="DEVICE_ADDED_BY_ENGINEER",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Engineer added {len(added_ids)} custom device(s) via CAD symbol palette: "
+                    f"{', '.join(added_ids[:8])}{'…' if len(added_ids) > 8 else ''}."
+                ),
+            )
+        )
+    if explicit_circuit_map:
+        flags.append(
+            ReviewFlag(
+                code="DEVICE_CIRCUIT_OVERRIDDEN",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Engineer assigned explicit circuit binding(s) for "
+                    f"{len(explicit_circuit_map)} device(s)."
+                ),
+            )
+        )
+
+    return out, explicit_circuit_map, flags
 
 
 def run_phase2_pipeline(
@@ -738,9 +976,20 @@ def run_phase2_pipeline(
     )
     spatial_flags.extend(placement_flags)
 
+    # 3b. Apply interactive CAD device overrides (delete / move / add / circuit reassignment)
+    placed_devices, explicit_circuit_map, dev_ov_flags = _apply_device_overrides(
+        building, placed_devices, overrides
+    )
+    spatial_flags.extend(dev_ov_flags)
+
     # 4. Generate circuit list, route on NetworkX conduit graph, and auto-split over-long loops
     specs = generate_circuits(building, standards, overrides=overrides)
-    bound_devices, routed_circuits, routing_flags = route_circuits(building, specs, placed_devices)
+    bound_devices, routed_circuits, routing_flags = route_circuits(
+        building,
+        specs,
+        placed_devices,
+        explicit_circuit_map=explicit_circuit_map or None,
+    )
     routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
     for _ in range(2):
@@ -751,7 +1000,10 @@ def run_phase2_pipeline(
             break
         spatial_flags.extend(split_flags)
         bound_devices, routed_circuits, routing_flags = route_circuits(
-            building, specs, placed_devices
+            building,
+            specs,
+            placed_devices,
+            explicit_circuit_map=explicit_circuit_map or None,
         )
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 

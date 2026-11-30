@@ -1,0 +1,883 @@
+import { useEffect, useState } from 'react'
+import { knowledgeRoomApi } from '../api/client'
+import type { I18nDict } from '../i18n'
+import {
+  ALL_ROOM_TYPES,
+  type AuthSession,
+  type CadOverridesState,
+  type CadSelection,
+  type CircuitOverrideDraft,
+  type KnowledgeRoomResponse,
+  type RoomType,
+  type SolvePreviewEnvelope,
+} from '../types/cyelec'
+
+interface PropertyInspectorProps {
+  dict: I18nDict
+  data: SolvePreviewEnvelope | null
+  session: AuthSession
+  selection: CadSelection
+  overrides: CadOverridesState
+  onSelect: (sel: CadSelection) => void
+  onSetRoomType: (roomId: string, roomType: RoomType | null) => void
+  onSetRoomCeiling: (roomId: string, ceilingMm: number | null) => void
+  onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
+  onReassignDeviceCircuit: (deviceId: string, circuitId: string | null) => void
+  onStartMoveDevice: (deviceId: string) => void
+  onDeleteDevice: (deviceId: string) => void
+  onJumpToDrawings: () => void
+  onJumpToSld: () => void
+  onSearchKnowledge: (q: string) => void
+}
+
+const STANDARD_BREAKERS = [6, 10, 16, 20, 25, 32, 40, 50, 63]
+const STANDARD_CABLES = [1.5, 2.5, 4, 6, 10, 16, 25]
+
+export function PropertyInspector({
+  dict,
+  data,
+  session,
+  selection,
+  overrides,
+  onSelect,
+  onSetRoomType,
+  onSetRoomCeiling,
+  onPatchCircuit,
+  onReassignDeviceCircuit,
+  onStartMoveDevice,
+  onDeleteDevice,
+  onJumpToDrawings,
+  onJumpToSld,
+  onSearchKnowledge,
+}: PropertyInspectorProps) {
+  const [roomKbState, setRoomKbState] = useState<{
+    roomType: string
+    data: KnowledgeRoomResponse
+  } | null>(null)
+  const design = data?.result.design
+  const spatial = data?.result.spatial
+
+  const selectedRoom =
+    selection.kind === 'room'
+      ? design?.building.rooms.find((r) => r.id === selection.roomId) ?? null
+      : null
+  const activeRoomType = selectedRoom
+    ? overrides.roomTypeOverrides[selectedRoom.id] ?? selectedRoom.normalized_type
+    : null
+  const roomKb = roomKbState && roomKbState.roomType === activeRoomType ? roomKbState.data : null
+
+  useEffect(() => {
+    if (!activeRoomType) return
+    const ac = new AbortController()
+    knowledgeRoomApi(activeRoomType, session, ac.signal)
+      .then((res) => setRoomKbState({ roomType: activeRoomType, data: res }))
+      .catch(() => {
+        // Ignore transient or aborted knowledge lookups
+      })
+    return () => ac.abort()
+  }, [activeRoomType, session])
+
+  if (!design || !spatial) {
+    return (
+      <div className="inspector-body" id="propertyInspector">
+        <div className="insp-hdr">{dict.inspectorTitle}</div>
+        <p className="insp-muted">{dict.inspectorClickHint}</p>
+      </div>
+    )
+  }
+
+  // 1. ROOM INSPECTOR
+  if (selection.kind === 'room' && selectedRoom) {
+    const effType = overrides.roomTypeOverrides[selectedRoom.id] ?? selectedRoom.normalized_type
+    const effCeiling =
+      overrides.roomCeilingOverridesMm[selectedRoom.id] ?? selectedRoom.ceiling_height_mm
+    const roomDevices = spatial.devices.filter(
+      (d) => d.room_id === selectedRoom.id && !overrides.deletedDeviceIds.includes(d.device_id),
+    )
+    const lumen = design.lumen_checks?.find((l) => l.room_id === selectedRoom.id)
+    return (
+      <div className="inspector-body" id="propertyInspector" data-inspector-kind="room">
+        <div className="insp-top-row">
+          <div>
+            <div className="insp-kicker">
+              ROOM · {selectedRoom.id} · {selectedRoom.floor}
+            </div>
+            <h3 className="insp-title">{selectedRoom.raw_label}</h3>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => onSelect({ kind: 'none' })}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="insp-kv-grid">
+          <div className="insp-kv">
+            <span>Area</span>
+            <strong className="mono">{selectedRoom.area_m2.toFixed(1)} m²</strong>
+          </div>
+          <div className="insp-kv">
+            <span>Devices</span>
+            <strong className="mono">{roomDevices.length} pts</strong>
+          </div>
+          <div className="insp-kv">
+            <span>Zone</span>
+            <strong>
+              {selectedRoom.is_wet_room
+                ? 'Wet (Sec 701)'
+                : selectedRoom.is_outdoor
+                  ? 'Outdoor (IP65)'
+                  : 'Dry Indoor'}
+            </strong>
+          </div>
+        </div>
+
+        <div className="insp-card">
+          <label className="field-label" htmlFor="inspRoomTypeSel">
+            {dict.roomReclassifyLabel}
+          </label>
+          <select
+            id="inspRoomTypeSel"
+            className="select"
+            value={effType}
+            onChange={(e) => {
+              const next = e.target.value as RoomType
+              onSetRoomType(
+                selectedRoom.id,
+                next === selectedRoom.normalized_type ? null : next,
+              )
+            }}
+          >
+            {ALL_ROOM_TYPES.map((rt) => (
+              <option key={rt} value={rt}>
+                {rt.replace(/_/g, ' ')}
+              </option>
+            ))}
+          </select>
+
+          <label className="field-label" htmlFor="inspRoomCeilingInput">
+            {dict.roomCeilingLabel}
+          </label>
+          <input
+            id="inspRoomCeilingInput"
+            type="number"
+            className="input mono"
+            min={2000}
+            max={12000}
+            step={100}
+            value={effCeiling}
+            onChange={(e) => {
+              const val = Number.parseFloat(e.target.value)
+              if (Number.isFinite(val)) {
+                onSetRoomCeiling(
+                  selectedRoom.id,
+                  val === selectedRoom.ceiling_height_mm ? null : val,
+                )
+              }
+            }}
+          />
+        </div>
+
+        {lumen && (
+          <div className="insp-card">
+            <div className="insp-card-hdr">
+              <span>EN 12464-1 Photometrics</span>
+              <span className={`badge ${lumen.compliant ? 'b-pass' : 'b-warn'}`}>
+                {lumen.compliant ? 'PASS' : 'CHECK'}
+              </span>
+            </div>
+            <div className="insp-kv-grid">
+              <div className="insp-kv">
+                <span>E_avg</span>
+                <strong className="mono">{Math.round(lumen.achieved_lux)} lx</strong>
+              </div>
+              <div className="insp-kv">
+                <span>Target</span>
+                <strong className="mono">{lumen.target_lux} lx</strong>
+              </div>
+              <div className="insp-kv">
+                <span>U₀</span>
+                <strong className="mono">
+                  {lumen.uniformity_u0 !== undefined && lumen.uniformity_u0 !== null
+                    ? lumen.uniformity_u0.toFixed(2)
+                    : '—'}
+                </strong>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {roomKb && (
+          <div className="insp-card insp-kb-card" id="inspRoomKnowledgeCard">
+            <div className="insp-card-hdr">
+              <span>{dict.kbRoomProvisions}</span>
+            </div>
+            <div className="insp-kb-metrics">
+              <span>Target: {roomKb.provision.target_lux} lx (CRI ≥ {roomKb.provision.cri_min})</span>
+              <span>
+                Res Sockets: {roomKb.provision.socket_res_min}–{roomKb.provision.socket_res_max}
+              </span>
+              <span>Fire: {roomKb.provision.fire_detector_type}</span>
+              <span>Emergency: {roomKb.provision.emergency_luminaire_mode}</span>
+              {roomKb.provision.shaver_socket_required && (
+                <span className="badge b-info">Shaver SHV Required</span>
+              )}
+            </div>
+            <div className="kb-ref-tags" style={{ marginTop: '6px' }}>
+              {roomKb.references.map((r) => (
+                <span key={r.ref_id} className="kb-ref-pill" title={r.title}>
+                  {r.ref_id}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="insp-card">
+          <div className="insp-card-hdr">
+            <span>
+              {dict.roomDevicesHdr} ({roomDevices.length})
+            </span>
+          </div>
+          <div className="insp-device-list">
+            {roomDevices.map((d) => (
+              <button
+                key={d.device_id}
+                type="button"
+                className="insp-list-btn"
+                onClick={() => onSelect({ kind: 'device', deviceId: d.device_id })}
+              >
+                <span>
+                  <strong>{d.label}</strong>
+                  <small>{d.device_type.replace(/_/g, ' ')}</small>
+                </span>
+                <span className="mono">{d.circuit_id ?? 'ELV'}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // 2. DEVICE INSPECTOR
+  if (selection.kind === 'device') {
+    const placed = spatial.devices.find((d) => d.device_id === selection.deviceId)
+    const custom = overrides.customDevices.find((d) => d.device_id === selection.deviceId)
+    if (!placed && !custom) {
+      return (
+        <div className="inspector-body" id="propertyInspector">
+          <div className="insp-hdr">{dict.inspectorTitle}</div>
+          <p className="insp-muted">Device was removed or refreshed.</p>
+        </div>
+      )
+    }
+    const devId = placed?.device_id ?? custom?.device_id ?? ''
+    const devType = placed?.device_type ?? custom?.device_type ?? ''
+    const devLabel = placed?.label ?? custom?.label ?? devType
+    const roomId = placed?.room_id ?? custom?.room_id ?? ''
+    const movedPt = overrides.movedDevicesMm[devId]
+    const xMm = movedPt ? movedPt[0] : (placed?.location_mm.x_mm ?? custom?.x_mm ?? 0)
+    const yMm = movedPt ? movedPt[1] : (placed?.location_mm.y_mm ?? custom?.y_mm ?? 0)
+    const effCircuit =
+      overrides.deviceCircuitOverrides[devId] ?? placed?.circuit_id ?? custom?.circuit_id ?? ''
+    const roomObj = design.building.rooms.find((r) => r.id === roomId)
+
+    return (
+      <div className="inspector-body" id="propertyInspector" data-inspector-kind="device">
+        <div className="insp-top-row">
+          <div>
+            <div className="insp-kicker">
+              DEVICE · {devId} {custom ? '(CUSTOM)' : ''}
+            </div>
+            <h3 className="insp-title">{devLabel}</h3>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => onSelect({ kind: 'none' })}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="insp-kv-grid">
+          <div className="insp-kv">
+            <span>Type</span>
+            <strong>{devType.replace(/_/g, ' ')}</strong>
+          </div>
+          <div className="insp-kv">
+            <span>AFFL</span>
+            <strong className="mono">
+              +{(placed?.mounting_height_mm ?? custom?.mounting_height_mm ?? 1200).toFixed(0)} mm
+            </strong>
+          </div>
+          <div className="insp-kv">
+            <span>IP</span>
+            <strong className="mono">{placed?.ip_rating ?? 'IP20'}</strong>
+          </div>
+          <div className="insp-kv">
+            <span>Coords (mm)</span>
+            <strong className="mono">
+              {Math.round(xMm)}, {Math.round(yMm)}
+            </strong>
+          </div>
+        </div>
+
+        {roomObj && (
+          <button
+            type="button"
+            className="insp-list-btn"
+            onClick={() => onSelect({ kind: 'room', roomId: roomObj.id })}
+          >
+            <span>
+              Room: <strong>{roomObj.raw_label}</strong> ({roomObj.floor})
+            </span>
+            <span>→</span>
+          </button>
+        )}
+
+        <div className="insp-card">
+          <label className="field-label" htmlFor="inspDeviceCircuitSel">
+            {dict.deviceCircuitLabel}
+          </label>
+          <select
+            id="inspDeviceCircuitSel"
+            className="select"
+            value={effCircuit}
+            onChange={(e) => {
+              const val = e.target.value
+              onReassignDeviceCircuit(devId, val || null)
+            }}
+          >
+            <option value="">Auto-assign</option>
+            {design.circuits.map((c) => (
+              <option key={c.spec.circuit_id} value={c.spec.circuit_id}>
+                {c.spec.circuit_id} ({c.phase}) — {c.spec.description}
+              </option>
+            ))}
+          </select>
+
+          <div className="insp-btn-row" style={{ marginTop: '10px' }}>
+            <button
+              id="btnInspMoveDevice"
+              type="button"
+              className="btn btn-accent btn-xs"
+              style={{ flex: 1 }}
+              onClick={() => {
+                onJumpToDrawings()
+                onStartMoveDevice(devId)
+              }}
+            >
+              ✥ {dict.deviceMoveBtn}
+            </button>
+            <button
+              id="btnInspDeleteDevice"
+              type="button"
+              className="btn btn-danger btn-xs"
+              onClick={() => {
+                onDeleteDevice(devId)
+                onSelect({ kind: 'none' })
+              }}
+            >
+              ✕ {dict.deviceDeleteBtn}
+            </button>
+          </div>
+        </div>
+
+        {effCircuit && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => onSelect({ kind: 'circuit', circuitId: effCircuit })}
+          >
+            Inspect Circuit {effCircuit} →
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  // 3. CIRCUIT BS 7671 CALCULATION CARD INSPECTOR
+  if (selection.kind === 'circuit') {
+    const circ = design.circuits.find((c) => c.spec.circuit_id === selection.circuitId)
+    if (!circ) {
+      return (
+        <div className="inspector-body" id="propertyInspector">
+          <div className="insp-hdr">{dict.inspectorTitle}</div>
+          <p className="insp-muted">Circuit not found in latest solve.</p>
+        </div>
+      )
+    }
+    const cid = circ.spec.circuit_id
+    const draft = overrides.circuitOverrides[cid] ?? {}
+    const boundDevices = spatial.devices.filter((d) => d.circuit_id === cid)
+
+    return (
+      <div className="inspector-body" id="propertyInspector" data-inspector-kind="circuit">
+        <div className="insp-top-row">
+          <div>
+            <div className="insp-kicker">
+              {circ.spec.board_id ?? 'DB1'} · {circ.board_way_ref || cid} ·{' '}
+              {(circ.spec.topology ?? 'radial').toUpperCase()}
+            </div>
+            <h3 className="insp-title">
+              {cid} — {circ.spec.description}
+            </h3>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => onSelect({ kind: 'none' })}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="insp-calc-card" id="inspCircuitCalcCard">
+          <div className="insp-card-hdr">
+            <span>{dict.circuitCalcHdr}</span>
+            <span className={`badge ${circ.overall_pass ? 'b-pass' : 'b-fail'}`}>
+              {circ.overall_pass ? 'COMPLIANT' : 'NON-COMPLIANT'}
+            </span>
+          </div>
+
+          <div className="calc-row">
+            <span>Design Ib / Breaker In</span>
+            <strong className="mono">
+              {circ.spec.design_current_ib_a.toFixed(2)} A / {circ.breaker_in_a} A Type{' '}
+              {circ.breaker_curve}
+            </strong>
+          </div>
+          <div className="calc-row">
+            <span>Cable / CPC / Conduit</span>
+            <strong className="mono">
+              {circ.cable_mm2}/{circ.cpc_mm2} mm² · {circ.recommended_containment ?? '20mm PVC'}
+            </strong>
+          </div>
+          <div className="calc-row">
+            <span>Derating (Ca·Cg·Ci)</span>
+            <strong className="mono">
+              {(circ.ca ?? 1).toFixed(2)} · {(circ.cg ?? 1).toFixed(2)} ·{' '}
+              {(circ.ci ?? 1).toFixed(2)}
+            </strong>
+          </div>
+          <div className="calc-row">
+            <span>Iz_derated ≥ Iz_req</span>
+            <strong className={`mono ${circ.thermal_pass === false ? 'txt-err' : 'txt-ok'}`}>
+              {circ.iz_derated_a.toFixed(1)} A ≥ {circ.required_iz_a.toFixed(1)} A
+            </strong>
+          </div>
+          <div className="calc-row">
+            <span>Voltage Drop (L={circ.spec.length_m.toFixed(1)}m)</span>
+            <strong className={`mono ${circ.voltage_drop_pass === false ? 'txt-err' : 'txt-ok'}`}>
+              {circ.voltage_drop_pct.toFixed(2)}% (≤ {circ.spec.vd_limit_pct ?? 5}%)
+            </strong>
+          </div>
+          <div className="calc-row">
+            <span>
+              {circ.earth_fault_method === 'TT_RCD' ? 'TT Touch Voltage' : 'Earth Loop Zs'}
+            </span>
+            <strong className={`mono ${circ.earth_fault_pass === false ? 'txt-err' : 'txt-ok'}`}>
+              {circ.earth_fault_method === 'TT_RCD' && circ.tt_touch_voltage_v !== undefined && circ.tt_touch_voltage_v !== null
+                ? `${circ.tt_touch_voltage_v.toFixed(1)} V ≤ 50 V`
+                : `${(circ.zs_ohm ?? 0).toFixed(2)} Ω ≤ ${(circ.zs_max_ohm ?? 0).toFixed(2)} Ω`}
+            </strong>
+          </div>
+          {circ.cpc_min_mm2 !== undefined && (
+            <div className="calc-row">
+              <span>Adiabatic CPC S_min</span>
+              <strong className="mono">
+                {circ.cpc_min_mm2.toFixed(2)} mm² ≤ {circ.cpc_mm2} mm²
+              </strong>
+            </div>
+          )}
+        </div>
+
+        <div className="insp-card">
+          <div className="insp-card-hdr">
+            <span>{dict.circuitOverridesHdr}</span>
+          </div>
+
+          <div className="row2">
+            <div>
+              <label className="field-label" htmlFor="inspCircPhase">
+                Phase
+              </label>
+              <select
+                id="inspCircPhase"
+                className="select"
+                value={draft.phase ?? circ.phase}
+                disabled={circ.phase === '3P'}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    phase:
+                      e.target.value === circ.phase
+                        ? undefined
+                        : (e.target.value as 'L1' | 'L2' | 'L3'),
+                  })
+                }
+              >
+                {circ.phase === '3P' ? (
+                  <option value="3P">3P</option>
+                ) : (
+                  <>
+                    <option value="L1">L1</option>
+                    <option value="L2">L2</option>
+                    <option value="L3">L3</option>
+                  </>
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="inspCircCg">
+                Grouping Cg
+              </label>
+              <input
+                id="inspCircCg"
+                type="number"
+                className="input mono"
+                min={1}
+                max={12}
+                value={draft.grouping_count ?? circ.spec.grouping_count}
+                onChange={(e) => {
+                  const v = Number.parseInt(e.target.value, 10)
+                  if (Number.isFinite(v) && v >= 1) {
+                    onPatchCircuit(cid, {
+                      grouping_count: v === circ.spec.grouping_count ? undefined : v,
+                    })
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="row2">
+            <div>
+              <label className="field-label" htmlFor="inspCircBreaker">
+                Breaker In (A)
+              </label>
+              <select
+                id="inspCircBreaker"
+                className="select mono"
+                value={draft.breaker_in_a ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    breaker_in_a: e.target.value ? Number.parseInt(e.target.value, 10) : undefined,
+                  })
+                }
+              >
+                <option value="">Auto ({circ.breaker_in_a}A)</option>
+                {STANDARD_BREAKERS.map((a) => (
+                  <option key={a} value={a}>
+                    {a} A
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="inspCircCurve">
+                Curve
+              </label>
+              <select
+                id="inspCircCurve"
+                className="select"
+                value={draft.breaker_curve ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    breaker_curve: (e.target.value || undefined) as 'B' | 'C' | 'D' | undefined,
+                  })
+                }
+              >
+                <option value="">Auto ({circ.breaker_curve})</option>
+                <option value="B">Type B</option>
+                <option value="C">Type C</option>
+                <option value="D">Type D</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="row2">
+            <div>
+              <label className="field-label" htmlFor="inspCircCable">
+                Cable (mm²)
+              </label>
+              <select
+                id="inspCircCable"
+                className="select mono"
+                value={draft.cable_mm2 ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    cable_mm2: e.target.value ? Number.parseFloat(e.target.value) : undefined,
+                  })
+                }
+              >
+                <option value="">Auto ({circ.cable_mm2}mm²)</option>
+                {STANDARD_CABLES.map((mm2) => (
+                  <option key={mm2} value={mm2}>
+                    {mm2} mm²
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="inspCircLen">
+                Length (m)
+              </label>
+              <input
+                id="inspCircLen"
+                type="number"
+                className="input mono"
+                step="0.5"
+                min={1}
+                placeholder={circ.spec.length_m.toFixed(1)}
+                value={draft.length_m ?? ''}
+                onChange={(e) => {
+                  const v = Number.parseFloat(e.target.value)
+                  onPatchCircuit(cid, { length_m: Number.isFinite(v) && v > 0 ? v : undefined })
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="insp-btn-row">
+          <button
+            type="button"
+            className="btn btn-accent btn-xs"
+            style={{ flex: 1 }}
+            onClick={onJumpToDrawings}
+          >
+            {dict.highlightOnPlan}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            style={{ flex: 1 }}
+            onClick={onJumpToSld}
+          >
+            {dict.viewOnSld}
+          </button>
+        </div>
+
+        {boundDevices.length > 0 && (
+          <div className="insp-card">
+            <div className="insp-card-hdr">
+              <span>Connected Devices ({boundDevices.length})</span>
+            </div>
+            <div className="insp-device-list">
+              {boundDevices.slice(0, 12).map((d) => (
+                <button
+                  key={d.device_id}
+                  type="button"
+                  className="insp-list-btn"
+                  onClick={() => onSelect({ kind: 'device', deviceId: d.device_id })}
+                >
+                  <span>{d.label}</span>
+                  <span className="mono">{d.room_id}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // 4. BOARD INSPECTOR
+  if (selection.kind === 'board') {
+    const board = design.din_rail_boards?.find((b) => b.board_id === selection.boardId)
+    const boardCircuits = design.circuits.filter(
+      (c) => (c.spec.board_id ?? design.building.db_anchor?.id ?? 'DB1') === selection.boardId,
+    )
+    return (
+      <div className="inspector-body" id="propertyInspector" data-inspector-kind="board">
+        <div className="insp-top-row">
+          <div>
+            <div className="insp-kicker">DISTRIBUTION BOARD · {board?.floor ?? 'GF'}</div>
+            <h3 className="insp-title">{selection.boardId}</h3>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => onSelect({ kind: 'none' })}
+          >
+            ✕
+          </button>
+        </div>
+        {board && (
+          <div className="insp-card">
+            <div className="insp-kv-grid">
+              <div className="insp-kv">
+                <span>DIN Modules</span>
+                <strong className="mono">
+                  {board.total_modules_used}/{board.total_modules_capacity}M
+                </strong>
+              </div>
+              <div className="insp-kv">
+                <span>Spare</span>
+                <strong className="mono">{board.spare_pct.toFixed(0)}%</strong>
+              </div>
+              <div className="insp-kv">
+                <span>Thermal</span>
+                <span className={`badge ${board.thermal_pass ? 'b-pass' : 'b-fail'}`}>
+                  {board.thermal_pass ? 'PASS' : 'CHECK'}
+                </span>
+              </div>
+              <div className="insp-kv">
+                <span>Selectivity</span>
+                <span className={`badge ${board.selectivity_pass ? 'b-pass' : 'b-warn'}`}>
+                  {board.selectivity_pass ? 'PASS' : 'CHECK'}
+                </span>
+              </div>
+            </div>
+            {board.enclosure_spec && (
+              <div className="insp-muted" style={{ marginTop: '6px' }}>
+                {board.enclosure_spec}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="insp-card">
+          <div className="insp-card-hdr">
+            <span>Outgoing Circuits ({boardCircuits.length})</span>
+          </div>
+          <div className="insp-device-list">
+            {boardCircuits.map((c) => (
+              <button
+                key={c.spec.circuit_id}
+                type="button"
+                className="insp-list-btn"
+                onClick={() => onSelect({ kind: 'circuit', circuitId: c.spec.circuit_id })}
+              >
+                <span>
+                  <strong>{c.spec.circuit_id}</strong> {c.spec.description}
+                </span>
+                <span className="mono">{c.breaker_in_a}A</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  // 5. DEFAULT PROJECT OVERVIEW
+  const blockers = design.review_flags.filter((f) => f.severity === 'blocker')
+  const warnings = design.review_flags.filter((f) => f.severity === 'warning')
+  const topFlags = [...blockers, ...warnings].slice(0, 6)
+  const luxOk = design.lumen_checks?.filter((l) => l.compliant).length ?? 0
+  const luxTot = design.lumen_checks?.length ?? 0
+
+  return (
+    <div className="inspector-body" id="propertyInspector" data-inspector-kind="overview">
+      <div className="insp-hdr">{dict.inspectorOverview}</div>
+      <p className="insp-muted">{dict.inspectorClickHint}</p>
+
+      <div className="insp-kv-grid">
+        <div className="insp-kv">
+          <span>Rooms</span>
+          <strong className="mono">{design.building.rooms.length}</strong>
+        </div>
+        <div className="insp-kv">
+          <span>Devices</span>
+          <strong className="mono">{spatial.devices.length}</strong>
+        </div>
+        <div className="insp-kv">
+          <span>Circuits</span>
+          <strong className="mono">{design.circuits.length}</strong>
+        </div>
+        <div className="insp-kv">
+          <span>Lux Pass</span>
+          <strong className="mono">
+            {luxOk}/{luxTot}
+          </strong>
+        </div>
+      </div>
+
+      {design.din_rail_boards && design.din_rail_boards.length > 0 && (
+        <div className="insp-card">
+          <div className="insp-card-hdr">
+            <span>{dict.dinBoardsLabel}</span>
+          </div>
+          <div className="insp-device-list">
+            {design.din_rail_boards.map((b) => {
+              const pct = Math.min(100, Math.round((b.total_modules_used / Math.max(b.total_modules_capacity, 1)) * 100))
+              return (
+                <button
+                  key={b.board_id}
+                  type="button"
+                  className="insp-board-row"
+                  onClick={() => onSelect({ kind: 'board', boardId: b.board_id })}
+                >
+                  <div className="insp-board-top">
+                    <strong>{b.board_id}</strong>
+                    <span className="mono">
+                      {b.total_modules_used}/{b.total_modules_capacity}M ({b.spare_pct.toFixed(0)}% spare)
+                    </span>
+                  </div>
+                  <div className="phase-track">
+                    <div
+                      className="phase-fill"
+                      style={{
+                        width: `${pct}%`,
+                        background: pct > 85 ? 'var(--warn-border)' : 'var(--accent)',
+                      }}
+                    />
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {topFlags.length > 0 && (
+        <div className="insp-card">
+          <div className="insp-card-hdr">
+            <span>
+              Active Review Flags ({blockers.length}B / {warnings.length}W)
+            </span>
+          </div>
+          <div className="insp-flag-list">
+            {topFlags.map((fl, i) => (
+              <div key={`${fl.code}-${i}`} className="insp-flag-item">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                  <span className={`badge ${fl.severity === 'blocker' ? 'b-fail' : 'b-warn'}`}>
+                    {fl.severity}
+                  </span>
+                  <strong style={{ fontSize: '11px' }}>{fl.code}</strong>
+                </div>
+                <p>{fl.message}</p>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {fl.circuit_id && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() =>
+                        onSelect({ kind: 'circuit', circuitId: fl.circuit_id as string })
+                      }
+                    >
+                      Inspect {fl.circuit_id}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() =>
+                      onSearchKnowledge(fl.regulation_ref || fl.code.replace(/_/g, ' '))
+                    }
+                  >
+                    KB Lookup
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

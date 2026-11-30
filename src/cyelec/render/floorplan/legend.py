@@ -8,6 +8,7 @@ from cyelec.render.floorplan.symbols import (
     SvgDiscipline,
 )
 from cyelec.render.svg_utils import esc as _esc
+from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 
 
 def _floorplan_legend_content(
@@ -188,6 +189,7 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
     draw_w = ctx.draw_w
     parts = ctx.parts
     # 9. Legend + Standard Mounting Heights Sidebar
+    s_leg = len(parts)
     lx = pad_left + draw_w + 22.0
     ly = pad_top
     leg_hdr, legend_items, mh_hdr, mh_lines, lux_hdr = _floorplan_legend_content(
@@ -248,3 +250,4 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
                 f'  <text x="{lx + 168:.0f}" y="{hy + 45:.0f}" class="leg-txt">500+ lx</text>',
             ]
         )
+    _tag_svg_lines(parts, s_leg, {"data-layer": "legend"})

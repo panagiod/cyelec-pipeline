@@ -17,6 +17,7 @@ from cyelec.models.electrical import (
 )
 from cyelec.render.i18n import format_branding_line, t, t_pair
 from cyelec.render.svg_utils import esc as _esc
+from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 from cyelec.render.text_fit import fit_text_lines, wrap_text_chars
 from cyelec.solver.eac_compliance import eac_main_feeder_spec, iec_din_incomer_rating_a
 from cyelec.solver.residential_engineering import is_spd_type12_required
@@ -588,6 +589,7 @@ def _render_sld_final_feeders(
         kw_y = load_y - 2 + max_desc_lines * desc_lh + 1
         badge_y = kw_y + 8
 
+        s_circ = len(parts)
         parts.extend(
             [
                 # Tap dot on busbar
@@ -690,6 +692,9 @@ def _render_sld_final_feeders(
                     f'class="{status_cls}">{status_txt}</text>'
                 ),
             ]
+        )
+        _tag_svg_lines(
+            parts, s_circ, {"data-circuit-id": s.circuit_id, "data-board-id": s.board_id}
         )
 
 

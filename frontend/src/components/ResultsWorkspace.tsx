@@ -1,29 +1,21 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import type {
   AnchorTarget,
   AuthSession,
   BlueprintCrossCheckSnapshot,
+  CadLayerKey,
+  CadOverridesState,
+  CadSelection,
+  CadTool,
+  CircuitOverrideDraft,
   EngineeringFormState,
   SolvePreviewEnvelope,
+  WorkbenchTabId,
 } from '../types/cyelec'
 import { SvgSheetViewer } from './SvgSheetViewer'
 import { WorkspacePanel } from './WorkspacePanel'
-
-type TabId =
-  | 'circuits'
-  | 'drawings'
-  | 'site'
-  | 'sld'
-  | 'riser'
-  | 'selectivity'
-  | 'boards'
-  | 'details'
-  | 'boq'
-  | 'flags'
-  | 'workspace'
-  | 'guide'
 
 type PlanSheet = 'combined' | 'lighting' | 'heatmap' | 'power' | 'elv'
 
@@ -33,18 +25,34 @@ interface ResultsWorkspaceProps {
   data: SolvePreviewEnvelope | null
   form: EngineeringFormState
   session: AuthSession
+  activeTab: WorkbenchTabId
+  onActiveTabChange: (tab: WorkbenchTabId) => void
   blueprintCrossCheck?: BlueprintCrossCheckSnapshot | null
-  phaseOverrides: Record<string, string>
-  cgOverrides: Record<string, number>
+  overrides: CadOverridesState
   pendingEditsCount: number
-  onPhaseOverrideChange: (circuitId: string, phase: string) => void
-  onCgOverrideChange: (circuitId: string, cg: number) => void
+  canUndo: boolean
+  canRedo: boolean
+  selection: CadSelection
+  activeTool: CadTool
+  placeDeviceType: string
+  hiddenLayers: Partial<Record<CadLayerKey, boolean>>
+  onSelect: (sel: CadSelection) => void
+  onToolChange: (tool: CadTool) => void
+  onToggleLayer: (key: CadLayerKey) => void
+  onOpenLayersPalette: () => void
+  onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
   onApplyOverrides: () => void
   onResetOverrides: () => void
+  onUndo: () => void
+  onRedo: () => void
+  onPlaceAt: (xMm: number, yMm: number, roomId: string) => void
+  onMoveAt: (xMm: number, yMm: number) => void
   onRelocateAnchor: (anchor: AnchorTarget, xMm: number, yMm: number) => void
+  onCursorMm: (coords: { xMm: number; yMm: number } | null) => void
   onApiKeyChange: (apiKey: string) => void
   onFormChange: <K extends keyof EngineeringFormState>(key: K, value: EngineeringFormState[K]) => void
   onOpenFullscreen: (title: string, svg: string) => void
+  onSearchKnowledge: (q: string) => void
   onStatus: (msg: string, tone: '' | 'ok' | 'err') => void
 }
 
@@ -67,51 +75,66 @@ export function ResultsWorkspace({
   data,
   form,
   session,
+  activeTab,
+  onActiveTabChange,
   blueprintCrossCheck = null,
-  phaseOverrides,
-  cgOverrides,
+  overrides,
   pendingEditsCount,
-  onPhaseOverrideChange,
-  onCgOverrideChange,
+  canUndo,
+  canRedo,
+  selection,
+  activeTool,
+  placeDeviceType,
+  hiddenLayers,
+  onSelect,
+  onToolChange,
+  onToggleLayer,
+  onOpenLayersPalette,
+  onPatchCircuit,
   onApplyOverrides,
   onResetOverrides,
+  onUndo,
+  onRedo,
+  onPlaceAt,
+  onMoveAt,
   onRelocateAnchor,
+  onCursorMm,
   onApiKeyChange,
   onFormChange,
   onOpenFullscreen,
+  onSearchKnowledge,
   onStatus,
 }: ResultsWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<TabId>('circuits')
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [relocateMode, setRelocateMode] = useState<boolean>(false)
   const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
+  const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
   const [compareSource, setCompareSource] = useState<boolean>(false)
   const [compareFloorIdx, setCompareFloorIdx] = useState<number>(0)
-  const [hiResSourceUrls, setHiResSourceUrls] = useState<Record<number, string>>({})
-  const lastSourceFileRef = useRef<File | null>(null)
+  const [hiResCache, setHiResCache] = useState<{
+    file: File | null
+    urls: Record<number, string>
+  }>({ file: null, urls: {} })
 
-  // Reset cached high-res comparison images when source PDF changes
-  useEffect(() => {
-    const f = blueprintCrossCheck?.sourceFile ?? null
-    if (f !== lastSourceFileRef.current) {
-      lastSourceFileRef.current = f
-      setHiResSourceUrls({})
-      setCompareFloorIdx(0)
-      setCompareSource(false)
-    }
-  }, [blueprintCrossCheck])
+  const activeSourceFile = blueprintCrossCheck?.sourceFile ?? null
+  const effectiveCompareSource = Boolean(blueprintCrossCheck) && compareSource
+  const activeCacheUrls = hiResCache.file === activeSourceFile ? hiResCache.urls : null
 
   // Lazily fetch high-resolution source blueprint page when side-by-side compare is visible
   useEffect(() => {
-    if (!compareSource || !blueprintCrossCheck) return
+    if (!effectiveCompareSource || !blueprintCrossCheck) return
     const fl = blueprintCrossCheck.floors[compareFloorIdx] ?? blueprintCrossCheck.floors[0]
-    if (!fl || hiResSourceUrls[fl.pageNo]) return
+    if (!fl || (activeCacheUrls && activeCacheUrls[fl.pageNo])) return
     let cancelled = false
     const ac = new AbortController()
-    pdfPageImageApi(blueprintCrossCheck.sourceFile, fl.pageNo, session, ac.signal)
+    const targetFile = blueprintCrossCheck.sourceFile
+    pdfPageImageApi(targetFile, fl.pageNo, session, ac.signal)
       .then((res) => {
         if (!cancelled) {
-          setHiResSourceUrls((prev) => ({ ...prev, [fl.pageNo]: res.image_data_url }))
+          setHiResCache((prev) => ({
+            file: targetFile,
+            urls: { ...(prev.file === targetFile ? prev.urls : {}), [fl.pageNo]: res.image_data_url },
+          }))
         }
       })
       .catch(() => {
@@ -121,7 +144,8 @@ export function ResultsWorkspace({
       cancelled = true
       ac.abort()
     }
-  }, [compareSource, compareFloorIdx, blueprintCrossCheck, hiResSourceUrls, session])
+  }, [effectiveCompareSource, compareFloorIdx, blueprintCrossCheck, activeCacheUrls, session])
+  const hiResSourceUrls = activeCacheUrls ?? {}
 
   const design = data?.result.design
   const spatial = data?.result.spatial
@@ -129,7 +153,7 @@ export function ResultsWorkspace({
   const warnings = design?.review_flags.filter((f) => f.severity === 'warning').length ?? 0
   const infos = design?.review_flags.filter((f) => f.severity === 'info').length ?? 0
 
-  const phaseA = design?.phase_balance.phase_currents_a ?? { L1: 0, L2: 0, L3: 0 }
+  const phaseA = design?.phase_balance?.phase_currents_a ?? { L1: 0, L2: 0, L3: 0 }
   const maxPhaseA = Math.max(phaseA.L1, phaseA.L2, phaseA.L3, 1)
 
   const anchorLabelMap: Record<AnchorTarget, string> = {
@@ -222,7 +246,7 @@ export function ResultsWorkspace({
     (Boolean(design?.boq.tender_blank_rates) ||
       (form.tenderBlankRates && (design?.boq.grand_total_eur ?? 0) === 0))
 
-  const tabIdAttr = (id: TabId): string => {
+  const tabIdAttr = (id: WorkbenchTabId): string => {
     switch (id) {
       case 'flags':
         return 'tabBtnFlags'
@@ -237,12 +261,14 @@ export function ResultsWorkspace({
     }
   }
 
+  const gateAccent = blockers > 0 ? 'kpi-err' : warnings > 0 ? 'kpi-warn' : 'kpi-ok'
+
   return (
     <main className="wb-main" id="resultsSection">
       <div className="kpi-grid">
-        <div className="kpi-card">
+        <div className="kpi-card kpi-navy">
           <div className="k-lbl">{dict.kpiSupply}</div>
-          <div className="k-val" id="kpiSupply">
+          <div className="k-val mono" id="kpiSupply">
             {design
               ? `${design.eac_compliance.recommended_supply_tier}${
                   design.eac_compliance.supply_tier_utilization_pct !== undefined
@@ -254,7 +280,7 @@ export function ResultsWorkspace({
         </div>
         <div className="kpi-card">
           <div className="k-lbl">{dict.kpiLoad}</div>
-          <div className="k-val" id="kpiLoad">
+          <div className="k-val mono" id="kpiLoad">
             {design
               ? `${design.eac_compliance.total_diversified_kva.toFixed(2)} / ${design.eac_compliance.total_connected_kva.toFixed(2)} kVA`
               : '—'}
@@ -262,15 +288,15 @@ export function ResultsWorkspace({
         </div>
         <div className="kpi-card">
           <div className="k-lbl">{dict.kpiBalance}</div>
-          <div className="k-val" id="kpiBalance">
+          <div className="k-val mono" id="kpiBalance">
             {design && spatial
-              ? `${design.phase_balance.imbalance_pct.toFixed(2)}% | ${spatial.total_conduit_m.toFixed(1)} m`
+              ? `${(design.phase_balance?.imbalance_pct ?? 0).toFixed(2)}% | ${spatial.total_conduit_m.toFixed(1)} m`
               : '—'}
           </div>
         </div>
         <div className="kpi-card">
           <div className="k-lbl">{dict.kpiBoq}</div>
-          <div className="k-val" id="kpiBoq">
+          <div className="k-val mono" id="kpiBoq">
             {design
               ? isUnpricedTender
                 ? dict.unpricedTender
@@ -281,9 +307,9 @@ export function ResultsWorkspace({
               : '—'}
           </div>
         </div>
-        <div className="kpi-card">
+        <div className={`kpi-card ${gateAccent}`}>
           <div className="k-lbl">{dict.kpiGate}</div>
-          <div className="k-val" id="kpiGate">
+          <div className="k-val mono" id="kpiGate">
             {design ? `${blockers} Blk / ${warnings} Wrn / ${infos} Info` : '—'}
           </div>
         </div>
@@ -292,14 +318,29 @@ export function ResultsWorkspace({
       {pendingEditsCount > 0 && (
         <div
           id="pendingEditsBar"
-          className="alert-card alert-warn"
-          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+          className="alert-card alert-warn pending-bar"
         >
           <span>
             <strong>{pendingEditsCount}</strong> {dict.pendingOverrides}
           </span>
-          <div style={{ display: 'flex', gap: '6px' }}>
-            <button type="button" className="btn btn-primary btn-xs" onClick={onApplyOverrides}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              disabled={!canUndo}
+              onClick={onUndo}
+            >
+              ↶ {dict.undoBtn}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              disabled={!canRedo}
+              onClick={onRedo}
+            >
+              ↷ {dict.redoBtn}
+            </button>
+            <button type="button" className="btn btn-primary btn-xs" style={{ width: 'auto' }} onClick={onApplyOverrides}>
               {dict.applyOverrides}
             </button>
             <button type="button" className="btn btn-secondary btn-xs" onClick={onResetOverrides}>
@@ -325,7 +366,7 @@ export function ResultsWorkspace({
               ['flags', `${dict.tabFlags} (${blockers}B/${warnings}W)`],
               ['workspace', dict.tabWorkspace],
               ['guide', dict.tabGuide],
-            ] as Array<[TabId, string]>
+            ] as Array<[WorkbenchTabId, string]>
           ).map(([id, label]) => (
             <button
               key={id}
@@ -334,7 +375,7 @@ export function ResultsWorkspace({
               role="tab"
               aria-selected={activeTab === id}
               className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
-              onClick={() => setActiveTab(id)}
+              onClick={() => onActiveTabChange(id)}
             >
               {label}
             </button>
@@ -416,7 +457,7 @@ export function ResultsWorkspace({
                     }`}
                     style={{ border: 'none', cursor: 'pointer' }}
                     onClick={() => {
-                      setActiveTab('drawings')
+                      onActiveTabChange('drawings')
                       setCompareSource(true)
                     }}
                   >
@@ -452,12 +493,20 @@ export function ResultsWorkspace({
                       </thead>
                       <tbody>
                         {design.lumen_checks.map((pc) => (
-                          <tr key={pc.room_id}>
+                          <tr
+                            key={pc.room_id}
+                            className={
+                              selection.kind === 'room' && selection.roomId === pc.room_id
+                                ? 'row-selected'
+                                : 'row-clickable'
+                            }
+                            onClick={() => onSelect({ kind: 'room', roomId: pc.room_id })}
+                          >
                             <td>{pc.room_label || pc.room_id}</td>
-                            <td>{pc.luminaire_count}</td>
-                            <td>{pc.target_lux}</td>
-                            <td>{pc.achieved_lux.toFixed(0)}</td>
-                            <td>
+                            <td className="mono">{pc.luminaire_count}</td>
+                            <td className="mono">{pc.target_lux}</td>
+                            <td className="mono">{pc.achieved_lux.toFixed(0)}</td>
+                            <td className="mono">
                               {pc.uniformity_u0 !== null && pc.uniformity_u0 !== undefined
                                 ? pc.uniformity_u0.toFixed(2)
                                 : '—'}
@@ -498,8 +547,15 @@ export function ResultsWorkspace({
                   {design.circuits.map((c) => {
                     const cid = c.spec.circuit_id
                     const is3p = c.phase === '3P'
+                    const draft = overrides.circuitOverrides[cid]
+                    const isSelected = selection.kind === 'circuit' && selection.circuitId === cid
                     return (
-                      <tr key={cid}>
+                      <tr
+                        key={cid}
+                        className={isSelected ? 'row-selected' : 'row-clickable'}
+                        data-circuit-row={cid}
+                        onClick={() => onSelect({ kind: 'circuit', circuitId: cid })}
+                      >
                         <td>
                           <strong>{cid}</strong>
                           {c.board_way_ref && (
@@ -510,15 +566,23 @@ export function ResultsWorkspace({
                         </td>
                         <td>{c.spec.board_id ?? 'DB1'}</td>
                         <td>{c.spec.description}</td>
-                        <td>
+                        <td onClick={(e) => e.stopPropagation()}>
                           {is3p ? (
                             <span className="badge b-info">3P</span>
                           ) : (
                             <select
                               className="select"
                               style={{ padding: '2px 4px', fontSize: '11px', minWidth: '82px' }}
-                              value={phaseOverrides[cid] ?? ''}
-                              onChange={(e) => onPhaseOverrideChange(cid, e.target.value)}
+                              value={draft?.phase ?? ''}
+                              onChange={(e) =>
+                                onPatchCircuit(cid, {
+                                  phase: (e.target.value || undefined) as
+                                    | 'L1'
+                                    | 'L2'
+                                    | 'L3'
+                                    | undefined,
+                                })
+                              }
                             >
                               <option value="">Auto ({c.phase})</option>
                               <option value="L1">L1</option>
@@ -527,31 +591,35 @@ export function ResultsWorkspace({
                             </select>
                           )}
                         </td>
-                        <td>
+                        <td onClick={(e) => e.stopPropagation()}>
                           <input
-                            className="input"
+                            className="input mono"
                             style={{ width: '54px', padding: '2px 4px', fontSize: '11px' }}
                             type="number"
                             step="1"
                             min="1"
                             max="12"
-                            value={cgOverrides[cid] ?? c.spec.grouping_count}
+                            value={draft?.grouping_count ?? c.spec.grouping_count}
                             onChange={(e) => {
                               const val = Number.parseInt(e.target.value, 10)
-                              if (Number.isFinite(val) && val >= 1) onCgOverrideChange(cid, val)
+                              if (Number.isFinite(val) && val >= 1) {
+                                onPatchCircuit(cid, {
+                                  grouping_count: val === c.spec.grouping_count ? undefined : val,
+                                })
+                              }
                             }}
                           />
                         </td>
-                        <td>{c.spec.design_current_ib_a.toFixed(2)}</td>
+                        <td className="mono">{c.spec.design_current_ib_a.toFixed(2)}</td>
                         <td>{c.device_label}</td>
-                        <td>
+                        <td className="mono">
                           {c.cable_mm2}/{c.cpc_mm2}
                         </td>
-                        <td>{c.spec.length_m.toFixed(1)}</td>
-                        <td>
+                        <td className="mono">{c.spec.length_m.toFixed(1)}</td>
+                        <td className="mono">
                           {c.iz_derated_a.toFixed(1)}/{c.required_iz_a.toFixed(1)}
                         </td>
-                        <td>{c.voltage_drop_pct.toFixed(2)}%</td>
+                        <td className="mono">{c.voltage_drop_pct.toFixed(2)}%</td>
                         <td>
                           <span className={`badge ${c.overall_pass ? 'b-pass' : 'b-fail'}`}>
                             {c.overall_pass ? 'PASS' : 'FAIL'}
@@ -573,16 +641,112 @@ export function ResultsWorkspace({
           const activeSrcImg = activeSrcFloor
             ? hiResSourceUrls[activeSrcFloor.pageNo] ?? activeSrcFloor.thumbnailUrl
             : ''
+
+          const cadToolStrip = (
+            <div className="cad-tool-strip" id="cadToolStrip">
+              <div className="cad-tool-group" role="group" aria-label="CAD Drafting Tools">
+                <button
+                  id="cadToolSelect"
+                  type="button"
+                  className={`btn btn-xs ${activeTool === 'select' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setRelocateMode(false)
+                    onToolChange('select')
+                  }}
+                >
+                  ↖ {dict.toolSelect}
+                </button>
+                <button
+                  id="cadToolPlace"
+                  type="button"
+                  className={`btn btn-xs ${activeTool === 'place' ? 'btn-accent' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setRelocateMode(false)
+                    onToolChange('place')
+                    onOpenLayersPalette()
+                  }}
+                >
+                  ＋ {dict.toolPlace} ({placeDeviceType.replace(/_/g, ' ')})
+                </button>
+                <button
+                  id="cadToolMove"
+                  type="button"
+                  className={`btn btn-xs ${activeTool === 'move' ? 'btn-accent' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setRelocateMode(false)
+                    onToolChange('move')
+                  }}
+                >
+                  ✥ {dict.toolMove}
+                </button>
+                <button
+                  id="cadToolMeasure"
+                  type="button"
+                  className={`btn btn-xs ${activeTool === 'measure' ? 'btn-accent' : 'btn-secondary'}`}
+                  onClick={() => {
+                    setRelocateMode(false)
+                    onToolChange('measure')
+                  }}
+                >
+                  📏 {dict.toolMeasure}
+                </button>
+              </div>
+
+              <div className="cad-tool-group">
+                {(
+                  [
+                    ['conduits', 'Conduits'],
+                    ['wet_zones', 'Wet Zones'],
+                    ['labels', 'Labels'],
+                    ['legend', 'Legend'],
+                  ] as Array<[CadLayerKey, string]>
+                ).map(([lk, lbl]) => (
+                  <button
+                    key={lk}
+                    type="button"
+                    className={`layer-quick-pill ${hiddenLayers[lk] ? 'is-off' : 'is-on'}`}
+                    data-quick-layer={lk}
+                    onClick={() => onToggleLayer(lk)}
+                  >
+                    {hiddenLayers[lk] ? '○' : '●'} {lbl}
+                  </button>
+                ))}
+                <button
+                  id="btnSplitPlanSld"
+                  type="button"
+                  className={`btn btn-xs ${splitPlanSld ? 'btn-accent' : 'btn-secondary'}`}
+                  onClick={() => setSplitPlanSld((v) => !v)}
+                >
+                  ◫ {splitPlanSld ? dict.hideSplit : dict.splitPlanSld}
+                </button>
+              </div>
+            </div>
+          )
+
+          const solvedDevIds = new Set((spatial?.devices ?? []).map((d) => d.device_id))
+          const unappliedCustomDevices = overrides.customDevices.filter(
+            (d) => !solvedDevIds.has(d.device_id),
+          )
+
           const drawingViewer = (
             <SvgSheetViewer
               id="floorplanSvg"
               title={`Drawing Sheet (${planSheet.toUpperCase()})`}
               svgMarkup={activeDrawingSvg}
+              isFloorplan
+              activeTool={activeTool}
               relocateActive={relocateMode}
+              selection={selection}
+              hiddenLayers={hiddenLayers}
+              pendingCustomDevices={unappliedCustomDevices}
+              onSelectEntity={onSelect}
+              onPlaceAt={onPlaceAt}
+              onMoveAt={onMoveAt}
               onRelocateClick={(xMm, yMm) => {
                 onRelocateAnchor(anchorTarget, xMm, yMm)
                 setRelocateMode(false)
               }}
+              onCursorMm={onCursorMm}
               onOpenFullscreen={onOpenFullscreen}
               extraToolbar={
                 <>
@@ -630,10 +794,10 @@ export function ResultsWorkspace({
                     <button
                       id="btnToggleSourceCompare"
                       type="button"
-                      className={`btn btn-xs ${compareSource ? 'btn-active' : 'btn-secondary'}`}
+                      className={`btn btn-xs ${effectiveCompareSource ? 'btn-active' : 'btn-secondary'}`}
                       onClick={() => setCompareSource((v) => !v)}
                     >
-                      {compareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
+                      {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
                     </button>
                   )}
                   <select
@@ -652,7 +816,10 @@ export function ResultsWorkspace({
                     id="btnDbMode"
                     type="button"
                     className={`btn btn-xs ${relocateMode ? 'btn-active' : 'btn-secondary'}`}
-                    onClick={() => setRelocateMode((m) => !m)}
+                    onClick={() => {
+                      setRelocateMode((m) => !m)
+                      onToolChange('select')
+                    }}
                   >
                     {relocateMode
                       ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
@@ -664,8 +831,11 @@ export function ResultsWorkspace({
               }
             />
           )
+
           return (
             <div>
+              {cadToolStrip}
+
               {blueprintCrossCheck && (
                 <div
                   id="sourceCrossCheckBar"
@@ -717,15 +887,16 @@ export function ResultsWorkspace({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-xs ${compareSource ? 'btn-active' : 'btn-primary'}`}
+                    className={`btn btn-xs ${effectiveCompareSource ? 'btn-active' : 'btn-primary'}`}
+                    style={{ width: 'auto' }}
                     onClick={() => setCompareSource((v) => !v)}
                   >
-                    {compareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
+                    {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
                   </button>
                 </div>
               )}
 
-              {compareSource && blueprintCrossCheck && activeSrcFloor ? (
+              {effectiveCompareSource && blueprintCrossCheck && activeSrcFloor ? (
                 <div id="sourceCompareSplit" className="cc-split-grid">
                   <div className="cc-source-pane">
                     <div className="cc-source-hdr">
@@ -778,13 +949,27 @@ export function ResultsWorkspace({
                           alt={`${dict.ccSourcePlanHdr} ${activeSrcFloor.floor}`}
                         />
                       ) : (
-                        <div style={{ padding: '24px', color: 'var(--slate-600)' }}>
+                        <div style={{ padding: '24px', color: 'var(--slate-500)' }}>
                           Loading source plan...
                         </div>
                       )}
                     </div>
                   </div>
                   <div>{drawingViewer}</div>
+                </div>
+              ) : splitPlanSld ? (
+                <div className="cad-split-grid" id="splitPlanSldGrid">
+                  <div>{drawingViewer}</div>
+                  <div>
+                    <SvgSheetViewer
+                      id="splitSldSvg"
+                      title="E-201 SLD (Linked)"
+                      svgMarkup={data.sld_svg}
+                      selection={selection}
+                      onSelectEntity={onSelect}
+                      onOpenFullscreen={onOpenFullscreen}
+                    />
+                  </div>
                 </div>
               ) : (
                 drawingViewer
@@ -807,6 +992,8 @@ export function ResultsWorkspace({
             id="sldSvg"
             title="E-201 Single-Line Diagram"
             svgMarkup={data.sld_svg}
+            selection={selection}
+            onSelectEntity={onSelect}
             onOpenFullscreen={onOpenFullscreen}
           />
         )}
@@ -909,16 +1096,16 @@ export function ResultsWorkspace({
                         </tr>
                         {items.map((it) => (
                           <tr key={`${sec}-${it.item_no}`}>
-                            <td style={{ fontFamily: 'var(--font-mono)' }}>{it.item_no}</td>
+                            <td className="mono">{it.item_no}</td>
                             <td>
                               {form.reportLanguage === 'el' && it.description_el
                                 ? it.description_el
                                 : it.description_en}
                             </td>
                             <td>{it.unit}</td>
-                            <td>{it.quantity}</td>
-                            <td>{it.unit_rate_eur.toFixed(2)}</td>
-                            <td>{it.total_eur.toFixed(2)}</td>
+                            <td className="mono">{it.quantity}</td>
+                            <td className="mono">{it.unit_rate_eur.toFixed(2)}</td>
+                            <td className="mono">{it.total_eur.toFixed(2)}</td>
                           </tr>
                         ))}
                       </Fragment>
@@ -928,19 +1115,25 @@ export function ResultsWorkspace({
                     <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
                       Subtotal (excl. VAT)
                     </td>
-                    <td style={{ fontWeight: 700 }}>€{design.boq.subtotal_eur.toFixed(2)}</td>
+                    <td className="mono" style={{ fontWeight: 700 }}>
+                      €{design.boq.subtotal_eur.toFixed(2)}
+                    </td>
                   </tr>
                   <tr className="boq-total-row">
                     <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
                       VAT ({Math.round(design.boq.vat_rate * 100)}%)
                     </td>
-                    <td style={{ fontWeight: 700 }}>€{design.boq.vat_eur.toFixed(2)}</td>
+                    <td className="mono" style={{ fontWeight: 700 }}>
+                      €{design.boq.vat_eur.toFixed(2)}
+                    </td>
                   </tr>
                   <tr className="boq-total-row">
                     <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
                       Grand Total
                     </td>
-                    <td style={{ fontWeight: 700 }}>€{design.boq.grand_total_eur.toFixed(2)}</td>
+                    <td className="mono" style={{ fontWeight: 700 }}>
+                      €{design.boq.grand_total_eur.toFixed(2)}
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -961,23 +1154,47 @@ export function ResultsWorkspace({
                       : 'alert-info'
                 }`}
               >
-                <div>
-                  <span
-                    className={`badge ${
-                      fl.severity === 'blocker'
-                        ? 'b-fail'
-                        : fl.severity === 'warning'
-                          ? 'b-warn'
-                          : 'b-info'
-                    }`}
-                    style={{ marginRight: '6px' }}
-                  >
-                    {fl.severity.toUpperCase()}
-                  </span>
-                  <strong>{fl.code}</strong>
-                  {fl.standard_ref && (
-                    <span style={{ marginLeft: '6px', opacity: 0.78 }}>({fl.standard_ref})</span>
-                  )}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <span
+                      className={`badge ${
+                        fl.severity === 'blocker'
+                          ? 'b-fail'
+                          : fl.severity === 'warning'
+                            ? 'b-warn'
+                            : 'b-info'
+                      }`}
+                      style={{ marginRight: '6px' }}
+                    >
+                      {fl.severity.toUpperCase()}
+                    </span>
+                    <strong>{fl.code}</strong>
+                    {(fl.regulation_ref || fl.standard_ref) && (
+                      <span style={{ marginLeft: '6px', opacity: 0.78 }}>
+                        ({fl.regulation_ref || fl.standard_ref})
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    {fl.circuit_id && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => onSelect({ kind: 'circuit', circuitId: fl.circuit_id as string })}
+                      >
+                        Inspect {fl.circuit_id}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() =>
+                        onSearchKnowledge(fl.regulation_ref || fl.standard_ref || fl.code.replace(/_/g, ' '))
+                      }
+                    >
+                      KB Lookup
+                    </button>
+                  </div>
                 </div>
                 <span>{fl.message}</span>
               </div>

@@ -2,10 +2,14 @@ import type {
   AuthSession,
   AutoDetectedBlueprintResponse,
   BenchmarkId,
+  CadOverridesState,
   DxfLayerInfo,
   EngineeringFormState,
   ExportedFloorDxf,
   FloorRowSpec,
+  KnowledgeReferencesResponse,
+  KnowledgeRoomResponse,
+  KnowledgeSearchResponse,
   PdfPageImageResponse,
   PdfPreflightResult,
   SolvePreviewEnvelope,
@@ -59,9 +63,7 @@ async function requestJson<T>(
 
 export function buildOverridesPayload(
   form: EngineeringFormState,
-  phaseOverrides: Record<string, string>,
-  groupingOverrides: Record<string, number>,
-  anchorOverrides: Partial<Record<'db' | 'meter' | 'earth' | 'telecom', [number, number]>>,
+  cadOverrides: CadOverridesState,
 ) {
   const numOrUndef = (v: string): number | undefined => {
     const n = Number.parseFloat(v)
@@ -69,14 +71,30 @@ export function buildOverridesPayload(
   }
 
   const circuitOverrides: Record<string, Record<string, unknown>> = {}
-  const allCids = new Set([...Object.keys(phaseOverrides), ...Object.keys(groupingOverrides)])
-  for (const cid of allCids) {
+  for (const [cid, draft] of Object.entries(cadOverrides.circuitOverrides)) {
     const entry: Record<string, unknown> = { circuit_id: cid }
-    if (phaseOverrides[cid]) entry.phase = phaseOverrides[cid]
-    if (groupingOverrides[cid] !== undefined) {
-      entry.grouping_count = Math.max(1, Math.round(groupingOverrides[cid]))
+    if (draft.phase) entry.phase = draft.phase
+    if (draft.grouping_count !== undefined) {
+      entry.grouping_count = Math.max(1, Math.round(draft.grouping_count))
     }
-    circuitOverrides[cid] = entry
+    if (draft.breaker_in_a !== undefined && draft.breaker_in_a > 0) {
+      entry.breaker_in_a = draft.breaker_in_a
+    }
+    if (draft.breaker_curve) entry.breaker_curve = draft.breaker_curve
+    if (draft.cable_mm2 !== undefined && draft.cable_mm2 > 0) {
+      entry.cable_mm2 = draft.cable_mm2
+    }
+    if (draft.length_m !== undefined && draft.length_m > 0) {
+      entry.length_m = draft.length_m
+    }
+    if (Object.keys(entry).length > 1) {
+      circuitOverrides[cid] = entry
+    }
+  }
+
+  const movedDevicesMm: Record<string, { x_mm: number; y_mm: number }> = {}
+  for (const [did, pt] of Object.entries(cadOverrides.movedDevicesMm)) {
+    movedDevicesMm[did] = { x_mm: pt[0], y_mm: pt[1] }
   }
 
   const vrvKw = numOrUndef(form.vrvOutdoorKw)
@@ -94,6 +112,12 @@ export function buildOverridesPayload(
     apply_corridor_grouping: form.applyCorridorCg,
     tender_boq_blank_rates: form.tenderBlankRates,
     circuit_overrides: circuitOverrides,
+    room_type_overrides: cadOverrides.roomTypeOverrides,
+    room_ceiling_overrides_mm: cadOverrides.roomCeilingOverridesMm,
+    custom_devices: cadOverrides.customDevices,
+    moved_devices_mm: movedDevicesMm,
+    deleted_device_ids: cadOverrides.deletedDeviceIds,
+    device_circuit_overrides: cadOverrides.deviceCircuitOverrides,
     boq_rate_overrides: {
       vat_rate: form.vatRate,
     },
@@ -143,6 +167,7 @@ export function buildOverridesPayload(
   if (pv !== undefined && pv > 0) overrides.pv_capacity_kva = pv
   const hr = numOrUndef(form.supplyHeadroomPct)
   if (hr !== undefined && hr >= 0) overrides.min_supply_headroom_pct = hr
+  const anchorOverrides = cadOverrides.anchorOverrides
   if (anchorOverrides.db) {
     overrides.db_location_override_mm = {
       x_mm: anchorOverrides.db[0],
@@ -499,4 +524,50 @@ export async function downloadBundleApi(
   }
   if (!resp.ok) throw new ApiError(resp.status, await parseErrorDetail(resp))
   return resp.blob()
+}
+
+export async function knowledgeSearchApi(
+  query: string,
+  session: AuthSession,
+  limit = 10,
+  signal?: AbortSignal,
+): Promise<KnowledgeSearchResponse> {
+  const params = new URLSearchParams({ q: query, limit: String(limit) })
+  const { data } = await requestJson<KnowledgeSearchResponse>(
+    `/v1/knowledge/search?${params.toString()}`,
+    {
+      method: 'GET',
+      headers: buildAuthHeaders(session, false),
+      signal,
+    },
+  )
+  return data
+}
+
+export async function knowledgeRoomApi(
+  roomType: string,
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<KnowledgeRoomResponse> {
+  const { data } = await requestJson<KnowledgeRoomResponse>(
+    `/v1/knowledge/room/${encodeURIComponent(roomType)}`,
+    {
+      method: 'GET',
+      headers: buildAuthHeaders(session, false),
+      signal,
+    },
+  )
+  return data
+}
+
+export async function knowledgeReferencesApi(
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<KnowledgeReferencesResponse> {
+  const { data } = await requestJson<KnowledgeReferencesResponse>('/v1/knowledge/references', {
+    method: 'GET',
+    headers: buildAuthHeaders(session, false),
+    signal,
+  })
+  return data
 }

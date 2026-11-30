@@ -365,13 +365,15 @@ def test_bugs14_to_20_workbench_ui_markup_and_invariants() -> None:
     client = TestClient(app)
     spa = fetch_spa_bundle(client, "/")
 
-    # Responsive grid & breakpoints in built Vite CSS
+    # Responsive grid & 4-Zone CAD Workbench breakpoints in built Vite CSS
     assert ".row2{" in spa.css or ".row2 {" in spa.css
     assert "820px" in spa.css and "@media" in spa.css
     assert "480px" in spa.css
-    assert "wb-sidebar-actions" in spa.css
+    assert "wb-cad-shell" in spa.css
+    assert "wb-right-inspector" in spa.css
+    assert "wb-statusbar" in spa.css
 
-    # Core interactive controls & Stage 5 / BOQ / Auth features in built React JS bundle
+    # Core interactive controls & Stage 5 / BOQ / Auth / CAD v2 features in built React JS bundle
     for token in (
         "Relocate DB1 on Floorplan",
         "briefBox",
@@ -393,6 +395,12 @@ def test_bugs14_to_20_workbench_ui_markup_and_invariants() -> None:
         "SEC 01 — Switchgear",
         "authGateBanner",
         "vat_rate",
+        "modelTreePanel",
+        "layersPalettePanel",
+        "propertyInspector",
+        "knowledgeDrawerPanel",
+        "cadToolStrip",
+        "btnSplitPlanSld",
     ):
         assert token in spa.js, f"Missing expected React SPA token: {token}"
 

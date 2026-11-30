@@ -1,23 +1,143 @@
 import type { I18nDict } from '../i18n'
-import type { AuthSession, CyElecBootstrapConfig } from '../types/cyelec'
+import type {
+  AuthSession,
+  CyElecBootstrapConfig,
+} from '../types/cyelec'
+
+export type WorkflowStage = 1 | 2 | 3 | 4
 
 interface HeaderProps {
   config: CyElecBootstrapConfig
   dict: I18nDict
   session: AuthSession
+  activeStage: WorkflowStage
+  activeProjectLabel: string
+  canUndo: boolean
+  canRedo: boolean
+  primaryButtonText: string
+  primaryDisabled: boolean
+  isDownloading: boolean
+  downloadDisabled: boolean
+  showInspector: boolean
+  onSelectStage: (stage: WorkflowStage) => void
+  onUndo: () => void
+  onRedo: () => void
+  onPrimaryAction: () => void
+  onDownloadZip: () => void
+  onToggleInspector: () => void
   onOpenAuth: () => void
   onLogout: () => void
 }
 
-export function Header({ config, dict, session, onOpenAuth, onLogout }: HeaderProps) {
+export function Header({
+  config,
+  dict,
+  session,
+  activeStage,
+  activeProjectLabel,
+  canUndo,
+  canRedo,
+  primaryButtonText,
+  primaryDisabled,
+  isDownloading,
+  downloadDisabled,
+  showInspector,
+  onSelectStage,
+  onUndo,
+  onRedo,
+  onPrimaryAction,
+  onDownloadZip,
+  onToggleInspector,
+  onOpenAuth,
+  onLogout,
+}: HeaderProps) {
   const guideHref = config.uiLang === 'el' ? '/el/guide' : '/guide'
   return (
     <header className="wb-header">
-      <div className="wb-brand">
-        <img src="/logo.png" alt="CyElec" width={32} height={32} />
-        <h1>{dict.appTitle}</h1>
+      <div className="wb-hdr-left">
+        <div className="wb-brand" title={dict.appTitle}>
+          <img src="/logo.png" alt="CyElec" width={26} height={26} />
+          <div className="wb-brand-txt">
+            <h1>CyElec CAD</h1>
+            {activeProjectLabel && <span className="wb-project-pill">{activeProjectLabel}</span>}
+          </div>
+        </div>
+
+        <nav className="wb-stepper" aria-label="Workflow stages">
+          {(
+            [
+              [1, dict.stage1],
+              [2, dict.stage2],
+              [3, dict.stage3],
+              [4, dict.stage4],
+            ] as Array<[WorkflowStage, string]>
+          ).map(([num, lbl]) => (
+            <button
+              key={num}
+              type="button"
+              className={`step-pill ${activeStage === num ? 'active' : ''}`}
+              onClick={() => onSelectStage(num)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </nav>
       </div>
+
       <div className="wb-hdr-right">
+        <div className="hdr-undo-group" role="group" aria-label="History">
+          <button
+            id="btnUndo"
+            type="button"
+            className="hdr-icon-btn"
+            disabled={!canUndo}
+            title={`${dict.undoBtn} (Ctrl+Z)`}
+            onClick={onUndo}
+          >
+            ↶
+          </button>
+          <button
+            id="btnRedo"
+            type="button"
+            className="hdr-icon-btn"
+            disabled={!canRedo}
+            title={`${dict.redoBtn} (Ctrl+Y)`}
+            onClick={onRedo}
+          >
+            ↷
+          </button>
+        </div>
+
+        <button
+          id="btnRunSolve"
+          type="button"
+          className="hdr-cta-primary"
+          disabled={primaryDisabled}
+          onClick={onPrimaryAction}
+        >
+          {primaryButtonText}
+        </button>
+
+        <button
+          id="btnDownloadZip"
+          type="button"
+          className="hdr-link"
+          disabled={downloadDisabled}
+          onClick={onDownloadZip}
+        >
+          {isDownloading ? dict.downloadingZipBtn : dict.downloadZipBtn}
+        </button>
+
+        <button
+          id="btnToggleInspector"
+          type="button"
+          className={`hdr-link ${showInspector ? 'is-on' : ''}`}
+          onClick={onToggleInspector}
+          title={dict.inspectorTitle}
+        >
+          {dict.toggleInspector}
+        </button>
+
         <div id="langSwitch" className="lang-switch" role="group" aria-label="Language">
           <a href="/" className={config.uiLang === 'en' ? 'active' : ''} title="English">
             EN
@@ -26,6 +146,7 @@ export function Header({ config, dict, session, onOpenAuth, onLogout }: HeaderPr
             ΕΛ
           </a>
         </div>
+
         {session.user ? (
           <button
             id="hdrAccountBtn"
@@ -41,17 +162,15 @@ export function Header({ config, dict, session, onOpenAuth, onLogout }: HeaderPr
             {dict.signInRegister}
           </button>
         )}
-        <a className="hdr-link" href={guideHref} target="_blank" rel="noopener noreferrer">
+
+        <a className="hdr-link hdr-hide-md" href={guideHref} target="_blank" rel="noopener noreferrer">
           {dict.userGuide}
         </a>
         {config.showApiDocs && (
-          <a className="hdr-link" href="/docs" target="_blank" rel="noopener noreferrer">
+          <a className="hdr-link hdr-hide-md" href="/docs" target="_blank" rel="noopener noreferrer">
             {dict.apiDocs}
           </a>
         )}
-        <div className="hdr-meta">
-          v{config.version} | {dict.metaStandard}
-        </div>
       </div>
     </header>
   )

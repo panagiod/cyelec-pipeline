@@ -13,6 +13,7 @@ from cyelec.render.floorplan.symbols import (
 )
 from cyelec.render.label_layout import estimate_text_size
 from cyelec.render.svg_utils import esc as _esc
+from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 
 
 def _render_conduits_and_wiring(
@@ -40,6 +41,7 @@ def _render_conduits_and_wiring(
     deferred_tags = ctx.deferred_tags
 
     if discipline == "elv":
+        s_elv = len(parts)
         smoke_by_flr: dict[str, list[PlacedDevice]] = {}
         for d in active_devices:
             if d.device_type in (
@@ -138,6 +140,7 @@ def _render_conduits_and_wiring(
                             'stroke="#2563eb" stroke-width="0.95" stroke-opacity="0.65" '
                             'style="pointer-events:none;" />'
                         )
+        _tag_svg_lines(parts, s_elv, {"data-layer": "conduits"})
     elif use_homerun:
         by_cid_flr: dict[tuple[str, str, bool], list[PlacedDevice]] = {}
         for dev in active_devices:
@@ -183,6 +186,7 @@ def _render_conduits_and_wiring(
             db_mm = board_mm_by_id.get(target_bid, board_mm_by_id[building.db_anchor.id])
             db_x, db_y = board_pts.get(target_bid, board_pts[building.db_anchor.id])
 
+            s_cid = len(parts)
             ordered = _chain_nearest_neighbor(c_devs, db_mm)
             fx, fy = tx(ordered[0].location_mm.x_mm), ty(ordered[0].location_mm.y_mm)
             ddx, ddy = db_x - fx, db_y - fy
@@ -203,7 +207,7 @@ def _render_conduits_and_wiring(
                     f'  <polygon points="{pts_a}" fill="{c_stroke}" style="pointer-events:none;" />'
                 )
                 hr_target = target_bid if target_bid else building.db_anchor.id
-                deferred_tags.append((hx, hy, f"{cid}→{hr_target}", c_stroke))
+                deferred_tags.append((hx, hy, f"{cid}→{hr_target}", c_stroke, cid))
 
             if not is_ext:
                 for idx, (a_d, b_d) in enumerate(itertools.pairwise(ordered)):
@@ -227,6 +231,7 @@ def _render_conduits_and_wiring(
                         f'fill="none" stroke="{c_stroke}" stroke-width="1.0" stroke-opacity="0.65" '
                         'style="pointer-events:none;" />'
                     )
+            _tag_svg_lines(parts, s_cid, {"data-layer": "conduits", "data-circuit-id": cid})
     else:
         for rc in spatial.routed_circuits:
             cat = cat_map.get(rc.circuit_id)
@@ -244,6 +249,7 @@ def _render_conduits_and_wiring(
                     else "#7c3aed"
                 )
             )
+            s_rc = len(parts)
             for seg in rc.segments:
                 parts.append(
                     f'  <line x1="{tx(seg.start_mm.x_mm):.1f}" y1="{ty(seg.start_mm.y_mm):.1f}" '
@@ -251,6 +257,9 @@ def _render_conduits_and_wiring(
                     f'stroke="{c_stroke}" stroke-width="1.2" stroke-opacity="0.6" '
                     'style="pointer-events:none;" />'
                 )
+            _tag_svg_lines(
+                parts, s_rc, {"data-layer": "conduits", "data-circuit-id": rc.circuit_id}
+            )
 
     # 5b. Clean Local Chained Switch Arcs (ΣΥΡΜΑΤΩΣΕΙΣ) — NO Cross-Room Spider Webs!
     if discipline in ("combined", "lighting") and spatial.switch_legs:
@@ -276,6 +285,7 @@ def _render_conduits_and_wiring(
 
             sw_xy = (sw_dev.location_mm.x_mm, sw_dev.location_mm.y_mm)
             sx, sy = tx(sw_xy[0]), ty(sw_xy[1])
+            s_leg = len(parts)
 
             for grp_k, grp_targets in by_grp.items():
                 grp_key = (sw_dev.room_id, grp_k)
@@ -317,6 +327,14 @@ def _render_conduits_and_wiring(
                             'stroke-dasharray="4,2.5" stroke-opacity="0.72" '
                             'style="pointer-events:none;" />'
                         )
+            _tag_svg_lines(
+                parts,
+                s_leg,
+                {
+                    "data-layer": "conduits",
+                    "data-circuit-id": leg.circuit_id or sw_dev.circuit_id or "",
+                },
+            )
 
 
 def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
@@ -332,6 +350,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
     dby = ty(building.db_anchor.location_mm.y_mm)
     db_w = max(28.0, estimate_text_size(building.db_anchor.id, 8.0, bold=True)[0] + 8.0)
     layout.register_badge(dbx, dby, db_w, 16.0)
+    s_db = len(parts)
     parts.extend(
         [
             (
@@ -347,12 +366,14 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
             ),
         ]
     )
+    _tag_svg_lines(parts, s_db, {"data-layer": "power", "data-board-id": building.db_anchor.id})
     for sb in building.sub_boards:
         sbx = tx(sb.location_mm.x_mm)
         sby = ty(sb.location_mm.y_mm)
         sb_w = max(36.0, estimate_text_size(sb.board_id, 7.2, bold=True)[0] + 8.0)
         fx, fy, shifted = _find_free_badge_center(sbx, sby, sb_w, 16.0)
         layout.register_badge(fx, fy, sb_w, 16.0)
+        s_sb = len(parts)
         if shifted:
             parts.append(
                 f'  <line x1="{sbx:.1f}" y1="{sby:.1f}" x2="{fx:.1f}" y2="{fy:.1f}" '
@@ -372,3 +393,4 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
                 ),
             ]
         )
+        _tag_svg_lines(parts, s_sb, {"data-layer": "power", "data-board-id": sb.board_id})

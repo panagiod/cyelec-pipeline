@@ -30,6 +30,31 @@ export type RoomType =
   | 'retail_shop'
   | 'workshop'
 
+export const ALL_ROOM_TYPES: RoomType[] = [
+  'living_room',
+  'kitchen',
+  'kitchen_living',
+  'master_bedroom',
+  'bedroom',
+  'bathroom',
+  'ensuite',
+  'wc',
+  'corridor',
+  'stairwell',
+  'utility',
+  'veranda',
+  'storage',
+  'plant_room',
+  'lift_shaft',
+  'open_office',
+  'private_office',
+  'meeting_room',
+  'reception',
+  'server_room',
+  'retail_shop',
+  'workshop',
+]
+
 export interface CyElecBootstrapConfig {
   uiLang: UiLang
   version: string
@@ -229,33 +254,91 @@ export interface VectorPagePick {
   submainM: number
 }
 
+export interface BuildingRoom {
+  id: string
+  raw_label: string
+  normalized_type: RoomType
+  floor: string
+  area_m2: number
+  ceiling_height_mm: number
+  is_wet_room?: boolean
+  is_outdoor?: boolean
+}
+
+export interface PlacedDeviceModel {
+  device_id: string
+  room_id: string
+  device_type: string
+  label: string
+  location_mm: { x_mm: number; y_mm: number }
+  mounting_height_mm: number
+  ip_rating: string
+  circuit_id?: string | null
+  luminaire_wattage_w?: number | null
+  luminaire_fixture_type?: string | null
+  lumens?: number | null
+}
+
 export interface CircuitResult {
   spec: {
     circuit_id: string
     board_id?: string
     description: string
+    category?: string
+    topology?: 'radial' | 'ring_final'
+    room_ids?: string[]
+    connected_load_w?: number
+    diversified_load_w?: number
+    diversity_factor?: number
     design_current_ib_a: number
     length_m: number
     grouping_count: number
+    ambient_temp_c?: number
+    vd_limit_pct?: number
     is_three_phase?: boolean
+    rcd_protected?: boolean
+    rcd_idn_ma?: number | null
   }
   phase: 'L1' | 'L2' | 'L3' | '3P'
   board_way_ref?: string
   breaker_in_a: number
   breaker_curve: string
   device_label: string
+  vendor_catalog_ref?: string
   cable_mm2: number
   cpc_mm2: number
+  ca?: number
+  cg?: number
+  ci?: number
+  effective_derating?: number
+  it_tabulated_a?: number
   iz_derated_a: number
   required_iz_a: number
+  thermal_pass?: boolean
+  mv_per_a_per_m?: number
+  voltage_drop_v?: number
   voltage_drop_pct: number
+  voltage_drop_pass?: boolean
+  r1_plus_r2_ohm?: number
+  zs_ohm?: number
+  zs_max_ohm?: number
+  earth_fault_pass?: boolean
+  earth_fault_method?: 'TT_RCD' | 'TN_ZS'
+  tt_touch_voltage_v?: number | null
+  cpc_min_mm2?: number
+  cpc_adiabatic_pass?: boolean
+  recommended_containment?: string
   overall_pass: boolean
+  upsize_reasons?: string[]
 }
 
 export interface ReviewFlag {
   code: string
   severity: 'blocker' | 'warning' | 'info'
+  category?: string
   message: string
+  circuit_id?: string | null
+  regulation_ref?: string | null
   standard_ref?: string | null
 }
 
@@ -273,11 +356,28 @@ export interface BoqItem {
 export interface DinRailBoardSummary {
   board_id: string
   floor: string
+  board_role?: string
+  parent_board_id?: string | null
   total_modules_used: number
   total_modules_capacity: number
   spare_pct: number
+  enclosure_spec?: string
   selectivity_pass: boolean
   thermal_pass: boolean
+}
+
+export interface RoomLumenCheckModel {
+  room_id: string
+  room_label: string
+  floor?: string
+  area_m2?: number
+  target_lux: number
+  achieved_lux: number
+  min_lux?: number | null
+  uniformity_u0?: number | null
+  u0_target?: number
+  luminaire_count: number
+  compliant: boolean
 }
 
 export interface SolvePreviewEnvelope {
@@ -288,7 +388,9 @@ export interface SolvePreviewEnvelope {
         project_name: string
         building_type: string
         total_floor_area_m2: number
-        rooms: Array<{ id: string; raw_label: string; floor: string; area_m2: number }>
+        db_anchor?: { id: string; location_mm: { x_mm: number; y_mm: number } }
+        sub_boards?: Array<{ board_id: string; floor: string; parent_board_id: string }>
+        rooms: BuildingRoom[]
       }
       provenance: {
         input_sha256: string
@@ -298,11 +400,12 @@ export interface SolvePreviewEnvelope {
         supply_tier_utilization_pct?: number
         total_diversified_kva: number
         total_connected_kva: number
+        bathroom_socket_exclusion_m?: number
       }
-      phase_balance: {
+      phase_balance?: {
         imbalance_pct: number
         phase_currents_a: { L1: number; L2: number; L3: number }
-      }
+      } | null
       circuits: CircuitResult[]
       review_flags: ReviewFlag[]
       boq: {
@@ -320,19 +423,11 @@ export interface SolvePreviewEnvelope {
         spd_requirement: string
       } | null
       din_rail_boards?: DinRailBoardSummary[]
-      lumen_checks?: Array<{
-        room_id: string
-        room_label: string
-        target_lux: number
-        achieved_lux: number
-        uniformity_u0?: number | null
-        luminaire_count: number
-        compliant: boolean
-      }>
+      lumen_checks?: RoomLumenCheckModel[]
     }
     spatial: {
       total_conduit_m: number
-      devices: Array<{ id: string; device_type: string; room_id: string }>
+      devices: PlacedDeviceModel[]
     }
   }
   floorplan_svg: string
@@ -352,8 +447,132 @@ export type AnchorTarget = 'db' | 'meter' | 'earth' | 'telecom'
 
 export type AnchorOverrides = Partial<Record<AnchorTarget, [number, number]>>
 
+export interface CircuitOverrideDraft {
+  phase?: 'L1' | 'L2' | 'L3' | '3P'
+  grouping_count?: number
+  breaker_in_a?: number
+  breaker_curve?: 'B' | 'C' | 'D'
+  cable_mm2?: number
+  length_m?: number
+}
+
+export interface CustomDeviceDraft {
+  device_id: string
+  room_id: string
+  device_type: string
+  x_mm: number
+  y_mm: number
+  mounting_height_mm?: number
+  circuit_id?: string
+  label?: string
+}
+
+export interface CadOverridesState {
+  circuitOverrides: Record<string, CircuitOverrideDraft>
+  roomTypeOverrides: Record<string, RoomType>
+  roomCeilingOverridesMm: Record<string, number>
+  anchorOverrides: AnchorOverrides
+  customDevices: CustomDeviceDraft[]
+  movedDevicesMm: Record<string, [number, number]>
+  deletedDeviceIds: string[]
+  deviceCircuitOverrides: Record<string, string>
+}
+
+export type CadSelection =
+  | { kind: 'none' }
+  | { kind: 'room'; roomId: string }
+  | { kind: 'device'; deviceId: string }
+  | { kind: 'circuit'; circuitId: string }
+  | { kind: 'board'; boardId: string }
+
+export type CadTool = 'select' | 'place' | 'move' | 'measure'
+
+export type CadLayerKey =
+  | 'rooms'
+  | 'walls'
+  | 'openings'
+  | 'furniture'
+  | 'wet_zones'
+  | 'heatmap'
+  | 'conduits'
+  | 'lighting'
+  | 'power'
+  | 'elv'
+  | 'labels'
+  | 'legend'
+
+export type LeftRailTab = 'spec' | 'tree' | 'cad' | 'kb'
+
+export type WorkbenchTabId =
+  | 'circuits'
+  | 'drawings'
+  | 'site'
+  | 'sld'
+  | 'riser'
+  | 'selectivity'
+  | 'boards'
+  | 'details'
+  | 'boq'
+  | 'flags'
+  | 'workspace'
+  | 'guide'
+
+export interface KnowledgeReferenceModel {
+  ref_id: string
+  title: string
+  author_or_body: string
+  edition: string
+  category: string
+  scope: string
+  key_clauses: string[]
+}
+
+export interface KnowledgeSearchHitModel {
+  entry_id: string
+  domain: string
+  title: string
+  snippet: string
+  ref_ids: string[]
+}
+
+export interface KnowledgeSearchResponse {
+  query: string
+  total: number
+  hits: KnowledgeSearchHitModel[]
+  references: Record<string, KnowledgeReferenceModel>
+}
+
+export interface KnowledgeRoomProvisionModel {
+  target_lux: number
+  u0_min: number
+  ugr_max: number
+  cri_min: number
+  socket_res_min: number
+  socket_res_max: number
+  socket_comm_min: number
+  socket_comm_max: number
+  shaver_socket_required: boolean
+  emergency_luminaire_mode: string
+  exit_sign_commercial: boolean
+  fire_detector_type: string
+  pir_occupancy_commercial: boolean
+  two_way_switch_preferred: boolean
+  ref_ids: string[]
+}
+
+export interface KnowledgeRoomResponse {
+  room_type: string
+  provision: KnowledgeRoomProvisionModel
+  references: KnowledgeReferenceModel[]
+}
+
+export interface KnowledgeReferencesResponse {
+  version: string
+  references: KnowledgeReferenceModel[]
+}
+
 export interface EngineeringFormState {
-  eacProfile: 'cyprus_eac_17th_a3' | 'bs7671_18th_a2'
+  eacProfile: 'cyprus_eac_17th_a3' | 'cyprus_eac_18th_a2'
   earthingSystem: 'TT' | 'TN-S' | 'TN-C-S'
   includeTtMainRcdS: boolean
   zeOhm: string
@@ -396,18 +615,19 @@ export interface EngineeringFormState {
   measRcd5x: string
 }
 
+export interface AuthUser {
+  id: string
+  email: string
+  full_name: string
+  role: string
+  tenant_id: string
+}
+
 export interface AuthSession {
   token: string | null
   apiKey: string
   tenantId: string
-  user: {
-    user_id: string
-    email: string
-    full_name: string
-    role: string
-    tenant_id: string
-    firm_name?: string
-  } | null
+  user: AuthUser | null
 }
 
 declare global {

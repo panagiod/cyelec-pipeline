@@ -15,7 +15,11 @@ import { AuthModal } from './components/AuthModal'
 import { BlueprintReviewModal } from './components/BlueprintReviewModal'
 import { EngineeringSidebar } from './components/EngineeringSidebar'
 import { FullscreenSvgModal } from './components/FullscreenSvgModal'
-import { Header } from './components/Header'
+import { Header, type WorkflowStage } from './components/Header'
+import { KnowledgeDrawerPanel } from './components/KnowledgeDrawerPanel'
+import { LayersPalettePanel } from './components/LayersPalettePanel'
+import { ModelTreePanel } from './components/ModelTreePanel'
+import { PropertyInspector } from './components/PropertyInspector'
 import { ResultsWorkspace } from './components/ResultsWorkspace'
 import { UploadPanel } from './components/UploadPanel'
 import { getDict } from './i18n'
@@ -26,19 +30,25 @@ import {
   resolvePrimaryAction,
   type InputStage,
 } from './state/inputPipeline'
+import { EMPTY_CAD_OVERRIDES, useCadOverrides } from './state/useCadOverrides'
 import type {
-  AnchorOverrides,
   AnchorTarget,
   AuthSession,
   BenchmarkId,
   BlueprintCrossCheckSnapshot,
+  CadLayerKey,
+  CadOverridesState,
+  CadSelection,
+  CadTool,
   CyElecBootstrapConfig,
   EngineeringFormState,
   ExportedFloorDxf,
   FloorRowSpec,
+  LeftRailTab,
   SolvePreviewEnvelope,
   TracedFloorState,
   VectorPagePick,
+  WorkbenchTabId,
 } from './types/cyelec'
 
 function defaultConfig(): CyElecBootstrapConfig {
@@ -123,9 +133,24 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [stage, setStage] = useState<InputStage>({ kind: 'benchmark', template: 'apartment_3bed' })
   const [form, setForm] = useState<EngineeringFormState>(() => defaultForm(config.uiLang))
   const [isDirty, setIsDirty] = useState<boolean>(false)
-  const [phaseOverrides, setPhaseOverrides] = useState<Record<string, string>>({})
-  const [cgOverrides, setCgOverrides] = useState<Record<string, number>>({})
-  const [anchorOverrides, setAnchorOverrides] = useState<AnchorOverrides>({})
+
+  // Workbench v2 CAD State
+  const [activeTab, setActiveTab] = useState<WorkbenchTabId>('circuits')
+  const [leftRailTab, setLeftRailTab] = useState<LeftRailTab>('spec')
+  const [showLeftPanel, setShowLeftPanel] = useState<boolean>(true)
+  const [showInspector, setShowInspector] = useState<boolean>(true)
+  const [selection, setSelection] = useState<CadSelection>({ kind: 'none' })
+  const [activeTool, setActiveTool] = useState<CadTool>('select')
+  const [placeDeviceType, setPlaceDeviceType] = useState<string>('socket_twin')
+  const [hiddenLayers, setHiddenLayers] = useState<Partial<Record<CadLayerKey, boolean>>>({})
+  const [cursorMm, setCursorMm] = useState<{ xMm: number; yMm: number } | null>(null)
+  const [kbQuery, setKbQuery] = useState<string>('')
+
+  const cad = useCadOverrides()
+  const [appliedOverridesKey, setAppliedOverridesKey] = useState<string>(() =>
+    JSON.stringify(EMPTY_CAD_OVERRIDES),
+  )
+
   const [result, setResult] = useState<SolvePreviewEnvelope | null>(null)
   const [status, setStatus] = useState<{ msg: string; tone: '' | 'ok' | 'err' }>({
     msg: '',
@@ -151,12 +176,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const uploadAbortRef = useRef<AbortController | null>(null)
   const solveAbortRef = useRef<AbortController | null>(null)
   const uploadSeqRef = useRef<number>(0)
+  const customDevCounterRef = useRef<number>(1)
 
   const clearOverrides = useCallback(() => {
-    setPhaseOverrides({})
-    setCgOverrides({})
-    setAnchorOverrides({})
-  }, [])
+    cad.resetAll()
+    setAppliedOverridesKey(JSON.stringify(EMPTY_CAD_OVERRIDES))
+    setSelection({ kind: 'none' })
+    setActiveTool('select')
+  }, [cad])
 
   const runSolveForTarget = useCallback(
     async (
@@ -164,7 +191,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         | { kind: 'benchmark'; template: BenchmarkId }
         | { kind: 'cad'; files: File[]; floorRows: FloorRowSpec[]; layerChoices: Record<string, string> },
       overrideForm?: EngineeringFormState,
-      overrideAnchors?: AnchorOverrides,
+      overrideCad?: CadOverridesState,
     ) => {
       solveAbortRef.current?.abort()
       const ac = new AbortController()
@@ -173,28 +200,24 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       setIsSolving(true)
       setStatus({ msg: dict.solvingBtn, tone: '' })
       const activeForm = overrideForm ?? form
-      const activeAnchors = overrideAnchors ?? anchorOverrides
-      const overrides = buildOverridesPayload(
-        activeForm,
-        phaseOverrides,
-        cgOverrides,
-        activeAnchors,
-      )
+      const activeCad = overrideCad ?? cad.overrides
+      const payload = buildOverridesPayload(activeForm, activeCad)
       try {
         const res =
           target.kind === 'benchmark'
-            ? await solveBenchmarkApi(target.template, overrides, session, ac.signal)
+            ? await solveBenchmarkApi(target.template, payload, session, ac.signal)
             : await solveCadFilesApi(
                 target.files,
                 target.floorRows,
                 target.layerChoices,
-                overrides,
+                payload,
                 session,
                 ac.signal,
               )
         if (ac.signal.aborted) return
         setResult(res.data)
         setIsDirty(false)
+        setAppliedOverridesKey(JSON.stringify(activeCad))
         const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
         setStatus({
           msg: `${dict.solvedCleanly} ${dict.solvedIn} ${res.processTimeMs} ms (SHA-256: ${sha}).`,
@@ -210,29 +233,73 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         if (!ac.signal.aborted) setIsSolving(false)
       }
     },
-    [form, phaseOverrides, cgOverrides, anchorOverrides, session, dict],
+    [form, cad.overrides, session, dict],
   )
 
   // Initial auto-solve of default benchmark on first mount (unless auth gate blocks anonymous)
   useEffect(() => {
-    if (!config.authRequired || session.token) {
-      void runSolveForTarget({ kind: 'benchmark', template: 'apartment_3bed' })
-    }
+    if (config.authRequired && !session.token) return
+    const ac = new AbortController()
+    const payload = buildOverridesPayload(defaultForm(config.uiLang), EMPTY_CAD_OVERRIDES)
+    solveBenchmarkApi('apartment_3bed', payload, session, ac.signal)
+      .then((res) => {
+        if (ac.signal.aborted) return
+        setResult(res.data)
+        const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
+        setStatus({
+          msg: `${dict.solvedCleanly} ${dict.solvedIn} ${res.processTimeMs} ms (SHA-256: ${sha}).`,
+          tone: 'ok',
+        })
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        setStatus({
+          msg: `${dict.solveFailed}: ${err instanceof Error ? err.message : String(err)}`,
+          tone: 'err',
+        })
+      })
+    return () => ac.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keyboard Escape handler for modals
+  // Keyboard shortcuts: Escape closes modals, Ctrl+Z / Ctrl+Y undo/redo, V/A/M/R CAD tools
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setFsModal({ title: '', svg: null })
         setBlueprintModalOpen(false)
         setAuthModalOpen(false)
+        setActiveTool('select')
+        return
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (!isTyping) {
+          e.preventDefault()
+          if (e.shiftKey) cad.redo()
+          else cad.undo()
+        }
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        if (!isTyping) {
+          e.preventDefault()
+          cad.redo()
+        }
+        return
+      }
+      if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey && activeTab === 'drawings') {
+        const k = e.key.toLowerCase()
+        if (k === 'v') setActiveTool('select')
+        else if (k === 'a') setActiveTool('place')
+        else if (k === 'm') setActiveTool('move')
+        else if (k === 'r') setActiveTool('measure')
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [activeTab, cad])
 
   const inspectUploadedPdf = useCallback(
     async (file: File) => {
@@ -265,7 +332,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           return
         }
 
-        // Scanned raster blueprint PDF (e.g. stamped Cyprus municipality drawings like Villa Avyana!)
+        // Scanned raster blueprint PDF
         setStage({ kind: 'pdf_scanned_auto_detecting', file, preflight })
         setStatus({ msg: dict.pdfAutoDetecting, tone: '' })
 
@@ -282,7 +349,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             ac.signal,
           )
         } catch {
-          // Graceful fallback to manual calibration/trace if OCR times out or is unavailable
+          // Graceful fallback to manual calibration/trace
         }
         if (ac.signal.aborted || seq !== uploadSeqRef.current) return
 
@@ -310,7 +377,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           msg: poolDetected ? `${statusPrefix} · ${dict.ccPoolAutoEnabled}` : statusPrefix,
           tone: 'ok',
         })
-        // Automatically surface Blueprint Review so the engineer immediately sees detected floors/rooms
         setBlueprintModalOpen(true)
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return
@@ -372,8 +438,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setBlueprintCrossCheck(null)
     clearOverrides()
     setStage({ kind: 'benchmark', template: benchmark })
-    void runSolveForTarget({ kind: 'benchmark', template: benchmark })
-  }, [benchmark, clearOverrides, runSolveForTarget, session, stage])
+    void runSolveForTarget({ kind: 'benchmark', template: benchmark }, form, EMPTY_CAD_OVERRIDES)
+  }, [benchmark, clearOverrides, form, runSolveForTarget, session, stage])
 
   const loadExportedFloorsAndSolve = useCallback(
     async (floorsList: ExportedFloorDxf[], sourcePdfName: string, autoSolve: boolean) => {
@@ -464,32 +530,45 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const primaryAction = resolvePrimaryAction(stage, isSolving)
 
+  const runCurrentTargetWithOverrides = useCallback(
+    async (nextCad?: CadOverridesState) => {
+      if (stage.kind === 'benchmark') {
+        await runSolveForTarget({ kind: 'benchmark', template: benchmark }, form, nextCad)
+      } else if (stage.kind === 'cad_ready' || stage.kind === 'traced_cad_ready') {
+        await runSolveForTarget(
+          {
+            kind: 'cad',
+            files: stage.files,
+            floorRows: stage.floorRows,
+            layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
+          },
+          form,
+          nextCad,
+        )
+      } else if (stage.kind === 'pdf_vector_single') {
+        await runSolveForTarget(
+          {
+            kind: 'cad',
+            files: [stage.file],
+            floorRows: [{ filename: stage.file.name, floor: 'GF', submainM: 10 }],
+            layerChoices: {},
+          },
+          form,
+          nextCad,
+        )
+      }
+    },
+    [benchmark, form, runSolveForTarget, stage],
+  )
+
   const handlePrimaryCtaClick = async () => {
     switch (primaryAction.action) {
       case 'busy_wait':
         return
       case 'solve_benchmark':
-        await runSolveForTarget({ kind: 'benchmark', template: benchmark })
-        return
       case 'solve_cad':
-        if (stage.kind === 'cad_ready' || stage.kind === 'traced_cad_ready') {
-          await runSolveForTarget({
-            kind: 'cad',
-            files: stage.files,
-            floorRows: stage.floorRows,
-            layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
-          })
-        }
-        return
       case 'solve_vector_pdf':
-        if (stage.kind === 'pdf_vector_single') {
-          await runSolveForTarget({
-            kind: 'cad',
-            files: [stage.file],
-            floorRows: [{ filename: stage.file.name, floor: 'GF', submainM: 10 }],
-            layerChoices: {},
-          })
-        }
+        await runCurrentTargetWithOverrides()
         return
       case 'extract_multipage_vector_pdf':
         await handleExtractVectorFloors()
@@ -522,7 +601,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setIsDownloading(true)
     setStatus({ msg: dict.downloadingZipBtn, tone: '' })
     try {
-      const overrides = buildOverridesPayload(form, phaseOverrides, cgOverrides, anchorOverrides)
+      const payload = buildOverridesPayload(form, cad.overrides)
       const target: Parameters<typeof downloadBundleApi>[0] =
         stage.kind === 'benchmark'
           ? { kind: 'benchmark', template: benchmark }
@@ -539,7 +618,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 floorRows: stage.floorRows,
                 layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
               }
-      const blob = await downloadBundleApi(target, overrides, session)
+      const blob = await downloadBundleApi(target, payload, session)
       triggerFileDownload(blob, 'cyelec_eac_submission_pack.zip')
       setStatus({ msg: 'Downloaded full EAC submission ZIP pack.', tone: 'ok' })
     } catch (err) {
@@ -552,17 +631,15 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }
 
+  const hasUnappliedOverrides = JSON.stringify(cad.overrides) !== appliedOverridesKey
+  const unappliedPendingCount = hasUnappliedOverrides ? Math.max(1, cad.pendingCount) : 0
+
   const primaryButtonText = (() => {
     if (isSolving) return dict.solvingBtn
     const base = dict[primaryAction.labelKey]
     const withRooms = primaryAction.roomCount ? `${base} (${primaryAction.roomCount})` : base
-    return isDirty && !primaryAction.disabled ? `${withRooms} ●` : withRooms
+    return (isDirty || hasUnappliedOverrides) && !primaryAction.disabled ? `${withRooms} ●` : withRooms
   })()
-
-  const pendingEditsCount =
-    Object.keys(phaseOverrides).length +
-    Object.keys(cgOverrides).length +
-    Object.keys(anchorOverrides).length
 
   const updateFormField = <K extends keyof EngineeringFormState>(
     key: K,
@@ -573,33 +650,67 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleRelocateAnchor = (anchor: AnchorTarget, xMm: number, yMm: number) => {
-    const nextAnchors: AnchorOverrides = { ...anchorOverrides, [anchor]: [xMm, yMm] }
-    setAnchorOverrides(nextAnchors)
-    if (stage.kind === 'benchmark') {
-      void runSolveForTarget({ kind: 'benchmark', template: benchmark }, form, nextAnchors)
-    } else if (stage.kind === 'cad_ready' || stage.kind === 'traced_cad_ready') {
-      void runSolveForTarget(
-        {
-          kind: 'cad',
-          files: stage.files,
-          floorRows: stage.floorRows,
-          layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
-        },
-        form,
-        nextAnchors,
-      )
-    } else if (stage.kind === 'pdf_vector_single') {
-      void runSolveForTarget(
-        {
-          kind: 'cad',
-          files: [stage.file],
-          floorRows: [{ filename: stage.file.name, floor: 'GF', submainM: 10 }],
-          layerChoices: {},
-        },
-        form,
-        nextAnchors,
-      )
+    cad.setAnchor(anchor, [xMm, yMm])
+    const nextCad: CadOverridesState = {
+      ...cad.overrides,
+      anchorOverrides: { ...cad.overrides.anchorOverrides, [anchor]: [xMm, yMm] },
     }
+    void runCurrentTargetWithOverrides(nextCad)
+  }
+
+  const handlePlaceAt = (xMm: number, yMm: number, roomId: string) => {
+    const seq = customDevCounterRef.current++
+    const deviceId = `CUST_${placeDeviceType.toUpperCase().slice(0, 6)}_${seq}`
+    cad.addCustomDevice({
+      device_id: deviceId,
+      room_id: roomId,
+      device_type: placeDeviceType,
+      x_mm: xMm,
+      y_mm: yMm,
+    })
+    setSelection({ kind: 'device', deviceId })
+    setShowInspector(true)
+    setStatus({
+      msg: `Placed ${placeDeviceType.replace(/_/g, ' ')} at (${xMm}, ${yMm} mm) — click Apply & Re-Solve to route & update BOQ.`,
+      tone: 'ok',
+    })
+  }
+
+  const handleMoveAt = (xMm: number, yMm: number) => {
+    if (selection.kind !== 'device') {
+      setStatus({ msg: 'Select a device first, then click on the Floorplan to move it.', tone: '' })
+      return
+    }
+    cad.moveDevice(selection.deviceId, [xMm, yMm])
+    setActiveTool('select')
+    setStatus({
+      msg: `Moved ${selection.deviceId} to (${xMm}, ${yMm} mm) — click Apply & Re-Solve to re-route conduits.`,
+      tone: 'ok',
+    })
+  }
+
+  const handleSelectStage = (st: WorkflowStage) => {
+    if (st === 1) {
+      setShowLeftPanel(true)
+      setLeftRailTab('spec')
+    } else if (st === 2) {
+      setActiveTab('drawings')
+    } else if (st === 3) {
+      setActiveTab('circuits')
+    } else {
+      setActiveTab('boq')
+    }
+  }
+
+  const handleSelectEntity = (sel: CadSelection) => {
+    setSelection(sel)
+    if (sel.kind !== 'none') setShowInspector(true)
+  }
+
+  const handleSearchKnowledge = (q: string) => {
+    setKbQuery(q)
+    setShowLeftPanel(true)
+    setLeftRailTab('kb')
   }
 
   const handleCopyArchitectEmail = async () => {
@@ -616,12 +727,54 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }
 
+  const activeProjectLabel = result
+    ? `${result.result.design.building.project_name} · ${result.result.design.building.total_floor_area_m2.toFixed(0)} m²`
+    : ''
+
+  const shellGridClass = [
+    'wb-cad-shell',
+    showLeftPanel ? 'has-left' : 'no-left',
+    showInspector ? 'has-right' : 'no-right',
+  ].join(' ')
+
+  const activeStage: WorkflowStage =
+    activeTab === 'drawings' || activeTab === 'site'
+      ? 2
+      : activeTab === 'circuits' ||
+          activeTab === 'sld' ||
+          activeTab === 'riser' ||
+          activeTab === 'selectivity' ||
+          activeTab === 'boards'
+        ? 3
+        : 4
+
   return (
-    <>
+    <div className="wb-app-frame">
       <Header
         config={config}
         dict={dict}
         session={session}
+        activeStage={activeStage}
+        activeProjectLabel={activeProjectLabel}
+        canUndo={cad.canUndo}
+        canRedo={cad.canRedo}
+        primaryButtonText={primaryButtonText}
+        primaryDisabled={primaryAction.disabled}
+        isDownloading={isDownloading}
+        downloadDisabled={
+          isSolving ||
+          isDownloading ||
+          stage.kind === 'inspecting_pdf' ||
+          stage.kind === 'pdf_scanned_auto_detecting' ||
+          stage.kind === 'pdf_error'
+        }
+        showInspector={showInspector}
+        onSelectStage={handleSelectStage}
+        onUndo={cad.undo}
+        onRedo={cad.redo}
+        onPrimaryAction={() => void handlePrimaryCtaClick()}
+        onDownloadZip={() => void handleDownloadZip()}
+        onToggleInspector={() => setShowInspector((v) => !v)}
         onOpenAuth={() => setAuthModalOpen(true)}
         onLogout={() => {
           window.localStorage.removeItem('cyelec_jwt')
@@ -629,114 +782,178 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }}
       />
 
-      <div className="wb-layout">
-        <aside className="wb-sidebar">
-          {config.authRequired && !session.token && (
-            <div id="authGateBanner" className="alert-card alert-warn">
-              <strong>Sign in required</strong>
-              <span>Production workspace requires an ETEK firm account.</span>
+      <div className={shellGridClass}>
+        <aside className="wb-left-dock" aria-label="CAD Navigation & Specifications">
+          <div className="wb-rail-tabs" role="tablist">
+            {(
+              [
+                ['spec', '⚙', dict.railSpec],
+                ['tree', '◫', dict.railTree],
+                ['cad', '❖', dict.railCad],
+                ['kb', '§', dict.railKb],
+              ] as Array<[LeftRailTab, string, string]>
+            ).map(([tabKey, glyph, lbl]) => (
               <button
+                key={tabKey}
+                id={`railBtn_${tabKey}`}
                 type="button"
-                className="btn btn-primary btn-xs"
-                onClick={() => setAuthModalOpen(true)}
+                role="tab"
+                aria-selected={showLeftPanel && leftRailTab === tabKey}
+                className={`rail-tab-btn ${showLeftPanel && leftRailTab === tabKey ? 'active' : ''}`}
+                onClick={() => {
+                  if (showLeftPanel && leftRailTab === tabKey) {
+                    setShowLeftPanel(false)
+                  } else {
+                    setLeftRailTab(tabKey)
+                    setShowLeftPanel(true)
+                  }
+                }}
+                title={lbl}
               >
-                {dict.signInRegister}
+                <span className="rail-glyph">{glyph}</span>
+                <span className="rail-lbl">{lbl}</span>
               </button>
+            ))}
+          </div>
+
+          {showLeftPanel && (
+            <div className="wb-sidebar">
+              {config.authRequired && !session.token && (
+                <div id="authGateBanner" className="alert-card alert-warn">
+                  <strong>Sign in required</strong>
+                  <span>Production workspace requires an ETEK firm account.</span>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    onClick={() => setAuthModalOpen(true)}
+                  >
+                    {dict.signInRegister}
+                  </button>
+                </div>
+              )}
+
+              {leftRailTab === 'spec' && (
+                <>
+                  <UploadPanel
+                    config={config}
+                    dict={dict}
+                    stage={stage}
+                    benchmark={benchmark}
+                    onBenchmarkChange={(id) => {
+                      setBenchmark(id)
+                      setBlueprintCrossCheck(null)
+                      setStage({ kind: 'benchmark', template: id })
+                      clearOverrides()
+                      void runSolveForTarget(
+                        { kind: 'benchmark', template: id },
+                        form,
+                        EMPTY_CAD_OVERRIDES,
+                      )
+                    }}
+                    onFilesSelected={(files) => void handleFilesSelected(files)}
+                    onClearFiles={handleClearFiles}
+                    onFloorRowChange={(idx, patch) =>
+                      setStage((prev) => {
+                        if (prev.kind !== 'cad_ready' && prev.kind !== 'traced_cad_ready') return prev
+                        const floorRows = prev.floorRows.map((r, i) =>
+                          i === idx ? { ...r, ...patch } : r,
+                        )
+                        return { ...prev, floorRows }
+                      })
+                    }
+                    onLayerChoiceChange={(layerName, role) =>
+                      setStage((prev) =>
+                        prev.kind === 'cad_ready'
+                          ? { ...prev, layerChoices: { ...prev.layerChoices, [layerName]: role } }
+                          : prev,
+                      )
+                    }
+                    onVectorPickChange={(pageNo, patch) =>
+                      setStage((prev) =>
+                        prev.kind === 'pdf_vector_multipage'
+                          ? {
+                              ...prev,
+                              picks: prev.picks.map((p) =>
+                                p.pageNo === pageNo ? { ...p, ...patch } : p,
+                              ),
+                            }
+                          : prev,
+                      )
+                    }
+                    onOpenBlueprintReview={() => {
+                      if (stage.kind === 'pdf_vector_multipage') {
+                        const { floors, activePageNo } = buildFloorsFromAutoDetect(stage.preflight, {
+                          ocr_available: false,
+                          detected_floors: [],
+                          summary: '',
+                        })
+                        setStage({
+                          kind: 'pdf_scanned_review',
+                          file: stage.file,
+                          preflight: stage.preflight,
+                          floors,
+                          activePageNo,
+                          summary: '',
+                          ocrAvailable: stage.preflight.ocr_available,
+                        })
+                      }
+                      setBlueprintModalOpen(true)
+                    }}
+                    onExtractVectorFloors={() => void handleExtractVectorFloors()}
+                    onCopyArchitectEmail={() => void handleCopyArchitectEmail()}
+                  />
+                  <EngineeringSidebar dict={dict} form={form} onChange={updateFormField} />
+                </>
+              )}
+
+              {leftRailTab === 'tree' && (
+                <ModelTreePanel
+                  dict={dict}
+                  data={result}
+                  selection={selection}
+                  roomTypeOverrides={cad.overrides.roomTypeOverrides}
+                  onSelect={handleSelectEntity}
+                  onJumpToDrawings={() => setActiveTab('drawings')}
+                  onJumpToSld={() => setActiveTab('sld')}
+                />
+              )}
+
+              {leftRailTab === 'cad' && (
+                <LayersPalettePanel
+                  dict={dict}
+                  uiLang={config.uiLang}
+                  hiddenLayers={hiddenLayers}
+                  activeTool={activeTool}
+                  placeDeviceType={placeDeviceType}
+                  onToggleLayer={(key) =>
+                    setHiddenLayers((prev) => ({ ...prev, [key]: !prev[key] }))
+                  }
+                  onResetLayers={() => setHiddenLayers({})}
+                  onSelectPlaceSymbol={(deviceType) => {
+                    setPlaceDeviceType(deviceType)
+                    setActiveTool('place')
+                    setActiveTab('drawings')
+                  }}
+                  onStartRelocateAnchor={(anchor) => {
+                    setActiveTab('drawings')
+                    setStatus({
+                      msg: `Click on the Floorplan to relocate ${anchor.toUpperCase()} anchor.`,
+                      tone: '',
+                    })
+                  }}
+                />
+              )}
+
+              {leftRailTab === 'kb' && (
+                <KnowledgeDrawerPanel
+                  key={kbQuery || 'default'}
+                  dict={dict}
+                  session={session}
+                  initialQuery={kbQuery}
+                />
+              )}
             </div>
           )}
-
-          <UploadPanel
-            config={config}
-            dict={dict}
-            stage={stage}
-            benchmark={benchmark}
-            onBenchmarkChange={(id) => {
-              setBenchmark(id)
-              setBlueprintCrossCheck(null)
-              setStage({ kind: 'benchmark', template: id })
-              clearOverrides()
-              void runSolveForTarget({ kind: 'benchmark', template: id })
-            }}
-            onFilesSelected={(files) => void handleFilesSelected(files)}
-            onClearFiles={handleClearFiles}
-            onFloorRowChange={(idx, patch) =>
-              setStage((prev) => {
-                if (prev.kind !== 'cad_ready' && prev.kind !== 'traced_cad_ready') return prev
-                const floorRows = prev.floorRows.map((r, i) => (i === idx ? { ...r, ...patch } : r))
-                return { ...prev, floorRows }
-              })
-            }
-            onLayerChoiceChange={(layerName, role) =>
-              setStage((prev) =>
-                prev.kind === 'cad_ready'
-                  ? { ...prev, layerChoices: { ...prev.layerChoices, [layerName]: role } }
-                  : prev,
-              )
-            }
-            onVectorPickChange={(pageNo, patch) =>
-              setStage((prev) =>
-                prev.kind === 'pdf_vector_multipage'
-                  ? {
-                      ...prev,
-                      picks: prev.picks.map((p) => (p.pageNo === pageNo ? { ...p, ...patch } : p)),
-                    }
-                  : prev,
-              )
-            }
-            onOpenBlueprintReview={() => {
-              if (stage.kind === 'pdf_vector_multipage') {
-                const { floors, activePageNo } = buildFloorsFromAutoDetect(stage.preflight, {
-                  ocr_available: false,
-                  detected_floors: [],
-                  summary: '',
-                })
-                setStage({
-                  kind: 'pdf_scanned_review',
-                  file: stage.file,
-                  preflight: stage.preflight,
-                  floors,
-                  activePageNo,
-                  summary: '',
-                  ocrAvailable: stage.preflight.ocr_available,
-                })
-              }
-              setBlueprintModalOpen(true)
-            }}
-            onExtractVectorFloors={() => void handleExtractVectorFloors()}
-            onCopyArchitectEmail={() => void handleCopyArchitectEmail()}
-          />
-
-          <EngineeringSidebar dict={dict} form={form} onChange={updateFormField} />
-
-          <div className="wb-sidebar-actions">
-            <button
-              id="btnRunSolve"
-              type="button"
-              className="btn btn-primary"
-              disabled={primaryAction.disabled}
-              onClick={() => void handlePrimaryCtaClick()}
-            >
-              {primaryButtonText}
-            </button>
-            <button
-              id="btnDownloadZip"
-              type="button"
-              className="btn btn-secondary"
-              disabled={
-                isSolving ||
-                isDownloading ||
-                stage.kind === 'inspecting_pdf' ||
-                stage.kind === 'pdf_scanned_auto_detecting' ||
-                stage.kind === 'pdf_error'
-              }
-              onClick={() => void handleDownloadZip()}
-            >
-              {isDownloading ? dict.downloadingZipBtn : dict.downloadZipBtn}
-            </button>
-            <div id="statusLine" className={`status-line ${status.tone}`}>
-              {status.msg}
-            </div>
-          </div>
         </aside>
 
         <ResultsWorkspace
@@ -745,28 +962,97 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           data={result}
           form={form}
           session={session}
+          activeTab={activeTab}
+          onActiveTabChange={setActiveTab}
           blueprintCrossCheck={blueprintCrossCheck}
-          phaseOverrides={phaseOverrides}
-          cgOverrides={cgOverrides}
-          pendingEditsCount={pendingEditsCount}
-          onPhaseOverrideChange={(cid, phase) =>
-            setPhaseOverrides((prev) => {
-              const next = { ...prev }
-              if (!phase) delete next[cid]
-              else next[cid] = phase
-              return next
-            })
-          }
-          onCgOverrideChange={(cid, cg) => setCgOverrides((prev) => ({ ...prev, [cid]: cg }))}
+          overrides={cad.overrides}
+          pendingEditsCount={unappliedPendingCount}
+          canUndo={cad.canUndo}
+          canRedo={cad.canRedo}
+          selection={selection}
+          activeTool={activeTool}
+          placeDeviceType={placeDeviceType}
+          hiddenLayers={hiddenLayers}
+          onSelect={handleSelectEntity}
+          onToolChange={setActiveTool}
+          onToggleLayer={(key) => setHiddenLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+          onOpenLayersPalette={() => {
+            setShowLeftPanel(true)
+            setLeftRailTab('cad')
+          }}
+          onPatchCircuit={cad.patchCircuit}
           onApplyOverrides={() => void handlePrimaryCtaClick()}
           onResetOverrides={clearOverrides}
+          onUndo={cad.undo}
+          onRedo={cad.redo}
+          onPlaceAt={handlePlaceAt}
+          onMoveAt={handleMoveAt}
           onRelocateAnchor={handleRelocateAnchor}
+          onCursorMm={setCursorMm}
           onApiKeyChange={(apiKey) => setSession((s) => ({ ...s, apiKey }))}
           onFormChange={updateFormField}
           onOpenFullscreen={(title, svg) => setFsModal({ title, svg })}
+          onSearchKnowledge={handleSearchKnowledge}
           onStatus={(msg, tone) => setStatus({ msg, tone })}
         />
+
+        {showInspector && (
+          <aside className="wb-right-inspector" aria-label={dict.inspectorTitle}>
+            <PropertyInspector
+              dict={dict}
+              data={result}
+              session={session}
+              selection={selection}
+              overrides={cad.overrides}
+              onSelect={handleSelectEntity}
+              onSetRoomType={cad.setRoomType}
+              onSetRoomCeiling={cad.setRoomCeiling}
+              onPatchCircuit={cad.patchCircuit}
+              onReassignDeviceCircuit={cad.reassignDeviceCircuit}
+              onStartMoveDevice={(devId) => {
+                setSelection({ kind: 'device', deviceId: devId })
+                setActiveTool('move')
+                setStatus({
+                  msg: `Click anywhere on the Floorplan to relocate device ${devId}.`,
+                  tone: '',
+                })
+              }}
+              onDeleteDevice={(devId) => {
+                cad.deleteDevice(devId)
+                setStatus({
+                  msg: `Marked ${devId} for deletion — click Apply & Re-Solve (or Undo).`,
+                  tone: 'ok',
+                })
+              }}
+              onJumpToDrawings={() => setActiveTab('drawings')}
+              onJumpToSld={() => setActiveTab('sld')}
+              onSearchKnowledge={handleSearchKnowledge}
+            />
+          </aside>
+        )}
       </div>
+
+      <footer className="wb-statusbar">
+        <div id="statusLine" className={`status-line ${status.tone}`}>
+          {status.msg || `v${config.version} · ${dict.metaStandard}`}
+        </div>
+        <div className="sb-right">
+          {cursorMm && (
+            <span className="sb-pill mono" id="cursorCoordsReadout">
+              X: {cursorMm.xMm} mm · Y: {cursorMm.yMm} mm
+            </span>
+          )}
+          <span className="sb-pill">Tool: {activeTool.toUpperCase()}</span>
+          {unappliedPendingCount > 0 ? (
+            <span className="sb-pill sb-warn">{unappliedPendingCount} pending</span>
+          ) : cad.pendingCount > 0 ? (
+            <span className="sb-pill">✓ {cad.pendingCount} applied</span>
+          ) : null}
+          <span className="sb-meta mono">
+            v{config.version} · {dict.metaStandard}
+          </span>
+        </div>
+      </footer>
 
       {stage.kind === 'pdf_scanned_review' && (
         <BlueprintReviewModal
@@ -814,7 +1100,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         svgMarkup={fsModal.svg}
         onClose={() => setFsModal({ title: '', svg: null })}
       />
-    </>
+    </div>
   )
 }
 

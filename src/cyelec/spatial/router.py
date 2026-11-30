@@ -248,6 +248,8 @@ def build_conduit_graph(
 def assign_devices_to_circuits(
     circuits: list[CircuitSpec],
     devices: list[PlacedDevice],
+    *,
+    explicit_circuit_map: dict[str, str] | None = None,
 ) -> tuple[list[PlacedDevice], dict[str, list[PlacedDevice]]]:
     """Deterministically bind each placed device to its supplying CircuitSpec or ELV bus."""
     updated_devices: list[PlacedDevice] = []
@@ -306,6 +308,15 @@ def assign_devices_to_circuits(
 
     for dev in devices:
         cid: str | None = None
+        if explicit_circuit_map and dev.device_id in explicit_circuit_map:
+            requested_cid = explicit_circuit_map[dev.device_id]
+            if requested_cid in by_circuit:
+                cid = requested_cid
+        if cid is not None:
+            bound = dev.model_copy(update={"circuit_id": cid})
+            updated_devices.append(bound)
+            by_circuit[cid].append(bound)
+            continue
         if dev.device_type in (
             DeviceType.LUMINAIRE,
             DeviceType.PENDANT_LIGHT,
@@ -508,9 +519,12 @@ def route_circuits(
     devices: list[PlacedDevice],
     *,
     db_mounting_height_mm: float = 1500.0,
+    explicit_circuit_map: dict[str, str] | None = None,
 ) -> tuple[list[PlacedDevice], list[RoutedCircuit], list[ReviewFlag]]:
     """Route all circuits on a NetworkX conduit graph and measure true lengths & trunk sharing."""
-    bound_devices, by_circuit = assign_devices_to_circuits(circuits, devices)
+    bound_devices, by_circuit = assign_devices_to_circuits(
+        circuits, devices, explicit_circuit_map=explicit_circuit_map
+    )
     graph, db_node, device_nodes = build_conduit_graph(building, bound_devices)
     sub_board_nodes: dict[str, tuple[int, int]] = {
         sb.board_id: _attach_node_to_graph(graph, sb.location_mm, kind="sub_board")

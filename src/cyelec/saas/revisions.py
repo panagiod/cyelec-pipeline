@@ -242,6 +242,26 @@ def carry_forward_overrides(
             return nv if nv is not None else pv
         return nv if nv != dv else pv
 
+    merged_ceilings = {
+        **prev_overrides.room_ceiling_overrides_mm,
+        **new_overrides.room_ceiling_overrides_mm,
+    }
+    merged_moved = {
+        **prev_overrides.moved_devices_mm,
+        **new_overrides.moved_devices_mm,
+    }
+    merged_deleted = list(
+        dict.fromkeys([*prev_overrides.deleted_device_ids, *new_overrides.deleted_device_ids])
+    )
+    merged_dev_ccts = {
+        **prev_overrides.device_circuit_overrides,
+        **new_overrides.device_circuit_overrides,
+    }
+    custom_by_id = {d.device_id: d for d in prev_overrides.custom_devices}
+    for d in new_overrides.custom_devices:
+        custom_by_id[d.device_id] = d
+    merged_custom = list(custom_by_id.values())
+
     return DesignOverrides(
         eac_profile=_pick(
             new_overrides.eac_profile, prev_overrides.eac_profile, defaults.eac_profile
@@ -269,6 +289,11 @@ def carry_forward_overrides(
         ),
         circuit_overrides=merged_circuits,
         room_type_overrides=merged_rooms,
+        room_ceiling_overrides_mm=merged_ceilings,
+        custom_devices=merged_custom,
+        moved_devices_mm=merged_moved,
+        deleted_device_ids=merged_deleted,
+        device_circuit_overrides=merged_dev_ccts,
         db_location_override_mm=_pick(
             new_overrides.db_location_override_mm,
             prev_overrides.db_location_override_mm,
