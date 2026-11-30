@@ -593,6 +593,29 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.screenshot(path=str(shot_dir / "10_v2_split_plan_sld_ruler.png"), full_page=False)
         page.click("#btnSplitPlanSld")
 
+        # 5b. E-101 2D Lux Heatmap sheet & instant CAD Layer toggle
+        page.click("#btnSheetHeatmap")
+        page.wait_for_selector("#floorplanSvg .lux-heatmap rect", timeout=10000)
+        hm_rects = page.locator("#floorplanSvg .lux-heatmap rect").count()
+        assert hm_rects > 20, f"Expected >20 Lux heatmap cells, got {hm_rects}"
+        assert "500+ lx" in (page.locator("#floorplanSvg").text_content() or "")
+        page.screenshot(path=str(shot_dir / "12_v2_lux_heatmap.png"), full_page=False)
+
+        page.uncheck("input[data-layer-toggle='heatmap']")
+        hm_disp = page.evaluate("""() => {
+            const el = document.querySelector('#floorplanSvg .lux-heatmap');
+            return el ? getComputedStyle(el).display : 'missing';
+        }""")
+        assert hm_disp == "none", f"Expected Lux heatmap hidden on layer uncheck, got {hm_disp}"
+        page.check("input[data-layer-toggle='heatmap']")
+        hm_disp_on = page.evaluate("""() => {
+            const el = document.querySelector('#floorplanSvg .lux-heatmap');
+            return el ? getComputedStyle(el).display : 'missing';
+        }""")
+        assert hm_disp_on != "none", (
+            f"Expected Lux heatmap visible after re-check, got {hm_disp_on}"
+        )
+
         # 6. Live Knowledge DB Search Drawer
         page.click("#railBtn_kb")
         page.wait_for_selector("#knowledgeDrawerPanel", timeout=10000)

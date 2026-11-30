@@ -414,6 +414,7 @@ export interface SolvePreviewEnvelope {
         vat_rate: number
         vat_eur: number
         grand_total_eur: number
+        is_tender_blank_rates?: boolean
         tender_blank_rates?: boolean
       }
       lightning_risk?: {
@@ -432,7 +433,8 @@ export interface SolvePreviewEnvelope {
   }
   floorplan_svg: string
   lighting_svg: string
-  heatmap_svg: string
+  lighting_heatmap_svg: string
+  heatmap_svg?: string
   power_svg: string
   elv_svg: string
   site_svg: string
@@ -442,6 +444,8 @@ export interface SolvePreviewEnvelope {
   boards_svg: string
   details_svg: string
 }
+
+export type PlanSheet = 'combined' | 'lighting' | 'heatmap' | 'power' | 'elv'
 
 export type AnchorTarget = 'db' | 'meter' | 'earth' | 'telecom'
 

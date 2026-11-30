@@ -229,6 +229,7 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
 
     # Optional Lux Heatmap color scale legend bar on E-101 when heatmap active
     if show_lux_heatmap and discipline in ("lighting", "combined"):
+        s_hm_leg = len(parts)
         hy = my + 26 + len(mh_lines) * 16 + 12
         parts.extend(
             [
@@ -250,4 +251,5 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
                 f'  <text x="{lx + 168:.0f}" y="{hy + 45:.0f}" class="leg-txt">500+ lx</text>',
             ]
         )
+        _tag_svg_lines(parts, s_hm_leg, {"data-layer": "heatmap"})
     _tag_svg_lines(parts, s_leg, {"data-layer": "legend"})

@@ -11,13 +11,12 @@ import type {
   CadTool,
   CircuitOverrideDraft,
   EngineeringFormState,
+  PlanSheet,
   SolvePreviewEnvelope,
   WorkbenchTabId,
 } from '../types/cyelec'
 import { SvgSheetViewer } from './SvgSheetViewer'
 import { WorkspacePanel } from './WorkspacePanel'
-
-type PlanSheet = 'combined' | 'lighting' | 'heatmap' | 'power' | 'elv'
 
 interface ResultsWorkspaceProps {
   dict: I18nDict
@@ -27,6 +26,8 @@ interface ResultsWorkspaceProps {
   session: AuthSession
   activeTab: WorkbenchTabId
   onActiveTabChange: (tab: WorkbenchTabId) => void
+  planSheet: PlanSheet
+  onPlanSheetChange: (sheet: PlanSheet) => void
   blueprintCrossCheck?: BlueprintCrossCheckSnapshot | null
   overrides: CadOverridesState
   pendingEditsCount: number
@@ -77,6 +78,8 @@ export function ResultsWorkspace({
   session,
   activeTab,
   onActiveTabChange,
+  planSheet,
+  onPlanSheetChange,
   blueprintCrossCheck = null,
   overrides,
   pendingEditsCount,
@@ -105,7 +108,6 @@ export function ResultsWorkspace({
   onSearchKnowledge,
   onStatus,
 }: ResultsWorkspaceProps) {
-  const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [relocateMode, setRelocateMode] = useState<boolean>(false)
   const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
   const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
@@ -169,7 +171,7 @@ export function ResultsWorkspace({
       case 'lighting':
         return data.lighting_svg
       case 'heatmap':
-        return data.heatmap_svg
+        return data.lighting_heatmap_svg || data.heatmap_svg || ''
       case 'power':
         return data.power_svg
       case 'elv':
@@ -243,7 +245,7 @@ export function ResultsWorkspace({
 
   const isUnpricedTender =
     Boolean(design) &&
-    (Boolean(design?.boq.tender_blank_rates) ||
+    (Boolean(design?.boq.is_tender_blank_rates || design?.boq.tender_blank_rates) ||
       (form.tenderBlankRates && (design?.boq.grand_total_eur ?? 0) === 0))
 
   const tabIdAttr = (id: WorkbenchTabId): string => {
@@ -754,7 +756,7 @@ export function ResultsWorkspace({
                     id="btnSheetCombined"
                     type="button"
                     className={`btn btn-xs ${planSheet === 'combined' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => setPlanSheet('combined')}
+                    onClick={() => onPlanSheetChange('combined')}
                   >
                     E-100 Combined
                   </button>
@@ -762,7 +764,7 @@ export function ResultsWorkspace({
                     id="btnSheetLighting"
                     type="button"
                     className={`btn btn-xs ${planSheet === 'lighting' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => setPlanSheet('lighting')}
+                    onClick={() => onPlanSheetChange('lighting')}
                   >
                     E-101 Lighting
                   </button>
@@ -770,7 +772,7 @@ export function ResultsWorkspace({
                     id="btnSheetHeatmap"
                     type="button"
                     className={`btn btn-xs ${planSheet === 'heatmap' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => setPlanSheet('heatmap')}
+                    onClick={() => onPlanSheetChange('heatmap')}
                   >
                     E-101 Lux Heatmap
                   </button>
@@ -778,7 +780,7 @@ export function ResultsWorkspace({
                     id="btnSheetPower"
                     type="button"
                     className={`btn btn-xs ${planSheet === 'power' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => setPlanSheet('power')}
+                    onClick={() => onPlanSheetChange('power')}
                   >
                     E-102 Power
                   </button>
@@ -786,7 +788,7 @@ export function ResultsWorkspace({
                     id="btnSheetElv"
                     type="button"
                     className={`btn btn-xs ${planSheet === 'elv' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => setPlanSheet('elv')}
+                    onClick={() => onPlanSheetChange('elv')}
                   >
                     E-103 ELV
                   </button>

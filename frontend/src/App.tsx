@@ -45,6 +45,7 @@ import type {
   ExportedFloorDxf,
   FloorRowSpec,
   LeftRailTab,
+  PlanSheet,
   SolvePreviewEnvelope,
   TracedFloorState,
   VectorPagePick,
@@ -136,6 +137,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   // Workbench v2 CAD State
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('circuits')
+  const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [leftRailTab, setLeftRailTab] = useState<LeftRailTab>('spec')
   const [showLeftPanel, setShowLeftPanel] = useState<boolean>(true)
   const [showInspector, setShowInspector] = useState<boolean>(true)
@@ -731,6 +733,23 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     ? `${result.result.design.building.project_name} · ${result.result.design.building.total_floor_area_m2.toFixed(0)} m²`
     : ''
 
+  const handlePlanSheetChange = (sheet: PlanSheet) => {
+    setPlanSheet(sheet)
+    if (sheet === 'heatmap') {
+      setHiddenLayers((prev) => ({ ...prev, heatmap: false }))
+    }
+  }
+
+  const handleToggleLayer = (key: CadLayerKey) => {
+    if (key === 'heatmap' && (activeTab !== 'drawings' || planSheet !== 'heatmap')) {
+      setActiveTab('drawings')
+      setPlanSheet('heatmap')
+      setHiddenLayers((prev) => ({ ...prev, heatmap: false }))
+      return
+    }
+    setHiddenLayers((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
+
   const shellGridClass = [
     'wb-cad-shell',
     showLeftPanel ? 'has-left' : 'no-left',
@@ -923,11 +942,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                   dict={dict}
                   uiLang={config.uiLang}
                   hiddenLayers={hiddenLayers}
+                  heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
                   activeTool={activeTool}
                   placeDeviceType={placeDeviceType}
-                  onToggleLayer={(key) =>
-                    setHiddenLayers((prev) => ({ ...prev, [key]: !prev[key] }))
-                  }
+                  onToggleLayer={handleToggleLayer}
                   onResetLayers={() => setHiddenLayers({})}
                   onSelectPlaceSymbol={(deviceType) => {
                     setPlaceDeviceType(deviceType)
@@ -964,6 +982,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           session={session}
           activeTab={activeTab}
           onActiveTabChange={setActiveTab}
+          planSheet={planSheet}
+          onPlanSheetChange={handlePlanSheetChange}
           blueprintCrossCheck={blueprintCrossCheck}
           overrides={cad.overrides}
           pendingEditsCount={unappliedPendingCount}
@@ -975,7 +995,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           hiddenLayers={hiddenLayers}
           onSelect={handleSelectEntity}
           onToolChange={setActiveTool}
-          onToggleLayer={(key) => setHiddenLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+          onToggleLayer={handleToggleLayer}
           onOpenLayersPalette={() => {
             setShowLeftPanel(true)
             setLeftRailTab('cad')

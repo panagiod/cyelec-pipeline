@@ -164,6 +164,7 @@ interface LayersPalettePanelProps {
   dict: I18nDict
   uiLang: 'en' | 'el'
   hiddenLayers: Partial<Record<CadLayerKey, boolean>>
+  heatmapSheetActive: boolean
   activeTool: CadTool
   placeDeviceType: string
   onToggleLayer: (key: CadLayerKey) => void
@@ -176,6 +177,7 @@ export function LayersPalettePanel({
   dict,
   uiLang,
   hiddenLayers,
+  heatmapSheetActive,
   activeTool,
   placeDeviceType,
   onToggleLayer,
@@ -202,7 +204,10 @@ export function LayersPalettePanel({
         </div>
         <div className="layer-list">
           {CAD_LAYER_ITEMS.map((item) => {
-            const visible = !hiddenLayers[item.key]
+            const visible =
+              item.key === 'heatmap'
+                ? heatmapSheetActive && !hiddenLayers.heatmap
+                : !hiddenLayers[item.key]
             return (
               <label key={item.key} className={`layer-row ${visible ? '' : 'is-hidden'}`}>
                 <input

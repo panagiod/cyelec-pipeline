@@ -33,7 +33,7 @@ function makeMockSolveResponse() {
       },
       floorplan_svg: '<svg/>',
       lighting_svg: '<svg/>',
-      heatmap_svg: '<svg/>',
+      lighting_heatmap_svg: '<svg/>',
       power_svg: '<svg/>',
       elv_svg: '<svg/>',
       site_svg: '<svg/>',
