@@ -507,20 +507,26 @@ export type CadLayerKey =
 
 export type LeftRailTab = 'spec' | 'tree' | 'cad' | 'kb'
 
+export type CadDrawerMode = 'none' | 'tree' | 'cad'
+
 export type WorkbenchTabId =
   | 'setup'
-  | 'circuits'
+  | 'supply'
+  | 'systems'
   | 'drawings'
   | 'site'
+  | 'circuits'
   | 'sld'
   | 'riser'
   | 'selectivity'
   | 'boards'
+  | 'flags'
   | 'details'
   | 'boq'
+  | 'eac_form'
   | 'export'
-  | 'flags'
   | 'workspace'
+  | 'knowledge'
   | 'guide'
 
 export interface KnowledgeReferenceModel {

@@ -132,18 +132,17 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             "return el && el.textContent && el.textContent.trim() !== '—'; }",
             timeout=45000,
         )
-        desktop_metrics = page.evaluate("""() => {
-            const r2 = document.querySelector('.row2');
-            return {
-                overflowX: document.documentElement.scrollWidth > window.innerWidth + 2,
-                row2Display: r2 ? getComputedStyle(r2).display : 'missing',
-            };
-        }""")
+        desktop_metrics = page.evaluate("""() => ({
+            overflowX: document.documentElement.scrollWidth > window.innerWidth + 2,
+            hasMenubar: Boolean(document.querySelector('.app-menubar')),
+            hasGroupedNav: Boolean(document.querySelector('.app-nav-sidebar')),
+        })""")
         assert desktop_metrics["overflowX"] is False
-        assert desktop_metrics["row2Display"] == "grid"
+        assert desktop_metrics["hasMenubar"] is True
+        assert desktop_metrics["hasGroupedNav"] is True
         assert page.locator("#floorplanSvg svg").is_visible()
         assert page.locator("#demoStrip").is_visible()
-        page.screenshot(path=str(shot_dir / "v3_01_landing_floorplan.png"), full_page=False)
+        page.screenshot(path=str(shot_dir / "v4_01_landing_floorplan.png"), full_page=False)
 
         # Open Stage 3 (Calcs & Boards -> Circuit Schedule) & verify Photometrics + Circuits
         page.click("#stageBtn_3")
@@ -171,7 +170,8 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
 
-        # 3. Villa 2-Storey Turnkey Brief + Unpriced Tender BOQ toggle & SEC 01..10 order
+        # 3. Villa 2-Storey Turnkey Brief across separated Pages (Files -> Supply -> Systems -> BOQ)
+        page.click("#nav_setup")
         prev_st = page.locator("#statusLine").text_content() or ""
         page.select_option("#benchmarkSel", "villa_2storey")
         page.wait_for_function(
@@ -180,13 +180,26 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             arg=prev_st,
             timeout=45000,
         )
+        page.click("#nav_supply")
+        page.wait_for_selector("#supplyStandardsPage", timeout=10000)
+        row2_disp = page.evaluate("""() => {
+            const r2 = document.querySelector('#supplyStandardsPage .row2');
+            return r2 ? getComputedStyle(r2).display : 'missing';
+        }""")
+        assert row2_disp == "grid"
+        page.fill("#pvKvaInput", "6")
+        page.screenshot(path=str(shot_dir / "v4_03_supply_standards.png"), full_page=False)
+
+        page.click("#nav_systems")
+        page.wait_for_selector("#briefBox", timeout=10000)
         page.select_option("#hvacModeSel", "heat_pump_ufh")
         page.fill("#briefEvKw", "11")
         page.check("#briefPool")
         page.check("#briefKnx")
-        page.fill("#pvKvaInput", "6")
         page.fill("#briefHeightM", "12")
-        page.click("#stageBtn_4")
+        page.screenshot(path=str(shot_dir / "v4_04_building_systems.png"), full_page=False)
+
+        page.click("#nav_boq")
         page.check("#tenderBlankChk")
         prev_st = page.locator("#statusLine").text_content() or ""
         page.click("#btnRunSolve")
@@ -334,13 +347,24 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.click("#btnClearFiles")
         time.sleep(0.2)
 
-        # 7. Responsive Tablet 768x1024 & Mobile 390x844 (0 horizontal overflow) + /guide
+        # 7. Responsive Tablet 768x1024 & Mobile 390x844 (0 overflow/clipping) + /guide
         page.click("#stageBtn_3")
         for label, w, h in (("tablet_768", 768, 1024), ("mobile_390", 390, 844)):
             page.set_viewport_size({"width": w, "height": h})
             time.sleep(0.2)
-            ov = page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth + 2")
-            assert ov is False, f"Horizontal overflow at {label} ({w}x{h})"
+            fit = page.evaluate("""() => {
+                const main = document.getElementById('resultsSection');
+                const nav = document.querySelector('.app-nav-sidebar');
+                return {
+                    overflowX: document.documentElement.scrollWidth > window.innerWidth + 2,
+                    mainRight: main ? Math.round(main.getBoundingClientRect().right) : 0,
+                    navRight: nav ? Math.round(nav.getBoundingClientRect().right) : 0,
+                    vw: window.innerWidth,
+                };
+            }""")
+            assert fit["overflowX"] is False, f"Horizontal overflow at {label}: {fit}"
+            assert fit["mainRight"] <= fit["vw"] + 2, f"Main clipped at {label}: {fit}"
+            assert fit["navRight"] <= fit["vw"] + 2, f"Nav clipped at {label}: {fit}"
             page.screenshot(path=str(shot_dir / f"05_{label}.png"), full_page=False)
 
         page.goto(f"{workbench_url}/guide", wait_until="networkidle", timeout=30000)
@@ -400,10 +424,12 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
             page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth + 2")
             is False
         )
-        assert page.locator("#reportLangSel").input_value() == "el"
         assert "Επιτυχής επίλυση" in (page.locator("#statusLine").text_content() or "")
         assert page.locator("#floorplanSvg svg").is_visible()
         page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
+
+        page.click("#nav_supply")
+        assert page.locator("#reportLangSel").input_value() == "el"
 
         page.click("#stageBtn_3")
         s5_txt = page.locator("#stage5EngSummary").inner_text()
@@ -417,9 +443,14 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert sec_headers[0].startswith("ΕΝΟΤΗΤΑ 01"), f"Greek BOQ headers: {sec_headers[:3]}"
         assert sec_headers[-1].startswith("ΕΝΟΤΗΤΑ 10"), f"Greek BOQ headers: {sec_headers[-3:]}"
 
-        # 3. Overhead EAC supply + Per-Phase RCCB/MCB dropdowns mark button dirty & update SLD/E-204
-        page.click("#eacMetaBox summary")
+        # 3. Overhead EAC supply (EAC Form page) + Per-Phase RCCB/MCB (Systems page)
+        page.click("#nav_eac_form")
+        page.wait_for_selector("#eacMetaBox", timeout=10000)
         page.select_option("#eacSupplyConn", "overhead")
+        page.screenshot(path=str(shot_dir / "v4_05_eac_form_branding.png"), full_page=False)
+
+        page.click("#nav_systems")
+        page.wait_for_selector("#briefBox", timeout=10000)
         page.select_option("#boardProtMode", "rccb_mcb")
         assert "●" in (page.locator("#btnRunSolve").text_content() or "")
         prev_st = page.locator("#statusLine").text_content() or ""
@@ -522,7 +553,33 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
 
-        # 0. Studio v3: How to Use guide modal, 1. Setup Studio & 4. Export Pack deliverables
+        # 0. Studio v4: Desktop Top Menu Bar Dropdown, Rich Hover Info Popover & Collapsible Nav
+        page.click("#topMenu_drawings")
+        page.wait_for_selector(".menu-dropdown", timeout=10000)
+        dd_txt = page.locator(".menu-dropdown").inner_text()
+        assert "E-101 2D Photometric Lux Heatmap" in dd_txt
+        assert "E-204 DIN-Rail Board Elevations" in dd_txt
+        page.screenshot(path=str(shot_dir / "v4_02_top_menu_dropdown.png"), full_page=False)
+        page.keyboard.press("Escape")
+        assert page.locator(".menu-dropdown").count() == 0
+
+        page.hover("#nav_systems")
+        page.wait_for_selector(".rtip-popover", timeout=10000)
+        tip_txt = page.locator(".rtip-popover").inner_text()
+        assert "RCBO" in tip_txt and "EV" in tip_txt
+        assert (
+            page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth + 2")
+            is False
+        )
+        page.screenshot(path=str(shot_dir / "v4_02b_hover_tooltip.png"), full_page=False)
+        page.mouse.move(720, 450)
+
+        page.click("#btnCollapseNav")
+        assert "is-collapsed" in (page.locator(".app-nav-sidebar").get_attribute("class") or "")
+        page.click("#btnCollapseNav")
+        assert "is-collapsed" not in (page.locator(".app-nav-sidebar").get_attribute("class") or "")
+
+        # 0b. How to Use guide modal, 1A. Files & Plans Studio & 4C. Export Pack deliverables
         page.click("#btnHowToUse")
         page.wait_for_selector("#howToUseModal", timeout=10000)
         page.screenshot(path=str(shot_dir / "v3_02_how_to_use_modal.png"), full_page=False)

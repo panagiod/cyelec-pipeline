@@ -1,0 +1,960 @@
+import type { I18nDict } from '../i18n'
+import type { EngineeringFormState, WorkbenchTabId } from '../types/cyelec'
+import { InfoBadge, RichTooltip } from './RichTooltip'
+
+interface SharedSettingsProps {
+  dict: I18nDict
+  uiLang: 'en' | 'el'
+  form: EngineeringFormState
+  isDirty: boolean
+  onChange: <K extends keyof EngineeringFormState>(key: K, value: EngineeringFormState[K]) => void
+  onApply: () => void
+  onNavigate: (tab: WorkbenchTabId) => void
+}
+
+/* ============================================================================
+   PAGE 1B — SUPPLY & REGULATORY STANDARDS
+   ============================================================================ */
+
+export function SupplyStandardsPage({
+  dict,
+  uiLang,
+  form,
+  isDirty,
+  onChange,
+  onApply,
+  onNavigate,
+}: SharedSettingsProps) {
+  const isEl = uiLang === 'el'
+
+  return (
+    <div className="settings-page" id="supplyStandardsPage">
+      <div className="page-hdr-card">
+        <div>
+          <div className="page-step-kicker">
+            {isEl ? 'ΒΗΜΑ 1Β ΑΠΟ 4 · ΠΑΡΟΧΗ & ΚΑΝΟΝΙΣΜΟΙ' : 'STEP 1B OF 4 · SUPPLY & STANDARDS'}
+          </div>
+          <h2>{isEl ? 'Παροχή ΑΗΚ, Γείωση & Κανονιστικό Προφίλ' : 'EAC Supply, Earthing & Regulatory Profile'}</h2>
+          <p>
+            {isEl
+              ? 'Ορίστε το νομικό πλαίσιο BS 7671 / ΑΗΚ, το σύστημα γείωσης, την ισχύ Φ/Β και τις περιβαλλοντικές συνθήκες. Κάθε ρύθμιση ενημερώνει τους υπολογισμούς καλωδίων, προστασιών και πτώσης τάσης.'
+              : 'Configure the governing BS 7671 / Cyprus EAC edition, earthing topology, Solar PV export capacity, and ambient derating factors. Every choice updates cable sizing, protection, and compliance checks.'}
+          </p>
+        </div>
+        <div className="page-hdr-actions">
+          {isDirty && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
+              ✓ {dict.runSolveBtn}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => onNavigate('systems')}
+          >
+            {isEl ? 'Επόμενο: Συστήματα Κτιρίου →' : 'Next: Building Systems →'}
+          </button>
+        </div>
+      </div>
+
+      <div className="settings-cards-grid">
+        {/* Card 1: Regulatory Profile & Earthing */}
+        <section className="settings-card">
+          <div className="settings-card-hdr">
+            <h3>{isEl ? '1. Κανονιστικό Προφίλ & Γείωση' : '1. Regulatory Profile & Earthing'}</h3>
+            <span className="settings-card-tag mono">BS 7671 · Κ.Δ.Π. 168/2017</span>
+          </div>
+
+          <div className="setting-field">
+            <label className="field-label field-label-info" htmlFor="eacProfileSel">
+              <span>{dict.eacProfileLabel}</span>
+              <InfoBadge
+                title={isEl ? 'Κανονιστικό Προφίλ ΑΗΚ' : 'Statutory Cyprus EAC Profile'}
+                badge="Sec 701"
+                description={
+                  isEl
+                    ? 'Η 17η Έκδοση (Κ.Δ.Π. 168/2017) είναι η υποχρεωτική νομοθεσία της ΑΗΚ Κύπρου με ζώνη αποκλεισμού ρευματοδοτών 3.0 m από λουτρό/ντους. Η 18η Έκδοση (2.5 m) είναι προαιρετική.'
+                    : 'BS 7671 17th Ed.+A3 (KDP 168/2017) is statutory in Cyprus with the 3.0 m bathroom socket exclusion zone. 18th Ed.+A2 (2.5 m) is opt-in for private/UK specs.'
+                }
+                impact={
+                  isEl
+                    ? 'Αλλάζει τη ζώνη αποκλεισμού 701 στην κάτοψη, τον χάρακα μέτρησης και τις σημειώσεις σχεδίων.'
+                    : 'Updates Section 701 exclusion zones on drawings, ruler thresholds, and compliance notes.'
+                }
+              />
+            </label>
+            <select
+              id="eacProfileSel"
+              className="select"
+              value={form.eacProfile}
+              onChange={(e) =>
+                onChange('eacProfile', e.target.value as EngineeringFormState['eacProfile'])
+              }
+            >
+              <option value="cyprus_eac_17th_a3">{dict.profile17}</option>
+              <option value="cyprus_eac_18th_a2">{dict.profile18}</option>
+            </select>
+            <span className="field-help">
+              {isEl
+                ? 'Προεπιλογή Κύπρου: 17η Έκδ. (ζώνη 3.0 m λουτρού) για επίσημη υποβολή ΑΗΚ.'
+                : 'Cyprus statutory default: 17th Ed. (3.0 m bath exclusion) for official EAC applications.'}
+            </span>
+          </div>
+
+          <div className="setting-field">
+            <label className="field-label field-label-info" htmlFor="earthingSel">
+              <span>{dict.earthingLabel}</span>
+              <InfoBadge
+                title={isEl ? 'Σύστημα Γείωσης Εγκατάστασης' : 'Installation Earthing Topology'}
+                badge="BS 7671 Part 4"
+                description={
+                  isEl
+                    ? 'TT: Τυπικό δίκτυο ΑΗΚ Κύπρου με ιδιόκτητο φρεάτιο γείωσης (Ra×IΔn ≤ 50 V, ΔΔΕ 30mA + 100mA Τύπου S). TN-S: Μόνο για κτίρια με ιδιόκτητο υποσταθμό ΑΗΚ.'
+                    : 'TT is standard for Cyprus EAC public network (own earth rod, Ra×IΔn ≤ 50 V, 30 mA final RCDs + 100 mA Type S). TN-S applies to buildings with a dedicated EAC substation.'
+                }
+                impact={
+                  isEl
+                    ? 'Επηρεάζει τον έλεγχο Zs / τάσης επαφής Vt και τη διαμόρφωση του κεντρικού πίνακα.'
+                    : 'Changes earth-fault verification (Vt vs Zs), main Type S RCD selection, and E-104 earthing plan.'
+                }
+              />
+            </label>
+            <select
+              id="earthingSel"
+              className="select"
+              value={form.earthingSystem}
+              onChange={(e) =>
+                onChange('earthingSystem', e.target.value as EngineeringFormState['earthingSystem'])
+              }
+            >
+              <option value="TT">{dict.earthingTT}</option>
+              <option value="TN-S">{dict.earthingTNS}</option>
+              <option value="TN-C-S">{dict.earthingTNCS}</option>
+            </select>
+            <span className="field-help">
+              {isEl
+                ? 'Χρησιμοποιήστε TT εκτός αν το έργο διαθέτει ιδιόκτητο υποσταθμό ΜΤ/ΧΤ.'
+                : 'Keep TT for standard Cyprus EAC supplies; switch to TN-S only for private substations.'}
+            </span>
+          </div>
+        </section>
+
+        {/* Card 2: Capacity, Solar PV & Language */}
+        <section className="settings-card">
+          <div className="settings-card-hdr">
+            <h3>{isEl ? '2. Ισχύς Παροχής, Φ/Β & Γλώσσα Τευχών' : '2. Supply Capacity, Solar PV & Language'}</h3>
+            <span className="settings-card-tag mono">EAC 2026</span>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="pvKvaInput">
+                <span>{dict.pvLabel}</span>
+                <InfoBadge
+                  title={isEl ? 'Φωτοβολταϊκά / ΑΠΕ (kVA)' : 'Solar PV / RES Capacity (kVA)'}
+                  badge="BS 7671 Sec 712"
+                  description={
+                    isEl
+                      ? 'Ονομαστική ισχύς αντιστροφέα Φ/Β. Πάνω από 5 kVA απαιτείται υποχρεωτικά τριφασική παροχή ΑΗΚ και διακόπτης απομόνωσης AC.'
+                      : 'Inverter AC rating. Above 5 kVA triggers mandatory Cyprus EAC 3-phase supply, AC rotary isolator, and dedicated Type A/B RCBO.'
+                  }
+                  impact={
+                    isEl
+                      ? 'Προσθέτει κύκλωμα Φ/Β, εξοπλισμό προστασίας στο SLD & γραμμές BOQ.'
+                      : 'Adds PV AC feeder circuit, SLD branch, isolator symbol & BOQ items.'
+                  }
+                />
+              </label>
+              <input
+                id="pvKvaInput"
+                className="input mono"
+                type="number"
+                step="0.5"
+                min="0"
+                value={form.pvKva}
+                onChange={(e) => onChange('pvKva', e.target.value)}
+              />
+            </div>
+
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="reportLangSel">
+                <span>{dict.reportLangLabel}</span>
+                <InfoBadge
+                  title={isEl ? 'Γλώσσα Σχεδίων & Αναφορών' : 'Drawing & Report Output Language'}
+                  badge="EN / ΕΛ"
+                  description={
+                    isEl
+                      ? 'Επιλέγει τη γλώσσα των υπομνημάτων σχεδίων E-100..E-301, του BOQ Excel και του τεύχους υπολογισμών.'
+                      : 'Controls title blocks, legends, circuit descriptions, Excel BOQ, and PDF reports inside your export pack.'
+                  }
+                />
+              </label>
+              <select
+                id="reportLangSel"
+                className="select"
+                value={form.reportLanguage}
+                onChange={(e) =>
+                  onChange('reportLanguage', e.target.value as EngineeringFormState['reportLanguage'])
+                }
+              >
+                <option value="en">English (EN)</option>
+                <option value="el">Ελληνικά (EL)</option>
+                <option value="bilingual">Bilingual (EN+EL)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="setting-field">
+            <label className="field-label field-label-info" htmlFor="supplyHeadroomSel">
+              <span>{dict.headroomLabel}</span>
+              <InfoBadge
+                title={isEl ? 'Εφεδρικό Περιθώριο Παροχής' : 'EAC Supply Headroom Reserve'}
+                badge="Sizing"
+                description={
+                  isEl
+                    ? 'Προσθέτει επιθυμητό περιθώριο μελλοντικής επέκτασης (π.χ. μελλοντικός φορτιστής EV ή αντλία θερμότητας) πριν επιλεγεί η βαθμίδα παροχής ΑΗΚ (3×40A / 3×60A / 3×80A / 3×100A).'
+                    : 'Applies a spare capacity margin before selecting the recommended Cyprus EAC supply tier (3×40A, 3×60A, 3×80A, 3×100A, or CT).'
+                }
+                impact={
+                  isEl
+                    ? 'Αναβαθμίζει εγκαίρως τον γενικό διακόπτη και το παροχικό καλώδιο.'
+                    : 'Proactively steps up main incomer breaker & feeder cable when near tier limits.'
+                }
+              />
+            </label>
+            <select
+              id="supplyHeadroomSel"
+              className="select"
+              value={form.supplyHeadroomPct}
+              onChange={(e) => onChange('supplyHeadroomPct', e.target.value)}
+            >
+              <option value="0">Standard (0% reserve)</option>
+              <option value="15">Recommended (+15% expansion)</option>
+              <option value="25">Luxury / Future EV+PV (+25%)</option>
+            </select>
+          </div>
+        </section>
+
+        {/* Card 3: Advanced BS 7671 Engineering Overrides */}
+        <section className="settings-card settings-card-full">
+          <div className="settings-card-hdr">
+            <h3>{dict.advOverridesHdr}</h3>
+            <span className="settings-card-tag mono">Table 4B1 · 4C1 · Reg 536</span>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="zeInput">
+                <span>{dict.zeLabel}</span>
+                <InfoBadge
+                  title={isEl ? 'Αντίσταση Γείωσης Ra / Ze' : 'External Loop Impedance Ze / Ra'}
+                  badge="Ω"
+                  description={
+                    isEl
+                      ? 'Αφήστε κενό για αυτόματες τιμές Κύπρου (TT: Ra = 80 Ω, TN-S: Ze = 0.8 Ω) ή εισάγετε μετρημένη τιμή πεδίου.'
+                      : 'Leave blank for Cyprus defaults (TT Ra = 80 Ω, TN-S Ze = 0.8 Ω) or enter a measured site value.'
+                  }
+                />
+              </label>
+              <input
+                id="zeInput"
+                className="input mono"
+                placeholder="TT=80, TN-S=0.8"
+                value={form.zeOhm}
+                onChange={(e) => onChange('zeOhm', e.target.value)}
+              />
+            </div>
+
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="ambInput">
+                <span>{dict.ambLabel}</span>
+                <InfoBadge
+                  title={isEl ? 'Θερμοκρασία Περιβάλλοντος (Ca)' : 'Ambient Temperature Derating (Ca)'}
+                  badge="Table 4B1"
+                  description={
+                    isEl
+                      ? 'Προεπιλογή Κύπρου: 40°C εσωτερικά (Ca = 0.87 PVC) και 45°C ταράτσα/εξωτερικά. Υπερκαλύψτε για ειδικούς μηχανολογικούς χώρους.'
+                      : 'Cyprus default uses 40°C indoor (Ca = 0.87 for 70°C PVC) and 45°C roof/outdoor. Override for plant rooms or extreme temperatures.'
+                  }
+                />
+              </label>
+              <input
+                id="ambInput"
+                className="input mono"
+                placeholder="40°C / 45°C"
+                value={form.ambientC}
+                onChange={(e) => onChange('ambientC', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="settings-toggle-row">
+            <RichTooltip
+              title={isEl ? 'Ομαδοποίηση Καλωδίων Διαδρόμου (Cg)' : 'Corridor Cable Grouping (Table 4C1)'}
+              badge="Cg = 0.57"
+              description={
+                isEl
+                  ? 'Ενεργοποιήστε το αν τα καλώδια τρέχουν σε κοινή σχάρα ή κανάλι διαδρόμου. Για ξεχωριστές χωνευτές σωληνώσεις PVC στην τοιχοποιία (απόσταση ≥ 2×D), το Cg παραμένει 1.00.'
+                  : 'Enable when circuits share a single corridor cable tray or trunking (applies Table 4C1 Cg = 0.57 derating). Keep off for separate chased Cyprus masonry PVC conduits.'
+              }
+              impact={
+                isEl
+                  ? 'Μπορεί να αυξήσει τη διατομή καλωδίων από 1.5/2.5 mm² σε 2.5/4 mm².'
+                  : 'Automatically upsizes grouped cables where derated Iz falls below breaker In.'
+              }
+            >
+              <label className="toggle-card">
+                <input
+                  id="corridorCgChk"
+                  type="checkbox"
+                  checked={form.applyCorridorCg}
+                  onChange={(e) => onChange('applyCorridorCg', e.target.checked)}
+                />
+                <div>
+                  <strong>{dict.corridorCgLabel}</strong>
+                  <span>
+                    {isEl
+                      ? 'Εφαρμογή μειωτικού συντελεστή Cg για κοινό κανάλι/σχάρα διαδρόμου.'
+                      : 'Apply shared trunking/cable-tray Cg derating along main corridor departures.'}
+                  </span>
+                </div>
+              </label>
+            </RichTooltip>
+
+            <RichTooltip
+              title={isEl ? 'Γενικός Επιλεκτικός ΔΔΕ 100mA Τύπου S' : '100 mA Type S Time-Delayed Main TT RCD'}
+              badge="Reg 536.4"
+              description={
+                isEl
+                  ? 'Παρέχει επιλεκτική (χρονοκαθυστερημένη) προστασία διαρροής στην είσοδο πινάκων TT, αποτρέποντας την ταυτόχρονη πτώση με τους τελικούς ΔΔΕ/RCBO 30 mA.'
+                  : 'Provides upstream selective (time-delayed) earth-fault protection on TT installations so downstream 30 mA final RCBOs trip first.'
+              }
+            >
+              <label className="toggle-card">
+                <input
+                  id="ttMainRcdChk"
+                  type="checkbox"
+                  checked={form.includeTtMainRcdS}
+                  onChange={(e) => onChange('includeTtMainRcdS', e.target.checked)}
+                />
+                <div>
+                  <strong>{dict.ttMainRcdLabel}</strong>
+                  <span>
+                    {isEl
+                      ? 'Συνιστάται για πλήρη επιλεκτικότητα I-t σε εγκαταστάσεις TT.'
+                      : 'Recommended for full upstream/downstream selectivity on Cyprus TT grids.'}
+                  </span>
+                </div>
+              </label>
+            </RichTooltip>
+          </div>
+        </section>
+      </div>
+
+      <div className="page-flow-footer">
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('setup')}>
+          ← {isEl ? 'Αρχεία & Κατόψεις' : 'Back: Files & Plans'}
+        </button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
+            ✓ {dict.runSolveBtn}
+          </button>
+          <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('systems')}>
+            {isEl ? 'Επόμενο: Συστήματα Κτιρίου →' : 'Next: Building Systems →'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ============================================================================
+   PAGE 1C — BUILDING SYSTEMS & BOARD ARCHITECTURE
+   ============================================================================ */
+
+export function BuildingSystemsPage({
+  dict,
+  uiLang,
+  form,
+  isDirty,
+  onChange,
+  onApply,
+  onNavigate,
+}: SharedSettingsProps) {
+  const isEl = uiLang === 'el'
+
+  const systemToggles: Array<{
+    id: string
+    key: keyof EngineeringFormState
+    titleEn: string
+    titleEl: string
+    descEn: string
+    descEl: string
+    std: string
+    impactEn: string
+    impactEl: string
+  }> = [
+    {
+      id: 'briefEpsBackup',
+      key: 'includeEpsBackup',
+      titleEn: 'EPS Emergency Backup DB',
+      titleEl: 'Υποπίνακας Εφεδρείας EPS',
+      descEn: 'Dedicated backup rail for fridge, Wi-Fi & essential lighting during grid outages.',
+      descEl: 'Ξεχωριστή γραμμή εφεδρείας από μπαταρία BESS σε διακοπή ρεύματος ΑΗΚ.',
+      std: 'BS 7671 Sec 551',
+      impactEn: 'Adds changeover contactor + protected essential loads sub-circuit.',
+      impactEl: 'Προσθέτει μεταγωγέα και κυκλώματα κρίσιμων φορτίων.',
+    },
+    {
+      id: 'briefPool',
+      key: 'includePool',
+      titleEn: 'Swimming Pool Plant (DB-POOL IP65)',
+      titleEl: 'Πισίνα & Υποπίνακας DB-POOL IP65',
+      descEn: 'Dedicated IP65 sub-board for filtration pump, underwater SELV lighting & bonding.',
+      descEl: 'Ανεξάρτητος υποπίνακας IP65 για αντλία φίλτρανσης & φωτισμό 12V SELV.',
+      std: 'BS 7671 Sec 702',
+      impactEn: 'Creates DB-POOL sub-board on E-201/E-204, SWA feeder & BOQ items.',
+      impactEl: 'Δημιουργεί υποπίνακα DB-POOL στο SLD/E-204 και καλώδιο SWA.',
+    },
+    {
+      id: 'briefKnx',
+      key: 'includeKnx',
+      titleEn: 'KNX Smart Home Automation',
+      titleEl: 'Έξυπνο Σπίτι / Αυτοματισμός KNX',
+      descEn: 'DIN-rail KNX power supply, dimming/shutter actuators & green bus loop.',
+      descEl: 'Τροφοδοτικό KNX ράγας DIN, ενεργοποιητές φωτισμού/ρολών & bus.',
+      std: 'EN 50090 / KNX',
+      impactEn: 'Adds KNX bus hardware in DIN-rail board & SEC 09 BOQ section.',
+      impactEl: 'Προσθέτει εξοπλισμό KNX στον πίνακα & Ενότητα 09 στο BOQ.',
+    },
+    {
+      id: 'briefShutters',
+      key: 'includeElectricShutters',
+      titleEn: 'Motorized Window Shutters',
+      titleEl: 'Ηλεκτρικά Ρολά / Περσίδες',
+      descEn: 'Dedicated 10 A shutter circuit & dual-interlocked switch symbols at windows.',
+      descEl: 'Ανεξάρτητο κύκλωμα 10 A και διακόπτες ρολών στα ανοίγματα.',
+      std: 'Cyprus Std',
+      impactEn: 'Places shutter switches on E-100/E-102 + dedicated 10A RCBO circuit.',
+      impactEl: 'Τοποθετεί διακόπτες ρολών στην κάτοψη + κύκλωμα 10A.',
+    },
+    {
+      id: 'briefElv',
+      key: 'includeElv',
+      titleEn: 'ELV / Structured Data / CCTV',
+      titleEl: 'Ασθενή Ρεύματα / Δίκτυο Cat6 / CCTV',
+      descEn: '9U rack, twin Cat6 RJ45 outlets, ceiling PoE Wi-Fi APs, TV & intercom.',
+      descEl: '9U rack, έξοδοι δικτύου Cat6 RJ45, Wi-Fi APs, TV & θυροτηλεόραση.',
+      std: 'ISO/IEC 11801',
+      impactEn: 'Populates full E-103 ELV drawing sheet & SEC 06 BOQ.',
+      impactEl: 'Δημιουργεί πλήρες σχέδιο E-103 Ασθενών & Ενότητα 06 BOQ.',
+    },
+    {
+      id: 'briefSmoke',
+      key: 'includeSmokeDetectors',
+      titleEn: 'Smoke & Heat Detection (Grade D1)',
+      titleEl: 'Ανίχνευση Καπνού & Θερμότητας (Grade D1)',
+      descEn: 'Interlinked mains + battery optical smoke alarms & kitchen heat detector.',
+      descEl: 'Διασυνδεδεμένοι ανιχνευτές καπνού & ανιχνευτής θερμότητας κουζίνας.',
+      std: 'BS 5839-6',
+      impactEn: 'Adds SD/HD symbols on E-103 + dedicated 6A life-safety circuit.',
+      impactEl: 'Προσθέτει ανιχνευτές SD/HD στο E-103 + κύκλωμα 6A.',
+    },
+    {
+      id: 'briefKitchenFcus',
+      key: 'includeKitchenFcus',
+      titleEn: 'Kitchen Fixed Appliances (FCUs & Cooker)',
+      titleEl: 'Σταθερές Συσκευές Κουζίνας (Φούρνος/Εστία)',
+      descEn: '32 A cooker control unit, dishwasher, fridge & extractor 13 A switched FCUs.',
+      descEl: 'Κύκλωμα κουζίνας 32 A και διακόπτες συσκευών 13 A με ασφάλεια.',
+      std: 'BS 7671',
+      impactEn: 'Adds dedicated 32A cooker radial & kitchen appliance symbols on E-102.',
+      impactEl: 'Προσθέτει κύκλωμα 32A κουζίνας & σύμβολα συσκευών στο E-102.',
+    },
+    {
+      id: 'briefWaterPumps',
+      key: 'includeWaterPumps',
+      titleEn: 'Domestic Water Pressure & Solar Pumps',
+      titleEl: 'Πιεστικό Νερού & Κυκλοφορητής Ηλιακού',
+      descEn: 'Dedicated IP55/DP spur for Cyprus roof water booster pump & immersion heater.',
+      descEl: 'Παροχή πιεστικού νερού και διακόπτη θερμοσίφωνα 20 A.',
+      std: 'Cyprus EAC',
+      impactEn: 'Adds water heater 20A DP switch + pressure pump FCU circuit.',
+      impactEl: 'Προσθέτει κύκλωμα θερμοσίφωνα 20A & πιεστικού.',
+    },
+    {
+      id: 'briefGate',
+      key: 'includeGateMotor',
+      titleEn: 'Electric Driveway Gate Motor',
+      titleEl: 'Μοτέρ Ηλεκτρικής Πύλης Εισόδου',
+      descEn: 'Underground SWA feeder to driveway gate actuator & photocell safety loop.',
+      descEl: 'Υπόγειο καλώδιο SWA προς μηχανισμό αυλόπορτας & φωτοκύτταρα.',
+      std: 'E-104 Site',
+      impactEn: 'Adds external armored feeder on E-104 Site Plan & BOQ.',
+      impactEl: 'Προσθέτει υπόγεια παροχή στο E-104 Χωροταξικό & BOQ.',
+    },
+    {
+      id: 'briefWallSconces',
+      key: 'includeWallSconces',
+      titleEn: 'Architectural Wall Sconces',
+      titleEl: 'Απλίκες Τοίχου (Αρχιτεκτονικός Φωτισμός)',
+      descEn: 'Adds decorative wall-mounted luminaire points in living & master bedrooms.',
+      descEl: 'Προσθέτει σημεία επιτοίχιου φωτισμού σε σαλόνι & κυρίως υπνοδωμάτιο.',
+      std: 'E-101 Light',
+      impactEn: 'Places wall sconce symbols on E-101 Lighting & BOQ.',
+      impactEl: 'Τοποθετεί απλίκες στο E-101 Φωτισμού & στο BOQ.',
+    },
+  ]
+
+  return (
+    <div className="settings-page" id="briefBox">
+      <div className="page-hdr-card">
+        <div>
+          <div className="page-step-kicker">
+            {isEl ? 'ΒΗΜΑ 1Γ ΑΠΟ 4 · ΣΥΣΤΗΜΑΤΑ ΚΤΙΡΙΟΥ' : 'STEP 1C OF 4 · BUILDING SYSTEMS'}
+          </div>
+          <h2>{isEl ? 'Αρχιτεκτονική Πίνακα, Κλιματισμός, EV & Συστήματα' : 'Board Architecture, HVAC, EV & Building Systems'}</h2>
+          <p>
+            {isEl
+              ? 'Επιλέξτε τα ηλεκτρομηχανολογικά συστήματα του κτιρίου. Κάθε ενεργοποιημένη επιλογή δημιουργεί αυτόματα κυκλώματα, σύμβολα κάτοψης, θέσεις DIN στον πίνακα και γραμμές προμέτρησης BOQ.'
+              : 'Select the mechanical, EV, storage, and smart systems installed in this building. Each option automatically adds dedicated circuits, floorplan symbols, DIN-rail breakers, and BOQ items.'}
+          </p>
+        </div>
+        <div className="page-hdr-actions">
+          {isDirty && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
+              ✓ {dict.runSolveBtn}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-accent btn-sm"
+            onClick={() => onNavigate('drawings')}
+          >
+            {isEl ? 'Επόμενο: Κατόψεις CAD →' : 'Next: Electrical Floorplans →'}
+          </button>
+        </div>
+      </div>
+
+      <div className="settings-cards-grid">
+        {/* Card 1: Board Protection Architecture */}
+        <section className="settings-card">
+          <div className="settings-card-hdr">
+            <h3>{isEl ? '1. Αρχιτεκτονική Ηλεκτρικού Πίνακα' : '1. Distribution Board Architecture'}</h3>
+            <span className="settings-card-tag mono">IEC 61439-3</span>
+          </div>
+
+          <div className="setting-field">
+            <label className="field-label field-label-info" htmlFor="boardProtMode">
+              <span>{dict.boardProtLabel}</span>
+              <InfoBadge
+                title={isEl ? 'Ατομικοί RCBO vs Ομαδικοί ΔΔΕ + MCB' : 'Individual RCBOs vs Grouped RCCBs + MCBs'}
+                badge="E-201 / E-204"
+                description={
+                  isEl
+                    ? 'Ατομικοί RCBO 30mA: Μια διαρροή ρίχνει μόνο 1 κύκλωμα (μέγιστη διαθεσιμότητα). ΔΔΕ ανά φάση (F-L1/L2/L3) + MCB: Οικονομικότερη λύση με 3 διακόπτες διαρροής ανά φάση.'
+                    : 'Individual 30 mA RCBOs isolate faults to a single circuit (zero nuisance tripping across rooms). Grouped per-phase RCCBs (F-L1/L2/L3) + 1P MCBs reduce switchgear cost.'
+                }
+                impact={
+                  isEl
+                    ? 'Αναδιαμορφώνει αμέσως το Μονογραμμικό E-201, την Όψη Πίνακα E-204 και το BOQ.'
+                    : 'Rebuilds E-201 Single-Line, E-204 DIN-rail elevation, and SEC 01 BOQ.'
+                }
+              />
+            </label>
+            <select
+              id="boardProtMode"
+              className="select"
+              value={form.finalCircuitProtection}
+              onChange={(e) =>
+                onChange(
+                  'finalCircuitProtection',
+                  e.target.value as EngineeringFormState['finalCircuitProtection'],
+                )
+              }
+            >
+              <option value="rcbo">{dict.protRcbo}</option>
+              <option value="rccb_mcb">{dict.protRccbMcb}</option>
+            </select>
+            <span className="field-help">
+              {isEl
+                ? 'Και οι δύο επιλογές περιλαμβάνουν 3 διακόπτες φάσης (Q-L1/L2/L3) σύμφωνα με την πρακτική Κύπρου.'
+                : 'Both topologies include dedicated per-phase isolators (Q-L1/L2/L3) per Cyprus practice.'}
+            </span>
+          </div>
+        </section>
+
+        {/* Card 2: HVAC, EV, BESS & Building Height */}
+        <section className="settings-card">
+          <div className="settings-card-hdr">
+            <h3>{isEl ? '2. Κλιματισμός, EV, Μπαταρία & Ύψος' : '2. HVAC, EV Charging, BESS & Height'}</h3>
+            <span className="settings-card-tag mono">Sec 722 · IEC 62305</span>
+          </div>
+
+          <div className="setting-field">
+            <label className="field-label field-label-info" htmlFor="hvacModeSel">
+              <span>{dict.hvacModeLabel}</span>
+              <InfoBadge
+                title={isEl ? 'Σύστημα Κλιματισμού / Θέρμανσης' : 'HVAC / Heating & Cooling Topology'}
+                badge="Load Sizing"
+                description={
+                  isEl
+                    ? 'Split A/C: Ανεξάρτητος απομονωτής 20A σε κάθε κύριο χώρο. VRV / Αντλία Θερμότητας: Τριφασική κεντρική παροχή + κυκλώματα FCU/ενδοδαπέδιας.'
+                    : 'Split A/C places a dedicated 16A/20A circuit per room. VRV or Air-to-Water Heat Pump creates a 3-phase central outdoor feeder plus indoor FCU/UFH supplies.'
+                }
+              />
+            </label>
+            <select
+              id="hvacModeSel"
+              className="select"
+              value={form.hvacMode}
+              onChange={(e) =>
+                onChange('hvacMode', e.target.value as EngineeringFormState['hvacMode'])
+              }
+            >
+              <option value="split_ac">Split A/C Units per Room</option>
+              <option value="vrv">VRV / VRF 3-Phase Central System</option>
+              <option value="heat_pump_ufh">Air-to-Water Heat Pump</option>
+            </select>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="briefVrvKw">
+                {dict.vrvKwLabel}
+              </label>
+              <input
+                id="briefVrvKw"
+                className="input mono"
+                type="number"
+                step="0.5"
+                min="0"
+                value={form.vrvOutdoorKw}
+                onChange={(e) => onChange('vrvOutdoorKw', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="briefEvKw">
+                <span>{dict.evKwLabel}</span>
+                <InfoBadge
+                  title={isEl ? 'Φορτιστής EV (kW)' : 'EV Charger Wallbox (kW)'}
+                  badge="BS 7671 Sec 722"
+                  description={
+                    isEl
+                      ? '7.4 kW (Μονοφασικός 32A) ή 11/22 kW (Τριφασικός 16A/32A). Προσθέτει αυτόματα προστασία Τύπου A + 6 mA DC RDC-DD.'
+                      : '7.4 kW (1P 32A) or 11–22 kW (3P). Automatically adds a Type A + 6 mA DC RDC-DD RCBO, dedicated feeder & wallbox symbol.'
+                  }
+                />
+              </label>
+              <input
+                id="briefEvKw"
+                className="input mono"
+                type="number"
+                step="0.1"
+                min="0"
+                value={form.evChargerKw}
+                onChange={(e) => onChange('evChargerKw', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="briefBatteryKwh">
+                {dict.bessKwhLabel}
+              </label>
+              <input
+                id="briefBatteryKwh"
+                className="input mono"
+                type="number"
+                step="1"
+                min="0"
+                value={form.batteryStorageKwh}
+                onChange={(e) => onChange('batteryStorageKwh', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="briefHeightM">
+                <span>{dict.heightLabel}</span>
+                <InfoBadge
+                  title={isEl ? 'Ύψος Κτιρίου & Κίνδυνος Κεραυνού' : 'Building Height & Lightning Risk'}
+                  badge="IEC 62305-2"
+                  description={
+                    isEl
+                      ? 'Χρησιμοποιείται στον υπολογισμό εκτίμησης κινδύνου R1 (IEC 62305-2) για απαίτηση εξωτερικής αντικεραυνικής προστασίας LPS και SPD Τύπου 1+2.'
+                      : 'Feeds directly into the IEC 62305-2 lightning risk assessment (R1) to determine whether external LPS and Type 1+2 SPD are mandatory.'
+                  }
+                />
+              </label>
+              <input
+                id="briefHeightM"
+                className="input mono"
+                type="number"
+                step="0.5"
+                min="3"
+                value={form.buildingHeightM}
+                onChange={(e) => onChange('buildingHeightM', e.target.value)}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Card 3: Dedicated System Toggles */}
+        <section className="settings-card settings-card-full">
+          <div className="settings-card-hdr">
+            <h3>{isEl ? '3. Πρόσθετα Συστήματα & Εγκαταστάσεις' : '3. Additional Systems & Sub-Installations'}</h3>
+            <span className="settings-card-tag mono">
+              {isEl ? 'Κλικ για ενεργοποίηση / αφαίρεση' : 'Hover any option for standard details'}
+            </span>
+          </div>
+
+          <div className="settings-toggle-grid">
+            {systemToggles.map((t) => (
+              <RichTooltip
+                key={t.id}
+                title={isEl ? t.titleEl : t.titleEn}
+                badge={t.std}
+                description={isEl ? t.descEl : t.descEn}
+                impact={isEl ? t.impactEl : t.impactEn}
+              >
+                <label className="toggle-card">
+                  <input
+                    id={t.id}
+                    type="checkbox"
+                    checked={Boolean(form[t.key])}
+                    onChange={(e) => onChange(t.key, e.target.checked as never)}
+                  />
+                  <div>
+                    <strong>{isEl ? t.titleEl : t.titleEn}</strong>
+                    <span>{isEl ? t.descEl : t.descEn}</span>
+                  </div>
+                </label>
+              </RichTooltip>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      <div className="page-flow-footer">
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('supply')}>
+          ← {isEl ? 'Παροχή & Κανονισμοί' : 'Back: Supply & Standards'}
+        </button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
+            ✓ {dict.runSolveBtn}
+          </button>
+          <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('drawings')}>
+            {isEl ? 'Επόμενο: Διαδραστική Κάτοψη CAD →' : 'Next: Open Interactive Floorplans →'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ============================================================================
+   PAGE 4B — CYPRUS EAC FORM HMY 58.18-1 & FIRM BRANDING
+   ============================================================================ */
+
+export function EacFormBrandingPage({
+  dict,
+  uiLang,
+  form,
+  isDirty,
+  onChange,
+  onApply,
+  onNavigate,
+}: SharedSettingsProps) {
+  const isEl = uiLang === 'el'
+
+  return (
+    <div className="settings-page" id="eacMetaBox">
+      <div className="page-hdr-card">
+        <div>
+          <div className="page-step-kicker">
+            {isEl ? 'ΒΗΜΑ 4Β ΑΠΟ 4 · ΕΝΤΥΠΟ ΑΗΚ & ΣΦΡΑΓΙΔΑ ΕΤΕΚ' : 'STEP 4B OF 4 · EAC FORM & FIRM BRANDING'}
+          </div>
+          <h2>{isEl ? 'Έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1 & Πινακίδιο Μελετητή' : 'Cyprus EAC Form HMY 58.18-1 & ETEK Title Block'}</h2>
+          <p>
+            {isEl
+              ? 'Τα στοιχεία αυτά συμπληρώνουν αυτόματα το επίσημο έντυπο αίτησης ΑΗΚ (Η.Μ.Υ. 58.18-1) και το πινακίδιο τίτλου σε όλα τα 12 σχέδια PDF του πακέτου υποβολής.'
+              : 'These details automatically pre-fill the statutory Cyprus EAC Form HMY 58.18-1 PDF and stamp your consulting firm title block across all 12 A3 PDF drawing sheets.'}
+          </p>
+        </div>
+        <div className="page-hdr-actions">
+          {isDirty && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
+              ✓ {dict.runSolveBtn}
+            </button>
+          )}
+          <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('export')}>
+            {isEl ? 'Επόμενο: Εξαγωγή Πακέτου ZIP →' : 'Next: Export Submission ZIP →'}
+          </button>
+        </div>
+      </div>
+
+      <div className="settings-cards-grid">
+        {/* Card 1: EAC Premises & Supply Connection */}
+        <section className="settings-card">
+          <div className="settings-card-hdr">
+            <h3>{isEl ? '1. Στοιχεία Υποστατικού & Παροχής ΑΗΚ' : '1. Premises & EAC Service Connection'}</h3>
+            <span className="settings-card-tag mono">HMY 58.18-1</span>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="eacDistrict">
+                {isEl ? 'Επαρχία' : 'District'}
+              </label>
+              <input
+                id="eacDistrict"
+                className="input"
+                placeholder="Paphos / Limassol / Nicosia"
+                value={form.eacDistrict}
+                onChange={(e) => onChange('eacDistrict', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label" htmlFor="eacMunicipality">
+                {isEl ? 'Δήμος / Κοινότητα' : 'Municipality / Community'}
+              </label>
+              <input
+                id="eacMunicipality"
+                className="input"
+                placeholder="Peyia / Strovolos"
+                value={form.eacMunicipality}
+                onChange={(e) => onChange('eacMunicipality', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="eacPremisesNo">
+                {isEl ? 'Αρ. Υποστατικού ΑΗΚ' : 'EAC Premises No.'}
+              </label>
+              <input
+                id="eacPremisesNo"
+                className="input mono"
+                value={form.eacPremisesNo}
+                onChange={(e) => onChange('eacPremisesNo', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="eacSupplyConn">
+                <span>{isEl ? 'Τύπος Παροχής ΑΗΚ' : 'Supply Feed Type'}</span>
+                <InfoBadge
+                  title={isEl ? 'Υπόγεια vs Εναέρια Παροχή ΑΗΚ' : 'Underground vs Overhead EAC Service'}
+                  badge="IEC 62305 · SPD"
+                  description={
+                    isEl
+                      ? 'Η εναέρια παροχή (Overhead) ενεργοποιεί αυτόματα υποχρεωτικό απαγωγέα υπερτάσεων SPD Τύπου 1+2 στον κεντρικό πίνακα (E-201 / E-204 / BOQ).'
+                      : 'Selecting Overhead Service automatically upgrades incoming surge protection to combined Type 1+2 SPD across SLD, Board Designs & BOQ.'
+                  }
+                />
+              </label>
+              <select
+                id="eacSupplyConn"
+                className="select"
+                value={form.eacSupplyConn}
+                onChange={(e) =>
+                  onChange('eacSupplyConn', e.target.value as EngineeringFormState['eacSupplyConn'])
+                }
+              >
+                <option value="underground">Underground Cable</option>
+                <option value="overhead">Overhead Service (Type 1+2 SPD)</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        {/* Card 2: Firm Branding & Part 6 Measurements */}
+        <section className="settings-card">
+          <div className="settings-card-hdr">
+            <h3>{isEl ? '2. Μελετητής ΕΤΕΚ & Μετρήσεις Ελέγχου' : '2. ETEK Firm Stamp & Part 6 Tests'}</h3>
+            <span className="settings-card-tag mono">BS 7671 Part 6</span>
+          </div>
+
+          <div className="setting-field">
+            <label className="field-label" htmlFor="firmNameInput">
+              {isEl ? 'Γραφείο Μελετών ΕΤΕΚ' : 'ETEK Consulting Firm'}
+            </label>
+            <input
+              id="firmNameInput"
+              className="input"
+              placeholder="e.g. Cyprus Electrical Consultants Ltd"
+              value={form.firmName}
+              onChange={(e) => onChange('firmName', e.target.value)}
+            />
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="engNameInput">
+                {isEl ? 'Υπεύθυνος Μηχανικός' : 'Lead Electrical Engineer'}
+              </label>
+              <input
+                id="engNameInput"
+                className="input"
+                value={form.engineerName}
+                onChange={(e) => onChange('engineerName', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label" htmlFor="etekRegInput">
+                {isEl ? 'Αρ. Μητρώου ΕΤΕΚ' : 'ETEK Reg. No.'}
+              </label>
+              <input
+                id="etekRegInput"
+                className="input mono"
+                value={form.etekRegNo}
+                onChange={(e) => onChange('etekRegNo', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="measMainBond">
+                {isEl ? 'Κύρια Ισοδυναμική Γεφύρωση (Ω)' : 'Main Bonding Continuity (Ω)'}
+              </label>
+              <input
+                id="measMainBond"
+                className="input mono"
+                placeholder="0.05"
+                value={form.measMainBond}
+                onChange={(e) => onChange('measMainBond', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label" htmlFor="measRcd5x">
+                {isEl ? 'Χρόνος Απόζευξης ΔΔΕ 5×IΔn (ms)' : 'RCD Trip Time 5×IΔn (ms)'}
+              </label>
+              <input
+                id="measRcd5x"
+                className="input mono"
+                placeholder="18"
+                value={form.measRcd5x}
+                onChange={(e) => onChange('measRcd5x', e.target.value)}
+              />
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div className="page-flow-footer">
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onNavigate('boq')}>
+          ← {isEl ? 'Προμέτρηση BOQ' : 'Back: Bill of Quantities'}
+        </button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
+            ✓ {dict.runSolveBtn}
+          </button>
+          <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('export')}>
+            {isEl ? 'Επόμενο: Εξαγωγή Πακέτου ZIP →' : 'Next: Export Submission ZIP →'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

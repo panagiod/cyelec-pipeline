@@ -7,33 +7,47 @@ import type {
   AuthSession,
   BenchmarkId,
   BlueprintCrossCheckSnapshot,
+  CadDrawerMode,
   CadLayerKey,
   CadOverridesState,
   CadSelection,
   CadTool,
   CircuitOverrideDraft,
+  CyElecBootstrapConfig,
   EngineeringFormState,
+  FloorRowSpec,
   PlanSheet,
   SolvePreviewEnvelope,
+  VectorPagePick,
   WorkbenchTabId,
 } from '../types/cyelec'
 import type { WorkflowStage } from './Header'
+import { KnowledgeDrawerPanel } from './KnowledgeDrawerPanel'
+import { LayersPalettePanel } from './LayersPalettePanel'
+import { ModelTreePanel } from './ModelTreePanel'
 import { ProjectSetupStudio } from './ProjectSetupStudio'
+import { RichTooltip } from './RichTooltip'
+import { BuildingSystemsPage, EacFormBrandingPage, SupplyStandardsPage } from './SettingsPages'
 import { SvgSheetViewer } from './SvgSheetViewer'
 import { WorkspacePanel } from './WorkspacePanel'
 
 interface ResultsWorkspaceProps {
+  config: CyElecBootstrapConfig
   dict: I18nDict
   uiLang: 'en' | 'el'
   guideTabHtml: string
   data: SolvePreviewEnvelope | null
   form: EngineeringFormState
+  isDirty: boolean
   session: AuthSession
   stage: InputStage
   benchmark: BenchmarkId
   activeStage: WorkflowStage
   activeTab: WorkbenchTabId
+  cadDrawer: CadDrawerMode
+  kbQuery: string
   onActiveTabChange: (tab: WorkbenchTabId) => void
+  onCadDrawerChange: (mode: CadDrawerMode) => void
   planSheet: PlanSheet
   onPlanSheetChange: (sheet: PlanSheet) => void
   blueprintCrossCheck?: BlueprintCrossCheckSnapshot | null
@@ -53,7 +67,10 @@ interface ResultsWorkspaceProps {
   onAnchorTargetChange: (anchor: AnchorTarget) => void
   onToggleRelocateMode: (next?: boolean) => void
   onCancelCadMode: () => void
-  onOpenLayersPalette: () => void
+  onToggleLayer: (key: CadLayerKey) => void
+  onResetLayers: () => void
+  onSelectPlaceSymbol: (deviceType: string) => void
+  onStartRelocateAnchor: (anchor: AnchorTarget) => void
   onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
   onApplyOverrides: () => void
   onResetOverrides: () => void
@@ -64,10 +81,18 @@ interface ResultsWorkspaceProps {
   onRelocateAnchor: (anchor: AnchorTarget, xMm: number, yMm: number) => void
   onCursorMm: (coords: { xMm: number; yMm: number } | null) => void
   onFilesSelected: (files: File[]) => void
+  onClearFiles: () => void
+  onFloorRowChange: (idx: number, patch: Partial<FloorRowSpec>) => void
+  onLayerChoiceChange: (layerName: string, role: string) => void
+  onVectorPickChange: (pageNo: number, patch: Partial<VectorPagePick>) => void
+  onOpenBlueprintReview: () => void
+  onExtractVectorFloors: () => void
+  onCopyArchitectEmail: () => void
   onSelectDemo: (id: BenchmarkId) => void
   onTriggerFilePicker: () => void
   onDownloadZip: () => void
   onOpenHowToUse: () => void
+  onOpenAuth: () => void
   onApiKeyChange: (apiKey: string) => void
   onFormChange: <K extends keyof EngineeringFormState>(key: K, value: EngineeringFormState[K]) => void
   onOpenFullscreen: (title: string, svg: string) => void
@@ -89,17 +114,22 @@ const BOQ_SEC_KEYS: Record<string, keyof I18nDict> = {
 }
 
 export function ResultsWorkspace({
+  config,
   dict,
   uiLang,
   guideTabHtml,
   data,
   form,
+  isDirty,
   session,
   stage,
   benchmark,
   activeStage,
   activeTab,
+  cadDrawer,
+  kbQuery,
   onActiveTabChange,
+  onCadDrawerChange,
   planSheet,
   onPlanSheetChange,
   blueprintCrossCheck = null,
@@ -119,7 +149,10 @@ export function ResultsWorkspace({
   onAnchorTargetChange,
   onToggleRelocateMode,
   onCancelCadMode,
-  onOpenLayersPalette,
+  onToggleLayer,
+  onResetLayers,
+  onSelectPlaceSymbol,
+  onStartRelocateAnchor,
   onPatchCircuit,
   onApplyOverrides,
   onResetOverrides,
@@ -130,10 +163,18 @@ export function ResultsWorkspace({
   onRelocateAnchor,
   onCursorMm,
   onFilesSelected,
+  onClearFiles,
+  onFloorRowChange,
+  onLayerChoiceChange,
+  onVectorPickChange,
+  onOpenBlueprintReview,
+  onExtractVectorFloors,
+  onCopyArchitectEmail,
   onSelectDemo,
   onTriggerFilePicker,
   onDownloadZip,
   onOpenHowToUse,
+  onOpenAuth,
   onApiKeyChange,
   onFormChange,
   onOpenFullscreen,
@@ -196,6 +237,21 @@ export function ResultsWorkspace({
     earth: dict.anchorEarth,
     telecom: dict.anchorTelecom,
   }
+
+  const uploadedFileSummary = (() => {
+    switch (stage.kind) {
+      case 'benchmark':
+        return ''
+      case 'cad_ready':
+        return stage.files.length === 1
+          ? stage.files[0].name
+          : `${stage.files.length} files: ${stage.files.map((f) => f.name).join(', ')}`
+      case 'traced_cad_ready':
+        return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} rooms)`
+      default:
+        return stage.file.name
+    }
+  })()
 
   const activeDrawingSvg = (() => {
     if (!data) return ''
@@ -321,7 +377,6 @@ export function ResultsWorkspace({
 
   const gateTone = blockers > 0 ? 'telem-err' : warnings > 0 ? 'telem-warn' : 'telem-ok'
 
-  // Floating canvas instruction banner whenever an interactive CAD mode is active
   const activeModeBanner = (() => {
     if (relocateMode) {
       return isEl
@@ -357,92 +412,296 @@ export function ResultsWorkspace({
     return null
   })()
 
-  // Contextual sub-bar tabs strictly scoped to the active top workspace (ZERO 3-row 12-tab clutter!)
-  const stage3Tabs: Array<[WorkbenchTabId, string]> = [
-    ['circuits', dict.tabCircuits],
-    ['sld', dict.tabSld],
-    ['riser', dict.tabRiser],
-    ['selectivity', dict.tabSelectivity],
-    ['boards', dict.tabBoards],
-    ['flags', `${dict.tabFlags} (${blockers}B/${warnings}W)`],
-    ['details', dict.tabDetails],
+  const stage1Tabs: Array<[WorkbenchTabId, string, string]> = [
+    [
+      'setup',
+      isEl ? '1Α. Αρχεία & Κατόψεις' : '1A. Files & Plans',
+      isEl ? 'Μεταφόρτωση DWG/DXF/IFC/PDF ή επιλογή δείγματος Κύπρου.' : 'Upload DWG/DXF/IFC/PDF floor plans or switch Cyprus demo buildings.',
+    ],
+    [
+      'supply',
+      isEl ? '1Β. Παροχή & Κανονισμοί' : '1B. Supply & Standards',
+      isEl ? 'Προφίλ 17ης/18ης Έκδ., Γείωση TT/TN-S, Φ/Β & περιθώριο.' : 'Cyprus EAC 17th/18th edition, TT/TN-S earthing, Solar PV & derating.',
+    ],
+    [
+      'systems',
+      isEl ? '1Γ. Συστήματα Κτιρίου' : '1C. Building Systems',
+      isEl ? 'Αρχιτεκτονική πίνακα, HVAC, EV, BESS, Πισίνα, KNX & ασθενή.' : 'Board protection mode, HVAC, EV, BESS, Pool, KNX, ELV & safety.',
+    ],
   ]
 
-  const stage4Tabs: Array<[WorkbenchTabId, string]> = [
-    ['boq', dict.tabBoq],
-    ['export', dict.tabExportPack],
-    ['workspace', dict.tabWorkspace],
-    ['guide', dict.tabGuide],
+  const planSheetDefs: Array<[PlanSheet, string, string, string]> = [
+    [
+      'combined',
+      'btnSheetCombined',
+      'E-100 Combined',
+      isEl ? 'Όλα τα συστήματα σε 1 κάτοψη: φωτισμός, ισχύς, A/C, ασθενή & ζώνες λουτρού.' : 'All electrical disciplines together: lighting, power, HVAC, ELV & wet zones.',
+    ],
+    [
+      'lighting',
+      'btnSheetLighting',
+      'E-101 Lighting',
+      isEl ? 'Φωτιστικά LED, φωτιστικά ασφαλείας, διακόπτες & τόξα ελέγχου.' : 'LED luminaires, emergency lighting, wall switches & curved switch-drop arcs.',
+    ],
+    [
+      'heatmap',
+      'btnSheetHeatmap',
+      'E-101 Lux Heatmap',
+      isEl ? 'Χάρτης φωτεινότητας επιπέδου εργασίας (50–500+ lx) με κλίμακα EN 12464-1.' : '2D working-plane illuminance grid (50–500+ lx) verified against EN 12464-1.',
+    ],
+    [
+      'power',
+      'btnSheetPower',
+      'E-102 Power',
+      isEl ? 'Ρευματοδότες 13A, συσκευές κουζίνας, απομονωτές A/C & ζώνες 3.0m.' : '13A sockets, kitchen FCUs, A/C isolators, EV wallbox & Sec 701 wet zones.',
+    ],
+    [
+      'elv',
+      'btnSheetElv',
+      'E-103 ELV',
+      isEl ? 'Δίκτυο Cat6 RJ45, Wi-Fi AP, TV, θυροτηλεόραση & πυρανίχνευση.' : 'Cat6 RJ45 outlets, PoE Wi-Fi APs, TV, intercom & BS 5839 fire detection.',
+    ],
+  ]
+
+  const stage3Tabs: Array<[WorkbenchTabId, string, string]> = [
+    [
+      'circuits',
+      dict.tabCircuits,
+      isEl ? 'Τριφασική ισορροπία, φωτοτεχνία EN 12464 & πίνακας κυκλωμάτων BS 7671.' : '3-phase load balance, EN 12464 photometrics & full BS 7671 circuit table.',
+    ],
+    [
+      'sld',
+      dict.tabSld,
+      isEl ? 'Μονογραμμικό διάγραμμα παροχής ΑΗΚ, SPD, ΔΔΕ/RCBO & αναχωρήσεων.' : 'Single-Line Diagram from EAC supply through main isolator, SPD & outgoing circuits.',
+    ],
+    [
+      'riser',
+      dict.tabRiser,
+      isEl ? 'Κατακόρυφη στήλη διανομής και καλώδια υποπινάκων.' : 'Multi-floor vertical riser diagram and sub-main distribution feeders.',
+    ],
+    [
+      'selectivity',
+      dict.tabSelectivity,
+      isEl ? 'Καμπύλες επιλεκτικότητας χρόνου-ρεύματος I-t.' : 'Time-current (I-t) breaker & RCD coordination selectivity curves.',
+    ],
+    [
+      'boards',
+      dict.tabBoards,
+      isEl ? 'Όψεις ηλεκτρικών πινάκων DIN 18mm & εσωτερικός πίνακας κυκλωμάτων.' : 'Physical 18 mm DIN-rail board elevations & inside-door circuit directories.',
+    ],
+    [
+      'flags',
+      `${dict.tabFlags} (${blockers}B/${warnings}W)`,
+      isEl ? 'Αυτόματος έλεγχος συμμόρφωσης BS 7671, IEC 62305 & κανονισμών ΑΗΚ.' : 'Automated BS 7671, IEC 62305 & Cyprus EAC compliance blockers and warnings.',
+    ],
+    [
+      'details',
+      dict.tabDetails,
+      isEl ? 'Τυπικές λεπτομέρειες κατασκευής, γείωσης & τεχνικές σημειώσεις ΑΗΚ.' : 'Standard construction details, TT earthing pit & Cyprus EAC general notes.',
+    ],
+  ]
+
+  const stage4Tabs: Array<[WorkbenchTabId, string, string]> = [
+    [
+      'boq',
+      dict.tabBoq,
+      isEl ? 'Προμέτρηση υλικών & εργασιών σε EUR (Ενότητες 01–10) με ΦΠΑ ή κενές τιμές.' : 'Itemized Cyprus EUR Bill of Quantities (SEC 01–10) with VAT or blank tender rates.',
+    ],
+    [
+      'eac_form',
+      isEl ? 'Έντυπο ΑΗΚ & Εταιρεία' : 'EAC Form & Branding',
+      isEl ? 'Στοιχεία υποστατικού ΑΗΚ Η.Μ.Υ. 58.18-1, μετρήσεις Μέρους 6 & σφραγίδα ΕΤΕΚ.' : 'Cyprus EAC Form HMY 58.18-1 metadata, Part 6 measurements & ETEK firm stamp.',
+    ],
+    [
+      'export',
+      dict.tabExportPack,
+      isEl ? 'Επιθεώρηση και λήψη του πλήρους πακέτου υποβολής ZIP (PDF, DXF, Excel).' : 'Inspect and download the complete 1-click EAC submission ZIP bundle.',
+    ],
+    [
+      'workspace',
+      dict.tabWorkspace,
+      isEl ? 'Αποθήκευση και σύγκριση εκδόσεων μελέτης στο Cloud.' : 'Save, reload, and diff project revisions in your cloud workspace.',
+    ],
   ]
 
   const showDemoStrip =
     stage.kind === 'benchmark' &&
     !demoBannerDismissed &&
     activeTab !== 'setup' &&
+    activeTab !== 'supply' &&
+    activeTab !== 'systems' &&
     Boolean(design)
+
+  const isStage1Page = activeTab === 'setup' || activeTab === 'supply' || activeTab === 'systems'
+  const isStage2Page = activeTab === 'drawings' || activeTab === 'site'
+  const isStage4Page =
+    activeTab === 'boq' ||
+    activeTab === 'eac_form' ||
+    activeTab === 'export' ||
+    activeTab === 'workspace'
 
   return (
     <main className="wb-main" id="resultsSection">
-      {/* Slim 34px Live Engineering Telemetry Ribbon */}
+      {/* Auth Gate Banner when Production requires firm login */}
+      {config.authRequired && !session.token && (
+        <div id="authGateBanner" className="alert-card alert-warn pending-bar">
+          <div>
+            <strong>{isEl ? 'Απαιτείται σύνδεση' : 'Sign in required'}</strong> —{' '}
+            <span>
+              {isEl
+                ? 'Το περιβάλλον παραγωγής απαιτεί λογαριασμό γραφείου ΕΤΕΚ.'
+                : 'Production workspace requires an ETEK firm account.'}
+            </span>
+          </div>
+          <button type="button" className="btn btn-primary btn-xs" style={{ width: 'auto' }} onClick={onOpenAuth}>
+            {dict.signInRegister}
+          </button>
+        </div>
+      )}
+
+      {/* Slim 36px Live Engineering Telemetry Ribbon with Rich Hover Popovers */}
       <div className="telemetry-strip" id="telemetryStrip">
-        <div className="telem-item telem-navy">
-          <span className="telem-lbl">{dict.kpiSupply}</span>
-          <strong className="mono" id="kpiSupply">
-            {design
-              ? `${design.eac_compliance.recommended_supply_tier}${
-                  design.eac_compliance.supply_tier_utilization_pct !== undefined
-                    ? ` (${design.eac_compliance.supply_tier_utilization_pct.toFixed(1)}%)`
-                    : ''
-                }`
-              : '—'}
-          </strong>
-        </div>
-        <div className="telem-item">
-          <span className="telem-lbl">{dict.kpiLoad}</span>
-          <strong className="mono" id="kpiLoad">
-            {design
-              ? `${design.eac_compliance.total_diversified_kva.toFixed(1)} / ${design.eac_compliance.total_connected_kva.toFixed(1)} kVA`
-              : '—'}
-          </strong>
-        </div>
-        <div className="telem-item">
-          <span className="telem-lbl">{dict.kpiBalance}</span>
-          <strong className="mono" id="kpiBalance">
-            {design && spatial
-              ? `${(design.phase_balance?.imbalance_pct ?? 0).toFixed(2)}% · ${spatial.total_conduit_m.toFixed(0)} m`
-              : '—'}
-          </strong>
-        </div>
-        <button
-          type="button"
-          className="telem-item telem-btn"
-          onClick={() => onActiveTabChange('boq')}
-          title="Open Bill of Quantities"
+        <RichTooltip
+          title={isEl ? 'Προτεινόμενη Παροχή ΑΗΚ & Φόρτιση' : 'Recommended Cyprus EAC Supply & Utilization'}
+          badge="EAC TARIFF"
+          description={
+            isEl
+              ? 'Επιλεγμένη βαθμίδα παροχής ΑΗΚ (π.χ. 3×60A, 3×80A, 3×200A CT) και ποσοστό χρήσης με βάση τη μέγιστη ταυτόχρονη ζήτηση.'
+              : 'Selected Cyprus EAC incoming supply tier (3×40A..3×200A CT) and percentage utilization based on diversified peak demand.'
+          }
+          side="bottom"
         >
-          <span className="telem-lbl">{dict.kpiBoq}</span>
-          <strong className="mono" id="kpiBoq">
-            {design
-              ? isUnpricedTender
-                ? dict.unpricedTender
-                : `€${design.boq.grand_total_eur.toLocaleString('en-US', {
-                    minimumFractionDigits: 0,
-                    maximumFractionDigits: 0,
-                  })}`
-              : '—'}
-          </strong>
-        </button>
-        <button
-          type="button"
-          className={`telem-item telem-btn ${gateTone}`}
-          onClick={() => onActiveTabChange('flags')}
-          title="Inspect ETEK Review Flags"
+          <div className="telem-item telem-navy">
+            <span className="telem-lbl">{dict.kpiSupply}</span>
+            <strong className="mono" id="kpiSupply">
+              {design
+                ? `${design.eac_compliance.recommended_supply_tier}${
+                    design.eac_compliance.supply_tier_utilization_pct !== undefined
+                      ? ` (${design.eac_compliance.supply_tier_utilization_pct.toFixed(1)}%)`
+                      : ''
+                  }`
+                : '—'}
+            </strong>
+          </div>
+        </RichTooltip>
+
+        <RichTooltip
+          title={isEl ? 'Ταυτόχρονη / Εγκατεστημένη Ισχύς' : 'Diversified vs Connected Total Load'}
+          badge="BS 7671 OSG"
+          description={
+            isEl
+              ? 'Αριστερά: Μέγιστη αναμενόμενη ισχύς με συντελεστές ετεροχρονισμού (kVA). Δεξιά: Άθροισμα ονομαστικής ισχύος όλων των κυκλωμάτων.'
+              : 'Left: Diversified maximum demand after BS 7671 On-Site Guide diversity factors (kVA). Right: Sum of total connected circuit loads.'
+          }
+          side="bottom"
         >
-          <span className="telem-lbl">{dict.kpiGate}</span>
-          <strong className="mono" id="kpiGate">
-            {design ? `${blockers}B · ${warnings}W · ${infos}I` : '—'}
-          </strong>
-        </button>
+          <div className="telem-item">
+            <span className="telem-lbl">{dict.kpiLoad}</span>
+            <strong className="mono" id="kpiLoad">
+              {design
+                ? `${design.eac_compliance.total_diversified_kva.toFixed(1)} / ${design.eac_compliance.total_connected_kva.toFixed(1)} kVA`
+                : '—'}
+            </strong>
+          </div>
+        </RichTooltip>
+
+        <RichTooltip
+          title={isEl ? 'Ασυμμετρία Φάσεων & Συνολικό Μήκος Σωληνώσεων' : '3-Phase Imbalance & Routed Cable Length'}
+          badge="≤ 10% TARGET"
+          description={
+            isEl
+              ? 'Ποσοστό ασυμμετρίας μεταξύ L1/L2/L3 (στόχος ΑΗΚ ≤ 10%) και συνολικό δρομολογημένο μήκος καλωδίων/σωληνώσεων.'
+              : 'Max phase current spread across L1/L2/L3 (EAC target ≤ 10%) alongside total routed horizontal + vertical conduit length.'
+          }
+          side="bottom"
+        >
+          <div className="telem-item">
+            <span className="telem-lbl">{dict.kpiBalance}</span>
+            <strong className="mono" id="kpiBalance">
+              {design && spatial
+                ? `${(design.phase_balance?.imbalance_pct ?? 0).toFixed(2)}% · ${spatial.total_conduit_m.toFixed(0)} m`
+                : '—'}
+            </strong>
+          </div>
+        </RichTooltip>
+
+        <RichTooltip
+          title={isEl ? 'Προμέτρηση BOQ (Κλικ για Άνοιγμα)' : 'Estimated Cyprus BOQ Total (Click to Open)'}
+          badge="EUR + VAT"
+          description={
+            isEl
+              ? 'Συνολικό ενδεικτικό κόστος υλικών & εργασίας σε EUR (ή λειτουργία Κενών Τιμών Προσφοράς). Κάντε κλικ για την αναλυτική προμέτρηση.'
+              : 'Total estimated Cyprus supply & installation cost in EUR (or Unpriced Tender mode). Click to open the 10-section BOQ schedule.'
+          }
+          side="bottom"
+        >
+          <button
+            type="button"
+            className="telem-item telem-btn"
+            onClick={() => onActiveTabChange('boq')}
+          >
+            <span className="telem-lbl">{dict.kpiBoq}</span>
+            <strong className="mono" id="kpiBoq">
+              {design
+                ? isUnpricedTender
+                  ? dict.unpricedTender
+                  : `€${design.boq.grand_total_eur.toLocaleString('en-US', {
+                      minimumFractionDigits: 0,
+                      maximumFractionDigits: 0,
+                    })}`
+                : '—'}
+            </strong>
+          </button>
+        </RichTooltip>
+
+        <RichTooltip
+          title={isEl ? 'Πύλη Συμμόρφωσης ΕΤΕΚ (Κλικ για Λεπτομέρειες)' : 'ETEK Regulatory Compliance Gate (Click to Inspect)'}
+          badge="B / W / I"
+          description={
+            isEl
+              ? 'B = Κρίσιμα σφάλματα (πρέπει να είναι 0), W = Προειδοποιήσεις μηχανικού, I = Ενημερωτικές σημειώσεις BS 7671 / ΑΗΚ.'
+              : 'B = Compliance Blockers (must be 0 for sign-off), W = Engineering Warnings, I = Informative BS 7671 / EAC audit notes.'
+          }
+          side="bottom"
+        >
+          <button
+            type="button"
+            className={`telem-item telem-btn ${gateTone}`}
+            onClick={() => onActiveTabChange('flags')}
+          >
+            <span className="telem-lbl">{dict.kpiGate}</span>
+            <strong className="mono" id="kpiGate">
+              {design ? `${blockers}B · ${warnings}W · ${infos}I` : '—'}
+            </strong>
+          </button>
+        </RichTooltip>
       </div>
+
+      {/* Active Uploaded File Bar when NOT on Files & Plans page (ensures #btnClearFiles always accessible) */}
+      {stage.kind !== 'benchmark' && activeTab !== 'setup' && (
+        <div id="fileStatusRow" className="file-chip uploaded-global-bar">
+          <span id="fileStatusTxt" title={uploadedFileSummary}>
+            📄 {uploadedFileSummary}
+          </span>
+          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => onActiveTabChange('setup')}
+            >
+              {isEl ? 'Ρυθμίσεις Αρχείου & Layers' : 'Manage File & Layers'}
+            </button>
+            <button
+              id="btnClearFiles"
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={onClearFiles}
+            >
+              {dict.clearFile}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Dismissible 1-Row Quick-Start Banner when viewing a Demo */}
       {showDemoStrip && design && (
@@ -460,6 +719,13 @@ export function ResultsWorkspace({
               onClick={() => onActiveTabChange('setup')}
             >
               ⬆ {dict.demoStripUploadCta}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => onActiveTabChange('systems')}
+            >
+              ⚙ {isEl ? 'Συστήματα Κτιρίου' : 'Configure Systems'}
             </button>
             <button
               type="button"
@@ -518,64 +784,168 @@ export function ResultsWorkspace({
         </div>
       )}
 
-      {/* STAGE 1: Spacious Guided Project Setup & Upload Studio */}
-      {activeTab === 'setup' && (
-        <ProjectSetupStudio
-          dict={dict}
-          uiLang={uiLang}
-          benchmark={benchmark}
-          stage={stage}
-          data={data}
-          onFilesSelected={onFilesSelected}
-          onSelectDemo={onSelectDemo}
-          onOpenFloorplan={() => onActiveTabChange('drawings')}
-          onOpenHowToUse={onOpenHowToUse}
-          onTriggerFilePicker={onTriggerFilePicker}
-        />
+      {/* STAGE 1: Separated Project & Specification Pages (1A Files, 1B Supply, 1C Systems) */}
+      {isStage1Page && (
+        <div className="stage1-shell">
+          <div className="sub-bar stage1-subbar" role="tablist" aria-label="Project Setup Sections">
+            <div className="sub-bar-group">
+              {stage1Tabs.map(([id, label, desc]) => (
+                <RichTooltip key={id} title={label} description={desc} side="bottom">
+                  <button
+                    id={`subTab_${id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === id}
+                    className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
+                    onClick={() => onActiveTabChange(id)}
+                  >
+                    {label}
+                  </button>
+                </RichTooltip>
+              ))}
+            </div>
+          </div>
+
+          {activeTab === 'setup' && (
+            <ProjectSetupStudio
+              config={config}
+              dict={dict}
+              uiLang={uiLang}
+              benchmark={benchmark}
+              stage={stage}
+              data={data}
+              onFilesSelected={onFilesSelected}
+              onClearFiles={onClearFiles}
+              onSelectDemo={onSelectDemo}
+              onFloorRowChange={onFloorRowChange}
+              onLayerChoiceChange={onLayerChoiceChange}
+              onVectorPickChange={onVectorPickChange}
+              onOpenBlueprintReview={onOpenBlueprintReview}
+              onExtractVectorFloors={onExtractVectorFloors}
+              onCopyArchitectEmail={onCopyArchitectEmail}
+              onOpenFloorplan={() => onActiveTabChange('drawings')}
+              onNavigate={onActiveTabChange}
+              onOpenHowToUse={onOpenHowToUse}
+              onTriggerFilePicker={onTriggerFilePicker}
+            />
+          )}
+
+          {activeTab === 'supply' && (
+            <SupplyStandardsPage
+              dict={dict}
+              uiLang={uiLang}
+              form={form}
+              isDirty={isDirty}
+              onChange={onFormChange}
+              onApply={onApplyOverrides}
+              onNavigate={onActiveTabChange}
+            />
+          )}
+
+          {activeTab === 'systems' && (
+            <BuildingSystemsPage
+              dict={dict}
+              uiLang={uiLang}
+              form={form}
+              isDirty={isDirty}
+              onChange={onFormChange}
+              onApply={onApplyOverrides}
+              onNavigate={onActiveTabChange}
+            />
+          )}
+        </div>
       )}
 
-      {/* STAGE 2: Full-Bleed Interactive Floorplan CAD Studio */}
-      {activeStage === 2 && data && (
+      {/* STAGE 2: Full-Bleed Interactive Floorplan CAD Studio + Focused Collapsible CAD Drawer */}
+      {isStage2Page && data && (
         <div className="surface-card cad-studio-card">
-          {/* Single Sleek Sheet Switcher Bar */}
           <div className="sub-bar" role="tablist" aria-label="Electrical Plan Sheets">
             <div className="sub-bar-group">
-              {(
-                [
-                  ['combined', 'btnSheetCombined', 'E-100 Combined'],
-                  ['lighting', 'btnSheetLighting', 'E-101 Lighting'],
-                  ['heatmap', 'btnSheetHeatmap', 'E-101 Lux Heatmap'],
-                  ['power', 'btnSheetPower', 'E-102 Power'],
-                  ['elv', 'btnSheetElv', 'E-103 ELV'],
-                ] as Array<[PlanSheet, string, string]>
-              ).map(([sh, btnId, lbl]) => (
+              {planSheetDefs.map(([sh, btnId, lbl, tipDesc]) => (
+                <RichTooltip key={sh} title={lbl} description={tipDesc} side="bottom">
+                  <button
+                    id={btnId}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'drawings' && planSheet === sh}
+                    className={`tab-btn tab ${activeTab === 'drawings' && planSheet === sh ? 'active' : ''}`}
+                    onClick={() => {
+                      onActiveTabChange('drawings')
+                      onPlanSheetChange(sh)
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                </RichTooltip>
+              ))}
+              <RichTooltip
+                title={dict.tabSite}
+                badge="E-104"
+                description={
+                  isEl
+                    ? 'Υπόγεια παροχή ΑΗΚ, φρεάτιο γείωσης TT, εξωτερικός φωτισμός & αυλόπορτα.'
+                    : 'EAC incoming cable trench, TT earth inspection pit, driveway lighting & site boundaries.'
+                }
+                side="bottom"
+              >
                 <button
-                  key={sh}
-                  id={btnId}
+                  id="tabSite"
                   type="button"
                   role="tab"
-                  aria-selected={activeTab === 'drawings' && planSheet === sh}
-                  className={`tab-btn tab ${activeTab === 'drawings' && planSheet === sh ? 'active' : ''}`}
-                  onClick={() => {
-                    onActiveTabChange('drawings')
-                    onPlanSheetChange(sh)
-                  }}
+                  aria-selected={activeTab === 'site'}
+                  className={`tab-btn tab ${activeTab === 'site' ? 'active' : ''}`}
+                  onClick={() => onActiveTabChange('site')}
                 >
-                  {lbl}
+                  {dict.tabSite}
                 </button>
-              ))}
-              <button
-                id="tabSite"
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'site'}
-                className={`tab-btn tab ${activeTab === 'site' ? 'active' : ''}`}
-                onClick={() => onActiveTabChange('site')}
-              >
-                {dict.tabSite}
-              </button>
+              </RichTooltip>
             </div>
+
             <div className="sub-bar-group">
+              {activeTab === 'drawings' && (
+                <>
+                  <RichTooltip
+                    title={isEl ? 'Δέντρο Χώρων & Κυκλωμάτων' : 'Toggle Model Tree Drawer'}
+                    badge="TREE"
+                    description={
+                      isEl
+                        ? 'Ανοίγει το δέντρο ορόφων, χώρων, πινάκων και κυκλωμάτων δίπλα στην κάτοψη.'
+                        : 'Open or close the searchable Floors/Rooms & Boards/Circuits tree beside the floorplan.'
+                    }
+                    side="bottom"
+                  >
+                    <button
+                      id="btnDrawerTree"
+                      type="button"
+                      className={`btn btn-xs ${cadDrawer === 'tree' ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => onCadDrawerChange(cadDrawer === 'tree' ? 'none' : 'tree')}
+                    >
+                      ◫ {dict.railTree}
+                    </button>
+                  </RichTooltip>
+
+                  <RichTooltip
+                    title={isEl ? 'Επίπεδα CAD & Παλέτα Συμβόλων IEC' : 'Toggle CAD Layers & 14 IEC Symbols Drawer'}
+                    badge="LAYERS + IEC"
+                    description={
+                      isEl
+                        ? 'Εναλλαγή 12 επιπέδων CAD (0 ms), επιλογή συμβόλου IEC 60617 για τοποθέτηση & μετακίνηση κύριων σημείων.'
+                        : 'Toggle 12 instant CAD layers, pick from 14 IEC 60617 symbols to place, or relocate DB/Meter/Earth.'
+                    }
+                    side="bottom"
+                  >
+                    <button
+                      id="btnDrawerCad"
+                      type="button"
+                      className={`btn btn-xs ${cadDrawer === 'cad' ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => onCadDrawerChange(cadDrawer === 'cad' ? 'none' : 'cad')}
+                    >
+                      ❖ {dict.railCad}
+                    </button>
+                  </RichTooltip>
+                </>
+              )}
+
               {blueprintCrossCheck && activeTab === 'drawings' && (
                 <button
                   id="btnToggleSourceCompare"
@@ -586,15 +956,27 @@ export function ResultsWorkspace({
                   {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
                 </button>
               )}
+
               {activeTab === 'drawings' && (
-                <button
-                  id="btnSplitPlanSld"
-                  type="button"
-                  className={`btn btn-xs ${splitPlanSld ? 'btn-accent' : 'btn-secondary'}`}
-                  onClick={() => setSplitPlanSld((v) => !v)}
+                <RichTooltip
+                  title={isEl ? 'Διπλή Προβολή Κάτοψης + Μονογραμμικού' : 'Split View: Floorplan + Single-Line Diagram'}
+                  badge="E-100 + E-201"
+                  description={
+                    isEl
+                      ? 'Δείτε ταυτόχρονα την κάτοψη και το Μονογραμμικό E-201 με συγχρονισμένη επιλογή κυκλωμάτων.'
+                      : 'View Floorplan and E-201 Single-Line Diagram side-by-side with live cross-highlighting.'
+                  }
+                  side="bottom"
                 >
-                  ◫ {splitPlanSld ? dict.hideSplit : dict.splitPlanSld}
-                </button>
+                  <button
+                    id="btnSplitPlanSld"
+                    type="button"
+                    className={`btn btn-xs ${splitPlanSld ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => setSplitPlanSld((v) => !v)}
+                  >
+                    ◫ {splitPlanSld ? dict.hideSplit : dict.splitPlanSld}
+                  </button>
+                </RichTooltip>
               )}
             </div>
           </div>
@@ -624,73 +1006,130 @@ export function ResultsWorkspace({
 
               const cadDraftingToolbar = (
                 <div className="cad-tool-group" id="cadToolStrip" role="group" aria-label="CAD Tools">
-                  <button
-                    id="cadToolSelect"
-                    type="button"
-                    className={`btn btn-xs ${activeTool === 'select' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => {
-                      onToggleRelocateMode(false)
-                      onToolChange('select')
-                    }}
-                    title="Select & inspect rooms or devices (V)"
+                  <RichTooltip
+                    title={dict.toolSelect}
+                    badge="V"
+                    description={
+                      isEl
+                        ? 'Κάντε κλικ σε οποιονδήποτε χώρο, συσκευή ή κύκλωμα για επιθεώρηση & επεξεργασία στο δεξί πάνελ.'
+                        : 'Click any room, symbol, or circuit on the drawing to inspect and edit its engineering properties.'
+                    }
+                    side="bottom"
                   >
-                    ↖ {dict.toolSelect}
-                  </button>
-                  <button
-                    id="cadToolPan"
-                    type="button"
-                    className={`btn btn-xs ${activeTool === 'pan' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => {
-                      onToggleRelocateMode(false)
-                      onToolChange('pan')
-                    }}
-                    title="Drag to pan floorplan (H or hold Space)"
+                    <button
+                      id="cadToolSelect"
+                      type="button"
+                      className={`btn btn-xs ${activeTool === 'select' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => {
+                        onToggleRelocateMode(false)
+                        onToolChange('select')
+                      }}
+                    >
+                      ↖ {dict.toolSelect}
+                    </button>
+                  </RichTooltip>
+
+                  <RichTooltip
+                    title={dict.toolPan}
+                    badge="H / Space"
+                    description={
+                      isEl
+                        ? 'Σύρετε την κάτοψη με το ποντίκι (ή κρατήστε πατημένο το Space σε οποιοδήποτε εργαλείο).'
+                        : 'Drag smoothly across the zoomed floorplan (or hold Space + drag anytime).'
+                    }
+                    side="bottom"
                   >
-                    ✋ {dict.toolPan}
-                  </button>
-                  <button
-                    id="cadToolPlace"
-                    type="button"
-                    className={`btn btn-xs ${activeTool === 'place' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => {
-                      onToggleRelocateMode(false)
-                      onToolChange('place')
-                      onOpenLayersPalette()
-                    }}
-                    title="Place an IEC 60617 electrical symbol on the plan (A)"
+                    <button
+                      id="cadToolPan"
+                      type="button"
+                      className={`btn btn-xs ${activeTool === 'pan' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => {
+                        onToggleRelocateMode(false)
+                        onToolChange('pan')
+                      }}
+                    >
+                      ✋ {dict.toolPan}
+                    </button>
+                  </RichTooltip>
+
+                  <RichTooltip
+                    title={dict.toolPlace}
+                    badge="A"
+                    description={
+                      isEl
+                        ? 'Ανοίγει την παλέτα 14 συμβόλων IEC 60617 και τοποθετεί συσκευές με 1 κλικ πάνω στην κάτοψη.'
+                        : 'Opens the 14-symbol IEC 60617 palette and lets you stamp luminaires, sockets, A/C, EV or detectors directly onto the plan.'
+                    }
+                    side="bottom"
                   >
-                    ＋ {dict.toolPlace}
-                  </button>
-                  <button
-                    id="cadToolMove"
-                    type="button"
-                    className={`btn btn-xs ${activeTool === 'move' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => {
-                      onToggleRelocateMode(false)
-                      onToolChange('move')
-                    }}
-                    title="Move any device on the floorplan (M)"
+                    <button
+                      id="cadToolPlace"
+                      type="button"
+                      className={`btn btn-xs ${activeTool === 'place' ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => {
+                        onToggleRelocateMode(false)
+                        onToolChange('place')
+                        onCadDrawerChange('cad')
+                      }}
+                    >
+                      ＋ {dict.toolPlace}
+                    </button>
+                  </RichTooltip>
+
+                  <RichTooltip
+                    title={dict.toolMove}
+                    badge="M"
+                    description={
+                      isEl
+                        ? 'Κλικ σε συσκευή για επιλογή, κατόπιν κλικ στη νέα της θέση για επαναδρομολόγηση.'
+                        : 'Click any device to pick it up, then click its new target location to re-route cable runs.'
+                    }
+                    side="bottom"
                   >
-                    ✥ {dict.toolMove}
-                  </button>
-                  <button
-                    id="cadToolMeasure"
-                    type="button"
-                    className={`btn btn-xs ${activeTool === 'measure' ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => {
-                      onToggleRelocateMode(false)
-                      onToolChange('measure')
-                    }}
-                    title="Measure distance & check 3.0 m Cyprus EAC bathroom clearance (R)"
+                    <button
+                      id="cadToolMove"
+                      type="button"
+                      className={`btn btn-xs ${activeTool === 'move' ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => {
+                        onToggleRelocateMode(false)
+                        onToolChange('move')
+                      }}
+                    >
+                      ✥ {dict.toolMove}
+                    </button>
+                  </RichTooltip>
+
+                  <RichTooltip
+                    title={dict.toolMeasure}
+                    badge="R"
+                    description={
+                      isEl
+                        ? 'Δύο κλικ για μέτρηση απόστασης σε m/mm με αυτόματο έλεγχο απόστασης 3.0m λουτρού ΑΗΚ.'
+                        : 'Two-click distance ruler in m/mm with automatic Cyprus EAC 3.0 m bathroom socket exclusion check.'
+                    }
+                    side="bottom"
                   >
-                    📏 {dict.toolMeasure}
-                  </button>
+                    <button
+                      id="cadToolMeasure"
+                      type="button"
+                      className={`btn btn-xs ${activeTool === 'measure' ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => {
+                        onToggleRelocateMode(false)
+                        onToolChange('measure')
+                      }}
+                    >
+                      📏 {dict.toolMeasure}
+                    </button>
+                  </RichTooltip>
+
                   <span className="tb-sep" aria-hidden="true" />
+
                   <select
                     id="anchorTargetSel"
                     className="select"
                     style={{ width: 'auto', padding: '3px 6px', fontSize: '11px' }}
                     value={anchorTarget}
+                    aria-label="Relocate anchor target"
                     onChange={(e) => onAnchorTargetChange(e.target.value as AnchorTarget)}
                   >
                     <option value="db">{dict.anchorDb}</option>
@@ -698,21 +1137,33 @@ export function ResultsWorkspace({
                     <option value="earth">{dict.anchorEarth}</option>
                     <option value="telecom">{dict.anchorTelecom}</option>
                   </select>
-                  <button
-                    id="btnDbMode"
-                    type="button"
-                    className={`btn btn-xs ${relocateMode ? 'btn-active' : 'btn-secondary'}`}
-                    onClick={() => {
-                      onToggleRelocateMode()
-                      onToolChange('select')
-                    }}
+
+                  <RichTooltip
+                    title={isEl ? 'Μετακίνηση Κύριου Σημείου Εγκατάστασης' : 'Relocate Key Building Anchor'}
+                    badge="AUTO-ROUTE"
+                    description={
+                      isEl
+                        ? 'Ενεργοποιήστε το και κάντε κλικ στη νέα θέση στην κάτοψη. Όλα τα καλώδια και η πτώση τάσης επανυπολογίζονται αυτόματα.'
+                        : 'Click to arm, then click a new point on the floorplan. All home-run cable lengths & voltage drops re-solve automatically.'
+                    }
+                    side="bottom"
                   >
-                    {relocateMode
-                      ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
-                      : anchorTarget === 'db'
-                        ? dict.relocateDbBtn
-                        : `${dict.relocateCancel.split(' ')[0]} ${anchorLabelMap[anchorTarget]}`}
-                  </button>
+                    <button
+                      id="btnDbMode"
+                      type="button"
+                      className={`btn btn-xs ${relocateMode ? 'btn-active' : 'btn-secondary'}`}
+                      onClick={() => {
+                        onToggleRelocateMode()
+                        onToolChange('select')
+                      }}
+                    >
+                      {relocateMode
+                        ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
+                        : anchorTarget === 'db'
+                          ? dict.relocateDbBtn
+                          : `${dict.relocateCancel.split(' ')[0]} ${anchorLabelMap[anchorTarget]}`}
+                    </button>
+                  </RichTooltip>
                 </div>
               )
 
@@ -745,8 +1196,8 @@ export function ResultsWorkspace({
                 />
               )
 
-              return (
-                <div>
+              const mainCanvasContent = (
+                <div className="cad-canvas-col">
                   {blueprintCrossCheck && (
                     <div
                       id="sourceCrossCheckBar"
@@ -852,6 +1303,63 @@ export function ResultsWorkspace({
                   )}
                 </div>
               )
+
+              if (cadDrawer === 'none') {
+                return mainCanvasContent
+              }
+
+              return (
+                <div className="cad-workspace-split">
+                  <div className="cad-side-drawer">
+                    <div className="cad-drawer-hdr">
+                      <strong>
+                        {cadDrawer === 'tree'
+                          ? isEl
+                            ? '◫ Δέντρο Χώρων & Κυκλωμάτων'
+                            : '◫ Model Tree & Circuits'
+                          : isEl
+                            ? '❖ Επίπεδα & Σύμβολα IEC'
+                            : '❖ CAD Layers & IEC Symbols'}
+                      </strong>
+                      <button
+                        type="button"
+                        className="cad-drawer-close"
+                        aria-label="Close CAD Drawer"
+                        onClick={() => onCadDrawerChange('none')}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <div className="cad-drawer-body">
+                      {cadDrawer === 'tree' ? (
+                        <ModelTreePanel
+                          dict={dict}
+                          data={data}
+                          selection={selection}
+                          roomTypeOverrides={overrides.roomTypeOverrides}
+                          onSelect={onSelect}
+                          onJumpToDrawings={() => onActiveTabChange('drawings')}
+                          onJumpToSld={() => onActiveTabChange('sld')}
+                        />
+                      ) : (
+                        <LayersPalettePanel
+                          dict={dict}
+                          uiLang={uiLang}
+                          hiddenLayers={hiddenLayers}
+                          heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
+                          activeTool={activeTool}
+                          placeDeviceType={placeDeviceType}
+                          onToggleLayer={onToggleLayer}
+                          onResetLayers={onResetLayers}
+                          onSelectPlaceSymbol={onSelectPlaceSymbol}
+                          onStartRelocateAnchor={onStartRelocateAnchor}
+                        />
+                      )}
+                    </div>
+                  </div>
+                  {mainCanvasContent}
+                </div>
+              )
             })()}
         </div>
       )}
@@ -861,20 +1369,28 @@ export function ResultsWorkspace({
         <div className="surface-card">
           <div className="sub-bar" role="tablist" aria-label="Engineering Views">
             <div className="sub-bar-group">
-              {stage3Tabs.map(([id, label]) => (
-                <button
-                  key={id}
-                  id={tabIdAttr(id)}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === id}
-                  className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
-                  onClick={() => onActiveTabChange(id)}
-                >
-                  {label}
-                </button>
+              {stage3Tabs.map(([id, label, desc]) => (
+                <RichTooltip key={id} title={label} description={desc} side="bottom">
+                  <button
+                    id={tabIdAttr(id)}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === id}
+                    className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
+                    onClick={() => onActiveTabChange(id)}
+                  >
+                    {label}
+                  </button>
+                </RichTooltip>
               ))}
             </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => onActiveTabChange('boq')}
+            >
+              {isEl ? 'Επόμενο: BOQ & Υποβολή →' : 'Next: BOQ & Export →'}
+            </button>
           </div>
 
           {activeTab === 'circuits' && design && (
@@ -1221,23 +1737,24 @@ export function ResultsWorkspace({
         </div>
       )}
 
-      {/* STAGE 4: BOQ, Submission Deliverables Pack, Revisions & Guide */}
-      {activeStage === 4 && (
+      {/* STAGE 4: BOQ, EAC Form & Firm Branding, Submission Deliverables Pack & Revisions */}
+      {isStage4Page && (
         <div className="surface-card">
           <div className="sub-bar" role="tablist" aria-label="BOQ and Export Views">
             <div className="sub-bar-group">
-              {stage4Tabs.map(([id, label]) => (
-                <button
-                  key={id}
-                  id={tabIdAttr(id)}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === id}
-                  className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
-                  onClick={() => onActiveTabChange(id)}
-                >
-                  {label}
-                </button>
+              {stage4Tabs.map(([id, label, desc]) => (
+                <RichTooltip key={id} title={label} description={desc} side="bottom">
+                  <button
+                    id={tabIdAttr(id)}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === id}
+                    className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
+                    onClick={() => onActiveTabChange(id)}
+                  >
+                    {label}
+                  </button>
+                </RichTooltip>
               ))}
             </div>
           </div>
@@ -1254,15 +1771,25 @@ export function ResultsWorkspace({
                   marginBottom: '10px',
                 }}
               >
-                <label className="chk-item">
-                  <input
-                    id="tenderBlankChk"
-                    type="checkbox"
-                    checked={form.tenderBlankRates}
-                    onChange={(e) => onFormChange('tenderBlankRates', e.target.checked)}
-                  />
-                  {dict.tenderBlankLabel}
-                </label>
+                <RichTooltip
+                  title={isEl ? 'Κενές Τιμές Μονάδας (Για Προσφορές)' : 'Blank-Rate Contractor Tender Mode'}
+                  badge="TENDER"
+                  description={
+                    isEl
+                      ? 'Αφαιρεί τις εκτιμώμενες τιμές EUR ώστε οι ηλεκτρολόγοι εργολάβοι να συμπληρώσουν τις δικές τους προσφορές στο Excel BOQ.'
+                      : 'Clears estimated unit rates in the BOQ and Excel workbook so bidding electrical contractors can price their own tender.'
+                  }
+                >
+                  <label className="chk-item">
+                    <input
+                      id="tenderBlankChk"
+                      type="checkbox"
+                      checked={form.tenderBlankRates}
+                      onChange={(e) => onFormChange('tenderBlankRates', e.target.checked)}
+                    />
+                    {dict.tenderBlankLabel}
+                  </label>
+                </RichTooltip>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <label htmlFor="vatRateSel" style={{ fontSize: '11.5px', fontWeight: 600 }}>
                     {dict.vatRateLabel}:
@@ -1349,6 +1876,18 @@ export function ResultsWorkspace({
             </div>
           )}
 
+          {activeTab === 'eac_form' && (
+            <EacFormBrandingPage
+              dict={dict}
+              uiLang={uiLang}
+              form={form}
+              isDirty={isDirty}
+              onChange={onFormChange}
+              onApply={onApplyOverrides}
+              onNavigate={onActiveTabChange}
+            />
+          )}
+
           {activeTab === 'export' && (
             <div className="export-pack-view" id="exportPackView">
               <div className="export-pack-hdr">
@@ -1359,6 +1898,7 @@ export function ResultsWorkspace({
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
+                  style={{ width: 'auto' }}
                   disabled={isDownloading || !data}
                   onClick={onDownloadZip}
                 >
@@ -1416,13 +1956,48 @@ export function ResultsWorkspace({
               onStatus={onStatus}
             />
           )}
+        </div>
+      )}
 
-          {activeTab === 'guide' && (
-            <div
-              // Trusted server-rendered ETEK guide snippet
-              dangerouslySetInnerHTML={{ __html: guideTabHtml }}
-            />
-          )}
+      {/* REFERENCE: Dedicated Standards Knowledge DB Studio */}
+      {activeTab === 'knowledge' && (
+        <div className="surface-card knowledge-page">
+          <div className="page-hdr-card" style={{ marginBottom: '12px' }}>
+            <div>
+              <div className="page-step-kicker">
+                {isEl ? 'ΑΝΑΦΟΡΑ · ΒΑΣΗ ΓΝΩΣΗΣ ΠΡΟΤΥΠΩΝ' : 'REFERENCE · LIVE STANDARDS KNOWLEDGE DB'}
+              </div>
+              <h2>{dict.kbTitle}</h2>
+              <p>
+                {isEl
+                  ? 'Αναζητήστε απαιτήσεις BS 7671, EN 12464-1, DIN 18015, BS 5266, BS 5839, IEC 62305 και κανονισμών ΑΗΚ Κύπρου από 12 τεχνικά εγχειρίδια.'
+                  : 'Search BS 7671, EN 12464-1, DIN 18015, BS 5266, BS 5839, IEC 62305, and Cyprus EAC clauses across 12 cited electrical engineering standards.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => onActiveTabChange('drawings')}
+            >
+              ← {isEl ? 'Επιστροφή στις Κατόψεις' : 'Back to Floorplans'}
+            </button>
+          </div>
+          <KnowledgeDrawerPanel
+            key={kbQuery || 'default'}
+            dict={dict}
+            session={session}
+            initialQuery={kbQuery}
+          />
+        </div>
+      )}
+
+      {/* REFERENCE: Full ETEK / Cyprus EAC Engineering Guide */}
+      {activeTab === 'guide' && (
+        <div className="surface-card">
+          <div
+            // Trusted server-rendered ETEK guide snippet
+            dangerouslySetInnerHTML={{ __html: guideTabHtml }}
+          />
         </div>
       )}
     </main>

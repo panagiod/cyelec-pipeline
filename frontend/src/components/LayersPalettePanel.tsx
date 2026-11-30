@@ -1,5 +1,6 @@
 import type { I18nDict } from '../i18n'
 import type { AnchorTarget, CadLayerKey, CadTool } from '../types/cyelec'
+import { RichTooltip } from './RichTooltip'
 
 export interface SymbolPaletteItem {
   deviceType: string
@@ -9,6 +10,11 @@ export interface SymbolPaletteItem {
   group: 'lighting' | 'power' | 'safety_elv'
   swatchBg: string
   swatchBorder: string
+  std: string
+  descEn: string
+  descEl: string
+  impactEn: string
+  impactEl: string
 }
 
 const SYMBOL_PALETTE: SymbolPaletteItem[] = [
@@ -20,6 +26,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'lighting',
     swatchBg: '#fefce8',
     swatchBorder: '#92400e',
+    std: 'EN 12464-1',
+    descEn: 'Ceiling-mounted LED luminaire routed to the room lighting circuit.',
+    descEl: 'Φωτιστικό οροφής LED συνδεδεμένο στο κύκλωμα φωτισμού του χώρου.',
+    impactEn: 'Recalculates room lux, uniformity U0, and lighting BOQ count.',
+    impactEl: 'Ενημερώνει τα Lux, ομοιομορφία U0 και ποσότητες BOQ.',
   },
   {
     deviceType: 'switch',
@@ -29,6 +40,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'lighting',
     swatchBg: '#dcfce7',
     swatchBorder: '#166534',
+    std: '1200 mm AFFL',
+    descEn: 'Wall-mounted lighting switch placed near the door latch side.',
+    descEl: 'Επιτοίχιος διακόπτης φωτισμού δίπλα στην πλευρά ανοίγματος της θύρας.',
+    impactEn: 'Draws switch-drop arc to nearest luminaire and adds to BOQ.',
+    impactEl: 'Σχεδιάζει τόξο ελέγχου προς φωτιστικό και ενημερώνει BOQ.',
   },
   {
     deviceType: 'emergency_luminaire',
@@ -38,6 +54,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'lighting',
     swatchBg: '#dcfce7',
     swatchBorder: '#15803d',
+    std: 'BS 5266-1',
+    descEn: '3-hour self-contained emergency luminaire for escape routes & stairwells.',
+    descEl: 'Αυτόνομο φωτιστικό ασφαλείας 3 ωρών για οδούς διαφυγής & κλιμακοστάσια.',
+    impactEn: 'Adds dedicated unswitched test feed & SEC 03 BOQ line.',
+    impactEl: 'Προσθέτει μόνιμη τροφοδοσία δοκιμής & γραμμή Ενότητας 03 BOQ.',
   },
   {
     deviceType: 'exit_sign',
@@ -47,6 +68,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'lighting',
     swatchBg: '#16a34a',
     swatchBorder: '#14532d',
+    std: 'ISO 7010',
+    descEn: 'Maintained illuminated emergency exit sign above final egress doors.',
+    descEl: 'Φωτεινή σήμανση εξόδου κινδύνου συνεχούς λειτουργίας πάνω από θύρες.',
+    impactEn: 'Included in emergency lighting schedule & BOQ.',
+    impactEl: 'Εντάσσεται στο κύκλωμα φωτισμού ασφαλείας & BOQ.',
   },
   {
     deviceType: 'socket_twin',
@@ -56,6 +82,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'power',
     swatchBg: '#ccfbf1',
     swatchBorder: '#0f766e',
+    std: 'BS 1363 · 300mm',
+    descEn: 'Twin switched 13A BS 1363 socket outlet (300 mm AFFL; 1100 mm kitchen).',
+    descEl: 'Διπλός ρευματοδότης 13A BS 1363 με διακόπτη (ύψος 300 mm ή 1100 mm κουζίνα).',
+    impactEn: 'Must stay outside 3.0 m bath exclusion zone (EAC 17th Ed.).',
+    impactEl: 'Απαγορεύεται εντός ζώνης 3.0 m από λουτρό/ντους (ΑΗΚ 17η Έκδ.).',
   },
   {
     deviceType: 'shaver_socket',
@@ -65,6 +96,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'power',
     swatchBg: '#ccfbf1',
     swatchBorder: '#0f766e',
+    std: 'BS EN 61558',
+    descEn: 'SELV isolating-transformer shaver supply unit permitted in Bathroom Zone 2.',
+    descEl: 'Ρευματοδότης ξυριστικής μηχανής με μετασχηματιστή απομόνωσης για Ζώνη 2.',
+    impactEn: 'Compliant wet-room accessory beside vanity mirror.',
+    impactEl: 'Συμβατό εξάρτημα λουτρού δίπλα στον καθρέφτη.',
   },
   {
     deviceType: 'split_ac',
@@ -74,6 +110,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'power',
     swatchBg: '#ebf8ff',
     swatchBorder: '#2b6cb0',
+    std: '20A DP · 2200mm',
+    descEn: 'Dedicated 20A double-pole A/C isolator & radial circuit from distribution board.',
+    descEl: 'Ανεξάρτητος διπολικός απομονωτής 20A & ακτινικό κύκλωμα κλιματιστικού.',
+    impactEn: 'Updates board load demand, phase balance & SEC 05 BOQ.',
+    impactEl: 'Ενημερώνει τη ζήτηση ισχύος, ισορροπία φάσεων & Ενότητα 05 BOQ.',
   },
   {
     deviceType: 'shutter_switch',
@@ -83,6 +124,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'power',
     swatchBg: '#e0e7ff',
     swatchBorder: '#4338ca',
+    std: '10A · 1200mm',
+    descEn: 'Interlocked Up/Down switch for motorized window blinds or external shutters.',
+    descEl: 'Διακόπτης ανόδου/καθόδου για ηλεκτρικά ρολά παραθύρων/μπαλκονόπορτας.',
+    impactEn: 'Assigned to dedicated 10A shutter RCBO circuit.',
+    impactEl: 'Συνδέεται στο ανεξάρτητο κύκλωμα 10A ηλεκτρικών ρολών.',
   },
   {
     deviceType: 'ev_wallbox',
@@ -92,6 +138,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'power',
     swatchBg: '#dcfce7',
     swatchBorder: '#15803d',
+    std: 'BS 7671 Sec 722',
+    descEn: 'Mode 3 EV charging point with dedicated Type A + 6 mA DC RDC-DD protection.',
+    descEl: 'Σημείο φόρτισης EV Mode 3 με προστασία Τύπου A + 6 mA DC.',
+    impactEn: 'Creates dedicated EV feeder cable, breaker & wallbox BOQ item.',
+    impactEl: 'Δημιουργεί ανεξάρτητη παροχή EV, ασφάλεια & γραμμή BOQ.',
   },
   {
     deviceType: 'smoke_detector',
@@ -101,6 +152,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'safety_elv',
     swatchBg: '#fee2e2',
     swatchBorder: '#dc2626',
+    std: 'BS 5839-6',
+    descEn: 'Ceiling optical smoke detector interlinked on Grade D1 life-safety loop.',
+    descEl: 'Οπτικός ανιχνευτής καπνού οροφής σε διασυνδεδεμένο κύκλωμα Grade D1.',
+    impactEn: 'Rendered on E-103 ELV/Fire sheet & counted in SEC 06 BOQ.',
+    impactEl: 'Εμφανίζεται στο E-103 & προσμετράται στην Ενότητα 06 BOQ.',
   },
   {
     deviceType: 'heat_detector',
@@ -110,6 +166,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'safety_elv',
     swatchBg: '#fee2e2',
     swatchBorder: '#dc2626',
+    std: 'BS 5839-6',
+    descEn: 'Fixed-temperature / rate-of-rise heat detector for kitchens & garages (no steam false trips).',
+    descEl: 'Ανιχνευτής θερμότητας για κουζίνες/γκαράζ (αποφυγή ψευδών συναγερμών ατμού).',
+    impactEn: 'Interlinked with smoke alarm loop on E-103.',
+    impactEl: 'Διασυνδέεται με τους ανιχνευτές καπνού στο E-103.',
   },
   {
     deviceType: 'fire_call_point',
@@ -119,6 +180,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'safety_elv',
     swatchBg: '#fee2e2',
     swatchBorder: '#b91c1c',
+    std: 'BS 5839-1',
+    descEn: 'Red break-glass manual fire alarm call point at 1400 mm AFFL by exit doors.',
+    descEl: 'Κομβίο χειροκίνητης ενεργοποίησης πυρανίχνευσης (1400 mm) στις εξόδους.',
+    impactEn: 'Included in E-103 Fire Safety layer & SEC 06 BOQ.',
+    impactEl: 'Εντάσσεται στο E-103 Πυρανίχνευσης & Ενότητα 06 BOQ.',
   },
   {
     deviceType: 'data_rj45',
@@ -128,6 +194,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'safety_elv',
     swatchBg: '#eff6ff',
     swatchBorder: '#2563eb',
+    std: 'ISO 11801',
+    descEn: 'Twin Cat6 UTP RJ45 structured cabling outlet home-run to the ELV patch rack.',
+    descEl: 'Διπλή έξοδος δεδομένων Cat6 RJ45 με ακτινική καλωδίωση προς το rack.',
+    impactEn: 'Adds Cat6 cable length & RJ45 outlet count to E-103 & BOQ.',
+    impactEl: 'Προσθέτει μέτρα Cat6 & έξοδο RJ45 στο E-103 & BOQ.',
   },
   {
     deviceType: 'wifi_ap',
@@ -137,6 +208,11 @@ const SYMBOL_PALETTE: SymbolPaletteItem[] = [
     group: 'safety_elv',
     swatchBg: '#e0f2fe',
     swatchBorder: '#0284c7',
+    std: 'Cat6 PoE+',
+    descEn: 'Ceiling-mounted PoE+ wireless access point fed via Cat6 from ELV cabinet.',
+    descEl: 'Σημείο πρόσβασης Wi-Fi οροφής με τροφοδοσία PoE+ μέσω Cat6.',
+    impactEn: 'Added to E-103 ELV plan & SEC 06 structured cabling BOQ.',
+    impactEl: 'Προστίθεται στο E-103 Ασθενών & Ενότητα 06 BOQ.',
   },
 ]
 
@@ -145,19 +221,105 @@ const CAD_LAYER_ITEMS: Array<{
   labelEn: string
   labelEl: string
   swatch: string
+  descEn: string
+  descEl: string
 }> = [
-  { key: 'walls', labelEn: 'Walls & Structure', labelEl: 'Τοιχοποιία', swatch: '#1e293b' },
-  { key: 'openings', labelEn: 'Doors & Windows', labelEl: 'Θύρες & Παράθυρα', swatch: '#0284c7' },
-  { key: 'rooms', labelEn: 'Room Fills', labelEl: 'Πολύγωνα Χώρων', swatch: '#cbd5e1' },
-  { key: 'furniture', labelEn: 'Fixtures & Furniture', labelEl: 'Είδη Υγιεινής', swatch: '#94a3b8' },
-  { key: 'wet_zones', labelEn: 'Wet Zones (Sec 701)', labelEl: 'Ζώνες Λουτρού 701', swatch: '#dc2626' },
-  { key: 'heatmap', labelEn: '2D Lux Heatmap', labelEl: 'Θερμοχάρτης Lux', swatch: '#22c55e' },
-  { key: 'conduits', labelEn: 'Conduits & Switch Arcs', labelEl: 'Γραμμές & Τόξα', swatch: '#0284c7' },
-  { key: 'lighting', labelEn: 'Lighting & Switches', labelEl: 'Φωτισμός & Διακόπτες', swatch: '#b7791f' },
-  { key: 'power', labelEn: 'Power, HVAC & Boards', labelEl: 'Ισχύς, A/C & Πίνακες', swatch: '#0f766e' },
-  { key: 'elv', labelEn: 'ELV, Data & Fire', labelEl: 'Ασθενή & Πυρανίχνευση', swatch: '#4f46e5' },
-  { key: 'labels', labelEn: 'Room & Circuit Labels', labelEl: 'Ετικέτες Χώρων/Κυκλ.', swatch: '#334155' },
-  { key: 'legend', labelEn: 'Sheet Legend Sidebar', labelEl: 'Υπόμνημα Σχεδίου', swatch: '#64748b' },
+  {
+    key: 'walls',
+    labelEn: 'Walls & Structure',
+    labelEl: 'Τοιχοποιία',
+    swatch: '#1e293b',
+    descEn: 'Architectural exterior & interior load-bearing/partition walls.',
+    descEl: 'Εξωτερικοί και εσωτερικοί τοίχοι της αρχιτεκτονικής κάτοψης.',
+  },
+  {
+    key: 'openings',
+    labelEn: 'Doors & Windows',
+    labelEl: 'Θύρες & Παράθυρα',
+    swatch: '#0284c7',
+    descEn: 'Door swings, sliding patio doors, and window openings used for switch placement.',
+    descEl: 'Ανοίγματα θυρών και παραθύρων που καθοδηγούν τη θέση διακοπτών.',
+  },
+  {
+    key: 'rooms',
+    labelEn: 'Room Fills',
+    labelEl: 'Πολύγωνα Χώρων',
+    swatch: '#cbd5e1',
+    descEn: 'Subtle room area fills by architectural room type (living, wet, circulation).',
+    descEl: 'Χρωματική επισήμανση των αναγνωρισμένων χώρων ανά χρήση.',
+  },
+  {
+    key: 'furniture',
+    labelEn: 'Fixtures & Furniture',
+    labelEl: 'Είδη Υγιεινής',
+    swatch: '#94a3b8',
+    descEn: 'Sanitary ware, tubs/showers, kitchen counters & architectural context.',
+    descEl: 'Είδη υγιεινής, ντουζιέρες, πάγκοι κουζίνας και σταθερός εξοπλισμός.',
+  },
+  {
+    key: 'wet_zones',
+    labelEn: 'Wet Zones (Sec 701)',
+    labelEl: 'Ζώνες Λουτρού 701',
+    swatch: '#dc2626',
+    descEn: 'Red hatched Cyprus EAC 3.0 m (17th Ed.) or 2.5 m (18th Ed.) bathroom socket exclusion zones.',
+    descEl: 'Ερυθρές ζώνες αποκλεισμού ρευματοδοτών 3.0 m (ΑΗΚ 17η) / 2.5 m (18η) σε λουτρά.',
+  },
+  {
+    key: 'heatmap',
+    labelEn: '2D Lux Heatmap',
+    labelEl: 'Θερμοχάρτης Lux',
+    swatch: '#22c55e',
+    descEn: 'Switches to E-101 Photometric 2D Lux Heatmap showing 50–500+ lx contours & scale.',
+    descEl: 'Εμφανίζει τον 2D φωτοτεχνικό θερμοχάρτη Lux (50–500+ lx) και την κλίμακα.',
+  },
+  {
+    key: 'conduits',
+    labelEn: 'Conduits & Switch Arcs',
+    labelEl: 'Γραμμές & Τόξα',
+    swatch: '#0284c7',
+    descEn: 'Routed home-run cable paths to DB and curved switch-to-luminaire control arcs.',
+    descEl: 'Διαδρομές καλωδίων προς τον πίνακα και τόξα διακοπτών φωτισμού.',
+  },
+  {
+    key: 'lighting',
+    labelEn: 'Lighting & Switches',
+    labelEl: 'Φωτισμός & Διακόπτες',
+    swatch: '#b7791f',
+    descEn: 'LED luminaires, mirror lights, emergency fittings, and wall switches.',
+    descEl: 'Φωτιστικά LED, φωτιστικά ασφαλείας και διακόπτες φωτισμού.',
+  },
+  {
+    key: 'power',
+    labelEn: 'Power, HVAC & Boards',
+    labelEl: 'Ισχύς, A/C & Πίνακες',
+    swatch: '#0f766e',
+    descEn: '13A sockets, kitchen FCUs, A/C isolators, EV wallbox, and distribution boards.',
+    descEl: 'Ρευματοδότες 13A, συσκευές κουζίνας, κλιματιστικά, EV και πίνακες.',
+  },
+  {
+    key: 'elv',
+    labelEn: 'ELV, Data & Fire',
+    labelEl: 'Ασθενή & Πυρανίχνευση',
+    swatch: '#4f46e5',
+    descEn: 'Cat6 RJ45 data outlets, Wi-Fi APs, TV, intercom, smoke/heat detectors & rack.',
+    descEl: 'Έξοδοι Cat6, Wi-Fi APs, θυροτηλεόραση, ανιχνευτές καπνού/θερμότητας & rack.',
+  },
+  {
+    key: 'labels',
+    labelEn: 'Room & Circuit Labels',
+    labelEl: 'Ετικέτες Χώρων/Κυκλ.',
+    swatch: '#334155',
+    descEn: 'Room names, m² areas, and circuit tags (L1, S1, AC1, etc.) on the drawing.',
+    descEl: 'Ονόματα χώρων, εμβαδά m² και κωδικοί κυκλωμάτων πάνω στο σχέδιο.',
+  },
+  {
+    key: 'legend',
+    labelEn: 'Sheet Legend Sidebar',
+    labelEl: 'Υπόμνημα Σχεδίου',
+    swatch: '#64748b',
+    descEn: 'Toggle the right-hand IEC 60617 symbol legend and title block on the sheet.',
+    descEl: 'Εναλλαγή του δεξιού υπομνήματος συμβόλων IEC 60617 και του πινακιδίου.',
+  },
 ]
 
 interface LayersPalettePanelProps {
@@ -185,7 +347,45 @@ export function LayersPalettePanel({
   onSelectPlaceSymbol,
   onStartRelocateAnchor,
 }: LayersPalettePanelProps) {
+  const isEl = uiLang === 'el'
   const hiddenCount = Object.values(hiddenLayers).filter(Boolean).length
+
+  const anchorItems: Array<{
+    target: AnchorTarget
+    label: string
+    descEn: string
+    descEl: string
+    badge: string
+  }> = [
+    {
+      target: 'db',
+      label: dict.anchorDb,
+      badge: 'DB1',
+      descEn: 'Click anywhere on the floorplan to relocate the Main Distribution Board and auto-reroute every circuit.',
+      descEl: 'Κάντε κλικ στην κάτοψη για μετακίνηση του κύριου πίνακα και αυτόματη επαναδρομολόγηση.',
+    },
+    {
+      target: 'meter',
+      label: dict.anchorMeter,
+      badge: 'EAC-MC',
+      descEn: 'Relocate the boundary EAC Meter Cabinet to recalculate incoming sub-main cable length & voltage drop.',
+      descEl: 'Ορίστε τη θέση του ερμαρίου μετρητή ΑΗΚ για υπολογισμό παροχικού καλωδίου.',
+    },
+    {
+      target: 'earth',
+      label: dict.anchorEarth,
+      badge: 'TT EARTH',
+      descEn: 'Relocate the TT Earth Inspection Pit & electrode on the floorplan and E-104 Site Plan.',
+      descEl: 'Ορίστε τη θέση του φρεατίου γείωσης TT στην κάτοψη και στο E-104.',
+    },
+    {
+      target: 'telecom',
+      label: dict.anchorTelecom,
+      badge: 'ELV 9U',
+      descEn: 'Relocate the ELV / Structured Cabling patch cabinet to re-route Cat6 & fiber runs.',
+      descEl: 'Ορίστε τη θέση του ερμαρίου ασθενών (rack) για τις οδεύσεις Cat6.',
+    },
+  ]
 
   return (
     <div className="cad-panel-stack" id="layersPalettePanel">
@@ -209,16 +409,24 @@ export function LayersPalettePanel({
                 ? heatmapSheetActive && !hiddenLayers.heatmap
                 : !hiddenLayers[item.key]
             return (
-              <label key={item.key} className={`layer-row ${visible ? '' : 'is-hidden'}`}>
-                <input
-                  type="checkbox"
-                  data-layer-toggle={item.key}
-                  checked={visible}
-                  onChange={() => onToggleLayer(item.key)}
-                />
-                <span className="layer-swatch" style={{ background: item.swatch }} />
-                <span>{uiLang === 'el' ? item.labelEl : item.labelEn}</span>
-              </label>
+              <RichTooltip
+                key={item.key}
+                title={isEl ? item.labelEl : item.labelEn}
+                badge="0 ms LAYER"
+                description={isEl ? item.descEl : item.descEn}
+                side="right"
+              >
+                <label className={`layer-row ${visible ? '' : 'is-hidden'}`}>
+                  <input
+                    type="checkbox"
+                    data-layer-toggle={item.key}
+                    checked={visible}
+                    onChange={() => onToggleLayer(item.key)}
+                  />
+                  <span className="layer-swatch" style={{ background: item.swatch }} />
+                  <span>{isEl ? item.labelEl : item.labelEn}</span>
+                </label>
+              </RichTooltip>
             )
           })}
         </div>
@@ -233,27 +441,35 @@ export function LayersPalettePanel({
           {SYMBOL_PALETTE.map((sym) => {
             const isSelected = activeTool === 'place' && placeDeviceType === sym.deviceType
             return (
-              <button
+              <RichTooltip
                 key={sym.deviceType}
-                type="button"
-                className={`symbol-tile ${isSelected ? 'active' : ''}`}
-                data-palette-symbol={sym.deviceType}
-                onClick={() => onSelectPlaceSymbol(sym.deviceType)}
+                title={isEl ? sym.labelEl : sym.labelEn}
+                badge={sym.std}
+                description={isEl ? sym.descEl : sym.descEn}
+                impact={isEl ? sym.impactEl : sym.impactEn}
+                side="right"
               >
-                <span
-                  className="symbol-badge"
-                  style={{
-                    background: sym.swatchBg,
-                    borderColor: sym.swatchBorder,
-                    color: sym.swatchBg === '#16a34a' ? '#ffffff' : sym.swatchBorder,
-                  }}
+                <button
+                  type="button"
+                  className={`symbol-tile ${isSelected ? 'active' : ''}`}
+                  data-palette-symbol={sym.deviceType}
+                  onClick={() => onSelectPlaceSymbol(sym.deviceType)}
                 >
-                  {sym.code}
-                </span>
-                <span className="symbol-name">
-                  {uiLang === 'el' ? sym.labelEl : sym.labelEn}
-                </span>
-              </button>
+                  <span
+                    className="symbol-badge"
+                    style={{
+                      background: sym.swatchBg,
+                      borderColor: sym.swatchBorder,
+                      color: sym.swatchBg === '#16a34a' ? '#ffffff' : sym.swatchBorder,
+                    }}
+                  >
+                    {sym.code}
+                  </span>
+                  <span className="symbol-name">
+                    {isEl ? sym.labelEl : sym.labelEn}
+                  </span>
+                </button>
+              </RichTooltip>
             )
           })}
         </div>
@@ -261,25 +477,26 @@ export function LayersPalettePanel({
 
       <section className="tree-section">
         <div className="tree-sec-hdr">
-          <span>{uiLang === 'el' ? 'Μετακίνηση Κύριων Σημείων' : 'Relocate Key Anchors'}</span>
+          <span>{isEl ? 'Μετακίνηση Κύριων Σημείων' : 'Relocate Key Anchors'}</span>
         </div>
         <div className="anchor-quick-grid">
-          {(
-            [
-              ['db', dict.anchorDb],
-              ['meter', dict.anchorMeter],
-              ['earth', dict.anchorEarth],
-              ['telecom', dict.anchorTelecom],
-            ] as Array<[AnchorTarget, string]>
-          ).map(([target, lbl]) => (
-            <button
-              key={target}
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={() => onStartRelocateAnchor(target)}
+          {anchorItems.map((anc) => (
+            <RichTooltip
+              key={anc.target}
+              title={anc.label}
+              badge={anc.badge}
+              description={isEl ? anc.descEl : anc.descEn}
+              side="right"
             >
-              ⊕ {lbl}
-            </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                style={{ width: '100%' }}
+                onClick={() => onStartRelocateAnchor(anc.target)}
+              >
+                ⊕ {anc.label}
+              </button>
+            </RichTooltip>
           ))}
         </div>
       </section>
