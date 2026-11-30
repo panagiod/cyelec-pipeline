@@ -10,16 +10,20 @@ import type {
 
 const SYMBOL_SHORT_CODE: Record<string, string> = {
   luminaire: 'LED',
+  switch: '1G',
   light_switch: '1G',
   emergency_luminaire: 'EM',
   exit_sign: 'EXIT',
   socket_twin: '13A',
   shaver_socket: 'SHV',
+  split_ac: 'AC',
   ac_isolator: 'AC',
   shutter_switch: 'SH',
+  ev_wallbox: 'EV',
   ev_charger: 'EV',
   smoke_detector: 'SD',
   heat_detector: 'HD',
+  fire_call_point: 'MCP',
   fire_mcp: 'MCP',
   data_rj45: 'RJ45',
   wifi_ap: 'AP',
@@ -28,6 +32,7 @@ const SYMBOL_SHORT_CODE: Record<string, string> = {
 interface SvgSheetViewerProps {
   id: string
   title: string
+  exportTitle?: string
   svgMarkup: string
   extraToolbar?: React.ReactNode
   isFloorplan?: boolean
@@ -63,6 +68,7 @@ function escapeCssAttr(val: string): string {
 export function SvgSheetViewer({
   id,
   title,
+  exportTitle,
   svgMarkup,
   extraToolbar,
   isFloorplan = false,
@@ -112,12 +118,15 @@ export function SvgSheetViewer({
     }
   }, [])
 
+  const resolvedTitle = exportTitle || title || id
+
   const handleDownloadSvg = () => {
     const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `${title.replace(/[^A-Za-z0-9_-]+/g, '_')}.svg`
+    const safeName = resolvedTitle.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || id
+    a.download = `${safeName}.svg`
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -489,7 +498,7 @@ export function SvgSheetViewer({
           <button
             type="button"
             className="btn btn-secondary btn-xs"
-            onClick={() => onOpenFullscreen(title || id, svgMarkup)}
+            onClick={() => onOpenFullscreen(resolvedTitle, svgMarkup)}
           >
             Fullscreen
           </button>

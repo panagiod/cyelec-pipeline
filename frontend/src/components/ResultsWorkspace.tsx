@@ -1167,10 +1167,22 @@ export function ResultsWorkspace({
                 </div>
               )
 
+              const floorplanExportTitle =
+                planSheet === 'lighting'
+                  ? 'E-101 Lighting Layout'
+                  : planSheet === 'heatmap'
+                    ? 'E-101 2D Lux Heatmap'
+                    : planSheet === 'power'
+                      ? 'E-102 Power Layout'
+                      : planSheet === 'elv'
+                        ? 'E-103 ELV Fire Layout'
+                        : 'E-100 Combined Layout'
+
               const drawingViewer = (
                 <SvgSheetViewer
                   id="floorplanSvg"
                   title=""
+                  exportTitle={floorplanExportTitle}
                   svgMarkup={activeDrawingSvg}
                   isFloorplan
                   activeTool={activeTool}

@@ -914,7 +914,9 @@ export function PropertyInspector({
                     type="button"
                     className="btn btn-secondary btn-xs"
                     onClick={() =>
-                      onSearchKnowledge(fl.regulation_ref || fl.code.replace(/_/g, ' '))
+                      onSearchKnowledge(
+                        fl.regulation_ref || fl.standard_ref || fl.code.replace(/_/g, ' '),
+                      )
                     }
                   >
                     KB Lookup

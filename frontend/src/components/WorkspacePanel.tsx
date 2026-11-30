@@ -52,7 +52,11 @@ export function WorkspacePanel({
   }
 
   const createProject = async () => {
-    if (!newProjName.trim()) return
+    if (!newProjName.trim()) {
+      onStatus('Enter a project name first before clicking Create Project.', 'err')
+      document.getElementById('newProjectNameInput')?.focus()
+      return
+    }
     try {
       const resp = await fetch('/v1/projects', {
         method: 'POST',
@@ -134,6 +138,7 @@ export function WorkspacePanel({
 
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
         <input
+          id="newProjectNameInput"
           className="input"
           style={{ maxWidth: '280px' }}
           placeholder="New Project Name (e.g., Villa Avyana)"

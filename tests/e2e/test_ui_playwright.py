@@ -242,8 +242,14 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert (page.locator("#zoomLbl_floorplanSvg").text_content() or "") == "125%"
         page.click("button:has-text('Fullscreen')")
         assert page.locator("#fsModal").is_visible()
+        assert (page.locator("#fsModal .fs-hdr strong").text_content() or "").strip() == (
+            "E-100 Combined Layout"
+        )
         page.keyboard.press("Escape")
         assert page.locator("#fsModal").count() == 0
+        with page.expect_download(timeout=15000) as svg_dl:
+            page.click("#resultsSection button:has-text('Save SVG')")
+        assert svg_dl.value.suggested_filename == "E-100_Combined_Layout.svg"
 
         # 5. E-104 Site (Stage 2) + E-201, E-202, E-204, E-301 (Stage 3) & white header CSS check
         page.click("#tabSite")
