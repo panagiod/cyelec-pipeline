@@ -419,7 +419,7 @@ export function TopMenuBar({
       <div className="menubar-left">
         <button
           type="button"
-          className="menubar-brand"
+          className="menubar-brand wb-brand"
           title={dict.appTitle}
           onClick={() => onNavigate('setup')}
         >
