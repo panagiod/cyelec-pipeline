@@ -9,7 +9,7 @@ locals {
   is_prod                 = var.environment == "prod"
   admin_secret_id         = "cyelec-prod-admin-key"
   effective_max_instances = var.max_instances != null ? var.max_instances : (local.is_prod ? 4 : 2)
-  effective_rate_limit    = var.rate_limit_rpm != null ? var.rate_limit_rpm : (local.is_prod ? 120 : 30)
+  effective_rate_limit    = var.rate_limit_rpm != null ? var.rate_limit_rpm : (local.is_prod ? 120 : 60)
 }
 
 # ----------------------------------------------------------------------
@@ -226,7 +226,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
       env {
         name  = "CYELEC_ENFORCE_QUOTAS"
-        value = "1"
+        value = local.is_prod ? "1" : "0"
       }
 
       dynamic "env" {
