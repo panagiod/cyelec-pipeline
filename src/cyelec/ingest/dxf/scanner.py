@@ -15,10 +15,13 @@ from shapely.geometry import Point, Polygon
 
 from cyelec.ingest.arch_symbols import ArchitecturalSign, classify_arch_block_or_element
 from cyelec.ingest.dxf.geometry import (
+    _arc_to_wcs_mm,
+    _circle_center_wcs_mm,
     _extract_poly_coords,
     _extract_text_item,
     _flatten_spline_xy,
     _infer_unit_scale,
+    _lwpolyline_points_wcs,
 )
 from cyelec.ingest.dxf.layers import (
     _APPLIANCE_CALLOUT_TOKENS,
@@ -83,10 +86,12 @@ class _DxfScanResult:
     symbol_arcs: list[tuple[Point2D, float, float, float]]
     symbol_circles: list[tuple[Point2D, float]]
     stair_lines: list[tuple[Point2D, Point2D]] = field(default_factory=list)
+    opening_support_lines: list[tuple[Point2D, Point2D]] = field(default_factory=list)
 
 
 _NON_STRUCTURAL_LAYER_TOKENS: tuple[str, ...] = (
     "HATCH",
+    "TEXTUR",
     "DIM",
     "GRID",
     "AXIS",
@@ -97,6 +102,8 @@ _NON_STRUCTURAL_LAYER_TOKENS: tuple[str, ...] = (
     "TREE",
     "LAND",
     "FURN",
+    "MUEBLE",
+    "MOBILIAR",
     "EQUIP",
     "TITLE",
     "BORDER",
@@ -127,6 +134,8 @@ _FURNITURE_BLOCK_EXCLUSION_TOKENS: tuple[str, ...] = (
     "BENCH",
     "SEAT",
     "FURN",
+    "MUEBLE",
+    "MOBILIAR",
     "EQUIP",
     "MED_",
     "PROC_",
@@ -177,8 +186,7 @@ def _compute_dxf_scale(
                 top_xs.extend(ex)
                 top_ys.extend(ey)
         elif isinstance(ent, LWPolyline):
-            for px, py in ent.get_points("xy"):
-                fx, fy = float(px), float(py)
+            for fx, fy in _lwpolyline_points_wcs(ent, scale=1.0):
                 all_xs.append(fx)
                 all_ys.append(fy)
                 if block_hint is None:
@@ -194,8 +202,10 @@ def _compute_dxf_scale(
                     top_ys.append(fy)
         elif t == "ARC":
             r = float(ent.dxf.radius)
-            if _role_matches(layer_name, "doors", layer_mapping):
-                raw_arc_radii.append(r)
+            hint_up = (block_hint or "").upper()
+            if _role_matches(layer_name, "doors", layer_mapping) or _is_door_block_hint(hint_up):
+                if r > 0.0:
+                    raw_arc_radii.append(r)
             elif r > 0.0 and block_hint is None:
                 sweep = (float(ent.dxf.end_angle) - float(ent.dxf.start_angle)) % 360.0
                 if 75.0 <= sweep <= 105.0:
@@ -224,7 +234,7 @@ def _append_entity_segments(
     *,
     include_spline: bool = False,
 ) -> None:
-    """Extract scaled line segments from LINE, LWPolyline, and optionally Spline entities."""
+    """Extract scaled WCS line segments from LINE, LWPolyline, and optionally Spline entities."""
     dtype = ent.dxftype()
     if dtype == "LINE":
         dest.append(
@@ -234,7 +244,7 @@ def _append_entity_segments(
             )
         )
     elif isinstance(ent, LWPolyline):
-        pts = [(float(x) * scale, float(y) * scale) for x, y in ent.get_points("xy")]
+        pts = _lwpolyline_points_wcs(ent, scale=scale)
         for a, b in itertools.pairwise(pts):
             dest.append((Point2D(x_mm=a[0], y_mm=a[1]), Point2D(x_mm=b[0], y_mm=b[1])))
         if ent.closed and len(pts) >= 3:
@@ -350,15 +360,18 @@ def _compute_insert_bbox_mm(raw_ent: Insert, scale: float) -> tuple[float, float
                 xs.extend((float(ve.dxf.start.x) * scale, float(ve.dxf.end.x) * scale))
                 ys.extend((float(ve.dxf.start.y) * scale, float(ve.dxf.end.y) * scale))
             elif isinstance(ve, LWPolyline):
-                for px, py in ve.get_points("xy"):
-                    xs.append(float(px) * scale)
-                    ys.append(float(py) * scale)
-            elif vt in ("ARC", "CIRCLE"):
-                cx = float(ve.dxf.center.x) * scale
-                cy = float(ve.dxf.center.y) * scale
+                for px, py in _lwpolyline_points_wcs(ve, scale=scale):
+                    xs.append(px)
+                    ys.append(py)
+            elif vt == "ARC":
+                c_pt, r, _sa, _ea = _arc_to_wcs_mm(ve, scale)
+                xs.extend((c_pt.x_mm - r, c_pt.x_mm + r))
+                ys.extend((c_pt.y_mm - r, c_pt.y_mm + r))
+            elif vt == "CIRCLE":
+                c_pt = _circle_center_wcs_mm(ve, scale)
                 r = float(ve.dxf.radius) * scale
-                xs.extend((cx - r, cx + r))
-                ys.extend((cy - r, cy + r))
+                xs.extend((c_pt.x_mm - r, c_pt.x_mm + r))
+                ys.extend((c_pt.y_mm - r, c_pt.y_mm + r))
             if len(xs) >= 120:
                 break
     except Exception:
@@ -465,25 +478,14 @@ def _scan_dxf_entities(
     symbol_arcs: list[tuple[Point2D, float, float, float]] = []
     symbol_circles: list[tuple[Point2D, float]] = []
     stair_lines: list[tuple[Point2D, Point2D]] = []
+    opening_support_lines: list[tuple[Point2D, Point2D]] = []
 
     def _maybe_record_fallback_door_arc(arc_ent: DXFGraphic) -> None:
-        r_mm = float(arc_ent.dxf.radius) * scale
+        center, r_mm, sa, ea = _arc_to_wcs_mm(arc_ent, scale)
         if not (550.0 <= r_mm <= 1300.0):
             return
-        sa = float(arc_ent.dxf.start_angle)
-        ea = float(arc_ent.dxf.end_angle)
         if 70.0 <= ((ea - sa) % 360.0) <= 110.0:
-            fallback_door_arcs.append(
-                (
-                    Point2D(
-                        x_mm=float(arc_ent.dxf.center.x) * scale,
-                        y_mm=float(arc_ent.dxf.center.y) * scale,
-                    ),
-                    r_mm,
-                    sa,
-                    ea,
-                )
-            )
+            fallback_door_arcs.append((center, r_mm, sa, ea))
 
     _scan_insert_blocks(doc, scale, text_labels, block_signs, fixture_polys, furniture_polys)
 
@@ -499,29 +501,11 @@ def _scan_dxf_entities(
         if dtype == "CIRCLE" and len(symbol_circles) < 2500:
             r_mm = float(ent.dxf.radius) * scale
             if 20.0 <= r_mm <= 650.0:
-                symbol_circles.append(
-                    (
-                        Point2D(
-                            x_mm=float(ent.dxf.center.x) * scale,
-                            y_mm=float(ent.dxf.center.y) * scale,
-                        ),
-                        r_mm,
-                    )
-                )
+                symbol_circles.append((_circle_center_wcs_mm(ent, scale), r_mm))
         elif dtype == "ARC":
             r_mm = float(ent.dxf.radius) * scale
             if len(symbol_arcs) < 2500 and 20.0 <= r_mm <= 650.0:
-                symbol_arcs.append(
-                    (
-                        Point2D(
-                            x_mm=float(ent.dxf.center.x) * scale,
-                            y_mm=float(ent.dxf.center.y) * scale,
-                        ),
-                        r_mm,
-                        float(ent.dxf.start_angle),
-                        float(ent.dxf.end_angle),
-                    )
-                )
+                symbol_arcs.append(_arc_to_wcs_mm(ent, scale))
         elif (
             dtype in ("LINE", "LWPOLYLINE")
             and len(symbol_lines) < 8000
@@ -531,6 +515,16 @@ def _scan_dxf_entities(
             )
         ):
             _append_entity_segments(ent, scale, symbol_lines)
+            # Collect non-furniture framing/glazing/track lines to corroborate wide wall openings
+            if (
+                len(opening_support_lines) < 6000
+                and not any(
+                    tok in layer_up
+                    for tok in ("FURN", "MUEBLE", "MOBILIAR", "EQUIP", "TEXTUR", "STAIR", "PLANT")
+                )
+                and _classify_furniture_hint(layer, block_hint) is None
+            ):
+                _append_entity_segments(ent, scale, opening_support_lines)
         if dtype in ("LINE", "LWPOLYLINE", "POLYLINE") and _is_stair_layer(layer):
             _append_entity_segments(ent, scale, stair_lines)
 
@@ -550,18 +544,7 @@ def _scan_dxf_entities(
             _append_entity_segments(ent, scale, wall_lines, include_spline=True)
         elif _role_matches(layer, "doors", layer_mapping) or _is_door_block_hint(hint_up):
             if dtype == "ARC":
-                center = Point2D(
-                    x_mm=float(ent.dxf.center.x) * scale,
-                    y_mm=float(ent.dxf.center.y) * scale,
-                )
-                door_arcs.append(
-                    (
-                        center,
-                        float(ent.dxf.radius) * scale,
-                        float(ent.dxf.start_angle),
-                        float(ent.dxf.end_angle),
-                    )
-                )
+                door_arcs.append(_arc_to_wcs_mm(ent, scale))
             elif dtype == "LINE":
                 _append_entity_segments(ent, scale, door_leaves)
         elif _role_matches(layer, "windows", layer_mapping):
@@ -606,7 +589,10 @@ def _scan_dxf_entities(
                 txt = _extract_text_item(ent, scale)
                 if txt is not None:
                     furniture_texts.append((txt[0], Point(txt[1])))
-        elif any(tok in layer_up for tok in ("FURN", "FURNITURE", "JOINERY", "EQUIP")):
+        elif any(
+            tok in layer_up
+            for tok in ("FURN", "FURNITURE", "JOINERY", "EQUIP", "MUEBLE", "MOBILIAR")
+        ):
             coords = _extract_poly_coords(ent, scale)
             if coords is not None:
                 furn_poly = Polygon(coords)
@@ -664,4 +650,5 @@ def _scan_dxf_entities(
         symbol_arcs=symbol_arcs,
         symbol_circles=symbol_circles,
         stair_lines=stair_lines,
+        opening_support_lines=opening_support_lines,
     )

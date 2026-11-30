@@ -338,3 +338,159 @@ def test_dxf_ingest_strips_borders_bridges_doorways_and_detects_stairs(tmp_path:
     assert RoomType.LIVING_ROOM in rtypes
     assert RoomType.BEDROOM in rtypes
     assert RoomType.KITCHEN in rtypes
+
+
+def test_wide_collinear_opening_bridged_only_with_glazing_support() -> None:
+    """Wide sliding-door openings (4.5 m) bridge ONLY when glazing/track lines span the gap."""
+    walls = [
+        # South wall with 4.5 m sliding-door opening (x=1000..5500)
+        (Point2D(x_mm=0.0, y_mm=0.0), Point2D(x_mm=1000.0, y_mm=0.0)),
+        (Point2D(x_mm=5500.0, y_mm=0.0), Point2D(x_mm=6500.0, y_mm=0.0)),
+        # North wall with 4.5 m open courtyard gap (x=1000..5500, NO glazing lines)
+        (Point2D(x_mm=0.0, y_mm=6000.0), Point2D(x_mm=1000.0, y_mm=6000.0)),
+        (Point2D(x_mm=5500.0, y_mm=6000.0), Point2D(x_mm=6500.0, y_mm=6000.0)),
+        # Side closing walls
+        (Point2D(x_mm=0.0, y_mm=0.0), Point2D(x_mm=0.0, y_mm=6000.0)),
+        (Point2D(x_mm=6500.0, y_mm=0.0), Point2D(x_mm=6500.0, y_mm=6000.0)),
+    ]
+    glazing_support = [
+        # Sliding glass panels across south opening only (y = 30 mm)
+        (Point2D(x_mm=1000.0, y_mm=30.0), Point2D(x_mm=3200.0, y_mm=30.0)),
+        (Point2D(x_mm=3300.0, y_mm=30.0), Point2D(x_mm=5500.0, y_mm=30.0)),
+    ]
+    # Without support_lines, neither 4.5 m gap should bridge
+    assert bridge_architectural_openings(walls) == []
+
+    bridges = bridge_architectural_openings(walls, support_lines=glazing_support)
+    has_south = any(
+        abs(b.coords[0][1]) < 20.0 and abs(b.coords[-1][1]) < 20.0 and b.length >= 4400.0
+        for b in bridges
+    )
+    has_north = any(
+        abs(b.coords[0][1] - 6000.0) < 20.0 and abs(b.coords[-1][1] - 6000.0) < 20.0
+        for b in bridges
+    )
+    assert has_south is True
+    assert has_north is False
+
+
+def test_strip_interior_pergola_rafters_preserves_perimeter_beams() -> None:
+    """Interior periodic pergola rafters are stripped while outermost perimeter beams stay."""
+    from cyelec.ingest.arch_room_geometry import strip_interior_pergola_rafters
+
+    lines: list[tuple[Point2D, Point2D]] = [
+        # Top and bottom boundary beams of a 5.4 m x 1.0 m covered laundry canopy
+        (Point2D(x_mm=0.0, y_mm=0.0), Point2D(x_mm=5400.0, y_mm=0.0)),
+        (Point2D(x_mm=0.0, y_mm=1000.0), Point2D(x_mm=5400.0, y_mm=1000.0)),
+    ]
+    # 10 parallel double-line rafters spaced 600 mm apart (x = 0, 600, ..., 5400)
+    for k in range(10):
+        x = float(k * 600)
+        lines.append((Point2D(x_mm=x, y_mm=0.0), Point2D(x_mm=x, y_mm=1000.0)))
+        lines.append((Point2D(x_mm=x + 50.0, y_mm=0.0), Point2D(x_mm=x + 50.0, y_mm=1000.0)))
+
+    cleaned = strip_interior_pergola_rafters(lines)
+    # 2 horizontal beams + 2 leftmost + 2 rightmost boundary rafters = 6 segments remain
+    assert len(cleaned) == 6
+    vert_xs = sorted({p0.x_mm for p0, p1 in cleaned if abs(p0.x_mm - p1.x_mm) < 1.0})
+    assert vert_xs[0] == 0.0
+    assert vert_xs[-1] == 5450.0
+
+
+def test_stair_detector_bridges_cutline_and_attaches_l_turn_return() -> None:
+    """Detects stair flights split by a diagonal cut-line AND attaches perpendicular L-turns."""
+    host_blob = _rect_poly(0.0, 0.0, 5500.0, 9000.0)
+    all_lines: list[tuple[Point2D, Point2D]] = []
+    # 10 horizontal treads (1000 mm wide @ 270 mm pitch), with tread #3 split by a cut-line!
+    for idx in range(10):
+        y = 5000.0 + idx * 270.0
+        if idx == 7:
+            # Split into 600 + 400 mm across diagonal cut-line
+            all_lines.append((Point2D(x_mm=100.0, y_mm=y), Point2D(x_mm=700.0, y_mm=y)))
+            all_lines.append((Point2D(x_mm=700.0, y_mm=y), Point2D(x_mm=1100.0, y_mm=y)))
+        else:
+            all_lines.append((Point2D(x_mm=100.0, y_mm=y), Point2D(x_mm=1100.0, y_mm=y)))
+    # Perpendicular 4-tread L-turn upper return flight touching the top landing
+    for idx in range(4):
+        x = 1140.0 + idx * 290.0
+        all_lines.append((Point2D(x_mm=x, y_mm=7430.0), Point2D(x_mm=x, y_mm=8360.0)))
+
+    res = integrate_detected_stairwells([host_blob], all_lines=all_lines)
+    assert len(res.new_stair_polys) == 1
+    stair_poly = res.new_stair_polys[0]
+    # L-shaped stairwell (main flight + corner landing + 4-tread return) is ~4.5-5.0 m²
+    assert 3.8 <= stair_poly.area / 1_000_000.0 <= 5.8
+    assert res.updated_room_polys[0].area < host_blob.area - 3_500_000.0
+
+
+def test_dxf_metre_insunits1_mirrored_puerta_wide_sliding_and_terrace(tmp_path: Path) -> None:
+    """End-to-end real-world DWG/DXF patterns: $INSUNITS=1 in metres, mirrored PUERTA, wide
+    sliding door, ROOFED TERRACE + LAUNDRY on non-wall slab layer, and SLIDING DOOR callout."""
+    from cyelec.ingest.dxf.layers import _infer_layer_role, _is_door_block_hint
+    from cyelec.ingest.room_classifier import (
+        is_architectural_note_or_titleblock,
+        is_non_habitable_void_label,
+    )
+
+    assert _infer_layer_role("TEXTURA") == "unknown"
+    assert _infer_layer_role("PUERYVENTA") == "doors"
+    assert _is_door_block_hint("PUERTA") is True
+    assert is_non_habitable_void_label("ROOFED TERRACE") is False
+    assert is_non_habitable_void_label("ROOF SLAB") is True
+    assert is_architectural_note_or_titleblock("SLIDING DOOR") is True
+
+    doc = new_dxf("R2018")
+    doc.header["$INSUNITS"] = 1  # Liar imperial inches header on a metre-drawn plan!
+    msp = doc.modelspace()
+
+    # Create a PUERTA door block (0.8 m swing arc) and mirror one copy with xscale=-1 (OCS z=-1!)
+    blk = doc.blocks.new(name="PUERTA")
+    blk.add_arc(
+        (0.0, 0.0), radius=0.80, start_angle=0.0, end_angle=90.0, dxfattribs={"layer": "TEXTURA"}
+    )
+    blk.add_line((0.0, 0.0), (0.80, 0.0), dxfattribs={"layer": "PUERYVENTA"})
+
+    # 8 m x 8 m house in metres at X=100..108, Y=20..28 (with 4.0 m sliding door on South wall!)
+    # South wall with 4.0 m gap (x=102..106)
+    msp.add_line((100.0, 20.0), (102.0, 20.0), dxfattribs={"layer": "A-WALL"})
+    msp.add_line((106.0, 20.0), (108.0, 20.0), dxfattribs={"layer": "A-WALL"})
+    # Glazing / sliding-door frame on unmatched 'casa' layer across the 4.0 m South gap
+    msp.add_line((102.0, 20.05), (104.0, 20.05), dxfattribs={"layer": "casa"})
+    msp.add_line((104.0, 20.05), (106.0, 20.05), dxfattribs={"layer": "casa"})
+    # West, North, East perimeter walls
+    msp.add_line((100.0, 20.0), (100.0, 28.0), dxfattribs={"layer": "A-WALL"})
+    msp.add_line((100.0, 28.0), (108.0, 28.0), dxfattribs={"layer": "A-WALL"})
+    msp.add_line((108.0, 20.0), (108.0, 28.0), dxfattribs={"layer": "A-WALL"})
+    # Partition separating Bedroom (top) & Living (bottom) with 0.8 m doorway (x=104..104.8)
+    msp.add_line((100.0, 24.0), (104.0, 24.0), dxfattribs={"layer": "A-WALL"})
+    msp.add_line((104.8, 24.0), (108.0, 24.0), dxfattribs={"layer": "A-WALL"})
+    # Mirrored PUERTA INSERT closing the 0.8 m doorway (xscale=-1 -> OCS extrusion (0,0,-1)!)
+    msp.add_blockref("PUERTA", (104.8, 24.0), dxfattribs={"xscale": -1.0, "layer": "PUERYVENTA"})
+
+    # Attached ROOFED TERRACE on West bounded by non-wall 'inne_gulv' slab lines (97..100, 20..25)
+    msp.add_line((97.0, 20.0), (100.0, 20.0), dxfattribs={"layer": "inne_gulv"})
+    msp.add_line((97.0, 20.0), (97.0, 25.0), dxfattribs={"layer": "inne_gulv"})
+    msp.add_line((97.0, 25.0), (100.0, 25.0), dxfattribs={"layer": "inne_gulv"})
+
+    # Labels
+    msp.add_text("LIVING", dxfattribs={"insert": (104.0, 22.0), "layer": "CASCO"})
+    msp.add_text("SLIDING DOOR", dxfattribs={"insert": (104.0, 20.3), "layer": "CASCO"})
+    msp.add_text("BEDROOM", dxfattribs={"insert": (104.0, 26.0), "layer": "CASCO"})
+    msp.add_text("ROOFED TERRACE", dxfattribs={"insert": (98.5, 22.5), "layer": "CASCO"})
+
+    dxf_path = tmp_path / "metre_insunits1_mirrored.dxf"
+    doc.saveas(str(dxf_path))
+
+    bldg, flags = ingest_dxf(dxf_path)
+    codes = {f.code for f in flags}
+    assert "DXF_SCALE_AUTO_CORRECTED" in codes
+    assert "ROOMS_AUGMENTED_LABELED_EXTERIOR_SPACES" in codes
+    # 3 rooms: LIVING (~32 m²), BEDROOM (~32 m²), ROOFED TERRACE (~15 m²) -> ~79 m² total!
+    assert len(bldg.rooms) == 3
+    assert 72.0 <= bldg.total_floor_area_m2 <= 86.0
+    rtypes = {r.normalized_type for r in bldg.rooms}
+    assert rtypes == {RoomType.LIVING_ROOM, RoomType.BEDROOM, RoomType.VERANDA}
+    # Mirrored PUERTA door arc must land at WCS X ~ 104,800 mm (NOT -104,800 mm!)
+    assert len(bldg.doors) == 1
+    assert 103_500.0 <= bldg.doors[0].hinge.x_mm <= 105_500.0
+    assert all("SLIDING DOOR" not in r.raw_label.upper() for r in bldg.rooms)

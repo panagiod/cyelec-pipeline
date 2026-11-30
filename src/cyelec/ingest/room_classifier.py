@@ -53,8 +53,27 @@ _VOID_LABEL_RE = re.compile(
     r"pipe\s+shaft|duct\s+shaft|air\s+shaft|service\s+shaft|plumbing\s+chase|"
     r"chase|plenum|crawl\s*space|parapet|roof(?:\s+slab|\s+terrace|\s+deck)?|"
     r"sump\s+pit|light\s*well|φωταγωγοσ|κενο|κενο\s+πλακασ|集水坑|风井|管井)"
-    r"(?:[\s\-_/0-9a-z]*)$",
+    r"(?:$|[\s\-_/0-9][\s\-_/0-9a-z]*)$",
     flags=re.IGNORECASE,
+)
+
+_OPENING_CALLOUT_LABELS: frozenset[str] = frozenset(
+    {
+        "sliding door",
+        "french door",
+        "pocket door",
+        "bi-fold door",
+        "bifold door",
+        "folding door",
+        "double door",
+        "glass door",
+        "entry door",
+        "main door",
+        "patio door",
+        "picture window",
+        "fixed glass",
+        "fixed window",
+    }
 )
 
 _NOTE_OR_TITLEBLOCK_TOKENS: tuple[str, ...] = (
@@ -158,6 +177,8 @@ def is_architectural_note_or_titleblock(raw_label: str) -> bool:
         return True
     norm = normalize_label(cleaned)
     if not norm:
+        return True
+    if norm in _OPENING_CALLOUT_LABELS:
         return True
     if any(tok in norm for tok in _NOTE_OR_TITLEBLOCK_TOKENS):
         return True

@@ -396,20 +396,118 @@ def _strip_detached_viewport_box(
     return inner_segs
 
 
+def strip_interior_pergola_rafters(
+    lines: list[tuple[Point2D, Point2D]],
+    *,
+    min_rafters: int = 4,
+    min_spacing_mm: float = 300.0,
+    max_spacing_mm: float = 900.0,
+) -> list[tuple[Point2D, Point2D]]:
+    """Strip interior periodic parallel pergola/canopy rafter lines while keeping perimeter beams.
+
+    Architectural plans draw overhead pergolas, slatted canopies, and trellis roofs as arrays of
+    >= 4 equal-length parallel lines (often 40-100 mm double-line joists) spaced 300-900 mm apart.
+    Removing ONLY the interior joists preserves the outer perimeter rectangle (e.g. a covered
+    laundry/patio porch) so polygonization yields one clean space instead of tiny sliver cells.
+    """
+    if len(lines) < min_rafters:
+        return lines
+
+    by_bucket: dict[int, list[tuple[int, float, float, float]]] = defaultdict(list)
+    for idx, (p0, p1) in enumerate(lines):
+        dx = p1.x_mm - p0.x_mm
+        dy = p1.y_mm - p0.y_mm
+        ln = math.hypot(dx, dy)
+        if ln < 500.0:
+            continue
+        ang = math.degrees(math.atan2(dy, dx)) % 180.0
+        bucket = round(ang / 3.0) % 60
+        ux, uy = dx / ln, dy / ln
+        mx, my = 0.5 * (p0.x_mm + p1.x_mm), 0.5 * (p0.y_mm + p1.y_mm)
+        nx, ny = -uy, ux
+        by_bucket[bucket].append((idx, mx * nx + my * ny, mx * ux + my * uy, ln))
+
+    drop_indices: set[int] = set()
+    for items in by_bucket.values():
+        if len(items) < min_rafters:
+            continue
+        visited = [False] * len(items)
+        for i in range(len(items)):
+            if visited[i]:
+                continue
+            _idx0, _n0, t0, ln0 = items[i]
+            grp = [
+                j
+                for j in range(len(items))
+                if abs(items[j][2] - t0) <= 180.0 and 0.90 <= (items[j][3] / ln0) <= 1.10
+            ]
+            if len(grp) < min_rafters:
+                continue
+            grp.sort(key=lambda j: items[j][1])
+
+            # Collapse thin double-line joist twins (<= 130 mm) into a single rafter beam
+            rafters: list[list[int]] = []
+            cur_rafter: list[int] = [grp[0]]
+            for j in grp[1:]:
+                if items[j][1] - items[cur_rafter[-1]][1] <= 130.0:
+                    cur_rafter.append(j)
+                else:
+                    rafters.append(cur_rafter)
+                    cur_rafter = [j]
+            rafters.append(cur_rafter)
+            if len(rafters) < min_rafters:
+                continue
+
+            centers = [sum(items[j][1] for j in r) / len(r) for r in rafters]
+
+            def _flush_chain(
+                ch: list[int],
+                _rafters: list[list[int]] = rafters,
+                _items: list[tuple[int, float, float, float]] = items,
+                _visited: list[bool] = visited,
+            ) -> None:
+                if len(ch) < min_rafters:
+                    return
+                # Keep outermost perimeter beams (ch[0] and ch[-1]); drop only interior slats
+                for r_i in ch[1:-1]:
+                    for j in _rafters[r_i]:
+                        drop_indices.add(_items[j][0])
+                        _visited[j] = True
+
+            chain: list[int] = [0]
+            for ri in range(1, len(rafters)):
+                gap = centers[ri] - centers[chain[-1]]
+                if min_spacing_mm <= gap <= max_spacing_mm:
+                    chain.append(ri)
+                else:
+                    _flush_chain(chain)
+                    chain = [ri]
+            _flush_chain(chain)
+
+    if not drop_indices:
+        return lines
+    return [seg for idx, seg in enumerate(lines) if idx not in drop_indices]
+
+
 def bridge_architectural_openings(
     wall_lines: list[tuple[Point2D, Point2D]],
     *,
     min_gap_mm: float = 500.0,
     max_colinear_gap_mm: float = 1550.0,
     max_t_gap_mm: float = 1400.0,
+    support_lines: list[tuple[Point2D, Point2D]] | None = None,
+    max_supported_colinear_gap_mm: float = 5500.0,
 ) -> list[LineString]:
-    """Synthesize virtual doorway closure segments across un-arced wall jamb openings.
+    """Synthesize virtual doorway/glazing closure segments across wall jamb openings.
 
-    Real AutoCAD/Revit drawings break wall segments at every doorway or passage (`600-1400 mm`).
-    When door swing arcs are absent, on another layer, or exploded into blocks, `polygonize` leaves
-    rooms open and drops them completely. This bridges:
-    1. Colinear opposing wall jambs separated by `500-1550 mm` (same wall axis within 150 mm).
-    2. Dangling wall ends facing a perpendicular wall across a `500-1400 mm` doorway gap.
+    Real AutoCAD/Revit drawings break wall segments at every doorway, window, or sliding patio
+    door (`600-5000 mm`). When door swing arcs or glazing sit on unmapped layers, `polygonize`
+    leaves rooms open and drops them completely. This bridges:
+    1. Colinear opposing wall jambs separated by `500-1550 mm` (standard doorways/windows).
+    2. Wide colinear glazed/sliding-door openings (`1550-5500 mm`) ONLY when corroborated by
+       collinear non-wall framing/sill/track segments (`support_lines`) covering >= 45% of the gap
+       (preventing false bridging across open courtyards or between separate floor plans).
+    3. Dangling wall ends facing a perpendicular wall across a `500-1400 mm` doorway gap.
     """
     # Filter to structural wall segments (>= 300 mm) so tiny furniture/hatch ticks never bridge
     segs: list[tuple[float, float, float, float, float, float, float]] = []
@@ -486,8 +584,80 @@ def bridge_architectural_openings(
     if not jambs:
         return []
 
+    # Spatial index for non-wall glazing/framing support segments (for wide openings 1.55-5.5 m)
+    sup_segs: list[tuple[float, float, float, float, float, float, float]] = []
+    sup_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+    scell = 500.0
+    if support_lines:
+        for p0, p1 in support_lines[:8000]:
+            dx = p1.x_mm - p0.x_mm
+            dy = p1.y_mm - p0.y_mm
+            ln = math.hypot(dx, dy)
+            if ln < 250.0:
+                continue
+            sidx = len(sup_segs)
+            sup_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm, dx / ln, dy / ln, ln))
+            steps = max(1, min(40, int(ln / scell) + 1))
+            for s in range(steps + 1):
+                t = s / steps
+                sup_grid[
+                    (math.floor((p0.x_mm + dx * t) / scell), math.floor((p0.y_mm + dy * t) / scell))
+                ].append(sidx)
+
+    def _has_collinear_opening_support(ax: float, ay: float, bx: float, by: float) -> bool:
+        """Return True if non-wall glazing/frame segments cover >= 45% of a wide wall gap."""
+        if not sup_segs:
+            return False
+        dx, dy = bx - ax, by - ay
+        gap = math.hypot(dx, dy)
+        if gap < 100.0:
+            return False
+        ux, uy = dx / gap, dy / gap
+        cx0 = math.floor(min(ax, bx) / scell) - 1
+        cx1 = math.floor(max(ax, bx) / scell) + 1
+        cy0 = math.floor(min(ay, by) / scell) - 1
+        cy1 = math.floor(max(ay, by) / scell) + 1
+        intervals: list[tuple[float, float]] = []
+        seen_sup: set[int] = set()
+        for gx in range(cx0, cx1 + 1):
+            for gy in range(cy0, cy1 + 1):
+                for si in sup_grid.get((gx, gy), ()):
+                    if si in seen_sup:
+                        continue
+                    seen_sup.add(si)
+                    sx0, sy0, sx1, sy1, sux, suy, _sln = sup_segs[si]
+                    if abs(ux * sux + uy * suy) < 0.96:
+                        continue
+                    perp0 = abs(-(sy0 - ay) * ux + (sx0 - ax) * uy)
+                    perp1 = abs(-(sy1 - ay) * ux + (sx1 - ax) * uy)
+                    if max(perp0, perp1) > 220.0:
+                        continue
+                    t0 = (sx0 - ax) * ux + (sy0 - ay) * uy
+                    t1 = (sx1 - ax) * ux + (sy1 - ay) * uy
+                    lo = max(0.0, min(t0, t1))
+                    hi = min(gap, max(t0, t1))
+                    if hi > lo + 50.0:
+                        intervals.append((lo, hi))
+        if not intervals:
+            return False
+        intervals.sort()
+        covered = 0.0
+        cur_lo, cur_hi = intervals[0]
+        for lo, hi in intervals[1:]:
+            if lo <= cur_hi + 20.0:
+                cur_hi = max(cur_hi, hi)
+            else:
+                covered += cur_hi - cur_lo
+                cur_lo, cur_hi = lo, hi
+        covered += cur_hi - cur_lo
+        return covered >= gap * 0.45
+
     # Spatial index for jambs (cell = 800 mm)
     jcell = 800.0
+    eff_max_colinear = (
+        max(max_colinear_gap_mm, max_supported_colinear_gap_mm) if sup_segs else max_colinear_gap_mm
+    )
+    jrad = math.ceil(eff_max_colinear / jcell) + 1
     jamb_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
     for j_i, (_sidx, px, py, _ox, _oy) in enumerate(jambs):
         jamb_grid[(math.floor(px / jcell), math.floor(py / jcell))].append(j_i)
@@ -542,13 +712,13 @@ def bridge_architectural_openings(
                 LineString([(ax - ux * 40.0, ay - uy * 40.0), (bx + ux * 40.0, by + uy * 40.0)])
             )
 
-    # Pass 1: Colinear opposing jamb pairs (standard doorways & open archways)
+    # Pass 1: Colinear opposing jamb pairs (standard doorways + glazing-supported wide openings)
     for i, (sidx_a, ax, ay, ox_a, oy_a) in enumerate(jambs):
         gx, gy = math.floor(ax / jcell), math.floor(ay / jcell)
         best_j: int | None = None
-        best_gap = max_colinear_gap_mm + 1.0
-        for dx_c in (-2, -1, 0, 1, 2):
-            for dy_c in (-2, -1, 0, 1, 2):
+        best_gap = eff_max_colinear + 1.0
+        for dx_c in range(-jrad, jrad + 1):
+            for dy_c in range(-jrad, jrad + 1):
                 for j in jamb_grid.get((gx + dx_c, gy + dy_c), ()):
                     if j <= i:
                         continue
@@ -560,11 +730,18 @@ def bridge_architectural_openings(
                         continue
                     vx, vy = bx - ax, by - ay
                     fwd = vx * ox_a + vy * oy_a
-                    if not (min_gap_mm <= fwd <= max_colinear_gap_mm):
+                    if not (min_gap_mm <= fwd <= eff_max_colinear):
                         continue
                     perp = abs(-vy * ox_a + vx * oy_a)
                     if perp > 140.0:
                         continue
+                    if fwd > max_colinear_gap_mm:
+                        # Wide glazed opening: require real structural walls (>= 350 mm, rejecting
+                        # standalone porch columns) AND collinear glazing/track evidence!
+                        if segs[sidx_a][6] < 350.0 or segs[sidx_b][6] < 350.0:
+                            continue
+                        if not _has_collinear_opening_support(ax, ay, bx, by):
+                            continue
                     if fwd < best_gap:
                         best_gap = fwd
                         best_j = j
@@ -892,12 +1069,13 @@ def _extract_stair_flight_boxes(
         n_proj = mx * nx + my * ny
         by_bucket[b].append((n_proj, t_proj, ln, mx, my, ux, uy))
 
-    flights: list[Polygon] = []
+    flights: list[tuple[Polygon, float, float]] = []  # (poly, ux, uy)
+    short_returns: list[tuple[Polygon, float, float]] = []
     min_treads = 4 if from_explicit_stair_layer else 5
     t_bin_size = 350.0
 
     for raw_items in by_bucket.values():
-        if len(raw_items) < min_treads:
+        if len(raw_items) < 3:
             continue
         # Cap giant unlayered hatch dumps while preserving spatial diversity
         items = (
@@ -927,38 +1105,66 @@ def _extract_stair_flight_boxes(
                     it = items[k]
                     if abs(it[1] - ref_t) <= t_tol and 0.72 <= (it[2] / ref_ln) <= 1.38:
                         lane.append(k)
-            if len(lane) < min_treads:
+            if len(lane) < 3:
                 continue
             lane.sort(key=lambda k: items[k][0])
 
-            # Walk monotonic chains with uniform step pitch 150-380 mm
+            # Walk monotonic chains with uniform step pitch 150-390 mm, tolerating a single
+            # diagonal stair cut-line break (~2x pitch) splitting a mid-flight tread!
             chain: list[int] = [lane[0]]
-            for k in lane[1:]:
+            for lane_pos in range(1, len(lane)):
+                k = lane[lane_pos]
                 gap = items[k][0] - items[chain[-1]][0]
                 if gap < 80.0:
                     continue
                 if 150.0 <= gap <= 390.0:
                     chain.append(k)
+                    continue
+                # Check for a single stair cut-line split tread (gap ~= 2 * local pitch)
+                is_cutline_hop = False
+                if 390.0 < gap <= 740.0:
+                    if len(chain) >= 2:
+                        prev_g = items[chain[-1]][0] - items[chain[-2]][0]
+                        if 150.0 <= prev_g <= 390.0 and 1.65 <= (gap / prev_g) <= 2.35:
+                            is_cutline_hop = True
+                    if not is_cutline_hop and lane_pos + 1 < len(lane):
+                        next_g = items[lane[lane_pos + 1]][0] - items[k][0]
+                        if 150.0 <= next_g <= 390.0 and 1.65 <= (gap / next_g) <= 2.35:
+                            is_cutline_hop = True
+                if is_cutline_hop:
+                    chain.append(k)
                 else:
                     if len(chain) >= min_treads:
                         _append_flight_if_valid(chain, items, flights, used)
+                    elif len(chain) >= 3:
+                        _append_flight_if_valid(
+                            chain,
+                            items,
+                            short_returns,
+                            used,
+                            min_run_mm=550.0,
+                            min_area_mm2=650_000.0,
+                        )
                     chain = [k]
             if len(chain) >= min_treads:
                 _append_flight_if_valid(chain, items, flights, used)
+            elif len(chain) >= 3:
+                _append_flight_if_valid(
+                    chain, items, short_returns, used, min_run_mm=550.0, min_area_mm2=650_000.0
+                )
 
     if not flights:
         return []
 
-    # Merge adjacent flights (e.g. U-turn / L-turn dog-leg stairs + landing within <= 1200 mm)
-    # into clean stairwell core polygons
+    # Merge adjacent primary flights (e.g. U-turn / L-turn dog-leg stairs + landing <= 1350 mm)
     if len(flights) > 120:
-        flights.sort(key=lambda f: f.area, reverse=True)
+        flights.sort(key=lambda f: f[0].area, reverse=True)
         flights = flights[:120]
     n_f = len(flights)
     adj: dict[int, set[int]] = {i: set() for i in range(n_f)}
     for i in range(n_f):
         for j in range(i + 1, n_f):
-            if flights[i].distance(flights[j]) <= 1350.0:
+            if flights[i][0].distance(flights[j][0]) <= 1350.0:
                 adj[i].add(j)
                 adj[j].add(i)
 
@@ -976,36 +1182,79 @@ def _extract_stair_flight_boxes(
             seen.add(u)
             comp.append(u)
             stack.extend(adj[u] - seen)
-        comb = unary_union([flights[k] for k in comp])
+        comp_polys = [flights[k][0] for k in comp]
+        comb = unary_union(comp_polys)
         # Use tight oriented bounding rectangle (minimum_rotated_rectangle) so U-turn flights
         # include their central landing cleanly!
         env = comb.minimum_rotated_rectangle if len(comp) <= 4 else comb.envelope
-        if isinstance(env, Polygon) and env.is_valid:
-            area_m2 = env.area / 1_000_000.0
-            if 2.2 <= area_m2 <= 30.0:
-                merged_stairs.append(env)
+        if not (isinstance(env, Polygon) and env.is_valid):
+            continue
+
+        # Attach perpendicular 3-4 tread L-turn return flights touching this verified staircase
+        # (including the corner landing square) without inflating the L-shape into a full box!
+        if len(comp) == 1 and short_returns:
+            p_poly, p_ux, p_uy = flights[comp[0]]
+            for sr_poly, s_ux, s_uy in short_returns:
+                if abs(p_ux * s_ux + p_uy * s_uy) > 0.25:
+                    continue
+                if p_poly.distance(sr_poly) > 1150.0:
+                    continue
+                px0, py0, px1, py1 = p_poly.bounds
+                sx0, sy0, sx1, sy1 = sr_poly.bounds
+                # Candidate corner landing bridges the X-extent of one flight & Y-extent of other
+                cand_a = shapely_box(px0, sy0, px1, sy1)
+                cand_b = shapely_box(sx0, py0, sx1, py1)
+                landing = (
+                    cand_a
+                    if (cand_a.distance(p_poly) + cand_a.distance(sr_poly))
+                    <= (cand_b.distance(p_poly) + cand_b.distance(sr_poly))
+                    else cand_b
+                )
+                if landing.area <= 4_500_000.0:
+                    l_union = unary_union([env, sr_poly, landing])
+                    if isinstance(l_union, Polygon) and l_union.is_valid:
+                        env = l_union
+                        break
+
+        area_m2 = env.area / 1_000_000.0
+        if 1.9 <= area_m2 <= 30.0:
+            merged_stairs.append(env)
     return merged_stairs
 
 
 def _append_flight_if_valid(
     chain: list[int],
     items: list[tuple[float, float, float, float, float, float, float]],
-    flights: list[Polygon],
+    flights: list[tuple[Polygon, float, float]],
     used: list[bool],
+    *,
+    min_run_mm: float = 850.0,
+    min_area_mm2: float = 1_500_000.0,
 ) -> None:
     """Validate uniform tread pitch and append oriented flight footprint polygon."""
     ns = [items[k][0] for k in chain]
     gaps = [ns[i + 1] - ns[i] for i in range(len(ns) - 1)]
     if not gaps:
         return
-    med_gap = sorted(gaps)[len(gaps) // 2]
+    normal_gaps = [g for g in gaps if g <= 400.0]
+    if not normal_gaps:
+        return
+    med_gap = sorted(normal_gaps)[len(normal_gaps) // 2]
     if not (160.0 <= med_gap <= 370.0):
         return
-    consistent = sum(1 for g in gaps if abs(g - med_gap) <= max(65.0, med_gap * 0.30))
-    if consistent < max(3, int(len(gaps) * 0.72)):
+    cutline_gaps = sum(
+        1 for g in gaps if g > 400.0 and abs(g - 2.0 * med_gap) <= max(95.0, med_gap * 0.45)
+    )
+    if cutline_gaps > 1:
+        return
+    consistent = (
+        sum(1 for g in gaps if abs(g - med_gap) <= max(65.0, med_gap * 0.30)) + cutline_gaps
+    )
+    min_consistent = 2 if len(gaps) <= 3 else max(3, int(len(gaps) * 0.72))
+    if consistent < min_consistent:
         return
     run_len = ns[-1] - ns[0]
-    if run_len < 850.0:
+    if run_len < min_run_mm:
         return
 
     # Construct flight rectangle in (t, n) coordinates transformed back to (x, y)
@@ -1023,8 +1272,8 @@ def _append_flight_if_valid(
         (t0 * ux + n1 * nx, t0 * uy + n1 * ny),
     ]
     poly = Polygon(corners)
-    if poly.is_valid and 1.5e6 <= poly.area <= 22e6:
-        flights.append(poly)
+    if poly.is_valid and min_area_mm2 <= poly.area <= 22_000_000.0:
+        flights.append((poly, ux, uy))
         for k in chain:
             used[k] = True
 
@@ -1081,7 +1330,7 @@ def integrate_detected_stairwells(
         if not building_near.intersects(sbox):
             continue
         # Reject huge exterior stair aprons / elevation line arrays
-        if sbox.area < 2_200_000.0 or sbox.area > 28_000_000.0:
+        if sbox.area < 1_900_000.0 or sbox.area > 28_000_000.0:
             continue
 
         # Check overlap with existing room polygons

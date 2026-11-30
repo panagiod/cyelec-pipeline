@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import re
 from typing import Literal
 
+from ezdxf.entities.arc import Arc
 from ezdxf.entities.dxfgfx import DXFGraphic
 from ezdxf.entities.lwpolyline import LWPolyline
 from ezdxf.entities.mtext import MText
@@ -37,6 +39,89 @@ _METRIC_MM_DIM_RE = re.compile(
 )
 
 
+def _is_default_ocs(entity: DXFGraphic) -> bool:
+    """Return True when an entity uses standard WCS extrusion (0, 0, +1)."""
+    ext = entity.dxf.get("extrusion", None)
+    if ext is None:
+        return True
+    return abs(float(ext.x)) < 1e-6 and abs(float(ext.y)) < 1e-6 and float(ext.z) > 0.0
+
+
+def _lwpolyline_points_wcs(entity: LWPolyline, scale: float = 1.0) -> list[tuple[float, float]]:
+    """Return scaled 2D WCS vertices of a DXF LWPOLYLINE (correctly handling mirrored OCS)."""
+    raw = list(entity.get_points("xy"))
+    if _is_default_ocs(entity):
+        return [(float(x) * scale, float(y) * scale) for x, y in raw]
+    try:
+        ocs = entity.ocs()
+        elev = float(entity.dxf.get("elevation", 0.0))
+        out: list[tuple[float, float]] = []
+        for x, y in raw:
+            w = ocs.to_wcs((float(x), float(y), elev))
+            out.append((float(w.x) * scale, float(w.y) * scale))
+        return out
+    except Exception:
+        return [(float(x) * scale, float(y) * scale) for x, y in raw]
+
+
+def _arc_to_wcs_mm(entity: DXFGraphic, scale: float) -> tuple[Point2D, float, float, float]:
+    """Return (center_mm, radius_mm, start_deg, end_deg) in WCS with CCW sweep orientation."""
+    r_mm = float(entity.dxf.radius) * scale
+    if _is_default_ocs(entity) or not isinstance(entity, Arc):
+        return (
+            Point2D(
+                x_mm=float(entity.dxf.center.x) * scale,
+                y_mm=float(entity.dxf.center.y) * scale,
+            ),
+            r_mm,
+            float(entity.dxf.start_angle),
+            float(entity.dxf.end_angle),
+        )
+    try:
+        ocs = entity.ocs()
+        wcs_c = ocs.to_wcs(entity.dxf.center)
+        sp_wcs = entity.start_point
+        ep_wcs = entity.end_point
+        sa = math.degrees(math.atan2(float(sp_wcs.y - wcs_c.y), float(sp_wcs.x - wcs_c.x))) % 360.0
+        ea = math.degrees(math.atan2(float(ep_wcs.y - wcs_c.y), float(ep_wcs.x - wcs_c.x))) % 360.0
+        ext = entity.dxf.get("extrusion", None)
+        if ext is not None and float(ext.z) < 0.0:
+            sa, ea = ea, sa
+        return (
+            Point2D(x_mm=float(wcs_c.x) * scale, y_mm=float(wcs_c.y) * scale),
+            r_mm,
+            sa,
+            ea,
+        )
+    except Exception:
+        return (
+            Point2D(
+                x_mm=float(entity.dxf.center.x) * scale,
+                y_mm=float(entity.dxf.center.y) * scale,
+            ),
+            r_mm,
+            float(entity.dxf.start_angle),
+            float(entity.dxf.end_angle),
+        )
+
+
+def _circle_center_wcs_mm(entity: DXFGraphic, scale: float) -> Point2D:
+    """Return WCS 2D center (mm) of a DXF CIRCLE (correctly handling mirrored OCS)."""
+    if _is_default_ocs(entity):
+        return Point2D(
+            x_mm=float(entity.dxf.center.x) * scale,
+            y_mm=float(entity.dxf.center.y) * scale,
+        )
+    try:
+        wcs_c = entity.ocs().to_wcs(entity.dxf.center)
+        return Point2D(x_mm=float(wcs_c.x) * scale, y_mm=float(wcs_c.y) * scale)
+    except Exception:
+        return Point2D(
+            x_mm=float(entity.dxf.center.x) * scale,
+            y_mm=float(entity.dxf.center.y) * scale,
+        )
+
+
 def _flatten_spline_xy(entity: Spline, scale: float) -> list[tuple[float, float]]:
     """Flatten a DXF SPLINE entity into scaled 2D vertices (mm)."""
     try:
@@ -49,7 +134,7 @@ def _flatten_spline_xy(entity: Spline, scale: float) -> list[tuple[float, float]
 def _extract_poly_coords(entity: DXFGraphic, scale: float) -> list[tuple[float, float]] | None:
     pts: list[tuple[float, float]] = []
     if isinstance(entity, LWPolyline):
-        raw = list(entity.get_points("xy"))
+        raw = _lwpolyline_points_wcs(entity, scale=1.0)
         if len(raw) < 3:
             return None
         is_closed = bool(entity.closed) or (
@@ -57,9 +142,22 @@ def _extract_poly_coords(entity: DXFGraphic, scale: float) -> list[tuple[float, 
         )
         if not is_closed:
             return None
-        pts = [(float(x) * scale, float(y) * scale) for x, y in raw]
+        pts = [(x * scale, y * scale) for x, y in raw]
     elif isinstance(entity, Polyline):
-        raw_v = [(float(v.dxf.location.x), float(v.dxf.location.y)) for v in entity.vertices]
+        if _is_default_ocs(entity) or getattr(entity, "is_3d_polyline", False):
+            raw_v = [(float(v.dxf.location.x), float(v.dxf.location.y)) for v in entity.vertices]
+        else:
+            try:
+                ocs = entity.ocs()
+                raw_v = [
+                    (float(w.x), float(w.y))
+                    for v in entity.vertices
+                    for w in (ocs.to_wcs(v.dxf.location),)
+                ]
+            except Exception:
+                raw_v = [
+                    (float(v.dxf.location.x), float(v.dxf.location.y)) for v in entity.vertices
+                ]
         if len(raw_v) < 3:
             return None
         is_closed = bool(entity.is_closed) or (
@@ -101,6 +199,9 @@ def _extract_text_item(entity: DXFGraphic, scale: float) -> tuple[str, tuple[flo
             pt = entity.dxf.align_point
         else:
             pt = entity.dxf.insert
+        if not _is_default_ocs(entity):
+            with contextlib.suppress(Exception):
+                pt = entity.ocs().to_wcs(pt)
         return (text, (float(pt.x) * scale, float(pt.y) * scale)) if text else None
     return None
 
@@ -136,6 +237,27 @@ def _infer_unit_scale(
                     )
                 )
                 return 1.0
+
+        # AutoCAD default imperial template frequently leaves $INSUNITS=1 (inches) on metric
+        # metre-drawn plans (e.g. 12-40 m building span -> 12-40 raw units, door arcs 0.6-1.2 m).
+        # Scaled by 25.4 mm/in, <100 units collapses to <2.54 m (impossible for any real building).
+        if insunits == 1 and (
+            (0.45 <= median_arc <= 1.50 and raw_extents_max < 500.0)
+            or (0.0 < raw_extents_max < 100.0 and not (18.0 <= median_arc <= 48.0))
+        ):
+            flags.append(
+                ReviewFlag(
+                    code="DXF_SCALE_AUTO_CORRECTED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"DXF declared $INSUNITS=1 (inches) but building span is "
+                        f"{raw_extents_max:.1f} units (median door arc {median_arc:.2f}); "
+                        "auto-corrected to metres (1000 mm/unit). Verify drawing scale."
+                    ),
+                )
+            )
+            return 1000.0
 
         # AutoCAD drawings in inches/mm occasionally leave $INSUNITS=2 (feet), inflating a 25 m
         # building into >500 m (>1600 ft). Auto-correct using door arc radii or span.
@@ -407,6 +529,7 @@ def _polygonize_rooms_from_walls(
     *,
     flags: list[ReviewFlag] | None = None,
     all_lines: list[tuple[Point2D, Point2D]] | None = None,
+    opening_support_lines: list[tuple[Point2D, Point2D]] | None = None,
     text_labels: list[tuple[str, Point, str]] | None = None,
 ) -> list[Polygon]:
     """Derive closed room polygons from wall + doorway + window segments when A-ROOM is absent."""
@@ -487,10 +610,12 @@ def _polygonize_rooms_from_walls(
 
     raw_polys = _run_poly_pass(lines, dense_raw)
 
-    # Architectural door-jamb closure: bridge open/un-arced colinear & T-jamb doorways (500-1550 mm)
-    # so rooms whose walls stop at doorway jambs close cleanly without distorting narrow corridors!
+    # Architectural door-jamb & glazed-opening closure: bridge open/un-arced doorways (500-1550 mm)
+    # and glazing-supported wide sliding doors/windows (1550-5500 mm) without distorting corridors!
     if len(clean_walls) >= 12 and len(lines) <= 2600:
-        jamb_bridges = bridge_architectural_openings(clean_walls)
+        jamb_bridges = bridge_architectural_openings(
+            clean_walls, support_lines=opening_support_lines
+        )
         if jamb_bridges:
             jamb_polys = _run_poly_pass(lines + jamb_bridges, dense_raw)
             jamb_clean = filter_non_room_polygons(

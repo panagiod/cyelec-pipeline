@@ -109,7 +109,7 @@ _BLOCK_SIGN_RULES: tuple[
         None,
     ),
     (
-        ("stair", "treppe", "trappen", "trapbordes", "escalier", "railing", "handrail"),
+        ("stair", "treppe", "trappen", "trapbordes", "escalier", "escalera", "railing", "handrail"),
         "block_stair",
         RoomType.STAIRWELL,
         4.2,
@@ -118,7 +118,7 @@ _BLOCK_SIGN_RULES: tuple[
     ),
     # Sanitary signs (wet rooms - BS 7671 Section 701 life safety)
     (
-        ("bathtub", "bath tub", "badewanne", "wanne", "baignoire", "μπανιερ"),
+        ("bathtub", "bath tub", "badewanne", "wanne", "baignoire", "banera", "μπανιερ"),
         "block_bathtub",
         RoomType.BATHROOM,
         4.4,
@@ -126,7 +126,7 @@ _BLOCK_SIGN_RULES: tuple[
         None,
     ),
     (
-        ("shower", "dusche", "douche", "ada shower", "ντουσ", "ντουζ"),
+        ("shower", "dusche", "douche", "ducha", "ada shower", "ντουσ", "ντουζ"),
         "block_shower",
         RoomType.BATHROOM,
         4.2,
@@ -139,6 +139,7 @@ _BLOCK_SIGN_RULES: tuple[
             "commode",
             "urinal",
             "bidet",
+            "inodoro",
             "grab bar",
             "toilet partition",
             "wc",
@@ -176,6 +177,7 @@ _BLOCK_SIGN_RULES: tuple[
             "cktop",
             "cooker",
             "stove",
+            "estufa",
             "hob",
             "burner",
             "gas",
@@ -190,7 +192,7 @@ _BLOCK_SIGN_RULES: tuple[
         "stove",
     ),
     (
-        ("fridge", "refrig", "sngref", "dblref", "freezer", "dishwasher", "ψυγει"),
+        ("fridge", "refrig", "sngref", "dblref", "freezer", "nevera", "dishwasher", "ψυγει"),
         "block_fridge",
         RoomType.KITCHEN,
         3.4,
@@ -198,7 +200,15 @@ _BLOCK_SIGN_RULES: tuple[
         "fridge",
     ),
     (
-        ("kitchen sink", "double sink", "counter top w sink", "sink", "νεροχυτ"),
+        (
+            "kitchen sink",
+            "double sink",
+            "counter top w sink",
+            "sink",
+            "fregadero",
+            "freg",
+            "νεροχυτ",
+        ),
         "block_sink",
         RoomType.KITCHEN,
         2.0,
@@ -206,7 +216,7 @@ _BLOCK_SIGN_RULES: tuple[
         None,
     ),
     (
-        ("counter top", "base cabinet", "kitchen_counter", "worktop", "island", "παγκ"),
+        ("counter top", "base cabinet", "kitchen_counter", "worktop", "island", "isla", "παγκ"),
         "block_counter",
         RoomType.KITCHEN,
         1.8,
@@ -225,6 +235,7 @@ _BLOCK_SIGN_RULES: tuple[
             "bunk",
             "bett",
             "yatak",
+            "cama",
             "κρεβατ",
             "bed",
         ),
@@ -288,6 +299,7 @@ _BLOCK_SIGN_RULES: tuple[
             "loveseat",
             "sectional sofa",
             "armchair",
+            "sillon",
             "entertainment center",
             "tv",
             "television",
@@ -301,7 +313,7 @@ _BLOCK_SIGN_RULES: tuple[
         "sofa",
     ),
     (
-        ("dining set", "dining", "τραπεζ"),
+        ("dining set", "dining", "comedor", "τραπεζ"),
         "block_dining",
         RoomType.LIVING_ROOM,
         2.8,
@@ -309,7 +321,7 @@ _BLOCK_SIGN_RULES: tuple[
         "dining_table",
     ),
     (
-        ("washer", "washing machine", "dryer", "laundry"),
+        ("washer", "washing machine", "dryer", "laundry", "lavadora", "lavad"),
         "block_laundry",
         RoomType.UTILITY,
         3.6,
