@@ -155,6 +155,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   )
 
   const [result, setResult] = useState<SolvePreviewEnvelope | null>(null)
+  const [hasSolvedUpload, setHasSolvedUpload] = useState<boolean>(false)
   const [status, setStatus] = useState<{ msg: string; tone: '' | 'ok' | 'err' }>({
     msg: '',
     tone: '',
@@ -177,6 +178,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }))
 
   const globalFileInputRef = useRef<HTMLInputElement | null>(null)
+  const initAbortRef = useRef<AbortController | null>(null)
   const uploadAbortRef = useRef<AbortController | null>(null)
   const solveAbortRef = useRef<AbortController | null>(null)
   const uploadSeqRef = useRef<number>(0)
@@ -201,7 +203,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         | { kind: 'cad'; files: File[]; floorRows: FloorRowSpec[]; layerChoices: Record<string, string> },
       overrideForm?: EngineeringFormState,
       overrideCad?: CadOverridesState,
+      opts?: { navigateToDrawingsOnSuccess?: boolean },
     ) => {
+      initAbortRef.current?.abort()
       solveAbortRef.current?.abort()
       const ac = new AbortController()
       solveAbortRef.current = ac
@@ -225,8 +229,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               )
         if (ac.signal.aborted) return
         setResult(res.data)
+        setHasSolvedUpload(target.kind === 'cad')
         setIsDirty(false)
         setAppliedOverridesKey(JSON.stringify(activeCad))
+        if (opts?.navigateToDrawingsOnSuccess) {
+          setActiveTab('drawings')
+        }
         const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
         setStatus({
           msg: `${dict.solvedCleanly} ${dict.solvedIn} ${res.processTimeMs} ms (SHA-256: ${sha}).`,
@@ -249,11 +257,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   useEffect(() => {
     if (config.authRequired && !session.token) return
     const ac = new AbortController()
+    initAbortRef.current = ac
     const payload = buildOverridesPayload(defaultForm(config.uiLang), EMPTY_CAD_OVERRIDES)
     solveBenchmarkApi('apartment_3bed', payload, session, ac.signal)
       .then((res) => {
         if (ac.signal.aborted) return
         setResult(res.data)
+        setHasSolvedUpload(false)
         const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
         setStatus({
           msg: `${dict.solvedCleanly} ${dict.solvedIn} ${res.processTimeMs} ms (SHA-256: ${sha}).`,
@@ -416,9 +426,19 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleFilesSelected = useCallback(
     async (files: File[]) => {
+      initAbortRef.current?.abort()
+      solveAbortRef.current?.abort()
+      uploadAbortRef.current?.abort()
       clearOverrides()
       setBlueprintCrossCheck(null)
       if (files.length === 0) return
+
+      // Immediately exit Demo Mode — never leave stale default demo drawings/KPIs on screen!
+      setResult(null)
+      setHasSolvedUpload(false)
+      setIsSolving(false)
+      setIsDirty(false)
+      setActiveTab('setup')
 
       const first = files[0]
       if (files.length === 1 && first.name.toLowerCase().endsWith('.pdf')) {
@@ -426,7 +446,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         return
       }
 
-      uploadAbortRef.current?.abort()
       const ac = new AbortController()
       uploadAbortRef.current = ac
 
@@ -436,6 +455,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         submainM: i === 0 ? 8 : 8 + i * 6,
       }))
       setStage({ kind: 'cad_ready', files, layers: [], layerChoices: {}, floorRows })
+      const label = files.length === 1 ? first.name : `${files.length} plan files`
+      setStatus({
+        msg:
+          config.uiLang === 'el'
+            ? `Φορτώθηκε '${label}' — ελέγξτε προαιρετικά τις ρυθμίσεις ή πατήστε Δημιουργία Ηλεκτρολογικών Σχεδίων.`
+            : `Loaded '${label}' — review optional settings below or click Generate Electrical Plans.`,
+        tone: 'ok',
+      })
 
       const lower = first.name.toLowerCase()
       if (lower.endsWith('.dxf') || lower.endsWith('.dwg')) {
@@ -448,11 +475,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
       }
     },
-    [clearOverrides, inspectUploadedPdf, session],
+    [clearOverrides, config.uiLang, inspectUploadedPdf, session],
   )
 
   const handleClearFiles = useCallback(() => {
+    initAbortRef.current?.abort()
     uploadAbortRef.current?.abort()
+    solveAbortRef.current?.abort()
     uploadSeqRef.current += 1
     if (globalFileInputRef.current) globalFileInputRef.current.value = ''
     if ('file' in stage) {
@@ -462,8 +491,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
     setBlueprintModalOpen(false)
     setBlueprintCrossCheck(null)
+    setHasSolvedUpload(false)
+    setResult(null)
     clearOverrides()
     setStage({ kind: 'benchmark', template: benchmark })
+    setActiveTab('setup')
     void runSolveForTarget({ kind: 'benchmark', template: benchmark }, form, EMPTY_CAD_OVERRIDES)
   }, [benchmark, clearOverrides, form, runSolveForTarget, session, stage])
 
@@ -486,7 +518,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       const roomCount = floorsList.reduce((acc, fl) => acc + fl.room_count, 0)
       setBlueprintModalOpen(false)
       setStage({ kind: 'traced_cad_ready', files, floorRows, sourcePdfName, roomCount })
-      await runSolveForTarget({ kind: 'cad', files, floorRows, layerChoices: {} })
+      await runSolveForTarget(
+        { kind: 'cad', files, floorRows, layerChoices: {} },
+        undefined,
+        undefined,
+        { navigateToDrawingsOnSuccess: true },
+      )
     },
     [runSolveForTarget],
   )
@@ -554,10 +591,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }, [stage, session, loadExportedFloorsAndSolve])
 
-  const primaryAction = resolvePrimaryAction(stage, isSolving)
+  const primaryAction = resolvePrimaryAction(stage, isSolving, hasSolvedUpload)
 
   const runCurrentTargetWithOverrides = useCallback(
     async (nextCad?: CadOverridesState) => {
+      const openDrawings =
+        stage.kind !== 'benchmark' &&
+        (!hasSolvedUpload || activeTab === 'setup')
       if (stage.kind === 'benchmark') {
         await runSolveForTarget({ kind: 'benchmark', template: benchmark }, form, nextCad)
       } else if (stage.kind === 'cad_ready' || stage.kind === 'traced_cad_ready') {
@@ -570,6 +610,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           },
           form,
           nextCad,
+          { navigateToDrawingsOnSuccess: openDrawings },
         )
       } else if (stage.kind === 'pdf_vector_single') {
         await runSolveForTarget(
@@ -581,10 +622,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           },
           form,
           nextCad,
+          { navigateToDrawingsOnSuccess: openDrawings },
         )
       }
     },
-    [benchmark, form, runSolveForTarget, stage],
+    [activeTab, benchmark, form, hasSolvedUpload, runSolveForTarget, stage],
   )
 
   const handlePrimaryCtaClick = async () => {
@@ -746,7 +788,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleSelectDemo = (id: BenchmarkId) => {
+    if (globalFileInputRef.current) globalFileInputRef.current.value = ''
     setBenchmark(id)
+    setHasSolvedUpload(false)
     setBlueprintCrossCheck(null)
     setStage({ kind: 'benchmark', template: id })
     clearOverrides()
@@ -809,10 +853,27 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const warnings = design?.review_flags.filter((f) => f.severity === 'warning').length ?? 0
   const roomCount = design?.building.rooms.length ?? 0
   const circuitCount = design?.circuits.length ?? 0
+  const hasUploadedFile = stage.kind !== 'benchmark'
+  const uploadedShortName = (() => {
+    switch (stage.kind) {
+      case 'benchmark':
+        return ''
+      case 'cad_ready':
+        return stage.files.length === 1 ? stage.files[0].name : `${stage.files.length} CAD files`
+      case 'traced_cad_ready':
+        return stage.sourcePdfName
+      default:
+        return stage.file.name
+    }
+  })()
 
-  const activeProjectLabel = design
-    ? `${design.building.project_name} · ${design.building.total_floor_area_m2.toFixed(0)} m²`
-    : ''
+  const activeProjectLabel = hasUploadedFile
+    ? design
+      ? `${config.uiLang === 'el' ? 'ΕΡΓΟ' : 'YOUR PLAN'} · ${design.building.project_name} · ${design.building.total_floor_area_m2.toFixed(0)} m²`
+      : `${config.uiLang === 'el' ? 'ΕΡΓΟ' : 'YOUR PLAN'} · ${uploadedShortName}`
+    : design
+      ? `${config.uiLang === 'el' ? 'ΔΕΙΓΜΑ' : 'DEMO'} · ${design.building.project_name} · ${design.building.total_floor_area_m2.toFixed(0)} m²`
+      : ''
 
   const downloadDisabled =
     isSolving ||
@@ -866,7 +927,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         dict={dict}
         session={session}
         activeProjectLabel={activeProjectLabel}
-        hasUploadedFile={stage.kind !== 'benchmark'}
+        hasUploadedFile={hasUploadedFile}
         canUndo={cad.canUndo}
         canRedo={cad.canRedo}
         pendingCount={unappliedPendingCount}
@@ -908,6 +969,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         uiLang={config.uiLang}
         dict={dict}
         activeStage={activeStage}
+        hasUploadedFile={hasUploadedFile}
+        hasSolvedUpload={hasSolvedUpload}
         canUndo={cad.canUndo}
         canRedo={cad.canRedo}
         primaryButtonText={primaryButtonText}
@@ -936,7 +999,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           circuitCount={circuitCount}
           blockers={blockers}
           warnings={warnings}
-          hasUploadedFile={stage.kind !== 'benchmark'}
+          hasUploadedFile={hasUploadedFile}
           onNavigate={handleNavigate}
           onToggleCollapse={() => setNavCollapsed((v) => !v)}
         />
@@ -949,6 +1012,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           data={result}
           form={form}
           isDirty={isDirty}
+          isSolving={isSolving}
+          hasSolvedUpload={hasSolvedUpload}
+          primaryButtonText={primaryButtonText}
+          primaryDisabled={primaryAction.disabled}
           session={session}
           stage={stage}
           benchmark={benchmark}
@@ -1060,7 +1127,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           <aside className="wb-right-inspector" aria-label={dict.inspectorTitle}>
             <PropertyInspector
               dict={dict}
+              uiLang={config.uiLang}
               data={result}
+              hasUploadedFile={hasUploadedFile}
+              uploadedFileName={uploadedShortName}
+              isSolving={isSolving}
+              primaryButtonText={primaryButtonText}
+              primaryDisabled={primaryAction.disabled}
               session={session}
               selection={selection}
               overrides={cad.overrides}
@@ -1087,6 +1160,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 })
               }}
               onApplyOverrides={() => void handlePrimaryCtaClick()}
+              onNavigateToSetup={() => setActiveTab('setup')}
               onJumpToDrawings={() => setActiveTab('drawings')}
               onJumpToSld={() => setActiveTab('sld')}
               onSearchKnowledge={handleSearchKnowledge}

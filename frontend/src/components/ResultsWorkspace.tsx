@@ -39,6 +39,10 @@ interface ResultsWorkspaceProps {
   data: SolvePreviewEnvelope | null
   form: EngineeringFormState
   isDirty: boolean
+  isSolving?: boolean
+  hasSolvedUpload?: boolean
+  primaryButtonText?: string
+  primaryDisabled?: boolean
   session: AuthSession
   stage: InputStage
   benchmark: BenchmarkId
@@ -121,6 +125,10 @@ export function ResultsWorkspace({
   data,
   form,
   isDirty,
+  isSolving = false,
+  hasSolvedUpload = false,
+  primaryButtonText,
+  primaryDisabled = false,
   session,
   stage,
   benchmark,
@@ -559,137 +567,187 @@ export function ResultsWorkspace({
         </div>
       )}
 
-      {/* Slim 36px Live Engineering Telemetry Ribbon with Rich Hover Popovers */}
-      <div className="telemetry-strip" id="telemetryStrip">
-        <RichTooltip
-          title={isEl ? 'Προτεινόμενη Παροχή ΑΗΚ & Φόρτιση' : 'Recommended Cyprus EAC Supply & Utilization'}
-          badge="EAC TARIFF"
-          description={
-            isEl
-              ? 'Επιλεγμένη βαθμίδα παροχής ΑΗΚ (π.χ. 3×60A, 3×80A, 3×200A CT) και ποσοστό χρήσης με βάση τη μέγιστη ταυτόχρονη ζήτηση.'
-              : 'Selected Cyprus EAC incoming supply tier (3×40A..3×200A CT) and percentage utilization based on diversified peak demand.'
-          }
-          side="bottom"
-        >
-          <div className="telem-item telem-navy">
-            <span className="telem-lbl">{dict.kpiSupply}</span>
-            <strong className="mono" id="kpiSupply">
-              {design
-                ? `${design.eac_compliance.recommended_supply_tier}${
-                    design.eac_compliance.supply_tier_utilization_pct !== undefined
-                      ? ` (${design.eac_compliance.supply_tier_utilization_pct.toFixed(1)}%)`
-                      : ''
-                  }`
-                : '—'}
-            </strong>
-          </div>
-        </RichTooltip>
-
-        <RichTooltip
-          title={isEl ? 'Ταυτόχρονη / Εγκατεστημένη Ισχύς' : 'Diversified vs Connected Total Load'}
-          badge="BS 7671 OSG"
-          description={
-            isEl
-              ? 'Αριστερά: Μέγιστη αναμενόμενη ισχύς με συντελεστές ετεροχρονισμού (kVA). Δεξιά: Άθροισμα ονομαστικής ισχύος όλων των κυκλωμάτων.'
-              : 'Left: Diversified maximum demand after BS 7671 On-Site Guide diversity factors (kVA). Right: Sum of total connected circuit loads.'
-          }
-          side="bottom"
-        >
-          <div className="telem-item">
-            <span className="telem-lbl">{dict.kpiLoad}</span>
-            <strong className="mono" id="kpiLoad">
-              {design
-                ? `${design.eac_compliance.total_diversified_kva.toFixed(1)} / ${design.eac_compliance.total_connected_kva.toFixed(1)} kVA`
-                : '—'}
-            </strong>
-          </div>
-        </RichTooltip>
-
-        <RichTooltip
-          title={isEl ? 'Ασυμμετρία Φάσεων & Συνολικό Μήκος Σωληνώσεων' : '3-Phase Imbalance & Routed Cable Length'}
-          badge="≤ 10% TARGET"
-          description={
-            isEl
-              ? 'Ποσοστό ασυμμετρίας μεταξύ L1/L2/L3 (στόχος ΑΗΚ ≤ 10%) και συνολικό δρομολογημένο μήκος καλωδίων/σωληνώσεων.'
-              : 'Max phase current spread across L1/L2/L3 (EAC target ≤ 10%) alongside total routed horizontal + vertical conduit length.'
-          }
-          side="bottom"
-        >
-          <div className="telem-item">
-            <span className="telem-lbl">{dict.kpiBalance}</span>
-            <strong className="mono" id="kpiBalance">
-              {design && spatial
-                ? `${(design.phase_balance?.imbalance_pct ?? 0).toFixed(2)}% · ${spatial.total_conduit_m.toFixed(0)} m`
-                : '—'}
-            </strong>
-          </div>
-        </RichTooltip>
-
-        <RichTooltip
-          title={isEl ? 'Προμέτρηση BOQ (Κλικ για Άνοιγμα)' : 'Estimated Cyprus BOQ Total (Click to Open)'}
-          badge="EUR + VAT"
-          description={
-            isEl
-              ? 'Συνολικό ενδεικτικό κόστος υλικών & εργασίας σε EUR (ή λειτουργία Κενών Τιμών Προσφοράς). Κάντε κλικ για την αναλυτική προμέτρηση.'
-              : 'Total estimated Cyprus supply & installation cost in EUR (or Unpriced Tender mode). Click to open the 10-section BOQ schedule.'
-          }
-          side="bottom"
-        >
-          <button
-            type="button"
-            className="telem-item telem-btn"
-            onClick={() => onActiveTabChange('boq')}
+      {/* Slim 36px Live Engineering Telemetry Ribbon (hidden while uploaded plan awaits generation) */}
+      {(stage.kind === 'benchmark' || Boolean(design)) && (
+        <div className="telemetry-strip" id="telemetryStrip">
+          <RichTooltip
+            title={isEl ? 'Προτεινόμενη Παροχή ΑΗΚ & Φόρτιση' : 'Recommended Cyprus EAC Supply & Utilization'}
+            badge="EAC TARIFF"
+            description={
+              isEl
+                ? 'Επιλεγμένη βαθμίδα παροχής ΑΗΚ (π.χ. 3×60A, 3×80A, 3×200A CT) και ποσοστό χρήσης με βάση τη μέγιστη ταυτόχρονη ζήτηση.'
+                : 'Selected Cyprus EAC incoming supply tier (3×40A..3×200A CT) and percentage utilization based on diversified peak demand.'
+            }
+            side="bottom"
           >
-            <span className="telem-lbl">{dict.kpiBoq}</span>
-            <strong className="mono" id="kpiBoq">
-              {design
-                ? isUnpricedTender
-                  ? dict.unpricedTender
-                  : `€${design.boq.grand_total_eur.toLocaleString('en-US', {
-                      minimumFractionDigits: 0,
-                      maximumFractionDigits: 0,
-                    })}`
-                : '—'}
-            </strong>
-          </button>
-        </RichTooltip>
+            <div className="telem-item telem-navy">
+              <span className="telem-lbl">{dict.kpiSupply}</span>
+              <strong className="mono" id="kpiSupply">
+                {design
+                  ? `${design.eac_compliance.recommended_supply_tier}${
+                      design.eac_compliance.supply_tier_utilization_pct !== undefined
+                        ? ` (${design.eac_compliance.supply_tier_utilization_pct.toFixed(1)}%)`
+                        : ''
+                    }`
+                  : '—'}
+              </strong>
+            </div>
+          </RichTooltip>
 
-        <RichTooltip
-          title={isEl ? 'Πύλη Συμμόρφωσης ΕΤΕΚ (Κλικ για Λεπτομέρειες)' : 'ETEK Regulatory Compliance Gate (Click to Inspect)'}
-          badge="B / W / I"
-          description={
-            isEl
-              ? 'B = Κρίσιμα σφάλματα (πρέπει να είναι 0), W = Προειδοποιήσεις μηχανικού, I = Ενημερωτικές σημειώσεις BS 7671 / ΑΗΚ.'
-              : 'B = Compliance Blockers (must be 0 for sign-off), W = Engineering Warnings, I = Informative BS 7671 / EAC audit notes.'
-          }
-          side="bottom"
-        >
-          <button
-            type="button"
-            className={`telem-item telem-btn ${gateTone}`}
-            onClick={() => onActiveTabChange('flags')}
+          <RichTooltip
+            title={isEl ? 'Ταυτόχρονη / Εγκατεστημένη Ισχύς' : 'Diversified vs Connected Total Load'}
+            badge="BS 7671 OSG"
+            description={
+              isEl
+                ? 'Αριστερά: Μέγιστη αναμενόμενη ισχύς με συντελεστές ετεροχρονισμού (kVA). Δεξιά: Άθροισμα ονομαστικής ισχύος όλων των κυκλωμάτων.'
+                : 'Left: Diversified maximum demand after BS 7671 On-Site Guide diversity factors (kVA). Right: Sum of total connected circuit loads.'
+            }
+            side="bottom"
           >
-            <span className="telem-lbl">{dict.kpiGate}</span>
-            <strong className="mono" id="kpiGate">
-              {design ? `${blockers}B · ${warnings}W · ${infos}I` : '—'}
-            </strong>
-          </button>
-        </RichTooltip>
-      </div>
+            <div className="telem-item">
+              <span className="telem-lbl">{dict.kpiLoad}</span>
+              <strong className="mono" id="kpiLoad">
+                {design
+                  ? `${design.eac_compliance.total_diversified_kva.toFixed(1)} / ${design.eac_compliance.total_connected_kva.toFixed(1)} kVA`
+                  : '—'}
+              </strong>
+            </div>
+          </RichTooltip>
 
-      {/* Active Uploaded File Bar when NOT on Files & Plans page (ensures #btnClearFiles always accessible) */}
+          <RichTooltip
+            title={isEl ? 'Ασυμμετρία Φάσεων & Συνολικό Μήκος Σωληνώσεων' : '3-Phase Imbalance & Routed Cable Length'}
+            badge="≤ 10% TARGET"
+            description={
+              isEl
+                ? 'Ποσοστό ασυμμετρίας μεταξύ L1/L2/L3 (στόχος ΑΗΚ ≤ 10%) και συνολικό δρομολογημένο μήκος καλωδίων/σωληνώσεων.'
+                : 'Max phase current spread across L1/L2/L3 (EAC target ≤ 10%) alongside total routed horizontal + vertical conduit length.'
+            }
+            side="bottom"
+          >
+            <div className="telem-item">
+              <span className="telem-lbl">{dict.kpiBalance}</span>
+              <strong className="mono" id="kpiBalance">
+                {design && spatial
+                  ? `${(design.phase_balance?.imbalance_pct ?? 0).toFixed(2)}% · ${spatial.total_conduit_m.toFixed(0)} m`
+                  : '—'}
+              </strong>
+            </div>
+          </RichTooltip>
+
+          <RichTooltip
+            title={isEl ? 'Προμέτρηση BOQ (Κλικ για Άνοιγμα)' : 'Estimated Cyprus BOQ Total (Click to Open)'}
+            badge="EUR + VAT"
+            description={
+              isEl
+                ? 'Συνολικό ενδεικτικό κόστος υλικών & εργασίας σε EUR (ή λειτουργία Κενών Τιμών Προσφοράς). Κάντε κλικ για την αναλυτική προμέτρηση.'
+                : 'Total estimated Cyprus supply & installation cost in EUR (or Unpriced Tender mode). Click to open the 10-section BOQ schedule.'
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              className="telem-item telem-btn"
+              onClick={() => onActiveTabChange('boq')}
+            >
+              <span className="telem-lbl">{dict.kpiBoq}</span>
+              <strong className="mono" id="kpiBoq">
+                {design
+                  ? isUnpricedTender
+                    ? dict.unpricedTender
+                    : `€${design.boq.grand_total_eur.toLocaleString('en-US', {
+                        minimumFractionDigits: 0,
+                        maximumFractionDigits: 0,
+                      })}`
+                  : '—'}
+              </strong>
+            </button>
+          </RichTooltip>
+
+          <RichTooltip
+            title={isEl ? 'Πύλη Συμμόρφωσης ΕΤΕΚ (Κλικ για Λεπτομέρειες)' : 'ETEK Regulatory Compliance Gate (Click to Inspect)'}
+            badge="B / W / I"
+            description={
+              isEl
+                ? 'B = Κρίσιμα σφάλματα (πρέπει να είναι 0), W = Προειδοποιήσεις μηχανικού, I = Ενημερωτικές σημειώσεις BS 7671 / ΑΗΚ.'
+                : 'B = Compliance Blockers (must be 0 for sign-off), W = Engineering Warnings, I = Informative BS 7671 / EAC audit notes.'
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              className={`telem-item telem-btn ${gateTone}`}
+              onClick={() => onActiveTabChange('flags')}
+            >
+              <span className="telem-lbl">{dict.kpiGate}</span>
+              <strong className="mono" id="kpiGate">
+                {design ? `${blockers}B · ${warnings}W · ${infos}I` : '—'}
+              </strong>
+            </button>
+          </RichTooltip>
+        </div>
+      )}
+
+      {/* Active Uploaded Project Bar + Guided Next-Step Action (on non-setup pages) */}
       {stage.kind !== 'benchmark' && activeTab !== 'setup' && (
-        <div id="fileStatusRow" className="file-chip uploaded-global-bar">
-          <span id="fileStatusTxt" title={uploadedFileSummary}>
-            📄 {uploadedFileSummary}
-          </span>
-          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+        <div
+          id="fileStatusRow"
+          className={`file-chip uploaded-global-bar ${design ? 'is-solved' : 'is-pending'}`}
+        >
+          <div className="uploaded-bar-left">
+            <span className="uploaded-plan-pill mono">{isEl ? 'ΤΟ ΕΡΓΟ ΣΑΣ' : 'YOUR PLAN'}</span>
+            <span id="fileStatusTxt" title={uploadedFileSummary}>
+              {uploadedFileSummary}
+            </span>
+            {design && (
+              <span className="uploaded-bar-meta mono">
+                · {design.building.rooms.length} {isEl ? 'χώροι' : 'rooms'} ·{' '}
+                {design.building.total_floor_area_m2.toFixed(0)} m² · {design.circuits.length}{' '}
+                {isEl ? 'κυκλ.' : 'ckts'}
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: '6px', flexShrink: 0, flexWrap: 'wrap' }}>
+            {!design ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                style={{ width: 'auto' }}
+                disabled={primaryDisabled || isSolving}
+                onClick={onApplyOverrides}
+              >
+                {isSolving ? dict.solvingBtn : `⚡ ${primaryButtonText || dict.generatePlansBtn}`}
+              </button>
+            ) : isStage2Page ? (
+              <button
+                type="button"
+                className="btn btn-accent btn-xs"
+                onClick={() => onActiveTabChange('circuits')}
+              >
+                {isEl ? 'Επόμενο: Κυκλώματα & Πίνακες →' : 'Next: Circuits & Boards →'}
+              </button>
+            ) : activeStage === 3 ? (
+              <button
+                type="button"
+                className="btn btn-accent btn-xs"
+                onClick={() => onActiveTabChange('boq')}
+              >
+                {isEl ? 'Επόμενο: BOQ & Υποβολή →' : 'Next: BOQ & Export →'}
+              </button>
+            ) : activeTab !== 'export' ? (
+              <button
+                type="button"
+                className="btn btn-accent btn-xs"
+                onClick={() => onActiveTabChange('export')}
+              >
+                {isEl ? 'Επόμενο: Πακέτο ZIP →' : 'Next: Export ZIP Pack →'}
+              </button>
+            ) : null}
             <button
               type="button"
               className="btn btn-secondary btn-xs"
               onClick={() => onActiveTabChange('setup')}
             >
-              {isEl ? 'Ρυθμίσεις Αρχείου & Layers' : 'Manage File & Layers'}
+              {isEl ? 'Αρχείο & Layers' : 'Files & Layers'}
             </button>
             <button
               id="btnClearFiles"
@@ -710,22 +768,28 @@ export function ResultsWorkspace({
             <span className="demo-dot" />
             <span>
               {dict.demoStripPrefix} <strong>{design.building.project_name}</strong>
+              {' · '}
+              <span style={{ opacity: 0.85 }}>
+                {isEl
+                  ? 'Τα δείγματα εξαφανίζονται μόλις ανεβάσετε τη δική σας κάτοψη.'
+                  : 'Sample demos disappear as soon as you upload your own plan.'}
+              </span>
             </span>
           </div>
           <div className="demo-strip-actions">
             <button
               type="button"
               className="btn btn-primary btn-xs"
-              onClick={() => onActiveTabChange('setup')}
+              onClick={onTriggerFilePicker}
             >
               ⬆ {dict.demoStripUploadCta}
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-xs"
-              onClick={() => onActiveTabChange('systems')}
+              onClick={() => onActiveTabChange('setup')}
             >
-              ⚙ {isEl ? 'Συστήματα Κτιρίου' : 'Configure Systems'}
+              {isEl ? 'Επιλογή Δείγματος / Setup' : 'Setup & Demos'}
             </button>
             <button
               type="button"
@@ -814,6 +878,11 @@ export function ResultsWorkspace({
               benchmark={benchmark}
               stage={stage}
               data={data}
+              isSolving={isSolving}
+              hasSolvedUpload={hasSolvedUpload}
+              primaryButtonText={primaryButtonText}
+              primaryDisabled={primaryDisabled}
+              onPrimaryAction={onApplyOverrides}
               onFilesSelected={onFilesSelected}
               onClearFiles={onClearFiles}
               onSelectDemo={onSelectDemo}
@@ -825,6 +894,7 @@ export function ResultsWorkspace({
               onCopyArchitectEmail={onCopyArchitectEmail}
               onOpenFloorplan={() => onActiveTabChange('drawings')}
               onNavigate={onActiveTabChange}
+              onDownloadZip={onDownloadZip}
               onOpenHowToUse={onOpenHowToUse}
               onTriggerFilePicker={onTriggerFilePicker}
             />
@@ -836,6 +906,9 @@ export function ResultsWorkspace({
               uiLang={uiLang}
               form={form}
               isDirty={isDirty}
+              awaitingUploadGenerate={stage.kind !== 'benchmark' && !hasSolvedUpload}
+              primaryActionLabel={primaryButtonText}
+              primaryDisabled={primaryDisabled || isSolving}
               onChange={onFormChange}
               onApply={onApplyOverrides}
               onNavigate={onActiveTabChange}
@@ -848,6 +921,9 @@ export function ResultsWorkspace({
               uiLang={uiLang}
               form={form}
               isDirty={isDirty}
+              awaitingUploadGenerate={stage.kind !== 'benchmark' && !hasSolvedUpload}
+              primaryActionLabel={primaryButtonText}
+              primaryDisabled={primaryDisabled || isSolving}
               onChange={onFormChange}
               onApply={onApplyOverrides}
               onNavigate={onActiveTabChange}
@@ -855,6 +931,51 @@ export function ResultsWorkspace({
           )}
         </div>
       )}
+
+      {/* Clean Awaiting-Generation Card when user uploaded a plan & clicks Stage 2 / 3 / 4 before generating */}
+      {!isStage1Page &&
+        activeTab !== 'knowledge' &&
+        activeTab !== 'guide' &&
+        activeTab !== 'eac_form' &&
+        activeTab !== 'workspace' &&
+        stage.kind !== 'benchmark' &&
+        !data && (
+          <div className="surface-card awaiting-generate-card" id="awaitingGenerateCard">
+            <div className="page-step-kicker">
+              {isEl ? 'ΤΟ ΑΡΧΕΙΟ ΣΑΣ ΕΙΝΑΙ ΕΤΟΙΜΟ ΓΙΑ ΕΠΙΛΥΣΗ' : 'UPLOADED PLAN READY TO GENERATE'}
+            </div>
+            <h3>{uploadedFileSummary}</h3>
+            <p>
+              {isSolving
+                ? isEl
+                  ? 'Εκτελείται η ανάλυση της αρχιτεκτονικής κάτοψης και ο υπολογισμός BS 7671 / ΑΗΚ…'
+                  : 'Running architectural geometry analysis and BS 7671 / Cyprus EAC circuit calculations…'
+                : isEl
+                  ? 'Πατήστε παρακάτω για να δημιουργηθούν οι ηλεκτρολογικές κατόψεις (E-100..E-104), το μονογραμμικό (E-201), οι πίνακες DIN (E-204) και η προμέτρηση BOQ για το δικό σας αρχείο.'
+                  : 'Click below to generate your complete electrical floorplans (E-100..E-104), Single-Line Diagram (E-201), DIN-rail board elevations (E-204), and Cyprus EUR BOQ.'}
+            </p>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ width: 'auto' }}
+                disabled={primaryDisabled || isSolving}
+                onClick={onApplyOverrides}
+              >
+                {isSolving
+                  ? dict.solvingBtn
+                  : `⚡ ${primaryButtonText || dict.generatePlansBtn} →`}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onActiveTabChange('setup')}
+              >
+                ← {isEl ? 'Επιστροφή στα Αρχεία & Layers' : 'Back to Files & Layers'}
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* STAGE 2: Full-Bleed Interactive Floorplan CAD Studio + Focused Collapsible CAD Drawer */}
       {isStage2Page && data && (
@@ -1377,7 +1498,7 @@ export function ResultsWorkspace({
       )}
 
       {/* STAGE 3: Engineering Calculations, SLD, Riser, Selectivity, Boards & ETEK Review */}
-      {activeStage === 3 && (
+      {activeStage === 3 && Boolean(data) && (
         <div className="surface-card">
           <div className="sub-bar" role="tablist" aria-label="Engineering Views">
             <div className="sub-bar-group">
@@ -1750,7 +1871,7 @@ export function ResultsWorkspace({
       )}
 
       {/* STAGE 4: BOQ, EAC Form & Firm Branding, Submission Deliverables Pack & Revisions */}
-      {isStage4Page && (
+      {isStage4Page && (Boolean(data) || activeTab === 'eac_form' || activeTab === 'workspace') && (
         <div className="surface-card">
           <div className="sub-bar" role="tablist" aria-label="BOQ and Export Views">
             <div className="sub-bar-group">

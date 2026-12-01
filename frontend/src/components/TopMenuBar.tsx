@@ -480,10 +480,19 @@ export function TopMenuBar({
       <div className="menubar-right">
         {activeProjectLabel && (
           <button
+            id="menubarProjectChip"
             type="button"
-            className="menubar-project-chip"
+            className={`menubar-project-chip ${hasUploadedFile ? 'is-user-plan' : 'is-demo-plan'}`}
             onClick={() => onNavigate('setup')}
-            title={isEl ? 'Κλικ για αλλαγή έργου ή μεταφόρτωση κάτοψης' : 'Click to switch demo or upload a new plan'}
+            title={
+              hasUploadedFile
+                ? isEl
+                  ? 'Ενεργό μεταφορτωμένο έργο — κλικ για διαχείριση αρχείων'
+                  : 'Active uploaded plan — click to manage files & layers'
+                : isEl
+                  ? 'Δείγμα έργου — κλικ για μεταφόρτωση της δικής σας κάτοψης'
+                  : 'Sample demo — click to upload your own architectural plan'
+            }
           >
             {activeProjectLabel}
           </button>

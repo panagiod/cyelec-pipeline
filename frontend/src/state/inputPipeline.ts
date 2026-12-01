@@ -69,6 +69,7 @@ export interface PrimaryActionSpec {
   disabled: boolean
   labelKey:
     | 'runSolveBtn'
+    | 'generatePlansBtn'
     | 'inspectingPdfBtn'
     | 'autoDetectingPdfBtn'
     | 'extractFloorsSolveBtn'
@@ -95,7 +96,11 @@ export function getCalibratedFloorsWithRooms(
  * Guarantees that clicking the primary CTA ALWAYS performs the safe, valid next step for the
  * current input stage — never blindly firing `/v1/solve/dxf/preview` on a scanned PDF.
  */
-export function resolvePrimaryAction(stage: InputStage, isSolving: boolean): PrimaryActionSpec {
+export function resolvePrimaryAction(
+  stage: InputStage,
+  isSolving: boolean,
+  hasSolvedCurrentUpload = true,
+): PrimaryActionSpec {
   if (isSolving) {
     return { action: 'busy_wait', disabled: true, labelKey: 'runSolveBtn' }
   }
@@ -108,9 +113,17 @@ export function resolvePrimaryAction(stage: InputStage, isSolving: boolean): Pri
       return { action: 'busy_wait', disabled: true, labelKey: 'autoDetectingPdfBtn' }
     case 'cad_ready':
     case 'traced_cad_ready':
-      return { action: 'solve_cad', disabled: false, labelKey: 'runSolveBtn' }
+      return {
+        action: 'solve_cad',
+        disabled: false,
+        labelKey: hasSolvedCurrentUpload ? 'runSolveBtn' : 'generatePlansBtn',
+      }
     case 'pdf_vector_single':
-      return { action: 'solve_vector_pdf', disabled: false, labelKey: 'runSolveBtn' }
+      return {
+        action: 'solve_vector_pdf',
+        disabled: false,
+        labelKey: hasSolvedCurrentUpload ? 'runSolveBtn' : 'generatePlansBtn',
+      }
     case 'pdf_vector_multipage':
       return {
         action: 'extract_multipage_vector_pdf',

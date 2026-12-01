@@ -275,19 +275,33 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert e301_fills["th"] == "rgb(255, 255, 255)", f"E-301 th CSS bleed: {e301_fills}"
         page.screenshot(path=str(shot_dir / "04_tab_E301_details.png"), full_page=False)
 
-        # 6. Real DXF upload -> Layer Wizard -> Solve -> ZIP download -> Clear File
+        # 6. Real DXF upload -> Clean Guided Path (Demo Plans Gone!) -> Generate -> Floorplan -> ZIP
         upload_dxf = tmp_path / "ui_upload_apt.dxf"
         generate_benchmark_dxf(BenchmarkTemplate.APARTMENT_3BED, out_dxf=upload_dxf)
         page.set_input_files("#dxfFile", str(upload_dxf))
-        page.wait_for_selector("#btnClearFiles", timeout=20000)
+        page.wait_for_selector("#uploadPathCard", timeout=20000)
+        page.wait_for_selector("#btnGenerateUploadedPlan", timeout=20000)
+        assert page.locator("#btnClearFiles").is_visible()
+        assert page.locator("#demoStrip").count() == 0
+        assert page.locator("[data-demo-card]").count() == 0
+        assert page.locator("#telemetryStrip").count() == 0
+        assert "YOUR PLAN" in (page.locator("#menubarProjectChip").text_content() or "")
+        page.screenshot(path=str(shot_dir / "v5_01_upload_guided_path.png"), full_page=False)
+
         prev_st = page.locator("#statusLine").text_content() or ""
-        page.click("#btnRunSolve")
+        page.click("#btnGenerateUploadedPlan")
         page.wait_for_function(
             "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
             "return t !== prev && t.includes('Solved cleanly'); }",
             arg=prev_st,
             timeout=45000,
         )
+        # Auto-navigates cleanly straight into Step 2 Floorplan CAD with Next-Step bar!
+        page.wait_for_selector("#floorplanSvg svg", timeout=15000)
+        assert "YOUR PLAN" in (page.locator("#fileStatusRow").text_content() or "")
+        assert "Next: Circuits & Boards" in (page.locator("#fileStatusRow").text_content() or "")
+        page.screenshot(path=str(shot_dir / "v5_02_upload_solved_floorplan.png"), full_page=False)
+
         with page.expect_download(timeout=60000) as dl_info:
             page.click("#btnDownloadZip")
         dl_zip = tmp_path / "ui_downloaded_pack.zip"
@@ -299,8 +313,9 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             assert "tender_boq_10section.xlsx" in znames
 
         page.click("#btnClearFiles")
-        time.sleep(0.2)
+        page.wait_for_selector("#demoSamplesSection", timeout=15000)
         assert page.locator("#btnClearFiles").count() == 0
+        assert page.locator("[data-demo-card]").count() == 4
 
         # 6b. Adversarial Real-User Scanned Raster PDF Flow (ZERO HTTP 422 guarantee!)
         # Upload scanned PDF -> auto-opens Blueprint Review -> trace rooms -> close modal

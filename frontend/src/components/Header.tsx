@@ -7,6 +7,8 @@ interface HeaderProps {
   uiLang: 'en' | 'el'
   dict: I18nDict
   activeStage: WorkflowStage
+  hasUploadedFile?: boolean
+  hasSolvedUpload?: boolean
   canUndo: boolean
   canRedo: boolean
   primaryButtonText: string
@@ -28,6 +30,8 @@ export function Header({
   uiLang,
   dict,
   activeStage,
+  hasUploadedFile = false,
+  hasSolvedUpload = false,
   canUndo,
   canRedo,
   primaryButtonText,
@@ -45,6 +49,7 @@ export function Header({
   onOpenHowToUse,
 }: HeaderProps) {
   const isEl = uiLang === 'el'
+  const needsFirstSolve = hasUploadedFile && !hasSolvedUpload && !primaryDisabled
 
   const stageSteps: Array<{
     num: WorkflowStage
@@ -169,7 +174,15 @@ export function Header({
         </div>
 
         <RichTooltip
-          title={isEl ? 'Επανυπολογισμός Ηλεκτρολογικής Μελέτης' : 'Recalculate Complete Electrical Design'}
+          title={
+            needsFirstSolve
+              ? isEl
+                ? 'Δημιουργία Ηλεκτρολογικών Σχεδίων για το Μεταφορτωμένο Αρχείο'
+                : 'Generate Electrical Plans for Your Uploaded Plan'
+              : isEl
+                ? 'Επανυπολογισμός Ηλεκτρολογικής Μελέτης'
+                : 'Recalculate Complete Electrical Design'
+          }
           badge="BS 7671"
           description={
             isEl
@@ -186,7 +199,7 @@ export function Header({
           <button
             id="btnRunSolve"
             type="button"
-            className={`hdr-cta-primary ${pendingCount > 0 ? 'has-pending' : ''}`}
+            className={`hdr-cta-primary ${pendingCount > 0 || needsFirstSolve ? 'has-pending' : ''}`}
             disabled={primaryDisabled}
             onClick={onPrimaryAction}
           >

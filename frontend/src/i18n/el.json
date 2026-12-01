@@ -55,6 +55,7 @@
   "plotLLabel": "Μήκος Οικοπέδου (m)",
   "secMeta": "4. Στοιχεία Εντύπου Η.Μ.Υ. 58.18-1 & Μελετητή",
   "runSolveBtn": "Επανυπολογισμός",
+  "generatePlansBtn": "Δημιουργία Ηλεκτρολογικών Σχεδίων",
   "solvingBtn": "Επίλυση BS 7671 / ΑΗΚ...",
   "inspectingPdfBtn": "Έλεγχος Σελίδων PDF...",
   "autoDetectingPdfBtn": "Αυτόματη Ανίχνευση Χώρων (OCR)...",

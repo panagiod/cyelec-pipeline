@@ -55,6 +55,7 @@
   "plotLLabel": "Plot Length (m)",
   "secMeta": "4. EAC Form HMY 58.18-1 & Firm Branding",
   "runSolveBtn": "Recalculate Plan",
+  "generatePlansBtn": "Generate Electrical Plans",
   "solvingBtn": "Calculating BS 7671 / EAC...",
   "inspectingPdfBtn": "Inspecting PDF Pages...",
   "autoDetectingPdfBtn": "Auto-Detecting Blueprint Rooms (OCR)...",

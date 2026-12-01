@@ -7,6 +7,9 @@ interface SharedSettingsProps {
   uiLang: 'en' | 'el'
   form: EngineeringFormState
   isDirty: boolean
+  awaitingUploadGenerate?: boolean
+  primaryActionLabel?: string
+  primaryDisabled?: boolean
   onChange: <K extends keyof EngineeringFormState>(key: K, value: EngineeringFormState[K]) => void
   onApply: () => void
   onNavigate: (tab: WorkbenchTabId) => void
@@ -21,6 +24,9 @@ export function SupplyStandardsPage({
   uiLang,
   form,
   isDirty,
+  awaitingUploadGenerate = false,
+  primaryActionLabel,
+  primaryDisabled = false,
   onChange,
   onApply,
   onNavigate,
@@ -42,9 +48,16 @@ export function SupplyStandardsPage({
           </p>
         </div>
         <div className="page-hdr-actions">
-          {isDirty && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
-              ✓ {dict.runSolveBtn}
+          {(isDirty || awaitingUploadGenerate) && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={primaryDisabled}
+              onClick={onApply}
+            >
+              {awaitingUploadGenerate
+                ? `⚡ ${primaryActionLabel || dict.generatePlansBtn}`
+                : `✓ ${dict.runSolveBtn}`}
             </button>
           )}
           <button
@@ -356,8 +369,15 @@ export function SupplyStandardsPage({
           ← {isEl ? 'Αρχεία & Κατόψεις' : 'Back: Files & Plans'}
         </button>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
-            ✓ {dict.runSolveBtn}
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={primaryDisabled}
+            onClick={onApply}
+          >
+            {awaitingUploadGenerate
+              ? `⚡ ${primaryActionLabel || dict.generatePlansBtn} →`
+              : `✓ ${dict.runSolveBtn}`}
           </button>
           <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('systems')}>
             {isEl ? 'Επόμενο: Συστήματα Κτιρίου →' : 'Next: Building Systems →'}
@@ -377,6 +397,9 @@ export function BuildingSystemsPage({
   uiLang,
   form,
   isDirty,
+  awaitingUploadGenerate = false,
+  primaryActionLabel,
+  primaryDisabled = false,
   onChange,
   onApply,
   onNavigate,
@@ -521,18 +544,27 @@ export function BuildingSystemsPage({
           </p>
         </div>
         <div className="page-hdr-actions">
-          {isDirty && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
-              ✓ {dict.runSolveBtn}
+          {(isDirty || awaitingUploadGenerate) && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={primaryDisabled}
+              onClick={onApply}
+            >
+              {awaitingUploadGenerate
+                ? `⚡ ${primaryActionLabel || dict.generatePlansBtn} →`
+                : `✓ ${dict.runSolveBtn}`}
             </button>
           )}
-          <button
-            type="button"
-            className="btn btn-accent btn-sm"
-            onClick={() => onNavigate('drawings')}
-          >
-            {isEl ? 'Επόμενο: Κατόψεις CAD →' : 'Next: Electrical Floorplans →'}
-          </button>
+          {!awaitingUploadGenerate && (
+            <button
+              type="button"
+              className="btn btn-accent btn-sm"
+              onClick={() => onNavigate('drawings')}
+            >
+              {isEl ? 'Επόμενο: Κατόψεις CAD →' : 'Next: Electrical Floorplans →'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -740,12 +772,21 @@ export function BuildingSystemsPage({
           ← {isEl ? 'Παροχή & Κανονισμοί' : 'Back: Supply & Standards'}
         </button>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onApply}>
-            ✓ {dict.runSolveBtn}
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={primaryDisabled}
+            onClick={onApply}
+          >
+            {awaitingUploadGenerate
+              ? `⚡ ${primaryActionLabel || dict.generatePlansBtn} →`
+              : `✓ ${dict.runSolveBtn}`}
           </button>
-          <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('drawings')}>
-            {isEl ? 'Επόμενο: Διαδραστική Κάτοψη CAD →' : 'Next: Open Interactive Floorplans →'}
-          </button>
+          {!awaitingUploadGenerate && (
+            <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('drawings')}>
+              {isEl ? 'Επόμενο: Διαδραστική Κάτοψη CAD →' : 'Next: Open Interactive Floorplans →'}
+            </button>
+          )}
         </div>
       </div>
     </div>

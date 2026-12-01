@@ -14,7 +14,13 @@ import {
 
 interface PropertyInspectorProps {
   dict: I18nDict
+  uiLang?: 'en' | 'el'
   data: SolvePreviewEnvelope | null
+  hasUploadedFile?: boolean
+  uploadedFileName?: string
+  isSolving?: boolean
+  primaryButtonText?: string
+  primaryDisabled?: boolean
   session: AuthSession
   selection: CadSelection
   overrides: CadOverridesState
@@ -27,6 +33,7 @@ interface PropertyInspectorProps {
   onStartMoveDevice: (deviceId: string) => void
   onDeleteDevice: (deviceId: string) => void
   onApplyOverrides: () => void
+  onNavigateToSetup?: () => void
   onJumpToDrawings: () => void
   onJumpToSld: () => void
   onSearchKnowledge: (q: string) => void
@@ -41,7 +48,13 @@ const STANDARD_CABLES = [1.5, 2.5, 4, 6, 10, 16, 25]
 
 export function PropertyInspector({
   dict,
+  uiLang = 'en',
   data,
+  hasUploadedFile = false,
+  uploadedFileName = '',
+  isSolving = false,
+  primaryButtonText,
+  primaryDisabled = false,
   session,
   selection,
   overrides,
@@ -54,6 +67,7 @@ export function PropertyInspector({
   onStartMoveDevice,
   onDeleteDevice,
   onApplyOverrides,
+  onNavigateToSetup,
   onJumpToDrawings,
   onJumpToSld,
   onSearchKnowledge,
@@ -62,6 +76,7 @@ export function PropertyInspector({
   onQuickMeasureRuler,
   onQuickViewExport,
 }: PropertyInspectorProps) {
+  const isEl = uiLang === 'el'
   const [roomKbState, setRoomKbState] = useState<{
     roomType: string
     data: KnowledgeRoomResponse
@@ -90,6 +105,57 @@ export function PropertyInspector({
   }, [activeRoomType, session])
 
   if (!design || !spatial) {
+    if (hasUploadedFile) {
+      return (
+        <div className="inspector-body" id="propertyInspector" data-inspector-kind="upload-guide">
+          <div className="insp-hdr">{isEl ? 'ΠΟΡΕΙΑ ΜΕΛΕΤΗΣ' : 'YOUR UPLOAD PATH'}</div>
+          <p className="insp-muted">
+            {isEl
+              ? `Ενεργό αρχείο: ${uploadedFileName}. Ακολουθήστε τα βήματα για πλήρη ηλεκτρολογική μελέτη:`
+              : `Active plan: ${uploadedFileName}. Follow these steps to generate your complete electrical package:`}
+          </p>
+          <ol className="insp-upload-steps">
+            <li className="is-done">
+              <strong>{isEl ? '1. Μεταφόρτωση Κάτοψης' : '1. Plan Uploaded'}</strong>
+              <span>{uploadedFileName}</span>
+            </li>
+            <li className="is-current">
+              <strong>{isEl ? '2. Ρυθμίσεις & Δημιουργία' : '2. Optional Settings & Generate'}</strong>
+              <span>
+                {isEl
+                  ? 'Ελέγξτε Παροχή / Συστήματα (προαιρετικά) και πατήστε Δημιουργία.'
+                  : 'Adjust Supply / Systems if needed, then click Generate below.'}
+              </span>
+            </li>
+            <li>
+              <strong>{isEl ? '3. Έλεγχος Κατόψεων CAD' : '3. Inspect & Edit Floorplans'}</strong>
+              <span>E-100..E-104 & 2D Lux Heatmap</span>
+            </li>
+            <li>
+              <strong>{isEl ? '4. Πίνακες, BOQ & ZIP' : '4. Verify & Export EAC ZIP'}</strong>
+              <span>E-201..E-301, BOQ & HMY 58.18-1</span>
+            </li>
+          </ol>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={primaryDisabled || isSolving}
+            onClick={onApplyOverrides}
+          >
+            {isSolving ? dict.solvingBtn : `⚡ ${primaryButtonText || dict.generatePlansBtn}`}
+          </button>
+          {onNavigateToSetup && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={onNavigateToSetup}
+            >
+              {isEl ? 'Διαχείριση Αρχείων & Layers' : 'Manage Files & Layers'}
+            </button>
+          )}
+        </div>
+      )
+    }
     return (
       <div className="inspector-body" id="propertyInspector">
         <div className="insp-hdr">{dict.inspectorTitle}</div>

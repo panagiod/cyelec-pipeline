@@ -20,6 +20,11 @@ interface ProjectSetupStudioProps {
   benchmark: BenchmarkId
   stage: InputStage
   data: SolvePreviewEnvelope | null
+  isSolving?: boolean
+  hasSolvedUpload?: boolean
+  primaryButtonText?: string
+  primaryDisabled?: boolean
+  onPrimaryAction?: () => void
   onFilesSelected: (files: File[]) => void
   onClearFiles: () => void
   onSelectDemo: (id: BenchmarkId) => void
@@ -31,6 +36,7 @@ interface ProjectSetupStudioProps {
   onCopyArchitectEmail: () => void
   onOpenFloorplan: () => void
   onNavigate: (tab: WorkbenchTabId) => void
+  onDownloadZip?: () => void
   onOpenHowToUse: () => void
   onTriggerFilePicker: () => void
 }
@@ -104,6 +110,11 @@ export function ProjectSetupStudio({
   benchmark,
   stage,
   data,
+  isSolving = false,
+  hasSolvedUpload = false,
+  primaryButtonText,
+  primaryDisabled = false,
+  onPrimaryAction,
   onFilesSelected,
   onClearFiles,
   onSelectDemo,
@@ -115,6 +126,7 @@ export function ProjectSetupStudio({
   onCopyArchitectEmail,
   onOpenFloorplan,
   onNavigate,
+  onDownloadZip,
   onOpenHowToUse,
   onTriggerFilePicker,
 }: ProjectSetupStudioProps) {
@@ -136,104 +148,128 @@ export function ProjectSetupStudio({
           ? stage.files[0].name
           : `${stage.files.length} files: ${stage.files.map((f) => f.name).join(', ')}`
       case 'traced_cad_ready':
-        return `${stage.sourcePdfName} -> ${stage.files.length} .dxf (${stage.roomCount} rooms)`
+        return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} rooms)`
       default:
         return stage.file.name
     }
   })()
 
   const design = data?.result.design
+  const uploadSolved = hasUploadedFile && hasSolvedUpload && Boolean(design)
+  const isBusyStage =
+    isSolving || stage.kind === 'inspecting_pdf' || stage.kind === 'pdf_scanned_auto_detecting'
 
-  return (
-    <div className="setup-studio" id="projectSetupStudio">
-      {/* Step 1A Page Header */}
-      <div className="page-hdr-card">
-        <div>
-          <div className="page-step-kicker">
-            {isEl ? 'ΒΗΜΑ 1Α ΑΠΟ 4 · ΑΡΧΕΙΑ & ΚΑΤΟΨΕΙΣ' : 'STEP 1A OF 4 · FILES & ARCHITECTURAL PLANS'}
-          </div>
-          <h2>{dict.setupHeroTitle}</h2>
-          <p>{dict.setupHeroSub}</p>
-        </div>
-        <div className="page-hdr-actions">
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={onOpenFloorplan}
-            disabled={!data}
-          >
-            {dict.setupOpenCanvasBtn}
-          </button>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenHowToUse}>
-            ? {dict.howToUseBtn}
-          </button>
-        </div>
-      </div>
+  // Active guided path for uploaded plans (NO competing default demo cards!)
+  if (hasUploadedFile) {
+    const step2Done = uploadSolved
+    const step2Title =
+      stage.kind === 'pdf_vector_multipage'
+        ? isEl
+          ? 'Επιλογή Ορόφων & Δημιουργία'
+          : 'Pick Floor Pages & Generate'
+        : stage.kind === 'pdf_scanned_review'
+          ? isEl
+            ? 'Έλεγχος OCR & Δημιουργία'
+            : 'Review Rooms & Generate'
+          : isEl
+            ? 'Ρυθμίσεις & Δημιουργία'
+            : 'Review Options & Generate'
 
-      {/* Big Drag & Drop Uploader */}
-      <div
-        id="setupDropzone"
-        className={`setup-dropzone ${isDragging ? 'is-dragging' : ''}`}
-        role="button"
-        tabIndex={0}
-        onClick={onTriggerFilePicker}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            onTriggerFilePicker()
-          }
-        }}
-        onDragOver={(e) => {
-          e.preventDefault()
-          setIsDragging(true)
-        }}
-        onDragLeave={() => setIsDragging(false)}
-        onDrop={(e) => {
-          e.preventDefault()
-          setIsDragging(false)
-          const files = Array.from(e.dataTransfer.files)
-          if (files.length > 0) onFilesSelected(files)
-        }}
-      >
-        <div className="setup-drop-icon" aria-hidden="true">
-          ⬆
-        </div>
-        <div className="setup-drop-main">
-          <strong>{dict.setupDropTitle}</strong>
-          <span>{dict.setupDropSub}</span>
-          <div className="setup-fmt-row">
-            {acceptExts.map((fmt) => (
-              <span key={fmt} className="fmt-chip">
-                {fmt}
-              </span>
-            ))}
-          </div>
-        </div>
-        <span className="btn btn-accent btn-sm">
-          {isEl ? 'Επιλογή Αρχείων' : 'Choose Plan Files'}
-        </span>
-      </div>
-
-      {/* Uploaded File Status + PDF Preflight + Multi-Floor + Layer Wizard */}
-      {hasUploadedFile && (
-        <div className="settings-card">
-          <div className="settings-card-hdr">
-            <h3>{isEl ? 'Ενεργό Μεταφορτωμένο Αρχείο' : 'Uploaded Architectural Plan'}</h3>
-            <div id="fileStatusRow" className="file-chip">
-              <span id="fileStatusTxt" title={uploadedFileSummary}>
+    return (
+      <div className="setup-studio" id="projectSetupStudio" data-mode="uploaded">
+        {/* Clean 4-Step Upload Guided Progress Bar */}
+        <div className="upload-path-card" id="uploadPathCard">
+          <div className="upload-path-top">
+            <div>
+              <div className="page-step-kicker">
+                {uploadSolved
+                  ? isEl
+                    ? 'ΤΟ ΕΡΓΟ ΣΑΣ ΕΙΝΑΙ ΕΤΟΙΜΟ · ΑΚΟΛΟΥΘΗΣΤΕ ΤΑ ΕΠΟΜΕΝΑ ΒΗΜΑΤΑ'
+                    : 'YOUR PLAN IS GENERATED · FOLLOW YOUR PROJECT PATH'
+                  : isEl
+                    ? 'ΚΑΘΟΔΗΓΟΥΜΕΝΗ ΠΟΡΕΙΑ ΜΕΤΑΦΟΡΤΩΣΗΣ'
+                    : 'GUIDED UPLOAD WORKFLOW'}
+              </div>
+              <h2 className="upload-path-title" id="fileStatusTxt" title={uploadedFileSummary}>
                 {uploadedFileSummary}
-              </span>
+              </h2>
+            </div>
+
+            <div id="fileStatusRow" className="upload-path-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={onTriggerFilePicker}
+              >
+                ⬆ {isEl ? 'Αντικατάσταση Αρχείου' : 'Upload Different Plan'}
+              </button>
               <button
                 id="btnClearFiles"
                 type="button"
                 className="btn btn-secondary btn-xs"
                 onClick={onClearFiles}
               >
-                {dict.clearFile}
+                ✕ {dict.clearFile}
               </button>
             </div>
           </div>
 
+          <ol className="upload-stepper" aria-label="Uploaded Plan Steps">
+            <li className="u-step is-done">
+              <span className="u-step-num">✓</span>
+              <div className="u-step-copy">
+                <strong>{isEl ? '1. Κάτοψη Φορτώθηκε' : '1. Plan Uploaded'}</strong>
+                <span>{isEl ? 'Έτοιμο αρχιτεκτονικό αρχείο' : 'Architectural file loaded'}</span>
+              </div>
+            </li>
+            <li className={`u-step ${step2Done ? 'is-done' : 'is-active'}`}>
+              <span className="u-step-num">{step2Done ? '✓' : '2'}</span>
+              <div className="u-step-copy">
+                <strong>{`2. ${step2Title}`}</strong>
+                <span>
+                  {step2Done
+                    ? isEl
+                      ? `${design?.building.rooms.length ?? 0} χώροι · ${design?.circuits.length ?? 0} κυκλώματα`
+                      : `${design?.building.rooms.length ?? 0} rooms · ${design?.circuits.length ?? 0} circuits`
+                    : isEl
+                      ? 'Προαιρετικές ρυθμίσεις & επίλυση'
+                      : 'Optional specs, then generate'}
+                </span>
+              </div>
+            </li>
+            <li className={`u-step ${step2Done ? 'is-ready' : ''}`}>
+              <button
+                type="button"
+                className="u-step-link"
+                disabled={!step2Done}
+                onClick={onOpenFloorplan}
+              >
+                <span className="u-step-num">3</span>
+                <div className="u-step-copy">
+                  <strong>{isEl ? '3. Ηλεκτρολογικές Κατόψεις' : '3. Electrical Floorplans'}</strong>
+                  <span>E-100..E-104 &amp; Lux Heatmap</span>
+                </div>
+              </button>
+            </li>
+            <li className={`u-step ${step2Done ? 'is-ready' : ''}`}>
+              <button
+                type="button"
+                className="u-step-link"
+                disabled={!step2Done}
+                onClick={() => onNavigate('export')}
+              >
+                <span className="u-step-num">4</span>
+                <div className="u-step-copy">
+                  <strong>{isEl ? '4. Έλεγχος, BOQ & ZIP' : '4. Verify, BOQ & Export ZIP'}</strong>
+                  <span>SLD, DIN Boards &amp; EAC Form</span>
+                </div>
+              </button>
+            </li>
+          </ol>
+        </div>
+
+        {/* Step 2 Focused Action & Options Card */}
+        <div className="settings-card upload-focus-card">
           {stage.kind === 'inspecting_pdf' && (
             <div id="cadPreflightAlert" className="alert-card alert-info">
               <strong>{dict.inspectingPdfBtn}</strong>
@@ -306,17 +342,19 @@ export function ProjectSetupStudio({
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
+                  id="btnGenerateUploadedPlan"
                   type="button"
-                  className="btn btn-primary btn-xs"
+                  className="btn btn-primary btn-sm"
                   style={{ width: 'auto' }}
+                  disabled={primaryDisabled || isBusyStage}
                   onClick={onExtractVectorFloors}
                 >
-                  {dict.extractFloorsSolveBtn}
+                  ⚡ {dict.extractFloorsSolveBtn}
                 </button>
                 <button
                   id="btnOpenPdfTracer"
                   type="button"
-                  className="btn btn-secondary btn-xs"
+                  className="btn btn-secondary btn-sm"
                   onClick={onOpenBlueprintReview}
                 >
                   {dict.pdfOpenReviewBtn}
@@ -336,16 +374,28 @@ export function ProjectSetupStudio({
                 <button
                   id="btnOpenPdfTracer"
                   type="button"
-                  className="btn btn-primary btn-xs"
+                  className="btn btn-primary btn-sm"
                   style={{ width: 'auto' }}
                   onClick={onOpenBlueprintReview}
                 >
                   {dict.pdfOpenReviewBtn}
                 </button>
+                {countTracedRooms(stage.floors) > 0 && onPrimaryAction && (
+                  <button
+                    id="btnGenerateUploadedPlan"
+                    type="button"
+                    className="btn btn-accent btn-sm"
+                    style={{ width: 'auto' }}
+                    disabled={primaryDisabled || isBusyStage}
+                    onClick={onPrimaryAction}
+                  >
+                    ⚡ {primaryButtonText || dict.solveBlueprintBtn}
+                  </button>
+                )}
                 <button
                   id="btnCopyCadReq"
                   type="button"
-                  className="btn btn-secondary btn-xs"
+                  className="btn btn-secondary btn-sm"
                   onClick={onCopyArchitectEmail}
                 >
                   {dict.pdfCopyEmailBtn}
@@ -420,7 +470,8 @@ export function ProjectSetupStudio({
           {stage.kind === 'cad_ready' && stage.layers.length > 0 && (
             <details id="layerWizard" className="collapsible-box">
               <summary>
-                {dict.layerWizardHdr} ({stage.layers.length})
+                {dict.layerWizardHdr} ({stage.layers.length}{' '}
+                {isEl ? 'layers — αυτόματη ανίχνευση' : 'layers — auto-detected, optional'})
               </summary>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
                 {stage.layers.map((layer) => (
@@ -457,44 +508,189 @@ export function ProjectSetupStudio({
               </div>
             </details>
           )}
-        </div>
-      )}
 
-      {design && (
-        <div className="setup-active-summary">
-          <div>
-            <span className="setup-active-kicker">
-              {stage.kind === 'benchmark'
-                ? isEl
-                  ? 'ΕΝΕΡΓΟ ΔΕΙΓΜΑ'
-                  : 'ACTIVE DEMO PROJECT'
-                : isEl
-                  ? 'ΕΝΕΡΓΟ ΑΡΧΕΙΟ'
-                  : 'ACTIVE UPLOADED PROJECT'}
+          {/* Optional pre-solve engineering settings shortcuts */}
+          <div className="upload-optional-row">
+            <span className="upload-optional-lbl">
+              {isEl ? 'Προαιρετικές Ρυθμίσεις (πριν ή μετά):' : 'Optional specs (before or after):'}
             </span>
-            <strong>
-              {design.building.project_name} · {design.building.total_floor_area_m2.toFixed(0)} m² ·{' '}
-              {design.building.rooms.length} {isEl ? 'χώροι' : 'rooms'} · {design.circuits.length}{' '}
-              {isEl ? 'κυκλώματα' : 'circuits'}
-            </strong>
+            <div className="upload-optional-btns">
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => onNavigate('supply')}
+              >
+                ⚡ {isEl ? '1Β. Παροχή & Γείωση (TT / Φ/Β)' : '1B. Supply & Earthing (TT / PV)'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => onNavigate('systems')}
+              >
+                🏠 {isEl ? '1Γ. Συστήματα (A/C, EV, Πισίνα, KNX)' : '1C. Building Systems (HVAC, EV, Pool)'}
+              </button>
+            </div>
           </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={() => onNavigate('supply')}
-            >
-              {isEl ? 'Ρύθμιση Παροχής →' : 'Configure Supply →'}
-            </button>
-            <button type="button" className="btn btn-primary btn-xs" onClick={onOpenFloorplan}>
-              {isEl ? 'Επεξεργασία Κάτοψης →' : 'Edit on Floorplan →'}
-            </button>
+
+          {/* Primary Action Bar — Unmistakable Next Step */}
+          {!uploadSolved &&
+            stage.kind !== 'pdf_vector_multipage' &&
+            stage.kind !== 'pdf_scanned_review' && (
+              <div className="upload-generate-bar">
+                <div className="upload-generate-copy">
+                  <strong>
+                    {isBusyStage
+                      ? isEl
+                        ? 'Ανάλυση κάτοψης & υπολογισμός ηλεκτρολογικής μελέτης…'
+                        : 'Analyzing architectural geometry & sizing BS 7671 circuits…'
+                      : isEl
+                        ? 'Έτοιμο για αυτόματη δημιουργία ηλεκτρολογικών σχεδίων'
+                        : 'Ready to generate your complete BS 7671 / Cyprus EAC design'}
+                  </strong>
+                  <span>
+                    {isEl
+                      ? 'Θα παραχθούν αυτόματα οι κατόψεις E-100..E-104, μονογραμμικό E-201, όψεις πινάκων DIN E-204 & προμέτρηση BOQ.'
+                      : 'Generates E-100..E-104 electrical layouts, 2D Lux Heatmap, E-201 SLD, E-204 DIN boards, and Cyprus EUR BOQ.'}
+                  </span>
+                </div>
+                {onPrimaryAction && (
+                  <button
+                    id="btnGenerateUploadedPlan"
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: 'auto', padding: '10px 20px', fontSize: '13.5px' }}
+                    disabled={primaryDisabled || isBusyStage}
+                    onClick={onPrimaryAction}
+                  >
+                    {isBusyStage
+                      ? dict.solvingBtn
+                      : `⚡ ${primaryButtonText || dict.generatePlansBtn} →`}
+                  </button>
+                )}
+              </div>
+            )}
+
+          {uploadSolved && design && (
+            <div className="setup-active-summary">
+              <div>
+                <span className="setup-active-kicker">
+                  ✓ {isEl ? 'Η ΜΕΛΕΤΗ ΣΑΣ ΟΛΟΚΛΗΡΩΘΗΚΕ' : 'YOUR ELECTRICAL DESIGN IS READY'}
+                </span>
+                <strong>
+                  {design.building.project_name} · {design.building.total_floor_area_m2.toFixed(0)}{' '}
+                  m² · {design.building.rooms.length} {isEl ? 'χώροι' : 'rooms'} ·{' '}
+                  {design.circuits.length} {isEl ? 'κυκλώματα' : 'circuits'}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={onOpenFloorplan}>
+                  {isEl ? 'Άνοιγμα Κατόψεων E-100 →' : 'Open Electrical Floorplans →'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onNavigate('circuits')}
+                >
+                  {isEl ? 'Κυκλώματα & Μονογραμμικό →' : 'Circuits & SLD →'}
+                </button>
+                {onDownloadZip && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={onDownloadZip}>
+                    ⬇ {dict.downloadZipBtn}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Subtle return link — NO distracting demo cards on screen! */}
+        <div className="page-flow-footer">
+          <span style={{ fontSize: '12px', color: 'var(--slate-500)' }}>
+            {isEl
+              ? 'Εργάζεστε αποκλειστικά στο δικό σας αρχείο. Για επιστροφή στα δείγματα Κύπρου, πατήστε «Καθαρισμός Αρχείου».'
+              : 'Working exclusively on your uploaded plan (sample demos hidden). Click Clear File above to browse sample demos.'}
+          </span>
+          <button type="button" className="btn btn-secondary btn-xs" onClick={onOpenHowToUse}>
+            ? {dict.howToUseBtn}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  // Starter / Demo Mode (no uploaded plan yet)
+  return (
+    <div className="setup-studio" id="projectSetupStudio" data-mode="starter">
+      {/* Step 1A Page Header */}
+      <div className="page-hdr-card">
+        <div>
+          <div className="page-step-kicker">
+            {isEl ? 'ΒΗΜΑ 1Α ΑΠΟ 4 · ΑΡΧΕΙΑ & ΚΑΤΟΨΕΙΣ' : 'STEP 1A OF 4 · FILES & ARCHITECTURAL PLANS'}
+          </div>
+          <h2>{dict.setupHeroTitle}</h2>
+          <p>{dict.setupHeroSub}</p>
+        </div>
+        <div className="page-hdr-actions">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={onOpenFloorplan}
+            disabled={!data}
+          >
+            {dict.setupOpenCanvasBtn}
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenHowToUse}>
+            ? {dict.howToUseBtn}
+          </button>
+        </div>
+      </div>
+
+      {/* Big Drag & Drop Uploader */}
+      <div
+        id="setupDropzone"
+        className={`setup-dropzone ${isDragging ? 'is-dragging' : ''}`}
+        role="button"
+        tabIndex={0}
+        onClick={onTriggerFilePicker}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onTriggerFilePicker()
+          }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setIsDragging(true)
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setIsDragging(false)
+          const files = Array.from(e.dataTransfer.files)
+          if (files.length > 0) onFilesSelected(files)
+        }}
+      >
+        <div className="setup-drop-icon" aria-hidden="true">
+          ⬆
+        </div>
+        <div className="setup-drop-main">
+          <strong>{dict.setupDropTitle}</strong>
+          <span>{dict.setupDropSub}</span>
+          <div className="setup-fmt-row">
+            {acceptExts.map((fmt) => (
+              <span key={fmt} className="fmt-chip">
+                {fmt}
+              </span>
+            ))}
           </div>
         </div>
-      )}
+        <span className="btn btn-accent btn-sm">
+          {isEl ? 'Επιλογή Αρχείων' : 'Choose Plan Files'}
+        </span>
+      </div>
 
-      {/* 4 Visual Sample Demo Cards + Quick Select */}
-      <section className="settings-card">
+      {/* 4 Visual Sample Demo Cards (ONLY shown when no user plan is uploaded) */}
+      <section className="settings-card" id="demoSamplesSection">
         <div className="settings-card-hdr">
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <h3>{dict.setupDemoHdr}</h3>
@@ -503,8 +699,8 @@ export function ProjectSetupStudio({
               badge="DEMO"
               description={
                 isEl
-                  ? 'Κάθε δείγμα φορτώνει μια πλήρη αρχιτεκτονική κάτοψη και εκτελεί πραγματικό ντετερμινιστικό υπολογισμό BS 7671 & EN 12464-1.'
-                  : 'Each sample loads a real architectural DXF and runs the live deterministic BS 7671 & EN 12464-1 engineering pipeline.'
+                  ? 'Κάθε δείγμα φορτώνει μια πλήρη αρχιτεκτονική κάτοψη και εκτελεί πραγματικό ντετερμινιστικό υπολογισμό BS 7671 & EN 12464-1. Εξαφανίζονται αυτόματα μόλις ανεβάσετε τη δική σας κάτοψη.'
+                  : 'Each sample loads a real architectural DXF and runs the live BS 7671 & EN 12464-1 pipeline. Sample demos automatically disappear the moment you upload your own plan.'
               }
             />
           </div>
@@ -513,7 +709,6 @@ export function ProjectSetupStudio({
             className="select"
             style={{ width: 'auto', minWidth: '210px' }}
             value={benchmark}
-            disabled={hasUploadedFile}
             aria-label={dict.benchmarkLabel}
             onChange={(e) => onSelectDemo(e.target.value as BenchmarkId)}
           >
@@ -560,8 +755,8 @@ export function ProjectSetupStudio({
       <div className="page-flow-footer">
         <span style={{ fontSize: '12px', color: 'var(--slate-500)' }}>
           {isEl
-            ? 'Συμβουλή: Μπορείτε να αλλάξετε οποιαδήποτε ρύθμιση αργότερα από το αριστερό μενού.'
-            : 'Tip: You can revisit Files, Supply, or Building Systems anytime from the left menu.'}
+            ? 'Συμβουλή: Ανεβάστε τη δική σας κάτοψη παραπάνω για να ξεκινήσετε ένα καθαρό έργο χωρίς δείγματα.'
+            : 'Tip: Upload your own floor plan above to dismiss sample demos and start your guided project.'}
         </span>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button
