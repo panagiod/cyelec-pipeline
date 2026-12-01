@@ -142,6 +142,19 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
             f'fill="{fill}" stroke="#cbd5e1" stroke-width="0.9" />'
         )
 
+    # 1a. Muted 1:1 Architectural CAD Detail Underlay (stair treads, tracks, fixtures, columns)
+    if building.arch_underlay_lines:
+        parts.append(
+            '  <g data-layer="arch_underlay" stroke="#94a3b8" stroke-opacity="0.48" '
+            'stroke-width="0.65" stroke-linecap="round" style="pointer-events:none;">'
+        )
+        for p0, p1 in building.arch_underlay_lines:
+            parts.append(
+                f'    <line x1="{tx(p0.x_mm):.1f}" y1="{ty(p0.y_mm):.1f}" '
+                f'x2="{tx(p1.x_mm):.1f}" y2="{ty(p1.y_mm):.1f}" />'
+            )
+        parts.append("  </g>")
+
     # 1b. Optional 2D Working-Plane Photometric Lux Heatmap Overlay (E-101)
     if show_lux_heatmap and discipline in ("lighting", "combined"):
         try:

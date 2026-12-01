@@ -12,16 +12,22 @@ from typing import Literal
 from shapely import GEOSException, make_valid, set_precision
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry import box as shapely_box
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, snap, unary_union
 
 from cyelec.ingest.arch_room_geometry import (
     bridge_architectural_openings,
+    detect_glazing_openings_from_walls,
     filter_non_room_polygons,
     integrate_detected_stairwells,
     strip_interior_pergola_rafters,
     strip_sheet_frame_and_titleblock_lines,
 )
-from cyelec.ingest.arch_symbols import ArchitecturalSign, detect_room_vector_signs
+from cyelec.ingest.arch_symbols import (
+    ArchitecturalSign,
+    detect_room_vector_signs,
+    extract_wet_room_vector_fixtures,
+)
 from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understanding
 from cyelec.ingest.dxf.geometry import (
     _classify_fixture_type,
@@ -60,11 +66,64 @@ from cyelec.standards_loader import StandardsBundle, normalize_label
 _logger = logging.getLogger(__name__)
 
 
+def _find_cad_split_cut(
+    poly: Polygon,
+    axis: Literal["x", "y"],
+    lo_val: float,
+    hi_val: float,
+    guide_lines: list[tuple[Point2D, Point2D]] | None,
+) -> float | None:
+    """Snap an orthogonal split cut to the strongest actual CAD segment between two anchors."""
+    if not guide_lines or (hi_val - lo_val) < 300.0:
+        return None
+    minx, miny, maxx, maxy = poly.bounds
+    cross_span = (maxy - miny) if axis == "x" else (maxx - minx)
+    if cross_span < 400.0:
+        return None
+    margin = min(140.0, (hi_val - lo_val) * 0.15)
+    lo_lim, hi_lim = lo_val + margin, hi_val - margin
+    if hi_lim <= lo_lim:
+        return None
+
+    buckets: dict[int, list[tuple[float, float]]] = defaultdict(list)
+    for p0, p1 in guide_lines:
+        if axis == "x":
+            if abs(p1.x_mm - p0.x_mm) > 35.0:
+                continue
+            cx = 0.5 * (p0.x_mm + p1.x_mm)
+            if not (lo_lim <= cx <= hi_lim):
+                continue
+            sy0, sy1 = min(p0.y_mm, p1.y_mm), max(p0.y_mm, p1.y_mm)
+            ov = min(sy1, maxy) - max(sy0, miny)
+            if ov >= 250.0:
+                buckets[round(cx / 40.0)].append((cx, ov))
+        else:
+            if abs(p1.y_mm - p0.y_mm) > 35.0:
+                continue
+            cy = 0.5 * (p0.y_mm + p1.y_mm)
+            if not (lo_lim <= cy <= hi_lim):
+                continue
+            sx0, sx1 = min(p0.x_mm, p1.x_mm), max(p0.x_mm, p1.x_mm)
+            ov = min(sx1, maxx) - max(sx0, minx)
+            if ov >= 250.0:
+                buckets[round(cy / 40.0)].append((cy, ov))
+
+    best_coord: float | None = None
+    best_len = cross_span * 0.35
+    for items in buckets.values():
+        tot = sum(ln for _, ln in items)
+        if tot > best_len:
+            best_len = tot
+            best_coord = sum(c * ln for c, ln in items) / tot
+    return best_coord
+
+
 def _split_polygon_orthogonally(
     poly: Polygon,
     anchors: list[tuple[Point, str, RoomType]],
+    guide_lines: list[tuple[Point2D, Point2D]] | None = None,
 ) -> list[Polygon]:
-    """Recursively partition a merged multi-label CAD room polygon via orthogonal axis cuts."""
+    """Recursively partition a merged multi-label room polygon via CAD-snapped orthogonal cuts."""
     if len(anchors) <= 1:
         return [poly]
 
@@ -82,7 +141,9 @@ def _split_polygon_orthogonally(
         max_gap, idx = max(gaps)
         if max_gap < 400.0:
             return [poly]
-        cut = (float(ordered[idx][0].x) + float(ordered[idx + 1][0].x)) * 0.5
+        lo_x, hi_x = float(ordered[idx][0].x), float(ordered[idx + 1][0].x)
+        snapped = _find_cad_split_cut(poly, "x", lo_x, hi_x, guide_lines)
+        cut = snapped if snapped is not None else (lo_x + hi_x) * 0.5
         box_a = shapely_box(minx - pad, miny - pad, cut, maxy + pad)
         box_b = shapely_box(cut, miny - pad, maxx + pad, maxy + pad)
     else:
@@ -94,7 +155,9 @@ def _split_polygon_orthogonally(
         max_gap, idx = max(gaps)
         if max_gap < 400.0:
             return [poly]
-        cut = (float(ordered[idx][0].y) + float(ordered[idx + 1][0].y)) * 0.5
+        lo_y, hi_y = float(ordered[idx][0].y), float(ordered[idx + 1][0].y)
+        snapped = _find_cad_split_cut(poly, "y", lo_y, hi_y, guide_lines)
+        cut = snapped if snapped is not None else (lo_y + hi_y) * 0.5
         box_a = shapely_box(minx - pad, miny - pad, maxx + pad, cut)
         box_b = shapely_box(minx - pad, cut, maxx + pad, maxy + pad)
 
@@ -111,9 +174,9 @@ def _split_polygon_orthogonally(
     if part_a is None or part_b is None or part_a.area < 1_000_000.0 or part_b.area < 1_000_000.0:
         return [poly]
 
-    return _split_polygon_orthogonally(part_a, ordered[: idx + 1]) + _split_polygon_orthogonally(
-        part_b, ordered[idx + 1 :]
-    )
+    return _split_polygon_orthogonally(
+        part_a, ordered[: idx + 1], guide_lines
+    ) + _split_polygon_orthogonally(part_b, ordered[idx + 1 :], guide_lines)
 
 
 def _split_merged_multi_label_polygons(
@@ -121,6 +184,7 @@ def _split_merged_multi_label_polygons(
     text_labels: list[tuple[str, Point, str]],
     std: StandardsBundle,
     flags: list[ReviewFlag],
+    guide_lines: list[tuple[Point2D, Point2D]] | None = None,
 ) -> list[Polygon]:
     """Split polygons where unbridged interior doorways merged distinct labelled rooms."""
     tmpl_std = std.room_templates
@@ -176,7 +240,7 @@ def _split_merged_multi_label_polygons(
             out_polys.append(poly)
             continue
 
-        pieces = _split_polygon_orthogonally(poly, anchors)
+        pieces = _split_polygon_orthogonally(poly, anchors, guide_lines)
         if len(pieces) > 1:
             split_count += len(pieces) - 1
             out_polys.extend(pieces)
@@ -411,16 +475,7 @@ def _classify_single_room_polygon(
 
     is_locked = bool(effective_texts) and cls_res.confidence >= 0.75
     rt = tmpl_std.rooms[cls_res.normalized_type]
-    if not poly.is_valid:
-        repaired = poly.buffer(0.0)
-        if isinstance(repaired, MultiPolygon):
-            parts = [g for g in repaired.geoms if isinstance(g, Polygon) and g.area > 0.0]
-            if parts:
-                poly = max(parts, key=lambda g: g.area)
-        elif isinstance(repaired, Polygon) and repaired.area > 0.0:
-            poly = repaired
-    ring_coords = list(poly.exterior.coords)[:-1]
-    poly_pts = [Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in ring_coords]
+    poly, poly_pts = _ensure_valid_rounded_polygon(poly)
     used_wall_poly = any(f.code == "ROOMS_POLYGONIZED_FROM_WALLS" for f in flags)
     det_conf = score_room_detection_confidence(
         poly,
@@ -445,6 +500,40 @@ def _classify_single_room_polygon(
         ),
         is_locked,
     )
+
+
+def _ensure_valid_rounded_polygon(poly: Polygon) -> tuple[Polygon, list[Point2D]]:
+    """Repair invalid CAD polygons both before and after 2-decimal millimetre rounding."""
+
+    def _pick_largest(geom: object, fallback: Polygon) -> Polygon:
+        if isinstance(geom, Polygon) and not geom.is_empty and geom.area > 0.0:
+            return geom
+        if isinstance(geom, MultiPolygon):
+            parts = [g for g in geom.geoms if isinstance(g, Polygon) and g.area > 0.0]
+            if parts:
+                return max(parts, key=lambda g: g.area)
+        if hasattr(geom, "geoms"):
+            parts = [g for g in geom.geoms if isinstance(g, Polygon) and g.area > 0.0]
+            if parts:
+                return max(parts, key=lambda g: g.area)
+        return fallback
+
+    if not poly.is_valid:
+        poly = _pick_largest(make_valid(poly), poly)
+    ring_coords = list(poly.exterior.coords)[:-1]
+    poly_pts = [Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in ring_coords]
+    if len(poly_pts) >= 3:
+        rounded = Polygon([(p.x_mm, p.y_mm) for p in poly_pts])
+        if not rounded.is_valid:
+            repaired = _pick_largest(make_valid(rounded), rounded)
+            simplified = repaired.simplify(1.0, preserve_topology=True)
+            if isinstance(simplified, Polygon) and simplified.is_valid and simplified.area > 0.0:
+                repaired = simplified
+            r_coords = list(repaired.exterior.coords)[:-1]
+            r_pts = [Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in r_coords]
+            if len(r_pts) >= 3 and Polygon([(p.x_mm, p.y_mm) for p in r_pts]).is_valid:
+                return repaired, r_pts
+    return poly, poly_pts
 
 
 def _is_titleblock_or_void_cell(
@@ -490,6 +579,97 @@ def _is_titleblock_or_void_cell(
     )
 
 
+def _merge_contiguous_covered_terrace_bays(
+    out_polys: list[Polygon],
+    adopted_veranda_indices: list[int],
+    candidates: list[Polygon],
+    base_footprint: BaseGeometry,
+    adopted_union: BaseGeometry,
+    wall_lines: list[tuple[Point2D, Point2D]],
+    symbol_lines: list[tuple[Point2D, Point2D]] | None,
+) -> int:
+    """Merge contiguous column-bounded/furnished covered terrace bays into sibling verandas.
+
+    Architects often place one 'COVERED TERRACE' label across a multi-bay colonnaded veranda
+    divided by a column-grid line. Distinguishes real covered bays from bare concrete perimeter
+    sidewalks by requiring structural wall/column piers on the outer edge (or outdoor furniture),
+    solid rectangular proportions (>= 1.5 m clear depth), and shared edges with both the labeled
+    veranda (>= 1.4 m) and the main building wall footprint (>= 1.8 m).
+    """
+    if not adopted_veranda_indices or not candidates:
+        return 0
+
+    merged_bays = 0
+    fp_bound = base_footprint.boundary
+    for v_idx in adopted_veranda_indices:
+        changed = True
+        while changed:
+            changed = False
+            v_poly = out_polys[v_idx]
+            for sib in candidates:
+                if not (3_000_000.0 <= sib.area <= 45_000_000.0):
+                    continue
+                if (sib.area / max(sib.convex_hull.area, 1.0)) < 0.72:
+                    continue
+                sminx, sminy, smaxx, smaxy = sib.bounds
+                if min(smaxx - sminx, smaxy - sminy) < 1500.0:
+                    continue
+                if (sib.intersection(adopted_union).area / max(sib.area, 1.0)) >= 0.15:
+                    continue
+                # Must share a substantial edge with the labeled veranda AND the building envelope
+                if float(sib.buffer(180.0).intersection(v_poly.boundary).length) < 1400.0:
+                    continue
+                if float(sib.buffer(300.0).intersection(fp_bound).length) < 1800.0:
+                    continue
+
+                # Structural corroboration: outer A-WALL column/parapet OR outdoor furniture inside
+                sib_ext = sib.exterior
+                outer_wall_hits = 0
+                for p0, p1 in wall_lines:
+                    mid = Point((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5)
+                    if (
+                        float(sib_ext.distance(mid)) <= 240.0
+                        and float(base_footprint.distance(mid)) > 500.0
+                    ):
+                        outer_wall_hits += 1
+                        if outer_wall_hits >= 2:
+                            break
+                has_furn = False
+                if outer_wall_hits < 2 and symbol_lines:
+                    inner = sib.buffer(-180.0)
+                    if not inner.is_empty:
+                        furn_hits = 0
+                        for p0, p1 in symbol_lines:
+                            if (
+                                sminx <= p0.x_mm <= smaxx
+                                and sminy <= p0.y_mm <= smaxy
+                                and inner.contains(
+                                    Point((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5)
+                                )
+                            ):
+                                furn_hits += 1
+                                if furn_hits >= 8:
+                                    has_furn = True
+                                    break
+                if outer_wall_hits < 2 and not has_furn:
+                    continue
+
+                raw_u = unary_union([v_poly, sib])
+                if not isinstance(raw_u, Polygon):
+                    closed_u = raw_u.buffer(120.0, join_style="mitre").buffer(
+                        -120.0, join_style="mitre"
+                    )
+                    if isinstance(closed_u, Polygon) and closed_u.is_valid:
+                        raw_u = closed_u
+                if isinstance(raw_u, Polygon) and raw_u.is_valid:
+                    out_polys[v_idx] = raw_u
+                    adopted_union = unary_union([adopted_union, sib])
+                    merged_bays += 1
+                    changed = True
+                    break
+    return merged_bays
+
+
 def _augment_labeled_attached_spaces(
     room_raw_polys: list[Polygon],
     *,
@@ -502,20 +682,21 @@ def _augment_labeled_attached_spaces(
     text_labels: list[tuple[str, Point, str]],
     std: StandardsBundle,
     flags: list[ReviewFlag],
+    symbol_lines: list[tuple[Point2D, Point2D]] | None = None,
 ) -> list[Polygon]:
     """Recover architect-labeled semi-open/exterior spaces bounded on non-wall slab/railing layers.
 
     Covered verandas, terraces, balconies, porches, and semi-outdoor laundry zones are typically
     bounded by masonry walls on 1-2 sides and slab-edge/railing lines on unmatched CAD layers
     (e.g. `A-FLOR`, `SLAB`, `TERRACE`, `inne_gulv`). This Stage-2 pass ONLY runs when at least one
-    high-confidence room label sits outside all Stage-1 wall-enclosed rooms, and ONLY adopts
-    attached polygons that enclose an unclaimed room label without overlapping Stage-1 rooms.
+    high-confidence room label sits outside all Stage-1 wall-enclosed rooms, adopts attached
+    polygons enclosing unclaimed room labels, and completes contiguous column-bounded terrace bays.
     """
     if not room_raw_polys or not extra_structural_lines or not text_labels:
         return room_raw_polys
 
     tmpl_std = std.room_templates
-    unclaimed_labels: list[tuple[str, Point]] = []
+    unclaimed_labels: list[tuple[str, Point, RoomType]] = []
     for raw_t, pt, _lay in text_labels:
         if is_architectural_note_or_titleblock(raw_t) or is_non_habitable_void_label(raw_t):
             continue
@@ -526,7 +707,7 @@ def _augment_labeled_attached_spaces(
             continue
         cls = classify_room_label(cleaned, tmpl_std)
         if cls.confidence >= 0.90:
-            unclaimed_labels.append((cleaned, pt))
+            unclaimed_labels.append((cleaned, pt, cls.normalized_type))
 
     if not unclaimed_labels:
         return room_raw_polys
@@ -621,29 +802,48 @@ def _augment_labeled_attached_spaces(
     out_polys = list(room_raw_polys)
     adopted_union = existing_union
     added_names: list[str] = []
+    adopted_veranda_indices: list[int] = []
     # Prefer tighter, more specific labeled enclosures first
     candidates.sort(key=lambda p: p.area)
     for cand in candidates:
         if cand.distance(base_footprint) > 600.0:
             continue
-        matched = [lbl for lbl, pt in unclaimed_labels if cand.contains(pt) or cand.touches(pt)]
+        matched = [
+            (lbl, rtype)
+            for lbl, pt, rtype in unclaimed_labels
+            if cand.contains(pt) or cand.touches(pt)
+        ]
         if not matched:
             continue
         if (cand.intersection(adopted_union).area / max(cand.area, 1.0)) >= 0.20:
             continue
         out_polys.append(cand)
         adopted_union = unary_union([adopted_union, cand])
-        added_names.append(matched[0])
+        added_names.append(matched[0][0])
+        if matched[0][1] == RoomType.VERANDA:
+            adopted_veranda_indices.append(len(out_polys) - 1)
+
+    merged_bays = _merge_contiguous_covered_terrace_bays(
+        out_polys,
+        adopted_veranda_indices,
+        candidates,
+        base_footprint,
+        adopted_union,
+        wall_lines,
+        symbol_lines,
+    )
 
     if added_names:
+        bay_note = f" (+ {merged_bays} contiguous bay(s))" if merged_bays else ""
         flags.append(
             ReviewFlag(
                 code="ROOMS_AUGMENTED_LABELED_EXTERIOR_SPACES",
                 severity=ReviewSeverity.INFO,
                 category="geometry",
                 message=(
-                    f"Recovered {len(added_names)} architect-labeled attached/semi-open space(s) "
-                    f"from non-wall floor/slab boundaries ({', '.join(added_names[:6])})."
+                    f"Recovered {len(added_names)} architect-labeled attached/semi-open space(s)"
+                    f"{bay_note} from non-wall floor/slab boundaries"
+                    f" ({', '.join(added_names[:6])})."
                 ),
             )
         )
@@ -838,6 +1038,7 @@ def _build_and_classify_rooms(
                     text_labels=text_labels,
                     std=std,
                     flags=flags,
+                    symbol_lines=scan.symbol_lines,
                 )
     elif room_raw_polys and wall_lines:
         wall_derived = _polygonize_rooms_from_walls(
@@ -888,7 +1089,13 @@ def _build_and_classify_rooms(
         )
 
     # Split merged multi-label polygons (e.g. open doorways joining BEDROOM + TOILET + DINING)
-    room_raw_polys = _split_merged_multi_label_polygons(room_raw_polys, text_labels, std, flags)
+    room_raw_polys = _split_merged_multi_label_polygons(
+        room_raw_polys,
+        text_labels,
+        std,
+        flags,
+        guide_lines=list(wall_lines) + list(scan.opening_support_lines),
+    )
 
     # Re-prune any split yard/frame wrappers created by orthogonal cuts across exterior plot yards
     if derived_from_walls and len(room_raw_polys) >= 3:
@@ -1199,7 +1406,7 @@ def _build_walls_openings_and_db(
                     )
                 )
 
-    # Build WindowOpenings
+    # Build WindowOpenings (explicit A-WIND layer + glazing-corroborated wall-jamb fallback)
     windows: list[WindowOpening] = []
     for win_idx, (p0, p1) in enumerate(window_lines, start=1):
         mid = Point((p0.x_mm + p1.x_mm) / 2.0, (p0.y_mm + p1.y_mm) / 2.0)
@@ -1210,6 +1417,17 @@ def _build_walls_openings_and_db(
                 room_id=target_rid,
                 start=Point2D(x_mm=round(p0.x_mm, 2), y_mm=round(p0.y_mm, 2)),
                 end=Point2D(x_mm=round(p1.x_mm, 2), y_mm=round(p1.y_mm, 2)),
+            )
+        )
+    if not window_lines and scan.opening_support_lines and wall_lines:
+        windows.extend(
+            _synthesize_glazing_windows(
+                wall_lines=wall_lines,
+                opening_support_lines=scan.opening_support_lines,
+                rooms=rooms,
+                room_poly_pairs=room_poly_pairs,
+                doors=doors,
+                existing_windows=windows,
             )
         )
 
@@ -1265,6 +1483,192 @@ def _build_walls_openings_and_db(
         )
 
     return walls, doors, windows, db_anchor
+
+
+def _synthesize_glazing_windows(
+    *,
+    wall_lines: list[tuple[Point2D, Point2D]],
+    opening_support_lines: list[tuple[Point2D, Point2D]],
+    rooms: list[Room],
+    room_poly_pairs: list[tuple[str, Polygon]],
+    doors: list[DoorOpening],
+    existing_windows: list[WindowOpening],
+) -> list[WindowOpening]:
+    """Synthesize exterior WindowOpenings from glazing-corroborated wall-jamb openings."""
+    indoor_pairs = [
+        (r.id, poly)
+        for r, (_rid, poly) in zip(rooms, room_poly_pairs, strict=True)
+        if not r.is_outdoor
+    ]
+    if not indoor_pairs:
+        return []
+    indoor_union = unary_union([poly for _, poly in indoor_pairs])
+    indoor_bound = indoor_union.boundary
+    indoor_core = indoor_union.buffer(-260.0)
+
+    door_pts: list[Point] = []
+    for d in doors:
+        hx, hy = d.hinge.x_mm, d.hinge.y_mm
+        rad = math.radians(d.angle_deg)
+        door_pts.append(Point(hx, hy))
+        door_pts.append(
+            Point(hx + 0.5 * d.width_mm * math.cos(rad), hy + 0.5 * d.width_mm * math.sin(rad))
+        )
+
+    exist_win_segs = [
+        LineString([(w.start.x_mm, w.start.y_mm), (w.end.x_mm, w.end.y_mm)])
+        for w in existing_windows
+    ]
+
+    synthesized: list[WindowOpening] = []
+    next_idx = len(existing_windows) + 1
+    for p0, p1 in detect_glazing_openings_from_walls(wall_lines, opening_support_lines):
+        seg = LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
+        mid = seg.interpolate(0.5, normalized=True)
+        # Must sit along the exterior perimeter of an indoor room (not an interior wall or yard)
+        if float(indoor_bound.distance(mid)) > 280.0:
+            continue
+        if (not indoor_core.is_empty) and indoor_core.contains(mid):
+            continue
+        if any(float(seg.distance(dp)) <= 450.0 for dp in door_pts):
+            continue
+        if any(float(seg.distance(ws)) <= 350.0 for ws in exist_win_segs):
+            continue
+        target_rid = _find_containing_room(mid, indoor_pairs, max_fallback_dist_mm=450.0)
+        if target_rid is None:
+            continue
+        synthesized.append(
+            WindowOpening(
+                id=f"WIN-{next_idx}",
+                room_id=target_rid,
+                start=p0,
+                end=p1,
+            )
+        )
+        exist_win_segs.append(seg)
+        next_idx += 1
+    return synthesized
+
+
+def _attach_vector_wet_fixtures(
+    scan: _DxfScanResult,
+    rooms: list[Room],
+    room_poly_pairs: list[tuple[str, Polygon]],
+    doors: list[DoorOpening],
+) -> None:
+    """Recover bathtub/shower polygons for wet rooms lacking named A-FIXT CAD blocks."""
+    if not (scan.symbol_lines or scan.wall_lines):
+        return
+    poly_by_rid = dict(room_poly_pairs)
+    all_lines = list(scan.symbol_lines) + list(scan.wall_lines)
+    next_idx = sum(len(r.fixtures) for r in rooms) + 1
+    for room in rooms:
+        if not room.is_wet_room or room.fixtures:
+            continue
+        rpoly = poly_by_rid.get(room.id)
+        if rpoly is None:
+            continue
+        door_pts: list[Point] = []
+        for d in doors:
+            h_pt = Point(d.hinge.x_mm, d.hinge.y_mm)
+            if d.room_id == room.id or float(rpoly.exterior.distance(h_pt)) <= 220.0:
+                door_pts.append(h_pt)
+                mid_ang = math.radians(d.angle_deg + (45.0 if d.swing_dir == "ccw" else -45.0))
+                door_pts.append(
+                    Point(
+                        d.hinge.x_mm + 0.55 * d.width_mm * math.cos(mid_ang),
+                        d.hinge.y_mm + 0.55 * d.width_mm * math.sin(mid_ang),
+                    )
+                )
+        found = extract_wet_room_vector_fixtures(rpoly, lines=all_lines, door_points=door_pts)
+        for ftype, fpoly in found:
+            coords = list(fpoly.exterior.coords)[:-1]
+            if len(coords) < 3:
+                continue
+            room.fixtures.append(
+                PlumbingFixture(
+                    id=f"FIXT-{next_idx}",
+                    room_id=room.id,
+                    fixture_type=ftype,
+                    polygon_mm=[
+                        Point2D(x_mm=round(float(x), 2), y_mm=round(float(y), 2)) for x, y in coords
+                    ],
+                )
+            )
+            next_idx += 1
+
+
+def _build_arch_underlay_lines(
+    scan: _DxfScanResult,
+    room_raw_polys: list[Polygon],
+    wall_lines: list[tuple[Point2D, Point2D]],
+    *,
+    max_segments: int = 2200,
+) -> list[tuple[Point2D, Point2D]]:
+    """Build crisp deduplicated CAD underlay segments clipped tightly to extracted rooms."""
+    if not room_raw_polys:
+        return []
+    rooms_env = unary_union(room_raw_polys).buffer(320.0)
+    minx, miny, maxx, maxy = rooms_env.bounds
+
+    # Index wall lines on a 25 mm grid so underlay does not duplicate thick walls
+    wall_keys: set[tuple[int, int, int, int]] = set()
+    for p0, p1 in wall_lines:
+        q0 = (round(p0.x_mm / 25.0), round(p0.y_mm / 25.0))
+        q1 = (round(p1.x_mm / 25.0), round(p1.y_mm / 25.0))
+        key = (q0[0], q0[1], q1[0], q1[1]) if q0 <= q1 else (q1[0], q1[1], q0[0], q0[1])
+        wall_keys.add(key)
+
+    cleaned_unmatched = strip_interior_pergola_rafters(
+        strip_sheet_frame_and_titleblock_lines(scan.unmatched_lines, scan.text_labels)
+    )
+    seen: set[tuple[int, int, int, int]] = set()
+    out: list[tuple[Point2D, Point2D]] = []
+    # Prioritize stair treads/arrows first, then interior symbols/fixtures, then slab/terrace lines
+    for src in (scan.stair_lines, scan.symbol_lines, cleaned_unmatched):
+        for p0, p1 in src:
+            if len(out) >= max_segments:
+                return out
+            if (
+                max(p0.x_mm, p1.x_mm) < minx
+                or min(p0.x_mm, p1.x_mm) > maxx
+                or max(p0.y_mm, p1.y_mm) < miny
+                or min(p0.y_mm, p1.y_mm) > maxy
+            ):
+                continue
+            ln = math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm)
+            if not (45.0 <= ln <= 12_000.0):
+                continue
+            mid = Point((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5)
+            if not rooms_env.contains(mid):
+                continue
+            if not (
+                rooms_env.contains(Point(p0.x_mm, p0.y_mm))
+                and rooms_env.contains(Point(p1.x_mm, p1.y_mm))
+            ):
+                continue
+            wq0 = (round(p0.x_mm / 25.0), round(p0.y_mm / 25.0))
+            wq1 = (round(p1.x_mm / 25.0), round(p1.y_mm / 25.0))
+            wkey = (
+                (wq0[0], wq0[1], wq1[0], wq1[1]) if wq0 <= wq1 else (wq1[0], wq1[1], wq0[0], wq0[1])
+            )
+            if wkey in wall_keys:
+                continue
+            q0 = (round(p0.x_mm / 15.0), round(p0.y_mm / 15.0))
+            q1 = (round(p1.x_mm / 15.0), round(p1.y_mm / 15.0))
+            if q0 == q1:
+                continue
+            key = (q0[0], q0[1], q1[0], q1[1]) if q0 <= q1 else (q1[0], q1[1], q0[0], q0[1])
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(
+                (
+                    Point2D(x_mm=round(p0.x_mm, 1), y_mm=round(p0.y_mm, 1)),
+                    Point2D(x_mm=round(p1.x_mm, 1), y_mm=round(p1.y_mm, 1)),
+                )
+            )
+    return out
 
 
 def _enhance_dxf_rooms_architecturally(

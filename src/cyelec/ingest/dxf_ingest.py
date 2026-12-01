@@ -13,7 +13,9 @@ from cyelec.ingest.dxf.geometry import _infer_building_type
 from cyelec.ingest.dxf.layers import _iter_resolved_entities, inspect_dxf_layers
 from cyelec.ingest.dxf.rooms_and_openings import (
     _attach_fixtures_and_furniture,
+    _attach_vector_wet_fixtures,
     _build_and_classify_rooms,
+    _build_arch_underlay_lines,
     _build_walls_openings_and_db,
     _enhance_dxf_rooms_architecturally,
 )
@@ -219,6 +221,8 @@ def ingest_dxf(
         flags,
         source_hint=project_name or dxf_path.stem,
     )
+    _attach_vector_wet_fixtures(scan, rooms, room_poly_pairs, doors)
+    arch_underlay_lines = _build_arch_underlay_lines(scan, room_raw_polys, wall_lines)
     # Keep inferred DB1 strictly outside wet/outdoor spaces after architectural promotion
     if auto_split_db_anchor is None and not db_points:
         db_pt = Point(db_anchor.location_mm.x_mm, db_anchor.location_mm.y_mm)
@@ -274,6 +278,7 @@ def ingest_dxf(
         source_file=str(dxf_path),
         source_sha256=sha256,
         source_unit_scale_to_mm=scale,
+        arch_underlay_lines=arch_underlay_lines,
     )
     return model, flags
 
@@ -303,6 +308,7 @@ def ingest_multi_floor_dxf(
     combined_walls: list[WallSegment] = []
     combined_doors: list[DoorOpening] = []
     combined_windows: list[WindowOpening] = []
+    combined_underlay_lines: list[tuple[Point2D, Point2D]] = []
     sub_boards: list[SubBoardSpec] = []
     floor_underlays: list[FloorUnderlayRef] = []
     combined_flags: list[ReviewFlag] = []
@@ -403,6 +409,8 @@ def ingest_multi_floor_dxf(
                     }
                 )
             )
+        for u0, u1 in f_model.arch_underlay_lines:
+            combined_underlay_lines.append((_shift_point(u0, dx), _shift_point(u1, dx)))
 
         shifted_db = _shift_point(f_model.db_anchor.location_mm, dx)
         if mdb_location is None:
@@ -465,6 +473,7 @@ def ingest_multi_floor_dxf(
         source_file=",".join(str(p) for _, p in floor_files),
         source_sha256=hasher.hexdigest(),
         floor_underlays=floor_underlays,
+        arch_underlay_lines=combined_underlay_lines,
     )
     return model, combined_flags
 

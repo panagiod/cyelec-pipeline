@@ -604,8 +604,8 @@ def ingest_ifc(
                 s_poly = Polygon([(p.x_mm, p.y_mm) for p in s_pts])
                 if not s_poly.is_valid or s_poly.area <= 0.0:
                     continue
-                # Check if a compact IfcSpace (<= 26 m²) already represents this stairwell
-                covered_by_compact = False
+                # Check if an existing IfcSpace already represents this stairwell
+                covered_by_existing = False
                 large_hosts: list[tuple[int, Polygon]] = []
                 for sp_i, sp in enumerate(spaces):
                     if (sp.floor or "GF") != fl_code:
@@ -618,9 +618,9 @@ def ingest_ifc(
                     inter_a = float(ep.intersection(s_poly).area)
                     if inter_a < s_poly.area * 0.35:
                         continue
-                    if ep.area <= 26_000_000.0:
-                        covered_by_compact = True
-                        sp_cls = classify_room_label(sp.name, std.room_templates)
+                    sp_cls = classify_room_label(sp.name, std.room_templates)
+                    if sp_cls.normalized_type == RoomType.STAIRWELL or ep.area <= 26_000_000.0:
+                        covered_by_existing = True
                         if (
                             sp_cls.normalized_type != RoomType.STAIRWELL
                             and sp_cls.confidence < 0.75
@@ -634,9 +634,12 @@ def ingest_ifc(
                             )
                         break
                     large_hosts.append((sp_i, ep))
-                if covered_by_compact:
+                if covered_by_existing:
                     continue
-                # Carve stairwell footprint cleanly out of any giant enclosing Lobby/Atrium space
+                # Carve stairwell footprint cleanly out of any giant enclosing Lobby/Atrium space.
+                # If carving leaves an interior island hole (which single-ring Room polygons cannot
+                # punch out), avoid duplicating a 100%-overlapping stair polygon on top of the host.
+                blocked_by_hole = False
                 for sp_i, ep in large_hosts:
                     carved = ep.difference(s_poly.buffer(20.0))
                     if hasattr(carved, "geoms"):
@@ -646,6 +649,9 @@ def ingest_ifc(
                             if isinstance(g, Polygon) and g.area >= 4_000_000.0
                         ]
                         carved = max(parts, key=lambda g: g.area) if parts else ep
+                    if isinstance(carved, Polygon) and len(carved.interiors) > 0:
+                        blocked_by_hole = True
+                        continue
                     if isinstance(carved, Polygon) and carved.is_valid and carved.area >= 4e6:
                         c_ring = list(carved.exterior.coords)[:-1]
                         if len(c_ring) >= 3:
@@ -659,6 +665,8 @@ def ingest_ifc(
                                 ceiling_height_mm=spaces[sp_i].ceiling_height_mm,
                                 floor=spaces[sp_i].floor,
                             )
+                if blocked_by_hole:
+                    continue
                 spaces.append(
                     IfcSpaceRecord(
                         global_id=f"STAIR-{fl_code}-{s_idx}",

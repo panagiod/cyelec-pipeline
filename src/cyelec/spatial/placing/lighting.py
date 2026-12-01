@@ -58,29 +58,53 @@ def _place_room_switch(
 
         # For wet rooms & outdoor verandas with a doorway, offset 120 mm into the indoor side
         if room.is_wet_room or room.is_outdoor:
-            nx, ny = -math.sin(rad), math.cos(rad)
-            cand_a = Point(sx + 120.0 * nx, sy + 120.0 * ny)
-            cand_b = Point(sx - 120.0 * nx, sy - 120.0 * ny)
-            if indoor_union is not None and not indoor_union.is_empty:
-                a_in = indoor_union.contains(cand_a)
-                b_in = indoor_union.contains(cand_b)
-                if a_in and not b_in:
-                    chosen = cand_a
-                elif b_in and not a_in:
-                    chosen = cand_b
-                else:
-                    chosen = (
-                        cand_a
-                        if float(indoor_union.distance(cand_a))
-                        <= float(indoor_union.distance(cand_b))
-                        else cand_b
+
+            def _pick_indoor_side(pt_a: Point, pt_b: Point) -> Point:
+                if indoor_union is not None and not indoor_union.is_empty:
+                    a_in = indoor_union.contains(pt_a)
+                    b_in = indoor_union.contains(pt_b)
+                    if a_in and not b_in:
+                        return pt_a
+                    if b_in and not a_in:
+                        return pt_b
+                    return (
+                        pt_a
+                        if float(indoor_union.distance(pt_a)) <= float(indoor_union.distance(pt_b))
+                        else pt_b
                     )
-            else:
-                chosen = cand_a if not poly.contains(cand_a) else cand_b
-            return (
-                Point2D(x_mm=round(float(chosen.x), 1), y_mm=round(float(chosen.y), 1)),
-                round(door.angle_deg % 360.0, 1),
+                return pt_a if not poly.contains(pt_a) else pt_b
+
+            nx, ny = -math.sin(rad), math.cos(rad)
+            chosen = _pick_indoor_side(
+                Point(sx + 120.0 * nx, sy + 120.0 * ny),
+                Point(sx - 120.0 * nx, sy - 120.0 * ny),
             )
+            if float(boundary.distance(chosen)) <= 320.0:
+                return (
+                    Point2D(x_mm=round(float(chosen.x), 1), y_mm=round(float(chosen.y), 1)),
+                    round(door.angle_deg % 360.0, 1),
+                )
+            # Misaligned door angle overshot the room wall: anchor along actual room boundary near
+            # the door hinge and step 120 mm strictly into the dry indoor corridor/room!
+            perim = float(boundary.length)
+            if perim > 400.0:
+                s0 = float(boundary.project(Point(hx, hy)))
+                p_prev = boundary.interpolate((s0 - 60.0) % perim)
+                p_next = boundary.interpolate((s0 + 60.0) % perim)
+                wall_ang = (
+                    math.degrees(math.atan2(p_next.y - p_prev.y, p_next.x - p_prev.x)) % 360.0
+                )
+                w_rad = math.radians(wall_ang)
+                wnx, wny = -math.sin(w_rad), math.cos(w_rad)
+                anchor = boundary.interpolate((s0 + 180.0) % perim)
+                snapped = _pick_indoor_side(
+                    Point(anchor.x + 120.0 * wnx, anchor.y + 120.0 * wny),
+                    Point(anchor.x - 120.0 * wnx, anchor.y - 120.0 * wny),
+                )
+                return (
+                    Point2D(x_mm=round(float(snapped.x), 1), y_mm=round(float(snapped.y), 1)),
+                    round(wall_ang, 1),
+                )
 
         # Guard against corner overshoot: latch-side switch must remain on the room boundary
         cand_shapely = Point(sx, sy)
@@ -139,6 +163,104 @@ class _RoomLightingOutcome:
     room_lum_group_a: list[str]
     mirror_id: str | None
     fan_id: str | None
+
+
+def _place_wet_room_accessories(
+    room: Room,
+    rpoly: Polygon,
+    room_wz: RoomWetZones | None,
+    _next_dev: Callable[[str], str],
+    devices: list[PlacedDevice],
+    *,
+    is_commercial: bool = False,
+) -> tuple[str, str]:
+    """Place IP44 vanity mirror light, exhaust fan & BS EN 61558-2-5 shaver supply unit."""
+    kb = load_knowledge_db()
+    # Mirror light near washbasin if present, else room boundary outside Zone 0/1
+    basins = [f for f in room.fixtures if str(f.fixture_type) == "basin"]
+    if basins:
+        bpt = Polygon([(p.x_mm, p.y_mm) for p in basins[0].polygon_mm]).centroid
+        wall_pt = nearest_points(rpoly.exterior, bpt)[0]
+        ml_loc = Point2D(x_mm=round(float(wall_pt.x), 1), y_mm=round(float(wall_pt.y), 1))
+    else:
+        wp = rpoly.exterior.interpolate(0.25, normalized=True)
+        ml_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
+        if classify_point_wet_zone(ml_loc, room_wz) in ("zone_0", "zone_1"):
+            for frac in (0.75, 0.50, 0.05, 0.15, 0.35, 0.65, 0.85, 0.95):
+                cand_w = rpoly.exterior.interpolate(frac, normalized=True)
+                cand_p = Point2D(x_mm=round(float(cand_w.x), 1), y_mm=round(float(cand_w.y), 1))
+                if classify_point_wet_zone(cand_p, room_wz) not in ("zone_0", "zone_1"):
+                    ml_loc = cand_p
+                    break
+    mirror_id = _next_dev("ML")
+    devices.append(
+        PlacedDevice(
+            device_id=mirror_id,
+            room_id=room.id,
+            device_type=DeviceType.MIRROR_LIGHT,
+            label=f"IP44 Vanity Mirror Light ({room.raw_label})",
+            location_mm=ml_loc,
+            mounting_height_mm=2000.0,
+            ip_rating="IP44",
+            switch_group="b",
+            luminaire_wattage_w=10.0,
+            target_lux=200,
+        )
+    )
+
+    # Exhaust fan inside wet room near exterior wall (or upper corner)
+    minx, miny, maxx, maxy = rpoly.bounds
+    fan_cand = Point(minx + 0.80 * (maxx - minx), miny + 0.80 * (maxy - miny))
+    if not rpoly.contains(fan_cand):
+        fan_cand = rpoly.representative_point()
+    fan_id = _next_dev("EF")
+    devices.append(
+        PlacedDevice(
+            device_id=fan_id,
+            room_id=room.id,
+            device_type=DeviceType.EXHAUST_FAN,
+            label=f"Bathroom Exhaust Fan ({room.raw_label})",
+            location_mm=Point2D(x_mm=round(float(fan_cand.x), 1), y_mm=round(float(fan_cand.y), 1)),
+            mounting_height_mm=2400.0,
+            ip_rating="IP44",
+            switch_group="a",
+            luminaire_wattage_w=20.0,
+        )
+    )
+
+    # BS 7671 Section 701 / Schneider EIG p.544: isolating shaver supply unit in Zone 2/outside
+    if kb.requires_shaver_socket(room.normalized_type, is_commercial=is_commercial):
+        perim_len = max(float(rpoly.exterior.length), 1.0)
+        ml_proj = float(rpoly.exterior.project(Point(ml_loc.x_mm, ml_loc.y_mm)))
+        shv_p2d: Point2D | None = None
+        for delta in (320.0, -320.0, 640.0, -640.0):
+            sp = rpoly.exterior.interpolate((ml_proj + delta) % perim_len)
+            cand_shv = Point2D(x_mm=round(float(sp.x), 1), y_mm=round(float(sp.y), 1))
+            if classify_point_wet_zone(cand_shv, room_wz) not in ("zone_0", "zone_1"):
+                shv_p2d = cand_shv
+                break
+        if shv_p2d is None:
+            for frac in (0.08, 0.22, 0.36, 0.50, 0.64, 0.78, 0.92):
+                sp = rpoly.exterior.interpolate(frac, normalized=True)
+                cand_shv = Point2D(x_mm=round(float(sp.x), 1), y_mm=round(float(sp.y), 1))
+                if classify_point_wet_zone(cand_shv, room_wz) not in ("zone_0", "zone_1"):
+                    shv_p2d = cand_shv
+                    break
+        if shv_p2d is not None:
+            devices.append(
+                PlacedDevice(
+                    device_id=_next_dev("SHV"),
+                    room_id=room.id,
+                    device_type=DeviceType.SHAVER_SOCKET,
+                    label=f"BS EN 61558-2-5 Shaver Supply Unit ({room.raw_label})",
+                    location_mm=shv_p2d,
+                    mounting_height_mm=kb.get_mounting_height_mm(
+                        "shaver_socket_zone2", is_commercial=is_commercial
+                    ),
+                    ip_rating="IP44",
+                )
+            )
+    return mirror_id, fan_id
 
 
 def _place_room_luminaires(
@@ -435,78 +557,18 @@ def _place_room_luminaires(
                         )
                     )
 
-    # 1b. Wet-room Cyprus accessories: IP44 Vanity Mirror Light + Exhaust Fan + 3P Fan Isolator
+    # 1b. Wet-room Cyprus accessories: IP44 Vanity Mirror Light + Exhaust Fan + Shaver Supply Unit
     mirror_id: str | None = None
     fan_id: str | None = None
     if room.is_wet_room:
-        # Mirror light near washbasin if present, else room boundary midpoint outside Zone 1
-        basins = [f for f in room.fixtures if str(f.fixture_type) == "basin"]
-        if basins:
-            bpt = Polygon([(p.x_mm, p.y_mm) for p in basins[0].polygon_mm]).centroid
-            wall_pt = nearest_points(rpoly.exterior, bpt)[0]
-            ml_loc = Point2D(x_mm=round(float(wall_pt.x), 1), y_mm=round(float(wall_pt.y), 1))
-        else:
-            wp = rpoly.exterior.interpolate(0.25, normalized=True)
-            ml_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
-        mirror_id = _next_dev("ML")
-        devices.append(
-            PlacedDevice(
-                device_id=mirror_id,
-                room_id=room.id,
-                device_type=DeviceType.MIRROR_LIGHT,
-                label=f"IP44 Vanity Mirror Light ({room.raw_label})",
-                location_mm=ml_loc,
-                mounting_height_mm=2000.0,
-                ip_rating="IP44",
-                switch_group="b",
-                luminaire_wattage_w=10.0,
-                target_lux=200,
-            )
+        mirror_id, fan_id = _place_wet_room_accessories(
+            room,
+            rpoly,
+            room_wz,
+            _next_dev,
+            devices,
+            is_commercial=is_commercial,
         )
-
-        # Exhaust fan inside wet room near exterior wall (or upper corner)
-        minx, miny, maxx, maxy = rpoly.bounds
-        fan_cand = Point(minx + 0.80 * (maxx - minx), miny + 0.80 * (maxy - miny))
-        if not rpoly.contains(fan_cand):
-            fan_cand = rpoly.representative_point()
-        fan_id = _next_dev("EF")
-        devices.append(
-            PlacedDevice(
-                device_id=fan_id,
-                room_id=room.id,
-                device_type=DeviceType.EXHAUST_FAN,
-                label=f"Bathroom Exhaust Fan ({room.raw_label})",
-                location_mm=Point2D(
-                    x_mm=round(float(fan_cand.x), 1), y_mm=round(float(fan_cand.y), 1)
-                ),
-                mounting_height_mm=2400.0,
-                ip_rating="IP44",
-                switch_group="a",
-                luminaire_wattage_w=20.0,
-            )
-        )
-
-        # BS 7671 Section 701 / Schneider EIG p.544: isolating shaver supply unit in Zone 2
-        if kb.requires_shaver_socket(room.normalized_type, is_commercial=is_commercial):
-            ml_proj = float(rpoly.exterior.project(Point(ml_loc.x_mm, ml_loc.y_mm)))
-            shv_pt = rpoly.exterior.interpolate(
-                (ml_proj + 320.0) % max(float(rpoly.exterior.length), 1.0)
-            )
-            shv_p2d = Point2D(x_mm=round(float(shv_pt.x), 1), y_mm=round(float(shv_pt.y), 1))
-            if classify_point_wet_zone(shv_p2d, room_wz) not in ("zone_0", "zone_1"):
-                devices.append(
-                    PlacedDevice(
-                        device_id=_next_dev("SHV"),
-                        room_id=room.id,
-                        device_type=DeviceType.SHAVER_SOCKET,
-                        label=f"BS EN 61558-2-5 Shaver Supply Unit ({room.raw_label})",
-                        location_mm=shv_p2d,
-                        mounting_height_mm=kb.get_mounting_height_mm(
-                            "shaver_socket_zone2", is_commercial=is_commercial
-                        ),
-                        ip_rating="IP44",
-                    )
-                )
 
     # EN 12464 / Part L commercial ceiling PIR occupancy sensor (WCs, corridors, storage, stairs)
     if kb.requires_pir_occupancy(room.normalized_type, is_commercial=is_commercial):
@@ -614,16 +676,30 @@ def _place_room_switches(
             db_loc = building.db_anchor.location_mm
             fi_pos = _offset_along_wall(sw_pt, sw_ang, 320.0)
             fi_neg = _offset_along_wall(sw_pt, sw_ang, -320.0)
-            pos_ok = not rpoly.contains(Point(fi_pos.x_mm, fi_pos.y_mm))
-            neg_ok = not rpoly.contains(Point(fi_neg.x_mm, fi_neg.y_mm))
+            p_pos = Point(fi_pos.x_mm, fi_pos.y_mm)
+            p_neg = Point(fi_neg.x_mm, fi_neg.y_mm)
+            pos_ok = (not rpoly.contains(p_pos)) and float(rpoly.exterior.distance(p_pos)) <= 420.0
+            neg_ok = (not rpoly.contains(p_neg)) and float(rpoly.exterior.distance(p_neg)) <= 420.0
             d_pos = math.hypot(fi_pos.x_mm - db_loc.x_mm, fi_pos.y_mm - db_loc.y_mm)
             d_neg = math.hypot(fi_neg.x_mm - db_loc.x_mm, fi_neg.y_mm - db_loc.y_mm)
             if pos_ok and neg_ok:
                 fi_cand = fi_pos if d_pos >= d_neg else fi_neg
             elif pos_ok:
                 fi_cand = fi_pos
-            else:
+            elif neg_ok:
                 fi_cand = fi_neg
+            else:
+                pos_out = not rpoly.contains(p_pos)
+                neg_out = not rpoly.contains(p_neg)
+                if pos_out and neg_out:
+                    fi_cand = (
+                        fi_pos
+                        if float(rpoly.exterior.distance(p_pos))
+                        <= float(rpoly.exterior.distance(p_neg))
+                        else fi_neg
+                    )
+                else:
+                    fi_cand = fi_pos if pos_out else fi_neg
             devices.append(
                 PlacedDevice(
                     device_id=_next_dev("FI"),

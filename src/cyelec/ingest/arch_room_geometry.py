@@ -20,9 +20,11 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from shapely import GEOSException, make_valid, set_precision
+from shapely.affinity import translate
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry import box as shapely_box
-from shapely.ops import unary_union
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import nearest_points, unary_union
 from shapely.prepared import prep
 
 from cyelec.models.building import Point2D
@@ -489,29 +491,15 @@ def strip_interior_pergola_rafters(
     return [seg for idx, seg in enumerate(lines) if idx not in drop_indices]
 
 
-def bridge_architectural_openings(
+def _extract_wall_segs_and_jambs(
     wall_lines: list[tuple[Point2D, Point2D]],
-    *,
-    min_gap_mm: float = 500.0,
-    max_colinear_gap_mm: float = 1550.0,
-    max_t_gap_mm: float = 1400.0,
-    support_lines: list[tuple[Point2D, Point2D]] | None = None,
-    max_supported_colinear_gap_mm: float = 5500.0,
-) -> list[LineString]:
-    """Synthesize virtual doorway/glazing closure segments across wall jamb openings.
-
-    Real AutoCAD/Revit drawings break wall segments at every doorway, window, or sliding patio
-    door (`600-5000 mm`). When door swing arcs or glazing sit on unmapped layers, `polygonize`
-    leaves rooms open and drops them completely. This bridges:
-    1. Colinear opposing wall jambs separated by `500-1550 mm` (standard doorways/windows).
-    2. Wide colinear glazed/sliding-door openings (`1550-5500 mm`) ONLY when corroborated by
-       collinear non-wall framing/sill/track segments (`support_lines`) covering >= 45% of the gap
-       (preventing false bridging across open courtyards or between separate floor plans).
-    3. Dangling wall ends facing a perpendicular wall across a `500-1400 mm` doorway gap.
-    """
-    # Filter to structural wall segments (>= 300 mm) so tiny furniture/hatch ticks never bridge
+) -> tuple[
+    list[tuple[float, float, float, float, float, float, float]],
+    dict[tuple[int, int], list[int]],
+    list[tuple[int, float, float, float, float]],
+]:
+    """Filter structural wall segments (>=300 mm), spatially index them, and find dangling jambs."""
     segs: list[tuple[float, float, float, float, float, float, float]] = []
-    # (x0, y0, x1, y1, ux, uy, length)
     for p0, p1 in wall_lines:
         dx = p1.x_mm - p0.x_mm
         dy = p1.y_mm - p0.y_mm
@@ -521,19 +509,11 @@ def bridge_architectural_openings(
         segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm, dx / ln, dy / ln, ln))
 
     if len(segs) < 4 or len(segs) > 3500:
-        return []
+        return [], {}, []
 
-    # Build a spatial grid (cell = 300 mm) of endpoints + segments to identify dangling wall tips
     cell_sz = 300.0
-    ep_grid: dict[tuple[int, int], list[tuple[int, float, float, float, float]]] = defaultdict(list)
     seg_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
-
-    for idx, (x0, y0, x1, y1, ux, uy, ln) in enumerate(segs):
-        # Outward unit vectors at each endpoint: (-ux, -uy) at p0, (+ux, +uy) at p1
-        for px, py, ox, oy in ((x0, y0, -ux, -uy), (x1, y1, ux, uy)):
-            ep_grid[(math.floor(px / cell_sz), math.floor(py / cell_sz))].append(
-                (idx, px, py, ox, oy)
-            )
+    for idx, (x0, y0, x1, y1, _ux, _uy, ln) in enumerate(segs):
         steps = max(1, min(40, int(ln / cell_sz) + 1))
         for s in range(steps + 1):
             t = s / steps
@@ -541,13 +521,10 @@ def bridge_architectural_openings(
             gy = math.floor((y0 + (y1 - y0) * t) / cell_sz)
             seg_grid[(gx, gy)].append(idx)
 
-    # Identify dangling/jamb endpoints: endpoints not continuing onto another long colinear/T wall
-    # (allow short double-wall jamb end-caps <= 360 mm touching the endpoint!)
     jambs: list[tuple[int, float, float, float, float]] = []
     for idx, (x0, y0, x1, y1, ux, uy, _ln) in enumerate(segs):
         for px, py, ox, oy in ((x0, y0, -ux, -uy), (x1, y1, ux, uy)):
             gx, gy = math.floor(px / cell_sz), math.floor(py / cell_sz)
-            # Check if another structural segment (>= 400 mm) closes or continues past this tip
             is_closed_corner = False
             for dx_c in (-1, 0, 1):
                 for dy_c in (-1, 0, 1):
@@ -557,18 +534,14 @@ def bridge_architectural_openings(
                         ax, ay, bx, by, oux, ouy, oln = segs[oidx]
                         if oln < 380.0:
                             continue
-                        # Distance from (px, py) to segment oidx
                         vx, vy = px - ax, py - ay
                         proj = max(0.0, min(oln, vx * oux + vy * ouy))
                         cx, cy = ax + oux * proj, ay + ouy * proj
-                        d = math.hypot(px - cx, py - cy)
-                        if d <= 85.0:
-                            # Perpendicular segment touching the tip forms a closed wall corner
+                        if math.hypot(px - cx, py - cy) <= 85.0:
                             dot = abs(ox * oux + oy * ouy)
                             if dot < 0.35 or (80.0 < proj < oln - 80.0):
                                 is_closed_corner = True
                                 break
-                            # If oidx is colinear and extends forward past (px, py), wall continues!
                             fwd_a = (ax - px) * ox + (ay - py) * oy
                             fwd_b = (bx - px) * ox + (by - py) * oy
                             if max(fwd_a, fwd_b) > 150.0:
@@ -580,79 +553,366 @@ def bridge_architectural_openings(
                     break
             if not is_closed_corner:
                 jambs.append((idx, px, py, ox, oy))
+    return segs, seg_grid, jambs
 
-    if not jambs:
-        return []
 
-    # Spatial index for non-wall glazing/framing support segments (for wide openings 1.55-5.5 m)
+def _index_opening_support_lines(
+    support_lines: list[tuple[Point2D, Point2D]] | None,
+) -> tuple[
+    list[tuple[float, float, float, float, float, float, float]],
+    dict[tuple[int, int], list[int]],
+]:
+    """Spatially index non-wall glazing/frame/sliding-door segments for opening corroboration."""
     sup_segs: list[tuple[float, float, float, float, float, float, float]] = []
     sup_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
     scell = 500.0
-    if support_lines:
-        for p0, p1 in support_lines[:8000]:
-            dx = p1.x_mm - p0.x_mm
-            dy = p1.y_mm - p0.y_mm
-            ln = math.hypot(dx, dy)
-            if ln < 250.0:
-                continue
-            sidx = len(sup_segs)
-            sup_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm, dx / ln, dy / ln, ln))
-            steps = max(1, min(40, int(ln / scell) + 1))
-            for s in range(steps + 1):
-                t = s / steps
-                sup_grid[
-                    (math.floor((p0.x_mm + dx * t) / scell), math.floor((p0.y_mm + dy * t) / scell))
-                ].append(sidx)
+    if not support_lines:
+        return sup_segs, sup_grid
+    for p0, p1 in support_lines[:8000]:
+        dx = p1.x_mm - p0.x_mm
+        dy = p1.y_mm - p0.y_mm
+        ln = math.hypot(dx, dy)
+        if ln < 250.0:
+            continue
+        sidx = len(sup_segs)
+        sup_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm, dx / ln, dy / ln, ln))
+        steps = max(1, min(40, int(ln / scell) + 1))
+        for s in range(steps + 1):
+            t = s / steps
+            sup_grid[
+                (math.floor((p0.x_mm + dx * t) / scell), math.floor((p0.y_mm + dy * t) / scell))
+            ].append(sidx)
+    return sup_segs, sup_grid
 
-    def _has_collinear_opening_support(ax: float, ay: float, bx: float, by: float) -> bool:
-        """Return True if non-wall glazing/frame segments cover >= 45% of a wide wall gap."""
-        if not sup_segs:
-            return False
-        dx, dy = bx - ax, by - ay
-        gap = math.hypot(dx, dy)
-        if gap < 100.0:
-            return False
-        ux, uy = dx / gap, dy / gap
-        cx0 = math.floor(min(ax, bx) / scell) - 1
-        cx1 = math.floor(max(ax, bx) / scell) + 1
-        cy0 = math.floor(min(ay, by) / scell) - 1
-        cy1 = math.floor(max(ay, by) / scell) + 1
-        intervals: list[tuple[float, float]] = []
-        seen_sup: set[int] = set()
+
+def _has_collinear_opening_support(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    sup_segs: list[tuple[float, float, float, float, float, float, float]],
+    sup_grid: dict[tuple[int, int], list[int]],
+) -> bool:
+    """Return True if non-wall glazing/frame segments cover >= 45% of a wall gap."""
+    if not sup_segs:
+        return False
+    dx, dy = bx - ax, by - ay
+    gap = math.hypot(dx, dy)
+    if gap < 100.0:
+        return False
+    ux, uy = dx / gap, dy / gap
+    scell = 500.0
+    cx0 = math.floor(min(ax, bx) / scell) - 1
+    cx1 = math.floor(max(ax, bx) / scell) + 1
+    cy0 = math.floor(min(ay, by) / scell) - 1
+    cy1 = math.floor(max(ay, by) / scell) + 1
+    intervals: list[tuple[float, float]] = []
+    seen_sup: set[int] = set()
+    for gx in range(cx0, cx1 + 1):
+        for gy in range(cy0, cy1 + 1):
+            for si in sup_grid.get((gx, gy), ()):
+                if si in seen_sup:
+                    continue
+                seen_sup.add(si)
+                sx0, sy0, sx1, sy1, sux, suy, _sln = sup_segs[si]
+                if abs(ux * sux + uy * suy) < 0.96:
+                    continue
+                perp0 = abs(-(sy0 - ay) * ux + (sx0 - ax) * uy)
+                perp1 = abs(-(sy1 - ay) * ux + (sx1 - ax) * uy)
+                if max(perp0, perp1) > 220.0:
+                    continue
+                t0 = (sx0 - ax) * ux + (sy0 - ay) * uy
+                t1 = (sx1 - ax) * ux + (sy1 - ay) * uy
+                lo = max(0.0, min(t0, t1))
+                hi = min(gap, max(t0, t1))
+                if hi > lo + 50.0:
+                    intervals.append((lo, hi))
+    if not intervals:
+        return False
+    intervals.sort()
+    covered = 0.0
+    cur_lo, cur_hi = intervals[0]
+    for lo, hi in intervals[1:]:
+        if lo <= cur_hi + 20.0:
+            cur_hi = max(cur_hi, hi)
+        else:
+            covered += cur_hi - cur_lo
+            cur_lo, cur_hi = lo, hi
+    covered += cur_hi - cur_lo
+    return covered >= gap * 0.45
+
+
+def _is_clear_wall_span(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    skip_a: int,
+    skip_b: int,
+    segs: list[tuple[float, float, float, float, float, float, float]],
+    seg_grid: dict[tuple[int, int], list[int]],
+) -> bool:
+    """Return True if no existing long wall crosses the middle of the candidate bridge."""
+    span_len = math.hypot(x1 - x0, y1 - y0)
+    if span_len < 100.0:
+        return False
+    cell_sz = 300.0
+    trim = min(80.0 / span_len, 0.25)
+    mx0 = x0 + (x1 - x0) * trim
+    my0 = y0 + (y1 - y0) * trim
+    mx1 = x1 - (x1 - x0) * trim
+    my1 = y1 - (y1 - y0) * trim
+    cand = LineString([(mx0, my0), (mx1, my1)])
+    cx0 = math.floor(min(mx0, mx1) / cell_sz) - 1
+    cx1 = math.floor(max(mx0, mx1) / cell_sz) + 1
+    cy0 = math.floor(min(my0, my1) / cell_sz) - 1
+    cy1 = math.floor(max(my0, my1) / cell_sz) + 1
+    checked: set[int] = {skip_a, skip_b}
+    for gx in range(cx0, cx1 + 1):
+        for gy in range(cy0, cy1 + 1):
+            for sidx in seg_grid.get((gx, gy), ()):
+                if sidx in checked:
+                    continue
+                checked.add(sidx)
+                ax, ay, bx, by, _u, _v, sln = segs[sidx]
+                if sln < 350.0:
+                    continue
+                if cand.crosses(LineString([(ax, ay), (bx, by)])):
+                    return False
+    return True
+
+
+def _find_parallel_wall_stub_support_bridges(
+    jambs: list[tuple[int, float, float, float, float]],
+    jamb_grid: dict[tuple[int, int], list[int]],
+    sup_segs: list[tuple[float, float, float, float, float, float, float]],
+    segs: list[tuple[float, float, float, float, float, float, float]],
+    seg_grid: dict[tuple[int, int], list[int]],
+) -> list[tuple[float, float, float, float]]:
+    """Find drawn sliding-door/alcove support segments joining two parallel dangling wall stubs."""
+    if not sup_segs or not jambs:
+        return []
+    jcell = 800.0
+    found: list[tuple[float, float, float, float]] = []
+
+    def _nearest_perp_jamb(
+        px: float, py: float, sux: float, suy: float
+    ) -> tuple[int, float, float, float, float] | None:
+        gx, gy = math.floor(px / jcell), math.floor(py / jcell)
+        best: tuple[int, float, float, float, float] | None = None
+        best_d = 95.0
+        for dx_c in (-1, 0, 1):
+            for dy_c in (-1, 0, 1):
+                for j_i in jamb_grid.get((gx + dx_c, gy + dy_c), ()):
+                    sidx, jx, jy, ox, oy = jambs[j_i]
+                    if abs(sux * ox + suy * oy) > 0.35:
+                        continue
+                    d = math.hypot(px - jx, py - jy)
+                    if d <= best_d:
+                        best_d = d
+                        best = (sidx, jx, jy, ox, oy)
+        return best
+
+    for sx0, sy0, sx1, sy1, sux, suy, sln in sup_segs:
+        if not (500.0 <= sln <= 2500.0):
+            continue
+        ja = _nearest_perp_jamb(sx0, sy0, sux, suy)
+        if ja is None:
+            continue
+        jb = _nearest_perp_jamb(sx1, sy1, sux, suy)
+        if jb is None or jb[0] == ja[0]:
+            continue
+        # Parallel same-facing alcove/closet wall stubs (e.g. built-in wardrobe sliding door)
+        if (ja[3] * jb[3] + ja[4] * jb[4]) < 0.85:
+            continue
+        if _is_clear_wall_span(ja[1], ja[2], jb[1], jb[2], ja[0], jb[0], segs, seg_grid):
+            found.append((ja[1], ja[2], jb[1], jb[2]))
+    return found
+
+
+def detect_glazing_openings_from_walls(
+    wall_lines: list[tuple[Point2D, Point2D]],
+    support_lines: list[tuple[Point2D, Point2D]] | None,
+    *,
+    min_gap_mm: float = 550.0,
+    max_gap_mm: float = 5200.0,
+) -> list[tuple[Point2D, Point2D]]:
+    """Detect glazing-corroborated wall openings (windows/sliding glass doors) from wall jambs.
+
+    Returns deduplicated centreline `(start, end)` spans for colinear wall gaps backed by
+    non-wall glazing/sill/track segments (`support_lines`) covering >= 45% of the opening.
+    """
+    if not support_lines:
+        return []
+    segs, seg_grid, jambs = _extract_wall_segs_and_jambs(wall_lines)
+    if not jambs:
+        return []
+    sup_segs, sup_grid = _index_opening_support_lines(support_lines)
+    if not sup_segs:
+        return []
+
+    jcell = 800.0
+    jrad = math.ceil(max_gap_mm / jcell) + 1
+    jamb_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for j_i, (_sidx, px, py, _ox, _oy) in enumerate(jambs):
+        jamb_grid[(math.floor(px / jcell), math.floor(py / jcell))].append(j_i)
+
+    raw_spans: list[tuple[float, float, float, float, float, float, float]] = []
+    matched_jambs: set[int] = set()
+
+    def _record_span(ax: float, ay: float, bx: float, by: float) -> None:
+        ln = math.hypot(bx - ax, by - ay)
+        if ln < min_gap_mm:
+            return
+        ux, uy = (bx - ax) / ln, (by - ay) / ln
+        if ux < -1e-6 or (abs(ux) <= 1e-6 and uy < 0.0):
+            ax, ay, bx, by = bx, by, ax, ay
+            ux, uy = -ux, -uy
+        raw_spans.append((ax, ay, bx, by, ux, uy, ln))
+
+    for i, (sidx_a, ax, ay, ox_a, oy_a) in enumerate(jambs):
+        if segs[sidx_a][6] < 350.0:
+            continue
+        gx, gy = math.floor(ax / jcell), math.floor(ay / jcell)
+        best_j: int | None = None
+        best_gap = max_gap_mm + 1.0
+        for dx_c in range(-jrad, jrad + 1):
+            for dy_c in range(-jrad, jrad + 1):
+                for j in jamb_grid.get((gx + dx_c, gy + dy_c), ()):
+                    if j <= i:
+                        continue
+                    sidx_b, bx, by, ox_b, oy_b = jambs[j]
+                    if sidx_b == sidx_a or segs[sidx_b][6] < 350.0:
+                        continue
+                    if (ox_a * ox_b + oy_a * oy_b) > -0.985:
+                        continue
+                    vx, vy = bx - ax, by - ay
+                    fwd = vx * ox_a + vy * oy_a
+                    if not (min_gap_mm <= fwd <= max_gap_mm):
+                        continue
+                    if abs(-vy * ox_a + vx * oy_a) > 140.0:
+                        continue
+                    if fwd < best_gap:
+                        best_gap = fwd
+                        best_j = j
+        if best_j is None:
+            continue
+        sidx_b, bx, by, _ox_b, _oy_b = jambs[best_j]
+        if not _has_collinear_opening_support(ax, ay, bx, by, sup_segs, sup_grid):
+            continue
+        if _is_clear_wall_span(ax, ay, bx, by, sidx_a, sidx_b, segs, seg_grid):
+            _record_span(ax, ay, bx, by)
+            matched_jambs.add(i)
+            matched_jambs.add(best_j)
+
+    # Corner / T-jamb glazing windows (e.g. bathroom window terminating at a perpendicular wall)
+    cell_sz = 300.0
+    max_t_win = 2200.0
+    for i, (sidx_a, ax, ay, ox_a, oy_a) in enumerate(jambs):
+        if i in matched_jambs or segs[sidx_a][6] < 350.0:
+            continue
+        ray_x1, ray_y1 = ax + ox_a * max_t_win, ay + oy_a * max_t_win
+        cx0, cx1 = (
+            math.floor(min(ax, ray_x1) / cell_sz) - 1,
+            math.floor(max(ax, ray_x1) / cell_sz) + 1,
+        )
+        cy0, cy1 = (
+            math.floor(min(ay, ray_y1) / cell_sz) - 1,
+            math.floor(max(ay, ray_y1) / cell_sz) + 1,
+        )
+        best_hit: tuple[float, float, float, int] | None = None
+        checked: set[int] = {sidx_a}
         for gx in range(cx0, cx1 + 1):
             for gy in range(cy0, cy1 + 1):
-                for si in sup_grid.get((gx, gy), ()):
-                    if si in seen_sup:
+                for sidx_b in seg_grid.get((gx, gy), ()):
+                    if sidx_b in checked:
                         continue
-                    seen_sup.add(si)
-                    sx0, sy0, sx1, sy1, sux, suy, _sln = sup_segs[si]
-                    if abs(ux * sux + uy * suy) < 0.96:
+                    checked.add(sidx_b)
+                    bx0, by0, bx1, by1, oux, ouy, bln = segs[sidx_b]
+                    if bln < 450.0 or abs(ox_a * oux + oy_a * ouy) > 0.18:
                         continue
-                    perp0 = abs(-(sy0 - ay) * ux + (sx0 - ax) * uy)
-                    perp1 = abs(-(sy1 - ay) * ux + (sx1 - ax) * uy)
-                    if max(perp0, perp1) > 220.0:
+                    denom = ox_a * (by1 - by0) - oy_a * (bx1 - bx0)
+                    if abs(denom) < 1e-6:
                         continue
-                    t0 = (sx0 - ax) * ux + (sy0 - ay) * uy
-                    t1 = (sx1 - ax) * ux + (sy1 - ay) * uy
-                    lo = max(0.0, min(t0, t1))
-                    hi = min(gap, max(t0, t1))
-                    if hi > lo + 50.0:
-                        intervals.append((lo, hi))
-        if not intervals:
-            return False
-        intervals.sort()
-        covered = 0.0
-        cur_lo, cur_hi = intervals[0]
-        for lo, hi in intervals[1:]:
-            if lo <= cur_hi + 20.0:
-                cur_hi = max(cur_hi, hi)
-            else:
-                covered += cur_hi - cur_lo
-                cur_lo, cur_hi = lo, hi
-        covered += cur_hi - cur_lo
-        return covered >= gap * 0.45
+                    t_p = ((bx0 - ax) * (by1 - by0) - (by0 - ay) * (bx1 - bx0)) / denom
+                    u_p = ((bx0 - ax) * oy_a - (by0 - ay) * ox_a) / denom
+                    if (
+                        min_gap_mm <= t_p <= max_t_win
+                        and -0.05 <= u_p <= 1.05
+                        and (best_hit is None or t_p < best_hit[0])
+                    ):
+                        best_hit = (t_p, ax + ox_a * t_p, ay + oy_a * t_p, sidx_b)
+        if best_hit is None:
+            continue
+        _t, hx, hy, sidx_b = best_hit
+        if _has_collinear_opening_support(
+            ax, ay, hx, hy, sup_segs, sup_grid
+        ) and _is_clear_wall_span(ax, ay, hx, hy, sidx_a, sidx_b, segs, seg_grid):
+            _record_span(ax, ay, hx, hy)
 
-    # Spatial index for jambs (cell = 800 mm)
+    if not raw_spans:
+        return []
+
+    # Collapse parallel inner/outer double-wall face duplicates (<= 380 mm apart) into centrelines
+    used = [False] * len(raw_spans)
+    merged: list[tuple[Point2D, Point2D]] = []
+    for i, (ax, ay, bx, by, ux, uy, ln) in enumerate(raw_spans):
+        if used[i]:
+            continue
+        used[i] = True
+        group = [(ax, ay, bx, by)]
+        mx, my = 0.5 * (ax + bx), 0.5 * (ay + by)
+        for j in range(i + 1, len(raw_spans)):
+            if used[j]:
+                continue
+            cx, cy, dx_p, dy_p, ux2, uy2, ln2 = raw_spans[j]
+            if abs(ux * ux2 + uy * uy2) < 0.98:
+                continue
+            mx2, my2 = 0.5 * (cx + dx_p), 0.5 * (cy + dy_p)
+            perp = abs(-(my2 - my) * ux + (mx2 - mx) * uy)
+            along = abs((mx2 - mx) * ux + (my2 - my) * uy)
+            if perp <= 380.0 and along <= max(ln, ln2) * 0.35:
+                used[j] = True
+                group.append((cx, cy, dx_p, dy_p))
+        n_g = len(group)
+        p0 = Point2D(
+            x_mm=round(sum(g[0] for g in group) / n_g, 2),
+            y_mm=round(sum(g[1] for g in group) / n_g, 2),
+        )
+        p1 = Point2D(
+            x_mm=round(sum(g[2] for g in group) / n_g, 2),
+            y_mm=round(sum(g[3] for g in group) / n_g, 2),
+        )
+        merged.append((p0, p1))
+    return merged
+
+
+def bridge_architectural_openings(
+    wall_lines: list[tuple[Point2D, Point2D]],
+    *,
+    min_gap_mm: float = 500.0,
+    max_colinear_gap_mm: float = 1550.0,
+    max_t_gap_mm: float = 1400.0,
+    support_lines: list[tuple[Point2D, Point2D]] | None = None,
+    max_supported_colinear_gap_mm: float = 5500.0,
+) -> list[LineString]:
+    """Synthesize virtual doorway/glazing closure segments across wall jamb openings.
+
+    Real AutoCAD/Revit drawings break wall segments at every doorway, window, sliding patio
+    door (`600-5000 mm`), and built-in alcove/closet opening. This bridges:
+    1. Colinear opposing wall jambs separated by `500-1550 mm` (standard doorways/windows).
+    2. Wide colinear glazed/sliding-door openings (`1550-5500 mm`) corroborated by collinear
+       non-wall framing/sill/track segments (`support_lines`) covering >= 45% of the gap.
+    3. Dangling wall ends facing a perpendicular wall across a `500-1400 mm` doorway gap.
+    4. Parallel wall-stub openings (e.g. built-in closet/alcove sliding doors) directly closed
+       by a perpendicular drawn segment in `support_lines` connecting both jamb tips.
+    """
+    segs, seg_grid, jambs = _extract_wall_segs_and_jambs(wall_lines)
+    if not jambs:
+        return []
+
+    sup_segs, sup_grid = _index_opening_support_lines(support_lines)
+    cell_sz = 300.0
     jcell = 800.0
     eff_max_colinear = (
         max(max_colinear_gap_mm, max_supported_colinear_gap_mm) if sup_segs else max_colinear_gap_mm
@@ -661,38 +921,6 @@ def bridge_architectural_openings(
     jamb_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
     for j_i, (_sidx, px, py, _ox, _oy) in enumerate(jambs):
         jamb_grid[(math.floor(px / jcell), math.floor(py / jcell))].append(j_i)
-
-    def _is_clear_span(
-        x0: float, y0: float, x1: float, y1: float, skip_a: int, skip_b: int
-    ) -> bool:
-        """Return True if no existing long wall crosses the middle of the candidate bridge."""
-        span_len = math.hypot(x1 - x0, y1 - y0)
-        if span_len < 100.0:
-            return False
-        # Trim 80 mm off both ends so touching the two endpoint walls isn't flagged as crossing
-        trim = min(80.0 / span_len, 0.25)
-        mx0 = x0 + (x1 - x0) * trim
-        my0 = y0 + (y1 - y0) * trim
-        mx1 = x1 - (x1 - x0) * trim
-        my1 = y1 - (y1 - y0) * trim
-        cand = LineString([(mx0, my0), (mx1, my1)])
-        cx0 = math.floor(min(mx0, mx1) / cell_sz) - 1
-        cx1 = math.floor(max(mx0, mx1) / cell_sz) + 1
-        cy0 = math.floor(min(my0, my1) / cell_sz) - 1
-        cy1 = math.floor(max(my0, my1) / cell_sz) + 1
-        checked: set[int] = {skip_a, skip_b}
-        for gx in range(cx0, cx1 + 1):
-            for gy in range(cy0, cy1 + 1):
-                for sidx in seg_grid.get((gx, gy), ()):
-                    if sidx in checked:
-                        continue
-                    checked.add(sidx)
-                    ax, ay, bx, by, _u, _v, sln = segs[sidx]
-                    if sln < 350.0:
-                        continue
-                    if cand.crosses(LineString([(ax, ay), (bx, by)])):
-                        return False
-        return True
 
     bridges: list[LineString] = []
     seen_bridge_keys: set[tuple[int, int, int, int]] = set()
@@ -704,7 +932,6 @@ def bridge_architectural_openings(
         key = (q0[0], q0[1], q1[0], q1[1]) if q0 <= q1 else (q1[0], q1[1], q0[0], q0[1])
         if key not in seen_bridge_keys:
             seen_bridge_keys.add(key)
-            # Extend 40 mm into each wall so shapely noding joins reliably
             dx, dy = bx - ax, by - ay
             ln = max(math.hypot(dx, dy), 1.0)
             ux, uy = dx / ln, dy / ln
@@ -725,29 +952,25 @@ def bridge_architectural_openings(
                     sidx_b, bx, by, ox_b, oy_b = jambs[j]
                     if sidx_b == sidx_a:
                         continue
-                    # Must point almost directly opposite each other (cos <= -0.99 -> <= 8 deg)
                     if (ox_a * ox_b + oy_a * oy_b) > -0.985:
                         continue
                     vx, vy = bx - ax, by - ay
                     fwd = vx * ox_a + vy * oy_a
                     if not (min_gap_mm <= fwd <= eff_max_colinear):
                         continue
-                    perp = abs(-vy * ox_a + vx * oy_a)
-                    if perp > 140.0:
+                    if abs(-vy * ox_a + vx * oy_a) > 140.0:
                         continue
                     if fwd > max_colinear_gap_mm:
-                        # Wide glazed opening: require real structural walls (>= 350 mm, rejecting
-                        # standalone porch columns) AND collinear glazing/track evidence!
                         if segs[sidx_a][6] < 350.0 or segs[sidx_b][6] < 350.0:
                             continue
-                        if not _has_collinear_opening_support(ax, ay, bx, by):
+                        if not _has_collinear_opening_support(ax, ay, bx, by, sup_segs, sup_grid):
                             continue
                     if fwd < best_gap:
                         best_gap = fwd
                         best_j = j
         if best_j is not None:
             sidx_b, bx, by, _ox_b, _oy_b = jambs[best_j]
-            if _is_clear_span(ax, ay, bx, by, sidx_a, sidx_b):
+            if _is_clear_wall_span(ax, ay, bx, by, sidx_a, sidx_b, segs, seg_grid):
                 _add_bridge(ax, ay, bx, by)
                 bridged_jambs.add(i)
                 bridged_jambs.add(best_j)
@@ -771,12 +994,8 @@ def bridge_architectural_openings(
                         continue
                     checked.add(sidx_b)
                     bx0, by0, bx1, by1, oux, ouy, bln = segs[sidx_b]
-                    if bln < 450.0:
+                    if bln < 450.0 or abs(ox_a * oux + oy_a * ouy) > 0.18:
                         continue
-                    # Must be nearly perpendicular (|dot| <= 0.18 -> 80-100 deg)
-                    if abs(ox_a * oux + oy_a * ouy) > 0.18:
-                        continue
-                    # Ray-segment intersection: P + t*O = B0 + u*(B1 - B0)
                     denom = ox_a * (by1 - by0) - oy_a * (bx1 - bx0)
                     if abs(denom) < 1e-6:
                         continue
@@ -791,9 +1010,15 @@ def bridge_architectural_openings(
                         best_hit = (t_param, hx, hy, sidx_b)
         if best_hit is not None:
             _t, hx, hy, sidx_b = best_hit
-            if _is_clear_span(ax, ay, hx, hy, sidx_a, sidx_b):
+            if _is_clear_wall_span(ax, ay, hx, hy, sidx_a, sidx_b, segs, seg_grid):
                 _add_bridge(ax, ay, hx, hy)
                 bridged_jambs.add(i)
+
+    # Pass 3: Drawn sliding-door/alcove closures spanning between parallel dangling wall stubs
+    for ax, ay, bx, by in _find_parallel_wall_stub_support_bridges(
+        jambs, jamb_grid, sup_segs, segs, seg_grid
+    ):
+        _add_bridge(ax, ay, bx, by)
 
     return bridges
 
@@ -845,6 +1070,68 @@ def _has_full_span_void_x(poly: Polygon, all_lines: list[tuple[Point2D, Point2D]
             else:
                 neg_diags.append(seg)
     return bool(pos_diags and neg_diags)
+
+
+def _prune_titleblock_strip_polygons(
+    polys: list[Polygon],
+    keep_mask: list[bool],
+    bounds_list: list[tuple[float, float, float, float]],
+    global_box: tuple[float, float, float, float, float, float],
+    text_labels: list[tuple[str, Point, str]] | None,
+) -> None:
+    """Reject bottom/right aligned title-block table cells and detached sheet-edge banners."""
+    if sum(keep_mask) < 3:
+        return
+    _g_minx, g_miny, g_maxx, _g_maxy, g_span_x, g_span_y = global_box
+    for i, poly in enumerate(polys):
+        if not keep_mask[i]:
+            continue
+        bx0, by0, bx1, by1 = bounds_list[i]
+        bw, bh = (bx1 - bx0) / 1000.0, (by1 - by0) / 1000.0
+        min_d, max_d = min(bw, bh), max(bw, bh)
+        area_m2 = poly.area / 1_000_000.0
+        is_small_tb_cell = area_m2 <= 6.5 and min_d <= 1.05 and max_d >= 2.2 * min_d
+        is_wide_tb_banner = min_d <= 1.05 and max_d >= 8.0 * min_d
+        if not (is_small_tb_cell or is_wide_tb_banner):
+            continue
+        near_bot = by0 <= g_miny + g_span_y * 0.10
+        near_right = bx1 >= g_maxx - g_span_x * 0.12
+        if not (near_bot or near_right):
+            continue
+        has_tb_text = False
+        has_any_text = False
+        if text_labels:
+            for raw_t, pt, _ in text_labels:
+                if poly.contains(pt):
+                    has_any_text = True
+                    if any(tok in normalize_label(raw_t) for tok in _TITLEBLOCK_HEADER_TOKENS):
+                        has_tb_text = True
+                        break
+        peer_strips = sum(
+            1
+            for j, p2 in enumerate(polys)
+            if i != j
+            and p2.area / 1e6 <= 6.5
+            and min(
+                bounds_list[j][2] - bounds_list[j][0],
+                bounds_list[j][3] - bounds_list[j][1],
+            )
+            <= 1150.0
+            and poly.distance(p2) <= 250.0
+        )
+        touches_interior_room = any(
+            keep_mask[j]
+            and i != j
+            and polys[j].area >= 6_000_000.0
+            and poly.distance(polys[j]) <= 350.0
+            for j in range(len(polys))
+        )
+        if (
+            has_tb_text
+            or (is_small_tb_cell and peer_strips >= 1 and not touches_interior_room)
+            or (is_wide_tb_banner and not touches_interior_room and not has_any_text)
+        ):
+            keep_mask[i] = False
 
 
 def filter_non_room_polygons(
@@ -942,48 +1229,14 @@ def filter_non_room_polygons(
             keep_mask[i] = False
             continue
 
-    # Pass 2: Reject bottom/right aligned title-block table cells along the extreme drawing edge
-    if sum(keep_mask) >= 3:
-        for i, poly in enumerate(polys):
-            if not keep_mask[i]:
-                continue
-            bx0, by0, bx1, by1 = bounds_list[i]
-            bw, bh = (bx1 - bx0) / 1000.0, (by1 - by0) / 1000.0
-            min_d, max_d = min(bw, bh), max(bw, bh)
-            area_m2 = poly.area / 1_000_000.0
-            if area_m2 <= 6.5 and min_d <= 1.05 and max_d >= 2.2 * min_d:
-                near_bot = by0 <= g_miny + g_span_y * 0.10
-                near_right = bx1 >= g_maxx - g_span_x * 0.12
-                if near_bot or near_right:
-                    has_tb_text = False
-                    if text_labels:
-                        for raw_t, pt, _ in text_labels:
-                            if poly.contains(pt) and any(
-                                tok in normalize_label(raw_t) for tok in _TITLEBLOCK_HEADER_TOKENS
-                            ):
-                                has_tb_text = True
-                                break
-                    peer_strips = sum(
-                        1
-                        for j, p2 in enumerate(polys)
-                        if i != j
-                        and p2.area / 1e6 <= 6.5
-                        and min(
-                            bounds_list[j][2] - bounds_list[j][0],
-                            bounds_list[j][3] - bounds_list[j][1],
-                        )
-                        <= 1150.0
-                        and poly.distance(p2) <= 250.0
-                    )
-                    touches_interior_room = any(
-                        keep_mask[j]
-                        and i != j
-                        and polys[j].area >= 6_000_000.0
-                        and poly.distance(polys[j]) <= 350.0
-                        for j in range(len(polys))
-                    )
-                    if has_tb_text or (peer_strips >= 1 and not touches_interior_room):
-                        keep_mask[i] = False
+    # Pass 2: Reject bottom/right aligned title-block table cells & detached banners
+    _prune_titleblock_strip_polygons(
+        polys,
+        keep_mask,
+        bounds_list,
+        (g_minx, g_miny, g_maxx, g_maxy, g_span_x, g_span_y),
+        text_labels,
+    )
 
     # Pass 3: Reject Open-To-Sky / Lightwell diagonal-X void boxes
     # Pre-filter to long diagonal segments (>= 1000 mm) ONCE so dense CAD files stay O(P * D)
@@ -1134,9 +1387,12 @@ def _extract_stair_flight_boxes(
                 if is_cutline_hop:
                     chain.append(k)
                 else:
-                    if len(chain) >= min_treads:
+                    added_primary = (
                         _append_flight_if_valid(chain, items, flights, used)
-                    elif len(chain) >= 3:
+                        if len(chain) >= min_treads
+                        else False
+                    )
+                    if (not added_primary) and len(chain) >= 3:
                         _append_flight_if_valid(
                             chain,
                             items,
@@ -1146,9 +1402,12 @@ def _extract_stair_flight_boxes(
                             min_area_mm2=650_000.0,
                         )
                     chain = [k]
-            if len(chain) >= min_treads:
+            added_primary = (
                 _append_flight_if_valid(chain, items, flights, used)
-            elif len(chain) >= 3:
+                if len(chain) >= min_treads
+                else False
+            )
+            if (not added_primary) and len(chain) >= 3:
                 _append_flight_if_valid(
                     chain, items, short_returns, used, min_run_mm=550.0, min_area_mm2=650_000.0
                 )
@@ -1212,6 +1471,10 @@ def _extract_stair_flight_boxes(
                 )
                 if landing.area <= 4_500_000.0:
                     l_union = unary_union([env, sr_poly, landing])
+                    if not isinstance(l_union, Polygon):
+                        l_union = unary_union(
+                            [env, sr_poly, landing.buffer(150.0, join_style="mitre")]
+                        )
                     if isinstance(l_union, Polygon) and l_union.is_valid:
                         env = l_union
                         break
@@ -1230,32 +1493,32 @@ def _append_flight_if_valid(
     *,
     min_run_mm: float = 850.0,
     min_area_mm2: float = 1_500_000.0,
-) -> None:
+) -> bool:
     """Validate uniform tread pitch and append oriented flight footprint polygon."""
     ns = [items[k][0] for k in chain]
     gaps = [ns[i + 1] - ns[i] for i in range(len(ns) - 1)]
     if not gaps:
-        return
+        return False
     normal_gaps = [g for g in gaps if g <= 400.0]
     if not normal_gaps:
-        return
+        return False
     med_gap = sorted(normal_gaps)[len(normal_gaps) // 2]
     if not (160.0 <= med_gap <= 370.0):
-        return
+        return False
     cutline_gaps = sum(
         1 for g in gaps if g > 400.0 and abs(g - 2.0 * med_gap) <= max(95.0, med_gap * 0.45)
     )
     if cutline_gaps > 1:
-        return
+        return False
     consistent = (
         sum(1 for g in gaps if abs(g - med_gap) <= max(65.0, med_gap * 0.30)) + cutline_gaps
     )
     min_consistent = 2 if len(gaps) <= 3 else max(3, int(len(gaps) * 0.72))
     if consistent < min_consistent:
-        return
+        return False
     run_len = ns[-1] - ns[0]
     if run_len < min_run_mm:
-        return
+        return False
 
     # Construct flight rectangle in (t, n) coordinates transformed back to (x, y)
     ux = items[chain[0]][5]
@@ -1276,6 +1539,78 @@ def _append_flight_if_valid(
         flights.append((poly, ux, uy))
         for k in chain:
             used[k] = True
+        return True
+    return False
+
+
+def _carve_stair_without_interior_hole(
+    host: Polygon, sbox: Polygon
+) -> tuple[BaseGeometry, Polygon]:
+    """Carve stair `sbox` out of `host` without leaving an interior hole in `host`.
+
+    Simple room rings drop interior holes on serialization, causing 100%-overlapping stair rooms.
+    When stair treads sit 30-460 mm inset from adjacent host wall(s) (stringer/balustrade gap),
+    snap ONLY the wall-adjacent face(s) flush to `host.exterior` without inflating open sides.
+    For freestanding interior island stairs > 460 mm from every wall, slice a thin seam to the
+    nearest exterior edge so `host` stays hole-free and `sbox` keeps its exact footprint.
+    """
+    stair_cut = sbox
+    try:
+        carved: BaseGeometry = host.difference(sbox.buffer(20.0))
+    except GEOSException:
+        carved = make_valid(host).difference(make_valid(sbox))
+    if not (isinstance(carved, Polygon) and len(carved.interiors) > 0):
+        return carved, stair_cut
+
+    # Directional flush-snap ONLY along cardinal face(s) within <= 460 mm of host's boundary
+    snapped: BaseGeometry = sbox
+    did_snap = False
+    for dx_dir, dy_dir in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
+        snap_step = 0.0
+        for step in (60.0, 120.0, 180.0, 260.0, 360.0, 460.0):
+            shifted = translate(sbox, xoff=dx_dir * step, yoff=dy_dir * step)
+            if not host.contains(shifted):
+                snap_step = step
+                break
+        if snap_step > 0.0:
+            did_snap = True
+            base_geom = snapped
+            snapped = unary_union(
+                [
+                    base_geom,
+                    translate(
+                        base_geom, xoff=dx_dir * snap_step * 0.5, yoff=dy_dir * snap_step * 0.5
+                    ),
+                    translate(base_geom, xoff=dx_dir * snap_step, yoff=dy_dir * snap_step),
+                ]
+            )
+    if did_snap:
+        try:
+            snapped_in = host.intersection(snapped)
+            flushed = host.difference(snapped.buffer(5.0))
+        except GEOSException:
+            snapped_in = sbox
+            flushed = carved
+        if (isinstance(flushed, Polygon) and len(flushed.interiors) == 0) or isinstance(
+            flushed, MultiPolygon
+        ):
+            if isinstance(snapped_in, Polygon) and snapped_in.is_valid:
+                stair_cut = snapped_in
+            return flushed, stair_cut
+
+    # Fallback for freestanding island staircases > 460 mm from every wall: thin exterior seam
+    try:
+        pt_s, pt_h = nearest_points(sbox, host.exterior)
+        seam = LineString([pt_s, pt_h])
+        if seam.length > 0.0:
+            slit_cut = host.difference(unary_union([sbox.buffer(20.0), seam.buffer(25.0)]))
+            if (isinstance(slit_cut, Polygon) and len(slit_cut.interiors) == 0) or isinstance(
+                slit_cut, MultiPolygon
+            ):
+                return slit_cut, sbox
+    except GEOSException:
+        pass
+    return carved, stair_cut
 
 
 def integrate_detected_stairwells(
@@ -1364,25 +1699,31 @@ def integrate_detected_stairwells(
             and best_inter >= sbox.area * 0.55
             and host_area_m2 - sbox_area_m2 >= 6.0
         ):
-            try:
-                carved = host.difference(sbox.buffer(20.0))
-            except GEOSException:
-                carved = make_valid(host).difference(make_valid(sbox))
+            carved, stair_cut = _carve_stair_without_interior_hole(host, sbox)
             if isinstance(carved, MultiPolygon):
                 parts = [
-                    g for g in carved.geoms if isinstance(g, Polygon) and g.area >= 2_500_000.0
+                    g
+                    for g in carved.geoms
+                    if isinstance(g, Polygon) and g.area >= 2_500_000.0 and len(g.interiors) == 0
                 ]
                 if parts:
                     carved = max(parts, key=lambda g: g.area)
-            if isinstance(carved, Polygon) and carved.is_valid and carved.area >= 4_000_000.0:
+            if (
+                isinstance(carved, Polygon)
+                and carved.is_valid
+                and len(carved.interiors) == 0
+                and carved.area >= 4_000_000.0
+            ):
                 # If carving left only a thin U/C-wrapper skin around the stair, replace host
                 carved_sol = carved.area / max(carved.convex_hull.area, 1.0)
-                if carved_sol < 0.42 and carved.convex_hull.contains(sbox.representative_point()):
-                    updated[best_idx] = sbox
+                if carved_sol < 0.42 and carved.convex_hull.contains(
+                    stair_cut.representative_point()
+                ):
+                    updated[best_idx] = stair_cut
                     locked_stair_indices.add(best_idx)
                 else:
                     updated[best_idx] = carved
-                    new_stairs.append(sbox)
+                    new_stairs.append(stair_cut)
 
     return StairEnclosureResult(
         locked_room_indices=locked_stair_indices,

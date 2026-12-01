@@ -663,16 +663,23 @@ def _polygonize_rooms_from_walls(
             for p in _extract_wall_cavities(lines, buffer_mm=480.0, subtract_thin_mm=80.0)
             if not _is_wall_cavity_sliver(p)
         ]
-        raw_area = sum(p.area for p in raw_polys)
-        bridged_area = sum(p.area for p in bridged)
-        improved_count = len(bridged) > len(raw_polys) and (
+        ref_lines = all_lines if all_lines is not None else clean_walls
+        bridged_clean = filter_non_room_polygons(
+            bridged, all_lines=ref_lines, text_labels=text_labels
+        )
+        raw_clean = filter_non_room_polygons(
+            raw_polys, all_lines=ref_lines, text_labels=text_labels
+        )
+        raw_area = sum(p.area for p in raw_clean)
+        bridged_area = sum(p.area for p in bridged_clean)
+        improved_count = len(bridged_clean) > len(raw_clean) and (
             raw_area <= 0.0 or bridged_area >= 0.70 * raw_area
         )
         improved_area = (
-            not has_doors and len(bridged) >= 2 and bridged_area > max(raw_area * 1.35, 10e6)
+            not has_doors and len(bridged_clean) >= 2 and bridged_area > max(raw_area * 1.35, 10e6)
         )
         if improved_count or improved_area:
-            raw_polys = bridged
+            raw_polys = bridged_clean
             if flags is not None:
                 flags.append(
                     ReviewFlag(
@@ -681,7 +688,7 @@ def _polygonize_rooms_from_walls(
                         category="geometry",
                         message=(
                             f"Bridged open/doorless partition gaps (<= 960 mm) morphologically "
-                            f"to separate {len(bridged)} enclosed room polygon(s). "
+                            f"to separate {len(bridged_clean)} enclosed room polygon(s). "
                             "Verify room boundaries."
                         ),
                     )

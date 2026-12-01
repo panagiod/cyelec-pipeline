@@ -370,12 +370,13 @@ def _build_board_ac_shutter_appliance_circuits(
             )
 
     mu_pol = kb.circuit_rules.multi_unit_appliance_policy
+    min_kitchen_m2 = 2.5 if floor_prefix else mu_pol.min_distinct_kitchen_area_m2
     for room in rooms:
         rt = tmpl_std.rooms[room.normalized_type]
         is_per_unit_res_room = (not is_commercial) and (
             (
                 room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
-                and room.area_m2 >= mu_pol.min_distinct_kitchen_area_m2
+                and room.area_m2 >= min_kitchen_m2
             )
             or (
                 room.normalized_type == RoomType.UTILITY
@@ -401,9 +402,8 @@ def _build_board_ac_shutter_appliance_circuits(
                     if room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
                     else mu_pol.max_residential_utility_units
                 )
-                prior_units = sum(
-                    1 for k in emitted_keys if k == app.key or k.startswith(f"{app.key}@")
-                )
+                scoped_prior = sum(1 for k in emitted_keys if k.startswith(f"{app.key}@"))
+                prior_units = scoped_prior if scoped_prior > 0 else int(app.key in emitted_keys)
                 emit_key = f"{app.key}@{room.id}"
                 if prior_units >= unit_limit or emit_key in emitted_keys:
                     continue

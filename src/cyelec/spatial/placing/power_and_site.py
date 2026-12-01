@@ -152,10 +152,12 @@ def _place_room_sockets_hvac_appliances(
 
     # 5. Dedicated Appliance Outlets + Cyprus Control Switches (multi-unit aware per Knowledge DB)
     mu_pol = kb.circuit_rules.multi_unit_appliance_policy
+    is_multistorey_bldg = bool(building.sub_boards) or len({r.floor for r in building.rooms}) >= 2
+    min_kitchen_m2 = 2.5 if is_multistorey_bldg else mu_pol.min_distinct_kitchen_area_m2
     is_per_unit_res_room = (not is_comm) and (
         (
             room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
-            and room.area_m2 >= mu_pol.min_distinct_kitchen_area_m2
+            and room.area_m2 >= min_kitchen_m2
         )
         or (
             room.normalized_type == RoomType.UTILITY
@@ -176,9 +178,8 @@ def _place_room_sockets_hvac_appliances(
                 if room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
                 else mu_pol.max_residential_utility_units
             )
-            prior_units = sum(
-                1 for k in emitted_appliance_keys if k == a.key or k.startswith(f"{a.key}@")
-            )
+            scoped_prior = sum(1 for k in emitted_appliance_keys if k.startswith(f"{a.key}@"))
+            prior_units = scoped_prior if scoped_prior > 0 else int(a.key in emitted_appliance_keys)
             scoped_key = f"{a.key}@{room.id}"
             if prior_units >= unit_limit or scoped_key in emitted_appliance_keys:
                 continue

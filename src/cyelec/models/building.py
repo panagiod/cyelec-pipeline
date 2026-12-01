@@ -222,6 +222,7 @@ class BuildingModel(BaseModel):
     source_sha256: str | None = None
     source_unit_scale_to_mm: float = Field(default=1.0, gt=0.0)
     floor_underlays: list[FloorUnderlayRef] = Field(default_factory=list)
+    arch_underlay_lines: list[tuple[Point2D, Point2D]] = Field(default_factory=list)
 
 
 class DxfLayerMapping(BaseModel):

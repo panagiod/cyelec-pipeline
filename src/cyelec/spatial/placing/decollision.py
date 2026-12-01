@@ -129,7 +129,12 @@ def _decollide_ceiling_devices(
         x0, y0 = dev.location_mm.x_mm, dev.location_mm.y_mm
         same_flr = [(ax, ay) for ax, ay, af in accepted_ceiling if af == flr]
 
-        if dev.device_type in (DeviceType.LUMINAIRE, DeviceType.PENDANT_LIGHT):
+        if dev.device_type == DeviceType.LUMINAIRE:
+            accepted_ceiling.append((x0, y0, flr))
+            continue
+        if dev.device_type == DeviceType.PENDANT_LIGHT and (
+            not same_flr or min(math.hypot(x0 - ax, y0 - ay) for ax, ay in same_flr) >= 150.0
+        ):
             accepted_ceiling.append((x0, y0, flr))
             continue
 

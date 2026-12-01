@@ -204,11 +204,15 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
 
     if brief.include_kitchen_fcus:
         mu_pol = kb.circuit_rules.multi_unit_appliance_policy
+        is_multistorey_bldg = (
+            bool(building.sub_boards) or len({r.floor for r in building.rooms}) >= 2
+        )
+        min_kitchen_m2 = 2.5 if is_multistorey_bldg else mu_pol.min_distinct_kitchen_area_m2
         kitchens = [
             r
             for r in building.rooms
             if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
-            and r.area_m2 >= mu_pol.min_distinct_kitchen_area_m2
+            and r.area_m2 >= min_kitchen_m2
         ][: mu_pol.max_residential_kitchen_units]
         if not kitchens:
             fallback_k = next(

@@ -17,7 +17,10 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
-from shapely.geometry import Point, Polygon
+from shapely import GEOSException
+from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import box as shapely_box
+from shapely.ops import polygonize, snap, unary_union
 
 from cyelec.models.building import Point2D, RoomType
 from cyelec.standards_loader import normalize_label
@@ -843,3 +846,114 @@ def detect_room_vector_signs(
             signs.extend(_detect_rect_based_signs(rects, in_segs, in_circles, in_arcs, room_poly))
 
     return signs
+
+
+def extract_wet_room_vector_fixtures(
+    room_poly: Polygon,
+    *,
+    lines: list[tuple[Point2D, Point2D]],
+    door_points: list[Point] | None = None,
+) -> list[tuple[Literal["bathtub", "shower_tray"], Polygon]]:
+    """Recover drawn bathtub or shower tray polygons inside a wet room from raw vector lines.
+
+    Handles both (1) closed 4-sided fixture rectangles and (2) wall-to-wall alcove / L-corner
+    kerb or glass-screen divider lines bounding a rectangular bathtub (1300-2150 x 600-1050 mm)
+    or shower tray (680-1350 x 680-1350 mm), while rejecting doorway entry zones.
+    """
+    area_m2 = room_poly.area / 1_000_000.0
+    if not (1.5 <= area_m2 <= 22.0):
+        return []
+
+    minx, miny, maxx, maxy = room_poly.bounds
+    pad = 100.0
+    padded = room_poly.buffer(95.0)
+    in_segs: list[tuple[float, float, float, float]] = []
+    dividers: list[LineString] = []
+    for p0, p1 in lines:
+        if (
+            max(p0.x_mm, p1.x_mm) < minx - pad
+            or min(p0.x_mm, p1.x_mm) > maxx + pad
+            or max(p0.y_mm, p1.y_mm) < miny - pad
+            or min(p0.y_mm, p1.y_mm) > maxy + pad
+        ):
+            continue
+        ln = math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm)
+        if ln < 120.0:
+            continue
+        pt0 = Point(p0.x_mm, p0.y_mm)
+        pt1 = Point(p1.x_mm, p1.y_mm)
+        if not (padded.contains(pt0) and padded.contains(pt1)):
+            continue
+        in_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm))
+        if ln >= 620.0:
+            mid = Point((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5)
+            if room_poly.contains(mid) and float(room_poly.exterior.distance(mid)) >= 220.0:
+                dividers.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
+        if len(in_segs) >= 450:
+            break
+
+    doors_chk = door_points or []
+
+    def _hits_door(poly: Polygon) -> bool:
+        buf = poly.buffer(120.0)
+        return any(buf.contains(dp) for dp in doors_chk)
+
+    candidates: list[tuple[Literal["bathtub", "shower_tray"], Polygon]] = []
+
+    # Step 1: Closed axis-aligned fixture rectangles hugging a bathroom wall
+    if len(in_segs) >= 4:
+        for r in _extract_axis_rectangles(in_segs):
+            rbox = shapely_box(r.minx, r.miny, r.maxx, r.maxy)
+            if rbox.area > room_poly.area * 0.58 or rbox.area < 450_000.0:
+                continue
+            if float(room_poly.exterior.distance(Point(r.cx, r.cy))) > r.short * 0.72:
+                continue
+            if _hits_door(rbox):
+                continue
+            if 580.0 <= r.short <= 1050.0 and 1350.0 <= r.long <= 2050.0:
+                candidates.append(("bathtub", rbox))
+            elif 680.0 <= r.short <= 1300.0 and 680.0 <= r.long <= 1350.0:
+                candidates.append(("shower_tray", rbox))
+
+    # Step 2: Wall-to-wall alcove / L-corner shower or tub partition lines
+    if not candidates and dividers:
+        try:
+            merged = unary_union([room_poly.exterior, *dividers[:40]])
+            noded = unary_union(snap(merged, merged, 45.0))
+            sub_polys = [p for p in polygonize(noded) if isinstance(p, Polygon) and p.is_valid]
+        except GEOSException:
+            sub_polys = []
+
+        for sp in sub_polys:
+            if not (480_000.0 <= sp.area <= room_poly.area * 0.58):
+                continue
+            if not room_poly.buffer(40.0).contains(sp.representative_point()):
+                continue
+            mrr = sp.minimum_rotated_rectangle
+            if (sp.area / max(mrr.area, 1.0)) < 0.85:
+                continue
+            if _hits_door(sp):
+                continue
+            sminx, sminy, smaxx, smaxy = sp.bounds
+            short_d, long_d = sorted((smaxx - sminx, smaxy - sminy))
+            if 620.0 <= short_d <= 1050.0 and 1300.0 <= long_d <= 2150.0:
+                candidates.append(("bathtub", sp))
+            elif 680.0 <= short_d <= 1300.0 and 680.0 <= long_d <= 1350.0:
+                candidates.append(("shower_tray", sp))
+
+    if not candidates:
+        return []
+
+    # Prioritize bathtubs over shower trays, then tightest standard alcove; deduplicate overlaps
+    candidates.sort(key=lambda item: (0 if item[0] == "bathtub" else 1, item[1].area))
+    selected: list[tuple[Literal["bathtub", "shower_tray"], Polygon]] = []
+    for ftype, fpoly in candidates:
+        if any(
+            fpoly.intersects(ep) and fpoly.intersection(ep).area >= min(fpoly.area, ep.area) * 0.30
+            for _, ep in selected
+        ):
+            continue
+        selected.append((ftype, fpoly))
+        if len(selected) >= 2:
+            break
+    return selected
