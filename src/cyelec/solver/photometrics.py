@@ -158,9 +158,15 @@ def evaluate_room_photometrics_2d(
 
     minx, miny, maxx, maxy = eval_poly.bounds
     step = grid_step_mm
-    # Keep large commercial halls fast (<2500 grid points per room) while retaining crisp resolution
+    # Keep large commercial halls & extreme polygons fast and OOM-proof (<=2500 grid points/room)
     if room.area_m2 > 120.0:
         step = max(grid_step_mm, 500.0)
+    span_x = max(float(maxx - minx), 1.0)
+    span_y = max(float(maxy - miny), 1.0)
+    max_grid_cells = 2500.0
+    if (span_x / step) * (span_y / step) > max_grid_cells:
+        step = max(step, math.sqrt((span_x * span_y) / max_grid_cells))
+    step = max(step, span_x / 500.0, span_y / 500.0)
 
     gx = np.arange(minx + step * 0.5, maxx, step, dtype=np.float64)
     gy = np.arange(miny + step * 0.5, maxy, step, dtype=np.float64)

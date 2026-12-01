@@ -37,6 +37,9 @@ def _repair_latin1_gbk_text(text: str) -> str:
 
 def _decode_dxf_bytes(raw: bytes) -> tuple[str, bool]:
     """Decode ASCII/UTF-8/legacy-codepage DXF bytes safely without UnicodeDecodeError."""
+    had_bom = raw.startswith(b"\xef\xbb\xbf")
+    if had_bom:
+        raw = raw[3:]
     header = raw[:4096]
     is_gbk = b"ANSI_936" in header
     try:
@@ -45,7 +48,7 @@ def _decode_dxf_bytes(raw: bytes) -> tuple[str, bool]:
             repaired = _repair_latin1_gbk_text(utf_text)
             if repaired != utf_text:
                 return repaired, True
-        return utf_text, False
+        return utf_text, had_bom
     except UnicodeDecodeError:
         pass
     if is_gbk:
@@ -380,7 +383,7 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
 
     try:
         return read_dxf(str(dxf_path)), False, 0
-    except (DXFError, UnicodeDecodeError, ValueError) as primary_exc:
+    except (DXFError, UnicodeDecodeError, ValueError, OSError) as primary_exc:
         _logger.debug("Primary ezdxf.readfile failed on '%s': %s", dxf_path.name, primary_exc)
 
     # Suppress verbose duplicate-handle log floods from ezdxf during recovery

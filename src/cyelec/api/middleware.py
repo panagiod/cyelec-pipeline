@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import time
 import uuid
@@ -16,6 +17,7 @@ from cyelec.api.context import AppContext
 from cyelec.api.workers import SAFE_ID_RE, env_flag, security_headers
 from cyelec.saas.auth import AuthPrincipal, Role, verify_access_token
 
+_logger = logging.getLogger("cyelec.api")
 _MAX_RATE_BUCKETS = 4096
 
 _PUBLIC_V1_PATHS = frozenset(
@@ -316,7 +318,26 @@ def register_security_middleware(api: FastAPI, ctx: AppContext) -> None:
         if quota_err is not None:
             return quota_err
 
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            _logger.exception(
+                "Unhandled exception on %s %s [req_id=%s]: %s",
+                request.method,
+                path,
+                req_id,
+                exc,
+            )
+            return _error_response(
+                500,
+                (
+                    f"Server error ({type(exc).__name__}) while processing "
+                    f"{path} [ref: {req_id[:8]}]. Please verify the uploaded file format/units "
+                    "or try exporting as AutoCAD R2018 ASCII .dxf."
+                ),
+                req_id,
+                is_https=is_https,
+            )
 
         if is_solve_route and quota_tid is not None and 200 <= response.status_code < 300:
             new_used = await anyio.to_thread.run_sync(

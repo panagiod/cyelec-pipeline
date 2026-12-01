@@ -437,6 +437,33 @@ export async function solveBenchmarkApi(
   })
 }
 
+const LAYER_ROLE_ALIASES: Record<string, string> = {
+  rooms: 'rooms',
+  room: 'rooms',
+  walls: 'walls',
+  wall: 'walls',
+  doors: 'doors',
+  door: 'doors',
+  windows: 'windows',
+  window: 'windows',
+  fixtures: 'fixtures',
+  fixture: 'fixtures',
+  text: 'text',
+  room_label: 'text',
+  db: 'db',
+}
+
+function buildLayerMappingPayload(layerChoices: Record<string, string>): Record<string, string[]> {
+  const grouped: Record<string, string[]> = {}
+  for (const [layerName, rawRole] of Object.entries(layerChoices)) {
+    const role = LAYER_ROLE_ALIASES[rawRole]
+    if (!role) continue
+    if (!grouped[role]) grouped[role] = []
+    grouped[role].push(layerName)
+  }
+  return grouped
+}
+
 export async function solveCadFilesApi(
   files: File[],
   floorRows: FloorRowSpec[],
@@ -446,9 +473,7 @@ export async function solveCadFilesApi(
   signal?: AbortSignal,
 ): Promise<{ data: SolvePreviewEnvelope; processTimeMs: string }> {
   const fd = new FormData()
-  const layerMapping = Object.fromEntries(
-    Object.entries(layerChoices).filter(([, role]) => role && role !== 'auto'),
-  )
+  const layerMapping = buildLayerMappingPayload(layerChoices)
   if (files.length > 1) {
     for (const fl of files) fd.append('files', fl)
     fd.append(
@@ -499,6 +524,7 @@ export async function downloadBundleApi(
     })
   } else if (mode.files.length > 1) {
     const fd = new FormData()
+    const layerMapping = buildLayerMappingPayload(mode.layerChoices)
     for (const fl of mode.files) fd.append('files', fl)
     fd.append('floors_json', JSON.stringify(mode.floorRows.map((r, i) => r.floor || `${i}F`)))
     const submains: Record<string, number> = {}
@@ -507,6 +533,9 @@ export async function downloadBundleApi(
     })
     fd.append('submain_lengths_json', JSON.stringify(submains))
     fd.append('overrides_json', JSON.stringify(overrides))
+    if (Object.keys(layerMapping).length > 0) {
+      fd.append('layer_mapping_json', JSON.stringify(layerMapping))
+    }
     resp = await fetch('/v1/solve/dxf/multifloor/bundle', {
       method: 'POST',
       headers: buildAuthHeaders(session, false),
@@ -514,8 +543,12 @@ export async function downloadBundleApi(
     })
   } else {
     const fd = new FormData()
+    const layerMapping = buildLayerMappingPayload(mode.layerChoices)
     await appendFileOrStagedUpload(fd, mode.files[0], session)
     fd.append('overrides_json', JSON.stringify(overrides))
+    if (Object.keys(layerMapping).length > 0) {
+      fd.append('layer_mapping_json', JSON.stringify(layerMapping))
+    }
     resp = await fetch('/v1/solve/dxf/bundle', {
       method: 'POST',
       headers: buildAuthHeaders(session, false),

@@ -89,13 +89,33 @@ def is_ifc_available() -> bool:
     return importlib.util.find_spec("ifcopenshell") is not None
 
 
+_CAD_CLIENT_EXC_NAMES: frozenset[str] = frozenset(
+    {
+        "DXFError",
+        "GEOSException",
+        "TopologicalError",
+        "PdfiumError",
+        "UnidentifiedImageError",
+        "TimeoutExpired",
+        "ValidationError",
+    }
+)
+
+
 def _is_cad_client_error(exc: Exception) -> bool:
-    """Return True if an exception represents an invalid uploaded CAD/BIM file error."""
-    return isinstance(exc, (ValueError, ImportError, OSError)) or type(exc).__name__ == "DXFError"
+    """Return True if an exception represents an invalid or unprocessable uploaded CAD/BIM file."""
+    if isinstance(exc, (ValueError, ImportError, OSError, MemoryError)):
+        return True
+    return any(cls.__name__ in _CAD_CLIENT_EXC_NAMES for cls in type(exc).__mro__)
 
 
 def sanitize_client_error(exc: Exception) -> str:
     """Strip temporary filesystem paths before returning validation errors to HTTP callers."""
+    if isinstance(exc, MemoryError):
+        return (
+            "Uploaded CAD/BIM file exceeded available processing memory. "
+            "Check drawing scale/units ($INSUNITS) or purge unused blocks/hatches and retry."
+        )
     if isinstance(exc, OSError):
         return "Failed to read or parse uploaded CAD file."
     msg = _TMP_PATH_RE.sub("<uploaded_file>", str(exc))
@@ -314,8 +334,8 @@ def render_preview_envelope_sync(tenant_id: str, p2: Phase2DesignResult) -> Solv
 async def render_preview_envelope_async(
     tenant_id: str, p2: Phase2DesignResult
 ) -> SolvePreviewEnvelope:
-    """Offload preview SVG generation to a worker thread to keep the event loop responsive."""
-    return await anyio.to_thread.run_sync(render_preview_envelope_sync, tenant_id, p2)
+    """Offload preview SVG generation to a worker thread with clean CAD error mapping."""
+    return await run_cad_sync(render_preview_envelope_sync, tenant_id, p2)
 
 
 def _resolve_bundle_concurrency_limit() -> int:

@@ -41,6 +41,7 @@ interface ResultsWorkspaceProps {
   isDirty: boolean
   isSolving?: boolean
   hasSolvedUpload?: boolean
+  solveError?: string | null
   primaryButtonText?: string
   primaryDisabled?: boolean
   session: AuthSession
@@ -127,6 +128,7 @@ export function ResultsWorkspace({
   isDirty,
   isSolving = false,
   hasSolvedUpload = false,
+  solveError = null,
   primaryButtonText,
   primaryDisabled = false,
   session,
@@ -880,6 +882,7 @@ export function ResultsWorkspace({
               data={data}
               isSolving={isSolving}
               hasSolvedUpload={hasSolvedUpload}
+              solveError={solveError}
               primaryButtonText={primaryButtonText}
               primaryDisabled={primaryDisabled}
               onPrimaryAction={onApplyOverrides}

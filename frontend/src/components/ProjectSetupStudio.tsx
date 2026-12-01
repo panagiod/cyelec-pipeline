@@ -11,7 +11,7 @@ import type {
 } from '../types/cyelec'
 import { InfoBadge, RichTooltip } from './RichTooltip'
 
-const LAYER_ROLES = ['auto', 'wall', 'room_label', 'door', 'window', 'db', 'fixture', 'ignore']
+const LAYER_ROLES = ['auto', 'rooms', 'walls', 'doors', 'windows', 'fixtures', 'text', 'db']
 
 interface ProjectSetupStudioProps {
   config: CyElecBootstrapConfig
@@ -22,6 +22,7 @@ interface ProjectSetupStudioProps {
   data: SolvePreviewEnvelope | null
   isSolving?: boolean
   hasSolvedUpload?: boolean
+  solveError?: string | null
   primaryButtonText?: string
   primaryDisabled?: boolean
   onPrimaryAction?: () => void
@@ -112,6 +113,7 @@ export function ProjectSetupStudio({
   data,
   isSolving = false,
   hasSolvedUpload = false,
+  solveError = null,
   primaryButtonText,
   primaryDisabled = false,
   onPrimaryAction,
@@ -416,6 +418,17 @@ export function ProjectSetupStudio({
             <div id="cadPreflightAlert" className="alert-card alert-err">
               <strong>PDF Error</strong>
               <span>{stage.message}</span>
+            </div>
+          )}
+
+          {solveError && stage.kind !== 'pdf_error' && (
+            <div id="uploadErrorAlert" className="alert-card alert-err" role="alert">
+              <strong>
+                {isEl
+                  ? 'Η δημιουργία σχεδίων δεν ολοκληρώθηκε'
+                  : 'Plan generation could not complete'}
+              </strong>
+              <span>{solveError}</span>
             </div>
           )}
 

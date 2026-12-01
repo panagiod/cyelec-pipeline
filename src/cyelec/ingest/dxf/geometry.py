@@ -223,7 +223,11 @@ def _infer_unit_scale(
         # metric millimetre drawings (e.g. '3000 X 4000' room dimensions, span > 6000 units).
         if insunits == 1 and raw_extents_max > 6000.0:
             has_mm_text = any(_METRIC_MM_DIM_RE.search(t) for t in (sample_texts or ()))
-            if has_mm_text or median_arc >= 500.0:
+            if (
+                has_mm_text
+                or median_arc >= 500.0
+                or (raw_extents_max > 12_000.0 and not (18.0 <= median_arc <= 48.0))
+            ):
                 flags.append(
                     ReviewFlag(
                         code="DXF_SCALE_AUTO_CORRECTED",
@@ -296,6 +300,49 @@ def _infer_unit_scale(
                 )
             )
             return 1000.0
+
+        # Drawings drafted in mm occasionally declare $INSUNITS=5 (cm), inflating a 30 m building
+        # into 300 m (or showing >=450-unit door arcs). Auto-correct back to millimetres.
+        if insunits == 5 and (median_arc >= 450.0 or raw_extents_max > 25_000.0):
+            flags.append(
+                ReviewFlag(
+                    code="DXF_SCALE_AUTO_CORRECTED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"DXF declared $INSUNITS=5 (cm) but building span is "
+                        f"{raw_extents_max:.0f} units (median door arc {median_arc:.0f}); "
+                        "auto-corrected to millimetres (1 mm/unit). Verify drawing scale."
+                    ),
+                )
+            )
+            return 1.0
+
+        # AutoCAD / ArchiCAD / FreeCAD / ezdxf templates frequently declare $INSUNITS=6 (metres)
+        # while the floorplan is actually drafted in millimetres or centimetres (e.g. 2500-60000
+        # raw units -> 2.5-60 km if scaled by 1000!). Auto-correct when span > 600 m or arcs >= 40.
+        if insunits == 6 and (raw_extents_max > 600.0 or median_arc >= 40.0):
+            has_mm_text = any(_METRIC_MM_DIM_RE.search(t) for t in (sample_texts or ()))
+            if median_arc >= 450.0 or raw_extents_max >= 2500.0 or has_mm_text:
+                corr_scale, corr_name = 1.0, "millimetres"
+            elif 40.0 <= median_arc < 450.0 or raw_extents_max < 2500.0:
+                corr_scale, corr_name = 10.0, "centimetres"
+            else:
+                corr_scale, corr_name = 1.0, "millimetres"
+            flags.append(
+                ReviewFlag(
+                    code="DXF_SCALE_AUTO_CORRECTED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"DXF declared $INSUNITS=6 (metres) but building span is "
+                        f"{raw_extents_max:.0f} units (median door arc {median_arc:.1f}); "
+                        f"auto-corrected to {corr_name} ({corr_scale:g} mm/unit). "
+                        "Verify drawing scale."
+                    ),
+                )
+            )
+            return corr_scale
 
         # Sanity check: real architectural buildings span >= 3000 mm (3.0 m).
         # AutoCAD files often leave $INSUNITS=4 (mm) even when drawn in inches, cm, or metres.

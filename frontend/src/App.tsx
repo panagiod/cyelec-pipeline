@@ -1014,6 +1014,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           isDirty={isDirty}
           isSolving={isSolving}
           hasSolvedUpload={hasSolvedUpload}
+          solveError={status.tone === 'err' ? status.msg : null}
           primaryButtonText={primaryButtonText}
           primaryDisabled={primaryAction.disabled}
           session={session}

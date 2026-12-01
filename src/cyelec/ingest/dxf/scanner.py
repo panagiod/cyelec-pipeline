@@ -10,6 +10,7 @@ from ezdxf.document import Drawing
 from ezdxf.entities.dxfgfx import DXFGraphic
 from ezdxf.entities.insert import Insert
 from ezdxf.entities.lwpolyline import LWPolyline
+from ezdxf.entities.polyline import Polyline
 from ezdxf.entities.spline import Spline
 from shapely.geometry import Point, Polygon
 
@@ -187,6 +188,14 @@ def _compute_dxf_scale(
                 top_ys.extend(ey)
         elif isinstance(ent, LWPolyline):
             for fx, fy in _lwpolyline_points_wcs(ent, scale=1.0):
+                all_xs.append(fx)
+                all_ys.append(fy)
+                if block_hint is None:
+                    top_xs.append(fx)
+                    top_ys.append(fy)
+        elif isinstance(ent, Polyline):
+            for v in ent.vertices:
+                fx, fy = float(v.dxf.location.x), float(v.dxf.location.y)
                 all_xs.append(fx)
                 all_ys.append(fy)
                 if block_hint is None:

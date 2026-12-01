@@ -143,4 +143,52 @@ describe('Clean Guided Upload Path & Default Demo Dismissal', () => {
       expect(document.querySelectorAll('[data-demo-card]')).toHaveLength(4)
     })
   })
+
+  it('sends role-grouped DxfLayerMapping JSON and displays inline #uploadErrorAlert on solve failure', async () => {
+    let capturedLayerMapping: string | null = null
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/v1/solve/benchmark/')) return makeSolveResp('3-Bed Cyprus Apartment', 120, 11)
+      if (url.includes('/v1/dxf/layers')) {
+        return new Response(
+          JSON.stringify({
+            layers: [{ layer_name: 'MY_CUSTOM_WALLS', entity_count: 55, inferred_role: 'unknown' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/v1/solve/dxf/preview')) {
+        const body = init?.body as FormData | undefined
+        capturedLayerMapping = (body?.get('layer_mapping_json') as string | null) ?? null
+        return new Response(
+          JSON.stringify({ detail: 'No closed room polygons found in custom layers.' }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`)
+    })
+
+    render(<App initialConfig={TEST_CFG} />)
+    await waitFor(() => expect(document.getElementById('demoStrip')).toBeInTheDocument())
+
+    const fileInput = document.getElementById('dxfFile') as HTMLInputElement
+    const dxfFile = new File(['0\nEOF\n'], 'custom_house.dxf', { type: 'application/octet-stream' })
+    fireEvent.change(fileInput, { target: { files: [dxfFile] } })
+
+    await waitFor(() => {
+      expect(document.getElementById('layerWizard')).toBeInTheDocument()
+    })
+
+    const selectEl = document.querySelector('#layerWizard select') as HTMLSelectElement
+    fireEvent.change(selectEl, { target: { value: 'walls' } })
+    fireEvent.click(document.getElementById('btnGenerateUploadedPlan') as HTMLButtonElement)
+
+    await waitFor(() => {
+      expect(document.getElementById('uploadErrorAlert')).toBeInTheDocument()
+      expect(document.getElementById('uploadErrorAlert')?.textContent).toContain(
+        'No closed room polygons found in custom layers.',
+      )
+    })
+    expect(capturedLayerMapping).toBe(JSON.stringify({ walls: ['MY_CUSTOM_WALLS'] }))
+  })
 })

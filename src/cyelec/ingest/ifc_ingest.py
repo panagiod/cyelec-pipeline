@@ -519,7 +519,12 @@ def ingest_ifc(
 
     std = standards or load_standards(standards_dir)
     sha256 = hashlib.sha256(ifc_path.read_bytes()).hexdigest()
-    ifc_file = ifcopenshell.open(str(ifc_path))
+    try:
+        ifc_file = ifcopenshell.open(str(ifc_path))
+    except Exception as exc:
+        raise ValueError(
+            f"Uploaded IFC '{ifc_path.name}' is corrupted or unreadable: {exc}"
+        ) from exc
 
     unit_scale_m = float(ifcopenshell.util.unit.calculate_unit_scale(ifc_file))
     to_mm = unit_scale_m * 1000.0

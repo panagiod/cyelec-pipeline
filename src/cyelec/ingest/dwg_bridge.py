@@ -26,14 +26,22 @@ def is_dwg_converter_available() -> bool:
 
 
 def _run_converter_cmd(cmd: list[str], timeout_s: float) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # nosec B603
-        cmd,
-        shell=False,
-        capture_output=True,
-        text=False,
-        timeout=timeout_s,
-        check=False,
-    )
+    try:
+        return subprocess.run(  # nosec B603
+            cmd,
+            shell=False,
+            capture_output=True,
+            text=False,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        tool_name = Path(cmd[0]).name if cmd else "dwg converter"
+        raise ValueError(
+            f"DWG-to-DXF conversion via '{tool_name}' timed out after {int(timeout_s)}s. "
+            "Export the drawing as AutoCAD R2018 ASCII .dxf (or purge unused blocks/hatches) "
+            "and retry."
+        ) from exc
 
 
 def convert_dwg_to_dxf(
