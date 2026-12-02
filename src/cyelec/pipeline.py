@@ -85,12 +85,14 @@ from cyelec.spatial.placement import build_switch_legs, place_electrical_devices
 from cyelec.spatial.router import route_circuits
 from cyelec.spatial.wet_zones import compute_building_wet_zones
 from cyelec.standards_loader import StandardsBundle, load_standards
+from cyelec.text_clean import sanitize_model_utf8
 
 
 def _compute_input_sha256(building: BuildingModel) -> str:
     if building.source_sha256:
         return building.source_sha256
-    canonical = building.model_dump_json(exclude_none=True).encode("utf-8")
+    clean_building = sanitize_model_utf8(building)
+    canonical = clean_building.model_dump_json(exclude_none=True).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
 
 
@@ -1120,7 +1122,7 @@ def run_phase2_pipeline(
     )
     design = design.model_copy(update={"boq": refreshed_boq})
 
-    return Phase2DesignResult(design=design, spatial=spatial)
+    return sanitize_model_utf8(Phase2DesignResult(design=design, spatial=spatial))
 
 
 def export_phase1_deliverables(

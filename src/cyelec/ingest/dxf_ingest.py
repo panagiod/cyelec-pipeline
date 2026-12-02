@@ -42,6 +42,7 @@ from cyelec.models.building import (
 )
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.standards_loader import StandardsBundle, load_standards
+from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
 
@@ -65,6 +66,7 @@ def ingest_dxf(
     std = standards or load_standards(standards_dir)
     sha256 = hashlib.sha256(dxf_path.read_bytes()).hexdigest()
     doc, was_recovered, recover_errs = read_dxf_resilient(dxf_path)
+    safe_dxf_name = clean_utf8_text(dxf_path.name)
 
     flags: list[ReviewFlag] = []
     if was_recovered:
@@ -74,7 +76,7 @@ def ingest_dxf(
                 severity=ReviewSeverity.WARNING,
                 category="geometry",
                 message=(
-                    f"Input DXF '{dxf_path.name}' required automatic structure/encoding recovery "
+                    f"Input DXF '{safe_dxf_name}' required automatic structure/encoding recovery "
                     f"({recover_errs} recovery audit issue(s)); verify geometry overlay."
                 ),
             )
@@ -87,7 +89,7 @@ def ingest_dxf(
                 severity=ReviewSeverity.WARNING,
                 category="geometry",
                 message=(
-                    f"Input DXF '{dxf_path.name}' reported {len(auditor.errors)} ezdxf audit "
+                    f"Input DXF '{safe_dxf_name}' reported {len(auditor.errors)} ezdxf audit "
                     "issue(s); geometry verified best-effort."
                 ),
             )
@@ -95,7 +97,7 @@ def ingest_dxf(
 
     # Detect unresolved external XREF attachments common in Cyprus architect DWGs
     xref_names = sorted(
-        blk.name
+        clean_utf8_text(str(blk.name))
         for blk in doc.blocks
         if blk.block is not None
         and (
@@ -278,8 +280,11 @@ def ingest_dxf(
         resolved_type = inferred_type
     total_area = round(sum(r.area_m2 for r in rooms), 4)
 
+    raw_proj = project_name or dxf_path.stem.replace("_", " ").title()
+    clean_proj = clean_utf8_text(raw_proj).strip()[:200] or "DXF Architectural Plan"
+
     model = BuildingModel(
-        project_name=project_name or dxf_path.stem.replace("_", " ").title(),
+        project_name=clean_proj,
         building_type=resolved_type,
         units="mm",
         total_floor_area_m2=total_area,

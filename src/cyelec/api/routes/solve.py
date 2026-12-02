@@ -45,6 +45,7 @@ from cyelec.models.building import BenchmarkTemplate, BuildingType
 from cyelec.models.electrical import DesignOverrides
 from cyelec.pipeline import run_phase2_pipeline
 from cyelec.synth.benchmarks import generate_benchmark_dxf
+from cyelec.text_clean import sanitize_model_utf8
 
 
 def build_solve_router(ctx: AppContext) -> APIRouter:
@@ -68,7 +69,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
             (time.perf_counter() - t0) * 1000.0,
             len(payload.model_dump_json().encode("utf-8")),
         )
-        return SolveResponseEnvelope(tenant_id=tid, result=p2)
+        return sanitize_model_utf8(SolveResponseEnvelope(tenant_id=tid, result=p2))
 
     @router.post("/v1/solve/building/preview", response_model=SolvePreviewEnvelope)
     async def solve_building_preview(
@@ -81,9 +82,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
         safe_building = sanitize_untrusted_building(payload.building)
-        p2 = await run_cad_sync(
-            lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides)
-        )
+        p2 = await run_cad_sync(lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides))
         ctx.store.record_usage(
             tid,
             "solve_building_preview",
@@ -103,9 +102,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
         safe_building = sanitize_untrusted_building(payload.building)
-        p2 = await run_cad_sync(
-            lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides)
-        )
+        p2 = await run_cad_sync(lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides))
         zip_bytes = await run_cad_sync(export_result_bundle_sync, p2)
         ctx.store.record_usage(
             tid,
@@ -196,7 +193,9 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         ctx.store.record_usage(
             tid, "dxf_layer_inspect", (time.perf_counter() - t0) * 1000.0, len(data)
         )
-        return DxfLayersResponse(tenant_id=tid, filename=filename, layers=layers)
+        return sanitize_model_utf8(
+            DxfLayersResponse(tenant_id=tid, filename=filename, layers=layers)
+        )
 
     @router.post("/v1/solve/dxf", response_model=SolveResponseEnvelope)
     async def solve_dxf_upload(
@@ -229,7 +228,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
             solve_dxf_bytes_sync, data, suffix, overrides, building_type, layer_mapping, filename
         )
         ctx.store.record_usage(tid, "solve_dxf", (time.perf_counter() - t0) * 1000.0, len(data))
-        return SolveResponseEnvelope(tenant_id=tid, result=p2)
+        return sanitize_model_utf8(SolveResponseEnvelope(tenant_id=tid, result=p2))
 
     @router.post("/v1/solve/dxf/preview", response_model=SolvePreviewEnvelope)
     async def solve_dxf_preview(

@@ -16,6 +16,7 @@ from cyelec.models.building import (
     DxfLayerInfo,
     DxfLayerMapping,
 )
+from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
 
@@ -246,12 +247,12 @@ def _iter_resolved_entities(
                 max_entities,
             )
             return
-        raw_layer = str(ent.dxf.layer)
+        raw_layer = clean_utf8_text(str(ent.dxf.layer))
         eff_layer = (
             parent_layer if (parent_layer is not None and raw_layer in ("0", "")) else raw_layer
         )
         if isinstance(ent, Insert) and depth < max_depth:
-            bname = str(ent.dxf.name)
+            bname = clean_utf8_text(str(ent.dxf.name))
             try:
                 virtual = list(ent.virtual_entities())
             except Exception:

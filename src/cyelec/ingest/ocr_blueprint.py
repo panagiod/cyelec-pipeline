@@ -39,6 +39,7 @@ from cyelec.ingest.pdf_pdfium_extract import bounded_pdfium_scale
 from cyelec.ingest.room_classifier import classify_room_label
 from cyelec.models.building import RoomType
 from cyelec.standards_loader import load_standards, normalize_label
+from cyelec.text_clean import clean_utf8_text
 
 _SCALE_RE = re.compile(r"(?:scale|κλιμακα)?\s*1\s*[:/]\s*(50|75|100|150|200)\b", re.IGNORECASE)
 _NON_ROOM_TOKENS = frozenset(
@@ -457,7 +458,7 @@ def ocr_classify_scanned_pages(
             try:
                 tp = pg.get_textpage()
                 try:
-                    emb_txt = tp.get_text_range()
+                    emb_txt = clean_utf8_text(tp.get_text_range())
                 finally:
                     tp.close()
             finally:
@@ -1248,7 +1249,7 @@ def _extract_embedded_page_labels(
     """Extract positioned room labels from readable embedded PDF text (zero Tesseract cost)."""
     tp = pg.get_textpage()
     try:
-        full_text = tp.get_text_range()
+        full_text = clean_utf8_text(tp.get_text_range())
         if not _is_readable_embedded_text(full_text):
             return [], [], set(), None
 
@@ -1264,7 +1265,9 @@ def _extract_embedded_page_labels(
         n_rects = min(tp.count_rects(), 600)
         for ri in range(n_rects):
             left, bottom, right, top = tp.get_rect(ri)
-            snippet = " ".join(tp.get_text_bounded(left, bottom, right, top).split()).strip()
+            snippet = " ".join(
+                clean_utf8_text(tp.get_text_bounded(left, bottom, right, top)).split()
+            ).strip()
             if not snippet or len(snippet) > 52:
                 continue
             cleaned_snip = _AREA_SUFFIX_RE.sub("", snippet).strip(" .,:;-/()")

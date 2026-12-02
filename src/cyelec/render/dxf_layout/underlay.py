@@ -7,13 +7,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
-from ezdxf import recover as ezdxf_recover
 from ezdxf.addons.importer import Importer
 from ezdxf.document import Drawing
 from ezdxf.filemanagement import new as new_dxf
-from ezdxf.filemanagement import readfile as read_dxf
 from ezdxf.lldxf.const import DXFError
 
+from cyelec.ingest.dxf_sanitize import read_dxf_resilient
 from cyelec.models.spatial import (
     ELV_DEVICE_TYPES,
     LIGHTING_DEVICE_TYPES,
@@ -21,6 +20,7 @@ from cyelec.models.spatial import (
     DeviceType,
     Phase2DesignResult,
 )
+from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
 
@@ -32,12 +32,9 @@ _ELV_DEVICE_TYPES: frozenset[DeviceType] = ELV_DEVICE_TYPES
 
 
 def _read_dxf_safe(path: str | Path) -> Drawing:
-    """Read a DXF underlay, falling back to ezdxf.recover for quirky dwg2dxf exports."""
-    try:
-        return read_dxf(str(path))
-    except DXFError:
-        doc, _auditor = ezdxf_recover.readfile(str(path))
-        return doc
+    """Read a DXF underlay via resilient strict-UTF-8/CP1253 recovery."""
+    doc, _recovered, _errs = read_dxf_resilient(Path(path))
+    return doc
 
 
 def _clone_underlay_to_r2018(src_doc: Drawing) -> Drawing:
@@ -50,7 +47,7 @@ def _clone_underlay_to_r2018(src_doc: Drawing) -> Drawing:
         target.header["$INSUNITS"] = 4
         target.header["$MEASUREMENT"] = 1
     for lyr in src_doc.layers:
-        lname = str(lyr.dxf.name)
+        lname = clean_utf8_text(str(lyr.dxf.name))
         if lname and lname not in target.layers:
             try:
                 target.layers.add(lname, color=int(getattr(lyr.dxf, "color", 7)))

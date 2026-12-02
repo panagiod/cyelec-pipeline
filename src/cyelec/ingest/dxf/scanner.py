@@ -42,6 +42,7 @@ from cyelec.models.building import (
 )
 from cyelec.models.electrical import ReviewFlag
 from cyelec.standards_loader import normalize_label
+from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
 
@@ -413,12 +414,12 @@ def _scan_insert_blocks(
     for raw_ent in doc.modelspace():
         if not isinstance(raw_ent, Insert):
             continue
-        raw_layer = str(getattr(raw_ent.dxf, "layer", "0") or "0")
-        bname = str(getattr(raw_ent.dxf, "name", "") or "").strip()
+        raw_layer = clean_utf8_text(str(getattr(raw_ent.dxf, "layer", "0") or "0"))
+        bname = clean_utf8_text(str(getattr(raw_ent.dxf, "name", "") or "")).strip()
 
         for att in getattr(raw_ent, "attribs", None) or []:
-            tag_up = str(getattr(att.dxf, "tag", "") or "").upper()
-            val = str(getattr(att.dxf, "text", "") or "").strip()
+            tag_up = clean_utf8_text(str(getattr(att.dxf, "tag", "") or "")).upper()
+            val = clean_utf8_text(str(getattr(att.dxf, "text", "") or "")).strip()
             if val and tag_up in _ROOM_ATTRIB_TAGS:
                 ins = getattr(att.dxf, "insert", None) or raw_ent.dxf.insert
                 text_labels.append(

@@ -13,6 +13,8 @@ from ezdxf.filemanagement import new as new_dxf
 from ezdxf.filemanagement import readfile as read_dxf
 from ezdxf.lldxf.const import DXFError
 
+from cyelec.text_clean import clean_utf8_text, decode_mixed_cad_bytes
+
 _logger = logging.getLogger(__name__)
 
 _DXF_GROUP_CODE_RE = re.compile(r"^\s*-?\d{1,5}\s*$")
@@ -36,42 +38,15 @@ def _repair_latin1_gbk_text(text: str) -> str:
 
 
 def _decode_dxf_bytes(raw: bytes) -> tuple[str, bool]:
-    """Decode ASCII/UTF-8/legacy-codepage DXF bytes safely without UnicodeDecodeError."""
-    had_bom = raw.startswith(b"\xef\xbb\xbf")
-    if had_bom:
-        raw = raw[3:]
-    header = raw[:4096]
+    """Decode ASCII/UTF-8/legacy/mixed-codepage DXF bytes safely without injecting surrogates."""
+    header = raw[:16384]
     is_gbk = b"ANSI_936" in header
-    try:
-        utf_text = raw.decode("utf-8")
-        if is_gbk and any(0x80 <= ord(ch) <= 0xFF for ch in utf_text[:32768]):
-            repaired = _repair_latin1_gbk_text(utf_text)
-            if repaired != utf_text:
-                return repaired, True
-        return utf_text, had_bom
-    except UnicodeDecodeError:
-        pass
-    if is_gbk:
-        try:
-            return raw.decode("gb18030"), True
-        except UnicodeDecodeError:
-            pass
-    if b"ANSI_1253" in header:
-        try:
-            return raw.decode("cp1253"), True
-        except UnicodeDecodeError:
-            pass
-    if b"ANSI_1251" in header:
-        try:
-            return raw.decode("cp1251"), True
-        except UnicodeDecodeError:
-            pass
-    for enc in ("gb18030", "cp1252", "latin-1"):
-        try:
-            return raw.decode(enc), True
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace"), True
+    text, reencoded = decode_mixed_cad_bytes(raw)
+    if is_gbk and any(0x80 <= ord(ch) <= 0xFF for ch in text[:32768]):
+        repaired = _repair_latin1_gbk_text(text)
+        if repaired != text:
+            return clean_utf8_text(repaired), True
+    return text, reencoded
 
 
 def has_dxf_entities_section(dxf_path: Path) -> bool:
@@ -169,7 +144,7 @@ def _emit_streamed_entity(
     in_paperspace = False
     for code, val in pairs:
         if code == "8" and val:
-            layer = val[:120]
+            layer = clean_utf8_text(val)[:120]
         elif code == "67" and val == "1":
             in_paperspace = True
     if in_paperspace:
@@ -268,7 +243,7 @@ def _emit_streamed_entity(
                 iv = _safe_int(val)
                 if iv is not None:
                     valign = iv
-        content = "".join(chunks).strip()
+        content = clean_utf8_text("".join(chunks)).strip()
         px = ax if (etype == "TEXT" and (halign != 0 or valign != 0) and ax is not None) else tx
         py = ay if (etype == "TEXT" and (halign != 0 or valign != 0) and ay is not None) else ty
         if content and px is not None and py is not None:
@@ -370,20 +345,44 @@ def extract_clean_dxf_from_entities_section(dxf_path: Path) -> Drawing:
     return doc
 
 
+def _read_sanitized_copy(dxf_path: Path) -> tuple[Drawing, bool, int] | None:
+    """Repair encoding/line-pairing on a temporary copy and read strictly as clean UTF-8."""
+    with tempfile.TemporaryDirectory(prefix="cyelec_dxfsan_") as tmp_dir:
+        san_path = Path(tmp_dir) / dxf_path.name
+        san_path.write_bytes(dxf_path.read_bytes())
+        if not sanitize_dxf_text_file(san_path):
+            return None
+        try:
+            return read_dxf(str(san_path), errors="strict"), True, 0
+        except Exception:
+            doc, auditor = ezdxf_recover.readfile(str(san_path), errors="strict")
+            return doc, True, len(auditor.errors)
+
+
 def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
     """Read a DXF via ezdxf, falling back to streaming/sanitized recovery on malformed exports.
 
+    Uses `errors="strict"` on primary/recovery reads so non-UTF-8 Cyprus CP1253 / CP1252 bytes
+    inside R2007+ DXFs trigger clean encoding repair rather than injecting `surrogateescape`
+    code points (`\\udc80`..`\\udcff`) that crash Pydantic JSON serialization.
+
     Returns `(doc, was_recovered, recover_error_count)`.
     """
-    # Fast streaming bypass for massive (>25 MB) ASCII DXFs (avoids >60s OBJECTS/handle O(N^2))
+    # Fast streaming bypass for massive (>14 MB) ASCII DXFs (avoids >60s OBJECTS/handle O(N^2))
     if dxf_path.stat().st_size > _STREAM_BYPASS_SIZE_BYTES and has_dxf_entities_section(dxf_path):
         doc = extract_clean_dxf_from_entities_section(dxf_path)
         if len(doc.modelspace()) > 0:
             return doc, True, 1
 
+    primary_encoding_error = False
     try:
-        return read_dxf(str(dxf_path)), False, 0
-    except (DXFError, UnicodeDecodeError, ValueError, OSError) as primary_exc:
+        return read_dxf(str(dxf_path), errors="strict"), False, 0
+    except UnicodeDecodeError as enc_exc:
+        primary_encoding_error = True
+        _logger.debug(
+            "Primary strict ezdxf.readfile hit non-UTF-8 bytes on '%s': %s", dxf_path.name, enc_exc
+        )
+    except (DXFError, ValueError, OSError) as primary_exc:
         _logger.debug("Primary ezdxf.readfile failed on '%s': %s", dxf_path.name, primary_exc)
 
     # Suppress verbose duplicate-handle log floods from ezdxf during recovery
@@ -391,9 +390,21 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
     prev_level = ez_logger.level
     ez_logger.setLevel(logging.CRITICAL)
     try:
-        # Pass 2: Try ezdxf.recover directly
+        # Fast path for encoding-only defects (e.g. Cyprus CP1253/CP1252 bytes inside R2007+ DXF):
+        # repair encoding into clean UTF-8 immediately to preserve full BLOCKS/LAYERS fidelity.
+        if primary_encoding_error:
+            try:
+                repaired = _read_sanitized_copy(dxf_path)
+                if repaired is not None and len(repaired[0].modelspace()) > 0:
+                    return repaired
+            except Exception as enc_rec_exc:
+                _logger.debug(
+                    "Encoding-repaired ezdxf read failed on '%s': %s", dxf_path.name, enc_rec_exc
+                )
+
+        # Pass 2: Try ezdxf.recover directly (strict UTF-8 first)
         try:
-            doc, auditor = ezdxf_recover.readfile(str(dxf_path))
+            doc, auditor = ezdxf_recover.readfile(str(dxf_path), errors="strict")
             if len(doc.modelspace()) > 0:
                 return doc, True, len(auditor.errors)
         except Exception as recover_exc:
@@ -415,9 +426,14 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
             san_path.write_bytes(dxf_path.read_bytes())
             sanitize_dxf_text_file(san_path)
             try:
-                return read_dxf(str(san_path)), True, 0
+                return read_dxf(str(san_path), errors="strict"), True, 0
             except Exception:
-                doc, auditor = ezdxf_recover.readfile(str(san_path))
-                return doc, True, len(auditor.errors)
+                try:
+                    doc, auditor = ezdxf_recover.readfile(str(san_path), errors="strict")
+                    return doc, True, len(auditor.errors)
+                except UnicodeDecodeError:
+                    # Last-resort fallback for Binary DXF with legacy bytes (cleaned downstream)
+                    doc, auditor = ezdxf_recover.readfile(str(san_path), errors="surrogateescape")
+                    return doc, True, len(auditor.errors)
     finally:
         ez_logger.setLevel(prev_level)

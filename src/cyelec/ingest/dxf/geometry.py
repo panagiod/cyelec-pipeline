@@ -31,6 +31,7 @@ from cyelec.models.building import (
 )
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.standards_loader import normalize_label
+from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
 _METRIC_MM_DIM_RE = re.compile(
@@ -186,12 +187,12 @@ def _extract_poly_coords(entity: DXFGraphic, scale: float) -> list[tuple[float, 
 
 def _extract_text_item(entity: DXFGraphic, scale: float) -> tuple[str, tuple[float, float]] | None:
     if isinstance(entity, MText):
-        raw = str(entity.plain_text()).strip()
+        raw = clean_utf8_text(str(entity.plain_text())).strip()
         text = strip_mtext_formatting(raw) or raw
         ins = entity.dxf.insert
         return (text, (float(ins.x) * scale, float(ins.y) * scale)) if text else None
     if isinstance(entity, Text):
-        raw = str(entity.dxf.text).strip()
+        raw = clean_utf8_text(str(entity.dxf.text)).strip()
         text = strip_mtext_formatting(raw) or raw
         halign = int(entity.dxf.get("halign", 0))
         valign = int(entity.dxf.get("valign", 0))

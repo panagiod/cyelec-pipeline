@@ -335,15 +335,35 @@ def extract_pdfium_words(
                 )
                 cur_chars.clear()
 
-        for i in range(n_chars):
+        i = 0
+        while i < n_chars:
             code = int(raw.FPDFText_GetUnicode(tp.raw, i))
+            char_idx = i
+            i += 1
             if code <= 32 or code in (0x00A0, 0xFEFF, 0xFFFE, 0xFFFF):
+                _flush()
+                continue
+            # FPDFText_GetUnicode returns raw UTF-16 code units; pair valid high+low surrogates
+            # and skip unpaired surrogates so lone surrogates can never enter Pydantic strings.
+            if 0xD800 <= code <= 0xDBFF:
+                if i < n_chars:
+                    low_code = int(raw.FPDFText_GetUnicode(tp.raw, i))
+                    if 0xDC00 <= low_code <= 0xDFFF:
+                        i += 1
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low_code - 0xDC00)
+                    else:
+                        _flush()
+                        continue
+                else:
+                    _flush()
+                    continue
+            elif 0xDC00 <= code <= 0xDFFF or code > 0x10FFFF:
                 _flush()
                 continue
             ch = chr(code)
             if not raw.FPDFText_GetCharBox(
                 tp.raw,
-                i,
+                char_idx,
                 ctypes.byref(left),
                 ctypes.byref(right),
                 ctypes.byref(bottom),

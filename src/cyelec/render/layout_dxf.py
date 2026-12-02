@@ -29,6 +29,7 @@ from cyelec.render.dxf_layout.underlay import (
     _resolve_original_dxf_path,
 )
 from cyelec.synth.sample_plan import render_building_to_dxf
+from cyelec.text_clean import clean_utf8_text
 
 
 def render_electrical_layout_dxf(
@@ -102,10 +103,10 @@ def render_electrical_layout_dxf(
             ins = ent.dxf.insert
             ex, ey = float(ins.x), float(ins.y)
             if etype == "TEXT":
-                txt = str(ent.dxf.text or "")
+                txt = clean_utf8_text(str(ent.dxf.text or ""))
                 th = max(float(getattr(ent.dxf, "height", 0.0) or _s(80.0)), _s(40.0))
             else:
-                txt = str(ent.plain_text() if hasattr(ent, "plain_text") else "")
+                txt = clean_utf8_text(str(ent.plain_text() if hasattr(ent, "plain_text") else ""))
                 th = max(float(getattr(ent.dxf, "char_height", 0.0) or _s(80.0)), _s(40.0))
             first_ln = txt.splitlines()[0] if txt else ""
             if not first_ln:

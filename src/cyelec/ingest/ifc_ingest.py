@@ -41,6 +41,7 @@ from cyelec.models.building import (
 )
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.standards_loader import StandardsBundle, load_standards
+from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
 
@@ -534,11 +535,13 @@ def ingest_ifc(
 
     spaces: list[IfcSpaceRecord] = []
     for sp in safe_ifc_by_type(ifc_file, "IfcSpace"):
-        label = str(
-            getattr(sp, "LongName", None)
-            or getattr(sp, "Description", None)
-            or getattr(sp, "Name", None)
-            or sp.GlobalId
+        label = clean_utf8_text(
+            str(
+                getattr(sp, "LongName", None)
+                or getattr(sp, "Description", None)
+                or getattr(sp, "Name", None)
+                or sp.GlobalId
+            )
         )
         st = get_ifc_storey(sp)
         floor_code = storey_codes_by_id.get(int(st.id()), "GF") if st is not None else "GF"
@@ -745,6 +748,9 @@ def ingest_ifc(
             )
             break
 
+    raw_proj = project_name or ifc_path.stem.replace("_", " ").title()
+    clean_proj = clean_utf8_text(raw_proj).strip()[:200] or "IFC Architectural Model"
+
     return build_model_from_ifc_records(
         spaces=spaces,
         fixtures=fixtures,
@@ -752,7 +758,7 @@ def ingest_ifc(
         ifc_doors=ifc_doors,
         ifc_windows=ifc_windows,
         db_location_mm=db_loc,
-        project_name=project_name or ifc_path.stem.replace("_", " ").title(),
+        project_name=clean_proj,
         building_type=building_type,
         pv_capacity_kva=pv_capacity_kva,
         source_file=str(ifc_path),

@@ -40,6 +40,7 @@ from cyelec.render.selectivity_svg import render_selectivity_curves_svg
 from cyelec.render.site_plan_dxf import render_site_plan_svg
 from cyelec.render.sld import render_sld_svg
 from cyelec.synth.benchmarks import generate_benchmark_dxf
+from cyelec.text_clean import sanitize_model_utf8
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB hard cap per DXF/DWG/IFC upload
 MAX_MULTIFLOOR_FILES = 12
@@ -339,22 +340,26 @@ def render_preview_envelope_sync(tenant_id: str, p2: Phase2DesignResult) -> Solv
                 "elv": render_floorplan_svg(p2, discipline="elv", floor=flr),
             }
 
-    return SolvePreviewEnvelope(
-        tenant_id=tenant_id,
-        result=p2,
-        floorplan_svg=render_floorplan_svg(p2, discipline="combined"),
-        sld_svg=render_sld_svg(p2.design),
-        lighting_svg=render_floorplan_svg(p2, discipline="lighting"),
-        lighting_heatmap_svg=render_floorplan_svg(p2, discipline="lighting", show_lux_heatmap=True),
-        power_svg=render_floorplan_svg(p2, discipline="power"),
-        elv_svg=render_floorplan_svg(p2, discipline="elv"),
-        site_svg=render_site_plan_svg(p2),
-        riser_svg=render_riser_and_db_svg(p2),
-        selectivity_svg=render_selectivity_curves_svg(p2.design),
-        boards_svg=render_board_designs_svg(p2),
-        details_svg=render_details_notes_svg(p2),
-        floors=floors,
-        floor_sheets=floor_sheets,
+    return sanitize_model_utf8(
+        SolvePreviewEnvelope(
+            tenant_id=tenant_id,
+            result=p2,
+            floorplan_svg=render_floorplan_svg(p2, discipline="combined"),
+            sld_svg=render_sld_svg(p2.design),
+            lighting_svg=render_floorplan_svg(p2, discipline="lighting"),
+            lighting_heatmap_svg=render_floorplan_svg(
+                p2, discipline="lighting", show_lux_heatmap=True
+            ),
+            power_svg=render_floorplan_svg(p2, discipline="power"),
+            elv_svg=render_floorplan_svg(p2, discipline="elv"),
+            site_svg=render_site_plan_svg(p2),
+            riser_svg=render_riser_and_db_svg(p2),
+            selectivity_svg=render_selectivity_curves_svg(p2.design),
+            boards_svg=render_board_designs_svg(p2),
+            details_svg=render_details_notes_svg(p2),
+            floors=floors,
+            floor_sheets=floor_sheets,
+        )
     )
 
 

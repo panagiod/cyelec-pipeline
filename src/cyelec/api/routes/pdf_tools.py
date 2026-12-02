@@ -28,6 +28,7 @@ from cyelec.ingest.pdf_preflight import (
     render_pdf_page_image,
 )
 from cyelec.models.building import BuildingType
+from cyelec.text_clean import sanitize_model_utf8
 
 
 class PdfPageImageResponse(BaseModel):
@@ -63,7 +64,7 @@ def _preflight_pdf_bytes_sync(data: bytes, filename: str) -> PdfPreflightResult:
     with tempfile.TemporaryDirectory(prefix="cyelec_pdfpre_") as tmp_dir:
         pdf_p = Path(tmp_dir) / "upload.pdf"
         pdf_p.write_bytes(data)
-        return inspect_pdf_document(pdf_p, filename=filename)
+        return sanitize_model_utf8(inspect_pdf_document(pdf_p, filename=filename))
 
 
 def _render_pdf_page_bytes_sync(data: bytes, page_no: int) -> PdfPageImageResponse:
@@ -83,7 +84,7 @@ def _extract_vector_floors_sync(
         pdf_p = Path(tmp_dir) / "upload.pdf"
         pdf_p.write_bytes(data)
         floors = extract_vector_pdf_floors_to_dxf(pdf_p, page_specs, project_name=project_name)
-        return ExportedFloorsDxfResponse(floors=floors)
+        return sanitize_model_utf8(ExportedFloorsDxfResponse(floors=floors))
 
 
 def _build_traced_dxf_sync(payload: TraceExportRequest) -> ExportedFloorsDxfResponse:
@@ -92,7 +93,7 @@ def _build_traced_dxf_sync(payload: TraceExportRequest) -> ExportedFloorsDxfResp
         project_name=payload.project_name,
         building_type=payload.building_type,
     )
-    return ExportedFloorsDxfResponse(floors=floors)
+    return sanitize_model_utf8(ExportedFloorsDxfResponse(floors=floors))
 
 
 def _auto_detect_pdf_sync(
@@ -101,7 +102,7 @@ def _auto_detect_pdf_sync(
     with tempfile.TemporaryDirectory(prefix="cyelec_pdfocr_") as tmp_dir:
         pdf_p = Path(tmp_dir) / "upload.pdf"
         pdf_p.write_bytes(data)
-        return auto_analyze_scanned_pdf(pdf_p, target_pages=target_pages)
+        return sanitize_model_utf8(auto_analyze_scanned_pdf(pdf_p, target_pages=target_pages))
 
 
 def _combine_files_to_pdf_bytes_sync(blobs: list[tuple[str, bytes]]) -> bytes:

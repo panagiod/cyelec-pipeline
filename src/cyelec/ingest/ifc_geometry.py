@@ -17,6 +17,7 @@ from cyelec.ingest.arch_symbols import ArchitecturalSign, classify_arch_block_or
 from cyelec.ingest.room_classifier import is_non_habitable_void_label
 from cyelec.models.building import Point2D, RoomType
 from cyelec.standards_loader import normalize_label
+from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
 
@@ -372,8 +373,10 @@ def extract_ifc_element_xy_mm(elem: Any, to_mm: float) -> Point2D | None:
 
 
 def _ifc_elem_label(elem: Any) -> str:
-    return " ".join(
-        str(getattr(elem, attr, "") or "") for attr in ("Name", "ObjectType", "PredefinedType")
+    return clean_utf8_text(
+        " ".join(
+            str(getattr(elem, attr, "") or "") for attr in ("Name", "ObjectType", "PredefinedType")
+        )
     ).strip()
 
 
