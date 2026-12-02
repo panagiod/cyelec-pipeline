@@ -345,6 +345,52 @@ def extract_clean_dxf_from_entities_section(dxf_path: Path) -> Drawing:
     return doc
 
 
+def _is_binary_dxf(dxf_path: Path) -> bool:
+    """Return True if `dxf_path` begins with the AutoCAD Binary DXF magic header."""
+    try:
+        with dxf_path.open("rb") as fh:
+            return fh.read(22).startswith(b"AutoCAD Binary DXF")
+    except OSError:
+        return False
+
+
+_NON_ASCII_RUN_RE = re.compile(rb"[\x80-\xff]+")
+
+
+def _detect_legacy_dxf_encoding(dxf_path: Path) -> str | None:
+    """Detect override encoding (`utf-8` or `cp1253`) for pre-R2007 ASCII DXFs.
+
+    Handles two common real-world Cyprus CAD pitfalls:
+      1. `sanitize_dxf_text_file()` (e.g. `dwg2dxf --as r2000` fallback) re-encodes non-ASCII
+         text to UTF-8 while keeping `$ACADVER=AC1015`; passing `encoding='utf-8'` preserves
+         both readable Greek text and all BLOCKS/INSERT entities.
+      2. Legacy AutoCAD R12/R2000/R2004 exports saved on English Windows default `$DWGCODEPAGE`
+         to `ANSI_1252` even when room labels are raw Windows-1253 Greek bytes (which are valid
+         CP1252 bytes and silently mojibake as `ÓÁËÏÍÉ` unless read as `cp1253`).
+    """
+    from cyelec.text_clean import _looks_like_cp1253_greek, detect_dxf_header_encoding
+
+    if dxf_path.stat().st_size > _STREAM_BYPASS_SIZE_BYTES:
+        return None
+    raw = dxf_path.read_bytes()
+    if raw.startswith(b"AutoCAD Binary DXF") or raw.isascii():
+        return None
+    codepage, is_utf8_ver = detect_dxf_header_encoding(raw)
+    if is_utf8_ver:
+        return None
+    try:
+        raw.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        pass
+    if codepage not in (None, "cp1252"):
+        return None
+    for m in _NON_ASCII_RUN_RE.finditer(raw):
+        if _looks_like_cp1253_greek(m.group(0)):
+            return "cp1253"
+    return None
+
+
 def _read_sanitized_copy(dxf_path: Path) -> tuple[Drawing, bool, int] | None:
     """Repair encoding/line-pairing on a temporary copy and read strictly as clean UTF-8."""
     with tempfile.TemporaryDirectory(prefix="cyelec_dxfsan_") as tmp_dir:
@@ -353,7 +399,7 @@ def _read_sanitized_copy(dxf_path: Path) -> tuple[Drawing, bool, int] | None:
         if not sanitize_dxf_text_file(san_path):
             return None
         try:
-            return read_dxf(str(san_path), errors="strict"), True, 0
+            return read_dxf(str(san_path), encoding="utf-8", errors="strict"), True, 0
         except Exception:
             doc, auditor = ezdxf_recover.readfile(str(san_path), errors="strict")
             return doc, True, len(auditor.errors)
@@ -374,8 +420,12 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
         if len(doc.modelspace()) > 0:
             return doc, True, 1
 
+    is_binary = _is_binary_dxf(dxf_path)
     primary_encoding_error = False
     try:
+        legacy_enc = None if is_binary else _detect_legacy_dxf_encoding(dxf_path)
+        if legacy_enc is not None:
+            return read_dxf(str(dxf_path), encoding=legacy_enc, errors="strict"), False, 0
         return read_dxf(str(dxf_path), errors="strict"), False, 0
     except UnicodeDecodeError as enc_exc:
         primary_encoding_error = True
@@ -384,6 +434,11 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
         )
     except (DXFError, ValueError, OSError) as primary_exc:
         _logger.debug("Primary ezdxf.readfile failed on '%s': %s", dxf_path.name, primary_exc)
+
+    # Binary DXFs cannot be parsed by ASCII-only ezdxf.recover; read via surrogateescape so
+    # downstream `clean_utf8_text` recovers CP1253 Greek / CP1252 symbols cleanly.
+    if is_binary and primary_encoding_error:
+        return read_dxf(str(dxf_path), errors="surrogateescape"), True, 0
 
     # Suppress verbose duplicate-handle log floods from ezdxf during recovery
     ez_logger = logging.getLogger("ezdxf")
@@ -426,13 +481,13 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
             san_path.write_bytes(dxf_path.read_bytes())
             sanitize_dxf_text_file(san_path)
             try:
-                return read_dxf(str(san_path), errors="strict"), True, 0
+                return read_dxf(str(san_path), encoding="utf-8", errors="strict"), True, 0
             except Exception:
                 try:
                     doc, auditor = ezdxf_recover.readfile(str(san_path), errors="strict")
                     return doc, True, len(auditor.errors)
                 except UnicodeDecodeError:
-                    # Last-resort fallback for Binary DXF with legacy bytes (cleaned downstream)
+                    # Last-resort fallback for legacy encodings (cleaned downstream)
                     doc, auditor = ezdxf_recover.readfile(str(san_path), errors="surrogateescape")
                     return doc, True, len(auditor.errors)
     finally:

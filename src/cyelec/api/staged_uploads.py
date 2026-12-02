@@ -113,15 +113,22 @@ def validate_upload_id(upload_id: str) -> str:
 def sanitize_upload_filename(raw_name: str) -> tuple[str, str]:
     """Sanitize uploaded filename and validate extension against SUPPORTED_CAD_SUFFIXES."""
     base = Path(raw_name.replace("\\", "/")).name.strip()
-    clean = _SAFE_FNAME_CHAR_RE.sub("_", base).strip("._")
-    suffix = Path(clean).suffix.lower()
+    dot_idx = base.rfind(".")
+    raw_suffix = base[dot_idx:] if dot_idx >= 0 else ""
+    suffix = raw_suffix.lower()
     if suffix not in SUPPORTED_CAD_SUFFIXES:
         raise HTTPException(
             status_code=400,
             detail="Only .dxf, .dwg, .ifc, or .pdf files are supported for staged uploads.",
         )
-    if len(clean) > 180:
-        clean = clean[: 180 - len(suffix)] + suffix
+    raw_stem = base[:dot_idx]
+    clean_stem = _SAFE_FNAME_CHAR_RE.sub("_", raw_stem).lstrip("._")
+    while ".." in clean_stem:
+        clean_stem = clean_stem.replace("..", "_")
+    if not clean_stem.strip("._-"):
+        clean_stem = "upload"
+    max_stem = max(1, 180 - len(raw_suffix))
+    clean = f"{clean_stem[:max_stem]}{raw_suffix}"
     return clean, suffix
 
 

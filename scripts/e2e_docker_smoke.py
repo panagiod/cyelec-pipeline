@@ -2,12 +2,16 @@
 """Container Integration E2E Smoke Test for Production Dockerfile.
 
 Validates inside a running container (or live staging URL) that all optional native
-production dependencies work end-to-end with 100% MIT-original CAD fixtures:
-  1. LibreDWG (`dwg2dxf`) binary AutoCAD `.dwg` ingestion -> preview + full ZIP pack
-  2. IfcOpenShell (`ifcopenshell`) IFC4 BIM `.ifc` ingestion -> preview
-  3. WeasyPrint native PDF export -> >= 10 real `%PDF-` documents inside the ZIP
-  4. `ezdxf` audit -> 0 DXF audit errors across all exported CAD drawings
-  5. OWASP security headers on `/health`
+production dependencies and real-world CAD/BIM/PDF upload flows work end-to-end:
+  1. Health, OWASP headers & SPA EN/EL asset checks (`dwg2dxf`, `ifcopenshell`, WeasyPrint, OCR)
+  2. LibreDWG (`dwg2dxf`) binary AutoCAD `.dwg` ingestion -> preview + full ZIP pack
+  3. WeasyPrint native PDF export -> >= 12 real `%PDF-` documents & 0 DXF audit errors
+  4. IfcOpenShell (`ifcopenshell`) IFC4 BIM `.ifc` ingestion -> preview
+  5. CP1253 Greek R2000 (UTF-8 rewrite + INSERT block), R2018 ASCII & R2018 Binary DXFs
+  6. Pure Greek-filename staged upload (`/v1/uploads/init` -> chunk/PUT -> solve -> delete)
+  7. Multi-floor `.dwg` + CP1253 `.dxf` with Greek EL + A3 overrides
+  8. Interactive CAD edits round-trip (`/v1/solve/building/preview` with TV/Ethernet/Heater)
+  9. Zero-500 malformed/corrupt upload fuzz matrix across CAD/PDF/upload endpoints
 """
 
 from __future__ import annotations
@@ -29,6 +33,51 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CAD_DIR = REPO_ROOT / "tests" / "fixtures" / "cad"
 MIT_DWG = CAD_DIR / "cyprus_minimal_house.dwg"
 MIT_IFC = CAD_DIR / "cyprus_minimal_house.ifc"
+
+
+def _make_cp1253_greek_dxf_bytes(
+    *,
+    version: str = "R2018",
+    fmt: str = "asc",
+) -> bytes:
+    """Create a realistic 3-room Cyprus DXF with raw Windows-1253 Greek bytes (ASCII or Binary)."""
+    with tempfile.TemporaryDirectory(prefix="cyelec_e2e_cp1253_") as tmp_dir:
+        out_path = Path(tmp_dir) / f"cyprus_{version}_{fmt}.dxf"
+        doc = ezdxf.new(version)
+        doc.header["$INSUNITS"] = 4
+        msp = doc.modelspace()
+
+        blk = doc.blocks.new("DOOR_SWING_900")
+        blk.add_arc((0, 0), radius=900, start_angle=0, end_angle=90)
+        msp.add_blockref("DOOR_SWING_900", (2000, 0), dxfattribs={"layer": "A-DOOR"})
+
+        msp.add_lwpolyline(
+            [(0, 0), (5000, 0), (5000, 4000), (0, 4000)],
+            close=True,
+            dxfattribs={"layer": "A-ROOM"},
+        )
+        msp.add_lwpolyline(
+            [(5000, 0), (9000, 0), (9000, 4000), (5000, 4000)],
+            close=True,
+            dxfattribs={"layer": "A-ROOM"},
+        )
+        msp.add_lwpolyline(
+            [(0, 4000), (3000, 4000), (3000, 6500), (0, 6500)],
+            close=True,
+            dxfattribs={"layer": "A-ROOM"},
+        )
+        msp.add_line((0, 0), (9000, 0), dxfattribs={"layer": "LAYER_WALLS_TOKEN"})
+        msp.add_text("ROOM_LIVING_TOKEN", dxfattribs={"layer": "A-TEXT", "insert": (2500, 2000)})
+        msp.add_text("ROOM_KITCHEN_TOKEN", dxfattribs={"layer": "A-TEXT", "insert": (7000, 2000)})
+        msp.add_text("ROOM_BATH_TOKEN", dxfattribs={"layer": "A-TEXT", "insert": (1500, 5200)})
+
+        doc.saveas(out_path, fmt=fmt)
+        raw = out_path.read_bytes()
+        raw = raw.replace(b"LAYER_WALLS_TOKEN", "ΤΟΙΧΟΙ".encode("cp1253"))
+        raw = raw.replace(b"ROOM_LIVING_TOKEN", "ΣΑΛΟΝΙ".encode("cp1253"))
+        raw = raw.replace(b"ROOM_KITCHEN_TOKEN", "ΚΟΥΖΙΝΑ".encode("cp1253"))
+        raw = raw.replace(b"ROOM_BATH_TOKEN", "ΜΠΑΝΙΟ".encode("cp1253"))
+        return raw
 
 
 def wait_for_health(client: httpx.Client, url: str, timeout_s: float = 45.0) -> dict[str, Any]:
@@ -200,7 +249,7 @@ def main() -> int:
             "supply": dwg_prev["result"]["design"]["eac_compliance"]["recommended_supply_tier"],
         }
 
-        # 3. Binary .dwg full ZIP pack with >= 10 WeasyPrint PDFs & 0 DXF audit errors
+        # 3. Binary .dwg full ZIP pack with >= 12 WeasyPrint PDFs & 0 DXF audit errors
         t1 = time.perf_counter()
         r_dwg_zip = client.post(
             f"{base_url}/v1/solve/dxf/bundle",
@@ -214,7 +263,7 @@ def main() -> int:
         zip_stats["elapsed_s"] = round(dwg_zip_s, 3)
         report["dwg_bundle"] = zip_stats
         assert dwg_zip_s < args.bundle_ceiling_s, (
-            f"Single .dwg + 10-PDF ZIP exceeded {args.bundle_ceiling_s}s ceiling: {dwg_zip_s:.2f}s"
+            f"Single .dwg + 12-PDF ZIP exceeded {args.bundle_ceiling_s}s ceiling: {dwg_zip_s:.2f}s"
         )
 
         # 4. IFC4 BIM preview (IfcOpenShell)
@@ -240,12 +289,222 @@ def main() -> int:
             "circuits": len(ifc_data["result"]["design"]["circuits"]),
         }
 
+        # 5. CP1253 Greek DXFs: R2000 ASCII, R2018 ASCII & R2018 Binary (/v1/dxf/layers + preview)
+        cp1253_results: dict[str, Any] = {}
+        cp1253_r2018_bytes = _make_cp1253_greek_dxf_bytes(version="R2018", fmt="asc")
+        for label, ver, fmt in (
+            ("r2000_asc", "R2000", "asc"),
+            ("r2018_asc", "R2018", "asc"),
+            ("r2018_bin", "R2018", "bin"),
+        ):
+            raw_dxf = (
+                cp1253_r2018_bytes
+                if label == "r2018_asc"
+                else _make_cp1253_greek_dxf_bytes(version=ver, fmt=fmt)
+            )
+            r_lay = client.post(
+                f"{base_url}/v1/dxf/layers",
+                files={"file": (f"cyprus_{label}.dxf", raw_dxf, "application/octet-stream")},
+            )
+            assert r_lay.status_code == 200, (
+                f"CP1253 {label} /v1/dxf/layers failed ({r_lay.status_code}): {r_lay.text[:300]}"
+            )
+            r_cp = client.post(
+                f"{base_url}/v1/solve/dxf/preview",
+                files={"file": (f"cyprus_{label}.dxf", raw_dxf, "application/octet-stream")},
+            )
+            assert r_cp.status_code == 200, (
+                f"CP1253 {label} preview failed ({r_cp.status_code}): {r_cp.text[:300]}"
+            )
+            cp_rooms = r_cp.json()["result"]["design"]["building"]["rooms"]
+            labels_joined = " ".join(r["raw_label"] for r in cp_rooms)
+            assert "ΣΑΛΟΝΙ" in labels_joined and "ΚΟΥΖΙΝΑ" in labels_joined, (
+                f"CP1253 {label} lost Greek labels: {labels_joined}"
+            )
+            cp1253_results[label] = {"rooms": len(cp_rooms)}
+        report["cp1253_greek_dxf"] = cp1253_results
+
+        # 6. Pure Greek-filename staged upload (/v1/uploads/init -> PUT -> solve -> DELETE)
+        r_init = client.post(
+            f"{base_url}/v1/uploads/init",
+            json={
+                "filename": "Κάτοψη_Ισογείου.dxf",
+                "size_bytes": len(cp1253_r2018_bytes),
+                "content_type": "application/octet-stream",
+            },
+        )
+        assert r_init.status_code == 200, (
+            f"Greek filename /v1/uploads/init failed ({r_init.status_code}): {r_init.text[:300]}"
+        )
+        init_data = r_init.json()
+        upload_id = init_data["upload_id"]
+        assert init_data["filename"].endswith(".dxf")
+        try:
+            if init_data["mode"] == "gcs_signed_put":
+                r_put = client.put(
+                    init_data["upload_url"],
+                    content=cp1253_r2018_bytes,
+                    headers=init_data.get("headers", {}),
+                )
+                assert r_put.status_code in (200, 201), (
+                    f"GCS PUT failed ({r_put.status_code}): {r_put.text[:200]}"
+                )
+            else:
+                chunk_url = init_data["upload_url"]
+                full_chunk_url = (
+                    chunk_url if chunk_url.startswith("http") else f"{base_url}{chunk_url}"
+                )
+                r_put = client.put(
+                    f"{full_chunk_url}?chunk_index=0",
+                    content=cp1253_r2018_bytes,
+                    headers=init_data.get("headers", {"Content-Type": "application/octet-stream"}),
+                )
+                assert r_put.status_code == 200 and r_put.json().get("complete") is True, (
+                    f"Local chunk PUT failed ({r_put.status_code}): {r_put.text[:200]}"
+                )
+            r_staged = client.post(
+                f"{base_url}/v1/solve/dxf/preview",
+                data={"upload_id": upload_id},
+            )
+            assert r_staged.status_code == 200, (
+                f"Staged solve failed ({r_staged.status_code}): {r_staged.text[:300]}"
+            )
+            report["greek_staged_upload"] = {
+                "mode": init_data["mode"],
+                "sanitized_filename": init_data["filename"],
+                "rooms": len(r_staged.json()["result"]["design"]["building"]["rooms"]),
+            }
+        finally:
+            r_del = client.delete(f"{base_url}/v1/uploads/{upload_id}")
+            assert r_del.status_code == 200, (
+                f"Staged upload cleanup failed ({r_del.status_code}): {r_del.text[:200]}"
+            )
+
+        # 7. Multi-floor (.dwg + CP1253 .dxf) with Greek EL + A3 overrides
+        el_a3_overrides = {
+            "report_language": "el",
+            "paper_size": "A3",
+            "drawing_scale": "1:100",
+            "earthing_system": "TT",
+            "pv_capacity_kva": 6.0,
+            "residential_brief": {
+                "final_circuit_protection": "rcbo",
+                "hvac_mode": "split_ac",
+                "heating_provision": "electric_heaters",
+                "ev_charger_kw": 11.0,
+                "include_elv": True,
+                "include_tv_sat_antenna": True,
+                "include_bathroom_towel_rails": True,
+                "include_smoke_detectors": True,
+                "include_kitchen_fcus": True,
+            },
+        }
+        r_mf = client.post(
+            f"{base_url}/v1/solve/dxf/multifloor",
+            files=[
+                ("files", ("Ισόγειο.dwg", dwg_bytes, "application/acad")),
+                ("files", ("Όροφος_1.dxf", cp1253_r2018_bytes, "application/octet-stream")),
+            ],
+            data={
+                "floor_labels_json": json.dumps(["GF", "1F"]),
+                "overrides_json": json.dumps(el_a3_overrides),
+            },
+        )
+        assert r_mf.status_code == 200, (
+            f"Multi-floor EL+A3 solve failed ({r_mf.status_code}): {r_mf.text[:300]}"
+        )
+        mf_body = r_mf.json()
+        mf_design = mf_body["result"]["design"]
+        assert len(mf_design.get("sub_mains", [])) >= 2
+        assert "A3" in mf_body.get("floorplan_svg", "")
+        report["multifloor_el_a3"] = {
+            "rooms": len(mf_design["building"]["rooms"]),
+            "sub_mains": len(mf_design["sub_mains"]),
+            "circuits": len(mf_design["circuits"]),
+        }
+
+        # 8. Interactive CAD edits (/v1/solve/building/preview with TV, Ethernet & Heater)
+        bldg = dwg_prev["result"]["design"]["building"]
+        r0 = bldg["rooms"][0]
+        cad_ov = {
+            "report_language": "el",
+            "paper_size": "A3",
+            "custom_devices": [
+                {
+                    "device_id": "E2E-TV-1",
+                    "room_id": r0["id"],
+                    "floor": r0["floor"],
+                    "device_type": "tv_outlet",
+                    "x_mm": 1200.0,
+                    "y_mm": 1500.0,
+                    "mounting_height_mm": 1200.0,
+                    "label": "TV-1",
+                },
+                {
+                    "device_id": "E2E-ETH-1",
+                    "room_id": r0["id"],
+                    "floor": r0["floor"],
+                    "device_type": "data_rj45",
+                    "x_mm": 1600.0,
+                    "y_mm": 1500.0,
+                    "mounting_height_mm": 300.0,
+                    "label": "RJ45-1",
+                },
+                {
+                    "device_id": "E2E-HTR-1",
+                    "room_id": r0["id"],
+                    "floor": r0["floor"],
+                    "device_type": "heater_dp_switch",
+                    "x_mm": 2000.0,
+                    "y_mm": 1500.0,
+                    "mounting_height_mm": 1200.0,
+                    "label": "ΘΕΡΜ-1",
+                },
+            ],
+        }
+        r_cad = client.post(
+            f"{base_url}/v1/solve/building/preview",
+            json={"building": bldg, "overrides": cad_ov},
+        )
+        assert r_cad.status_code == 200, (
+            f"Interactive CAD edit preview failed ({r_cad.status_code}): {r_cad.text[:300]}"
+        )
+        cad_dev_ids = {d["device_id"] for d in r_cad.json()["result"]["spatial"]["devices"]}
+        assert {"E2E-TV-1", "E2E-ETH-1", "E2E-HTR-1"}.issubset(cad_dev_ids), (
+            f"Custom TV/Ethernet/Heater devices missing after CAD solve: {cad_dev_ids}"
+        )
+        report["interactive_cad_edits"] = {"custom_devices_verified": 3}
+
+        # 9. Zero-500 malformed/corrupt upload fuzz matrix
+        fuzz_cases: list[tuple[str, str, bytes, tuple[int, ...]]] = [
+            ("/v1/solve/dxf/preview", "corrupt.dxf", b"NOT_A_DXF_\x00\xff\xfe", (400, 422)),
+            ("/v1/solve/dxf/preview", "corrupt.dwg", b"AC1032_TRUNCATED_GARBAGE", (400, 422)),
+            ("/v1/solve/dxf/preview", "corrupt.ifc", b"ISO-10303-21;BROKEN", (400, 422)),
+            ("/v1/solve/dxf/preview", "empty.dxf", b"", (400, 422)),
+            ("/v1/solve/dxf/preview", "malware.exe", b"MZ\x90\x00", (400, 415, 422)),
+            ("/v1/dxf/layers", "corrupt.dxf", b"0\nSECTION\n\xff\xfe\x00", (200, 400, 422)),
+            ("/v1/pdf/preflight", "corrupt.pdf", b"%PDF-1.4\nGARBAGE_TRUNCATED", (400, 422)),
+        ]
+        fuzz_statuses: dict[str, int] = {}
+        for endpoint, fname, payload_bytes, allowed in fuzz_cases:
+            r_fz = client.post(
+                f"{base_url}{endpoint}",
+                files={"file": (fname, payload_bytes, "application/octet-stream")},
+            )
+            assert r_fz.status_code in allowed, (
+                f"Fuzz {endpoint} ({fname}) returned {r_fz.status_code} "
+                f"(expected {allowed}, never 500): {r_fz.text[:200]}"
+            )
+            fuzz_statuses[f"{endpoint}:{fname}"] = r_fz.status_code
+        report["zero_500_fuzz"] = fuzz_statuses
+
     out = json.dumps(report, indent=2)
     print(out)
     if args.report:
         Path(args.report).write_text(out, encoding="utf-8")
     print(
-        "PASS: Docker Container E2E Smoke (.dwg + .ifc + 10 WeasyPrint PDFs + 0 DXF audit errors)"
+        "PASS: Docker Container E2E Smoke (.dwg + .ifc + CP1253 Greek/Binary + staged upload "
+        "+ EL/A3 multifloor + CAD edits + zero-500 fuzz)"
     )
     return 0
 

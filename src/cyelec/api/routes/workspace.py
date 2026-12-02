@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Response, UploadFile
@@ -18,12 +17,12 @@ from cyelec.api.schemas import (
     TenantDeletedResponse,
     TenantUpdateRequest,
 )
+from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
 from cyelec.api.workers import (
     SUPPORTED_CAD_SUFFIXES,
     export_result_bundle_sync,
     parse_layer_mapping_json,
     parse_overrides_json,
-    read_upload_bounded,
     render_preview_envelope_async,
     run_cad_sync,
     sanitize_untrusted_building,
@@ -42,6 +41,7 @@ from cyelec.saas.store import (
     UsageSummary,
 )
 from cyelec.synth.benchmarks import generate_benchmark_dxf
+from cyelec.text_clean import sanitize_model_utf8
 
 
 def build_workspace_router(ctx: AppContext) -> APIRouter:
@@ -191,7 +191,7 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
             len(p2.model_dump_json().encode("utf-8")),
             project_id=safe_pid,
         )
-        return rec
+        return sanitize_model_utf8(rec)
 
     @router.post(
         "/v1/projects/{project_id}/revisions/dxf",
@@ -202,8 +202,10 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         request: Request,
         project_id: str,
         file: Annotated[
-            UploadFile, File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan")
-        ],
+            UploadFile | None,
+            File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan"),
+        ] = None,
+        upload_id: Annotated[str | None, Form()] = None,
         overrides_json: Annotated[str | None, Form()] = None,
         layer_mapping_json: Annotated[str | None, Form()] = None,
         building_type: Annotated[BuildingType | None, Form()] = None,
@@ -217,16 +219,17 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         if ctx.store.get_project(tid, safe_pid) is None:
             raise HTTPException(status_code=404, detail="Project not found.")
 
-        filename = file.filename or "upload.dxf"
-        suffix = Path(filename).suffix.lower()
-        if suffix not in SUPPORTED_CAD_SUFFIXES:
-            raise HTTPException(
-                status_code=400,
-                detail="Only .dxf, .dwg, .ifc, or vector .pdf uploads are supported.",
-            )
-
         t0 = time.perf_counter()
-        data = await read_upload_bounded(file)
+        data, filename, suffix = await resolve_uploaded_cad_payload(
+            file=file,
+            upload_id=upload_id,
+            tenant_id=tid,
+            store=ctx.upload_store,
+            allowed_suffixes=SUPPORTED_CAD_SUFFIXES,
+            invalid_suffix_status=400,
+            invalid_suffix_detail="Only .dxf, .dwg, .ifc, or vector .pdf uploads are supported.",
+            default_filename="upload.dxf",
+        )
         overrides = parse_overrides_json(overrides_json)
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
 
@@ -237,7 +240,7 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         overrides = ctx.merge_tenant_defaults(tid, overrides)
 
         p2 = await run_cad_sync(
-            solve_dxf_bytes_sync, data, suffix, overrides, building_type, layer_mapping
+            solve_dxf_bytes_sync, data, suffix, overrides, building_type, layer_mapping, filename
         )
         rec = ctx.store.save_revision(tid, safe_pid, p2, overrides=overrides, notes=notes)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -248,7 +251,7 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
             len(data),
             project_id=safe_pid,
         )
-        return rec
+        return sanitize_model_utf8(rec)
 
     @router.get("/v1/projects/{project_id}/revisions", response_model=list[RevisionSummary])
     def list_project_revisions(
@@ -277,7 +280,7 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         rec = ctx.store.get_revision(tid, safe_pid, revision_number)
         if rec is None:
             raise HTTPException(status_code=404, detail="Revision not found.")
-        return rec
+        return sanitize_model_utf8(rec)
 
     @router.get(
         "/v1/projects/{project_id}/revisions/{revision_number}/preview",

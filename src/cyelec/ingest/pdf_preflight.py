@@ -327,16 +327,25 @@ def extract_vector_pdf_floors_to_dxf(
     if not page_specs:
         raise ValueError("Select at least one vector PDF floor page to extract.")
     std = load_standards()
-    stem = _SAFE_STEM_RE.sub("_", project_name).strip("_")[:32] or "FloorPlan"
+    safe_proj = project_name.strip()[:160] or "Vector PDF Multi-Floor"
+    stem = _SAFE_STEM_RE.sub("_", safe_proj).strip("_")[:32] or "FloorPlan"
     out: list[ExportedFloorDxf] = []
+    first_err: ValueError | None = None
     for idx, (page_no, floor_raw, submain_m) in enumerate(page_specs):
         floor = _SAFE_FLOOR_RE.sub("", floor_raw.upper())[:12] or f"F{idx + 1}"
-        model, _flags = ingest_vector_pdf(
-            pdf_path,
-            standards=std,
-            project_name=f"{project_name} ({floor})",
-            page_index=page_no - 1,
-        )
+        try:
+            model, _flags = ingest_vector_pdf(
+                pdf_path,
+                standards=std,
+                project_name=f"{safe_proj} ({floor})"[:200],
+                page_index=page_no - 1,
+            )
+        except ValueError as exc:
+            if len(page_specs) == 1:
+                raise
+            if first_err is None:
+                first_err = exc
+            continue
         updated_rooms = [r.model_copy(update={"floor": floor}) for r in model.rooms]
         model_floor = model.model_copy(
             update={
@@ -355,6 +364,8 @@ def extract_vector_pdf_floors_to_dxf(
                 dxf_text=dxf_text,
             )
         )
+    if not out and first_err is not None:
+        raise first_err
     return out
 
 

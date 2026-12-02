@@ -123,6 +123,39 @@ def _verify_zip_bundle(zip_bytes: bytes) -> dict[str, Any]:
     }
 
 
+def _make_cp1253_greek_dxf_bytes(*, fmt: str = "asc") -> bytes:
+    """Create a realistic 3-room Cyprus R2018 DXF with raw CP1253 Greek bytes (ASCII or Binary)."""
+    with tempfile.TemporaryDirectory(prefix="cyelec_live_cp1253_") as tmp_dir:
+        out_path = Path(tmp_dir) / f"cyprus_{fmt}.dxf"
+        doc = ezdxf.new("R2018")
+        doc.header["$INSUNITS"] = 4
+        msp = doc.modelspace()
+        msp.add_lwpolyline(
+            [(0, 0), (5000, 0), (5000, 4000), (0, 4000)],
+            close=True,
+            dxfattribs={"layer": "A-ROOM"},
+        )
+        msp.add_lwpolyline(
+            [(5000, 0), (9000, 0), (9000, 4000), (5000, 4000)],
+            close=True,
+            dxfattribs={"layer": "A-ROOM"},
+        )
+        msp.add_lwpolyline(
+            [(0, 4000), (3000, 4000), (3000, 6500), (0, 6500)],
+            close=True,
+            dxfattribs={"layer": "A-ROOM"},
+        )
+        msp.add_text("ROOM_LIVING_TOKEN", dxfattribs={"layer": "A-TEXT", "insert": (2500, 2000)})
+        msp.add_text("ROOM_KITCHEN_TOKEN", dxfattribs={"layer": "A-TEXT", "insert": (7000, 2000)})
+        msp.add_text("ROOM_BATH_TOKEN", dxfattribs={"layer": "A-TEXT", "insert": (1500, 5200)})
+        doc.saveas(out_path, fmt=fmt)
+        raw = out_path.read_bytes()
+        raw = raw.replace(b"ROOM_LIVING_TOKEN", "ΣΑΛΟΝΙ".encode("cp1253"))
+        raw = raw.replace(b"ROOM_KITCHEN_TOKEN", "ΚΟΥΖΙΝΑ".encode("cp1253"))
+        raw = raw.replace(b"ROOM_BATH_TOKEN", "ΜΠΑΝΙΟ".encode("cp1253"))
+        return raw
+
+
 def _run_staging(
     base_url: str,
     *,
@@ -168,7 +201,7 @@ def _run_staging(
         )
         report["warm_solve_slo"] = {"samples_s": warm_times, "p95_s": round(warm_p95, 3)}
 
-        # 3. MIT Binary .dwg preview + 10-PDF ZIP
+        # 3. MIT Binary .dwg preview + 12-PDF ZIP
         r_dwg = client.post(
             f"{base_url}/v1/solve/dxf/preview",
             files={"file": ("cyprus_minimal_house.dwg", dwg_bytes, "application/acad")},
@@ -226,6 +259,97 @@ def _run_staging(
                 "sub_mains": len(mf_design["sub_mains"]),
                 "circuits": len(mf_design["circuits"]),
             }
+
+        # 6. Live GCS V4 Signed PUT Staged Upload with Pure Greek Filename + EL/A3 Solve
+        cp1253_asc = _make_cp1253_greek_dxf_bytes(fmt="asc")
+        r_init = client.post(
+            f"{base_url}/v1/uploads/init",
+            json={
+                "filename": "Κάτοψη_Σχεδίου.dxf",
+                "size_bytes": len(cp1253_asc),
+                "content_type": "application/octet-stream",
+            },
+        )
+        assert r_init.status_code == 200, (
+            f"Staging Greek staged upload init failed ({r_init.status_code}): {r_init.text[:300]}"
+        )
+        init_data = r_init.json()
+        upload_id = init_data["upload_id"]
+        assert init_data["filename"].endswith(".dxf")
+        try:
+            if init_data["mode"] == "gcs_signed_put":
+                r_put = client.put(
+                    init_data["upload_url"],
+                    content=cp1253_asc,
+                    headers=init_data.get("headers", {}),
+                )
+                assert r_put.status_code in (200, 201), (
+                    f"Staging GCS signed PUT failed ({r_put.status_code}): {r_put.text[:200]}"
+                )
+            else:
+                chunk_url = init_data["upload_url"]
+                full_url = chunk_url if chunk_url.startswith("http") else f"{base_url}{chunk_url}"
+                r_put = client.put(
+                    f"{full_url}?chunk_index=0",
+                    content=cp1253_asc,
+                    headers=init_data.get("headers", {"Content-Type": "application/octet-stream"}),
+                )
+                assert r_put.status_code == 200 and r_put.json().get("complete") is True
+            r_st_solve = client.post(
+                f"{base_url}/v1/solve/dxf/preview",
+                data={
+                    "upload_id": upload_id,
+                    "overrides_json": json.dumps({"report_language": "el", "paper_size": "A3"}),
+                },
+            )
+            assert r_st_solve.status_code == 200, (
+                f"Staging staged Greek solve failed ({r_st_solve.status_code}): "
+                f"{r_st_solve.text[:300]}"
+            )
+            st_rooms = r_st_solve.json()["result"]["design"]["building"]["rooms"]
+            st_labels = " ".join(r["raw_label"] for r in st_rooms)
+            assert "ΣΑΛΟΝΙ" in st_labels and "ΚΟΥΖΙΝΑ" in st_labels, (
+                f"Staging CP1253 Greek labels corrupted: {st_labels}"
+            )
+            report["greek_gcs_staged_upload"] = {
+                "mode": init_data["mode"],
+                "sanitized_filename": init_data["filename"],
+                "rooms": len(st_rooms),
+            }
+        finally:
+            r_del = client.delete(f"{base_url}/v1/uploads/{upload_id}")
+            assert r_del.status_code == 200, (
+                f"Staging staged upload DELETE failed ({r_del.status_code}): {r_del.text[:200]}"
+            )
+
+        # 7. Live Binary CP1253 Greek DXF /v1/dxf/layers + preview & malformed zero-500 check
+        cp1253_bin = _make_cp1253_greek_dxf_bytes(fmt="bin")
+        r_bin_lay = client.post(
+            f"{base_url}/v1/dxf/layers",
+            files={"file": ("cyprus_binary_cp1253.dxf", cp1253_bin, "application/octet-stream")},
+        )
+        assert r_bin_lay.status_code == 200, (
+            f"Staging binary CP1253 layers failed ({r_bin_lay.status_code}): {r_bin_lay.text[:300]}"
+        )
+        r_bin_prev = client.post(
+            f"{base_url}/v1/solve/dxf/preview",
+            files={"file": ("cyprus_binary_cp1253.dxf", cp1253_bin, "application/octet-stream")},
+        )
+        assert r_bin_prev.status_code == 200, (
+            f"Staging binary CP1253 preview failed ({r_bin_prev.status_code}): "
+            f"{r_bin_prev.text[:300]}"
+        )
+        r_corrupt = client.post(
+            f"{base_url}/v1/solve/dxf/preview",
+            files={"file": ("corrupt.dxf", b"NOT_A_VALID_DXF\x00\xff", "application/octet-stream")},
+        )
+        assert 400 <= r_corrupt.status_code < 500, (
+            f"Staging corrupt DXF returned {r_corrupt.status_code} (expected 4xx)"
+        )
+        report["binary_cp1253_and_fuzz"] = {
+            "binary_rooms": len(r_bin_prev.json()["result"]["design"]["building"]["rooms"]),
+            "corrupt_dxf_status": r_corrupt.status_code,
+        }
 
     return report
 
