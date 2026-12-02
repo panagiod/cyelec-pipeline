@@ -597,6 +597,7 @@ export interface EngineeringFormState {
   applyCorridorCg: boolean
   finalCircuitProtection: 'rcbo' | 'rccb_mcb'
   hvacMode: 'split_ac' | 'vrv' | 'heat_pump_ufh'
+  heatingProvision: 'electric_heaters' | 'central_boiler' | 'none'
   vrvOutdoorKw: string
   evChargerKw: string
   batteryStorageKwh: string
@@ -605,6 +606,8 @@ export interface EngineeringFormState {
   includeKnx: boolean
   includeElectricShutters: boolean
   includeElv: boolean
+  includeTvSatAntenna: boolean
+  includeBathroomTowelRails: boolean
   includeSmokeDetectors: boolean
   includeKitchenFcus: boolean
   includeWaterPumps: boolean

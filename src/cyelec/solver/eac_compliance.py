@@ -193,9 +193,24 @@ def evaluate_eac_compliance(
     total_connected_kva = sum(
         c.spec.connected_load_w / (1000.0 * c.spec.power_factor) for c in circuits
     )
-    total_diversified_kva = sum(
+    raw_diversified_kva = sum(
         c.spec.diversified_load_w / (1000.0 * c.spec.power_factor) for c in circuits
     )
+    # BS 7671 / EAC Cyprus seasonal non-coincidence: summer Split A/C cooling and winter
+    # electric space heating (Θέρμανση) do not operate simultaneously; governing HVAC peak
+    # is max(cooling, heating).
+    ac_div_kva = sum(
+        c.spec.diversified_load_w / (1000.0 * c.spec.power_factor)
+        for c in circuits
+        if c.spec.category == CircuitCategory.SPLIT_AC
+    )
+    heat_div_kva = sum(
+        c.spec.diversified_load_w / (1000.0 * c.spec.power_factor)
+        for c in circuits
+        if c.spec.category == CircuitCategory.SPACE_HEATING
+    )
+    seasonal_offset_kva = min(ac_div_kva, heat_div_kva)
+    total_diversified_kva = max(0.0, raw_diversified_kva - seasonal_offset_kva)
 
     three_phase_reasons: list[str] = []
     if building.building_type in supply_rules.mandatory_three_phase_building_types:
@@ -226,13 +241,43 @@ def evaluate_eac_compliance(
     )
     if supply_phases == 3:
         if phase_balance is not None:
-            max_phase_demand_a = phase_balance.max_phase_current_a
+            if seasonal_offset_kva > 0.0:
+                summer_a = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
+                winter_a = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
+                for circ in circuits:
+                    ib = circ.spec.design_current_ib_a
+                    ph = phase_balance.assignments.get(circ.spec.circuit_id)
+                    targets = ("L1", "L2", "L3") if circ.spec.is_three_phase else (
+                        (ph.value,) if ph is not None and ph.value in summer_a else ()
+                    )
+                    for pk in targets:
+                        if circ.spec.category != CircuitCategory.SPACE_HEATING:
+                            summer_a[pk] += ib
+                        if circ.spec.category != CircuitCategory.SPLIT_AC:
+                            winter_a[pk] += ib
+                max_phase_demand_a = round(
+                    max(*summer_a.values(), *winter_a.values()), 2
+                )
+            else:
+                max_phase_demand_a = phase_balance.max_phase_current_a
         else:
             max_phase_demand_a = (total_diversified_kva * 1000.0) / (
                 math.sqrt(3.0) * eac_rules.system_nominal.ul_v
             )
     else:
-        max_phase_demand_a = sum(c.spec.design_current_ib_a for c in circuits)
+        ac_ib = sum(
+            c.spec.design_current_ib_a
+            for c in circuits
+            if c.spec.category == CircuitCategory.SPLIT_AC
+        )
+        heat_ib = sum(
+            c.spec.design_current_ib_a
+            for c in circuits
+            if c.spec.category == CircuitCategory.SPACE_HEATING
+        )
+        max_phase_demand_a = max(
+            0.0, sum(c.spec.design_current_ib_a for c in circuits) - min(ac_ib, heat_ib)
+        )
 
     raw_tier, _, _ = _select_supply_tier(tier_table, max_phase_demand_a)
     sizing_demand_a = max_phase_demand_a
@@ -265,6 +310,21 @@ def evaluate_eac_compliance(
             requires_etek_signoff=False,
         )
     ]
+    if seasonal_offset_kva > 0.0:
+        flags.append(
+            ReviewFlag(
+                code="SEASONAL_HVAC_NON_COINCIDENCE",
+                severity=ReviewSeverity.INFO,
+                category="eac",
+                regulation_ref="BS 7671 / IET On-Site Guide App. A (Seasonal Non-Coincidence)",
+                message=(
+                    f"Summer cooling ({ac_div_kva:.2f} kVA) and winter space heating "
+                    f"({heat_div_kva:.2f} kVA) treated as seasonally non-coincident; "
+                    f"governing peak demand excludes {seasonal_offset_kva:.2f} kVA overlap."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
 
     if selected_tier.amps > raw_tier.amps and (
         min_supply_headroom_pct > 0.0 or min_main_breaker_a is not None

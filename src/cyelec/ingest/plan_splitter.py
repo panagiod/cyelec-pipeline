@@ -7,13 +7,14 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from cyelec.ingest.room_classifier import clean_room_label
 from cyelec.models.building import (
     DistributionBoardAnchor,
+    DoorOpening,
     Point2D,
     Room,
     RoomType,
@@ -62,11 +63,22 @@ _DB_ROOM_PREF_ORDER: tuple[RoomType, ...] = (
     RoomType.PLANT_ROOM,
     RoomType.CORRIDOR,
     RoomType.UTILITY,
-    RoomType.STORAGE,
     RoomType.STAIRWELL,
+    RoomType.STORAGE,
     RoomType.OPEN_OFFICE,
     RoomType.LIVING_ROOM,
     RoomType.KITCHEN_LIVING,
+)
+
+_PRIVATE_CLOSET_TOKENS: tuple[str, ...] = (
+    "closet",
+    "wardrobe",
+    "linen",
+    "dressing",
+    "pantry",
+    "cupboard",
+    "ντουλαπ",
+    "γκαρνταρομπ",
 )
 
 _SCALE_SUFFIX_RE = re.compile(
@@ -447,25 +459,131 @@ def _should_exclude_non_floor_cluster(cluster: _SpatialCluster, rooms: list[Room
     return (ancillary_count / max(len(c_rooms), 1)) >= 0.75
 
 
+def _is_private_closet_room(room: Room) -> bool:
+    """Return True if a room is a private closet/wardrobe/linen alcove unsuitable for a DB."""
+    norm_lbl = normalize_label(room.raw_label)
+    if any(tok in norm_lbl for tok in _PRIVATE_CLOSET_TOKENS):
+        return True
+    return room.normalized_type == RoomType.STORAGE and room.area_m2 < 3.5
+
+
+def _snap_db_point_to_interior_wall(
+    room: Room,
+    rpoly: Polygon,
+    doors: list[DoorOpening] | None = None,
+) -> Point2D:
+    """Snap an inferred DB anchor cleanly onto a solid wall of ``room`` inset 140 mm inside."""
+    pts = room.polygon_mm
+    n = len(pts)
+    if n < 3 or rpoly.is_empty:
+        return room.centroid_mm()
+
+    door_pts: list[Point] = []
+    if doors:
+        for d in doors:
+            hx, hy = d.hinge.x_mm, d.hinge.y_mm
+            rad = math.radians(d.angle_deg)
+            door_pts.append(Point(hx, hy))
+            door_pts.append(
+                Point(
+                    hx + 0.5 * d.width_mm * math.cos(rad),
+                    hy + 0.5 * d.width_mm * math.sin(rad),
+                )
+            )
+
+    best_score = -1.0
+    best_pt: Point2D | None = None
+    for i in range(n):
+        a = pts[i]
+        b = pts[(i + 1) % n]
+        dx = b.x_mm - a.x_mm
+        dy = b.y_mm - a.y_mm
+        seg_len = math.hypot(dx, dy)
+        if seg_len < 650.0:
+            continue
+        seg = LineString([(a.x_mm, a.y_mm), (b.x_mm, b.y_mm)])
+        mid = seg.interpolate(0.5, normalized=True)
+        # Penalize edges immediately blocked by a door opening
+        min_door_d = min((float(mid.distance(dp)) for dp in door_pts), default=9999.0)
+        if min_door_d < 500.0:
+            continue
+        # Inset 140 mm perpendicularly into the room interior so the DB mounts flush on the wall
+        nx, ny = -dy / seg_len, dx / seg_len
+        cand_pos = Point(float(mid.x) + nx * 140.0, float(mid.y) + ny * 140.0)
+        cand_neg = Point(float(mid.x) - nx * 140.0, float(mid.y) - ny * 140.0)
+        in_pt = (
+            cand_pos
+            if rpoly.contains(cand_pos)
+            else (cand_neg if rpoly.contains(cand_neg) else None)
+        )
+        if in_pt is None:
+            continue
+        score = seg_len + min(min_door_d, 2000.0) * 0.25
+        if score > best_score:
+            best_score = score
+            best_pt = Point2D(x_mm=round(float(in_pt.x), 2), y_mm=round(float(in_pt.y), 2))
+
+    if best_pt is not None:
+        return best_pt
+    rp = rpoly.representative_point()
+    return Point2D(x_mm=round(float(rp.x), 2), y_mm=round(float(rp.y), 2))
+
+
+def select_accessible_db_location(
+    cluster_rooms: list[Room],
+    cluster_polys: list[Polygon],
+    db_points: list[tuple[str, Point2D]],
+    *,
+    doors: list[DoorOpening] | None = None,
+) -> tuple[Room, Point2D]:
+    """Select an accessible BS 7671 Reg. 132.12 DB host room and wall-snapped location.
+
+    Strictly avoids wet rooms, outdoor verandas, and private closets/linen alcoves, preferring
+    Plant Room > Corridor/Hall > Utility (>=2.5 m²) > Stairwell > Storage (>=3.5 m²) > Living.
+    """
+    poly_by_id = {r.id: p for r, p in zip(cluster_rooms, cluster_polys, strict=False)}
+    if db_points and cluster_polys:
+        union_geom = unary_union(cluster_polys)
+        for _lbl, pt in db_points:
+            p_geom = Point(pt.x_mm, pt.y_mm)
+            if union_geom.distance(p_geom) <= 1000.0:
+                host = next(
+                    (
+                        r
+                        for r in cluster_rooms
+                        if r.id in poly_by_id and poly_by_id[r.id].contains(p_geom)
+                    ),
+                    cluster_rooms[0],
+                )
+                return host, Point2D(x_mm=round(pt.x_mm, 2), y_mm=round(pt.y_mm, 2))
+
+    dry_indoor = [r for r in cluster_rooms if not r.is_wet_room and not r.is_outdoor]
+    accessible = [r for r in dry_indoor if not _is_private_closet_room(r)]
+    search_pool = accessible if accessible else (dry_indoor if dry_indoor else cluster_rooms)
+
+    host_room: Room | None = None
+    for rtype in _DB_ROOM_PREF_ORDER:
+        matches = [r for r in search_pool if r.normalized_type == rtype]
+        if matches:
+            host_room = max(matches, key=lambda r: r.area_m2)
+            break
+    if host_room is None:
+        host_room = max(search_pool, key=lambda r: r.area_m2)
+
+    host_poly = poly_by_id.get(host_room.id)
+    if host_poly is not None:
+        return host_room, _snap_db_point_to_interior_wall(host_room, host_poly, doors=doors)
+    return host_room, host_room.centroid_mm()
+
+
 def _select_cluster_db_location(
     cluster_rooms: list[Room],
     cluster_polys: list[Polygon],
     db_points: list[tuple[str, Point2D]],
 ) -> Point2D:
-    """Pick an explicit architect DB point inside the floor cluster or a dry indoor centroid."""
-    if db_points and cluster_polys:
-        union_geom = unary_union(cluster_polys)
-        for _lbl, pt in db_points:
-            if union_geom.distance(Point(pt.x_mm, pt.y_mm)) <= 1000.0:
-                return Point2D(x_mm=round(pt.x_mm, 2), y_mm=round(pt.y_mm, 2))
-
-    dry_indoor = [r for r in cluster_rooms if not r.is_wet_room and not r.is_outdoor]
-    for rtype in _DB_ROOM_PREF_ORDER:
-        host = next((r for r in dry_indoor if r.normalized_type == rtype), None)
-        if host is not None:
-            return host.centroid_mm()
-    fallback = dry_indoor[0] if dry_indoor else cluster_rooms[0]
-    return fallback.centroid_mm()
+    """Pick an explicit architect DB point inside the floor cluster or an accessible wall point."""
+    _host, pt = select_accessible_db_location(cluster_rooms, cluster_polys, db_points)
+    return pt
 
 
 def _merge_tiny_stray_clusters(

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from shapely import GEOSException, make_valid, set_precision
 from shapely.affinity import translate
@@ -58,6 +58,7 @@ class StairEnclosureResult:
     locked_room_indices: set[int]
     new_stair_polys: list[Polygon]
     updated_room_polys: list[Polygon]
+    carved_landing_indices: set[int] = field(default_factory=set)
 
 
 def _seg_len(p0: Point2D, p1: Point2D) -> float:
@@ -689,42 +690,72 @@ def _find_parallel_wall_stub_support_bridges(
     segs: list[tuple[float, float, float, float, float, float, float]],
     seg_grid: dict[tuple[int, int], list[int]],
 ) -> list[tuple[float, float, float, float]]:
-    """Find drawn sliding-door/alcove support segments joining two parallel dangling wall stubs."""
-    if not sup_segs or not jambs:
+    """Find drawn sliding-door/alcove support segments joining two parallel alcove walls.
+
+    Matches both free dangling wall stubs AND L-corner wall endpoints where two parallel
+    same-side walls (e.g., built-in closet/alcove side walls) are directly closed by a
+    drawn threshold/door-track segment in ``support_lines``.
+    """
+    if not sup_segs or not segs:
         return []
     jcell = 800.0
+    # Index all structural wall endpoints (sidx, ex, ey, outward_ux, outward_uy) so recessed
+    # built-in closets where one wall meets a continuing partition at an L-corner are fenced too.
+    wall_ends: list[tuple[int, float, float, float, float]] = []
+    end_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for sidx, (x0, y0, x1, y1, ux, uy, sln) in enumerate(segs):
+        if sln < 350.0:
+            continue
+        for ex, ey, ox, oy in ((x0, y0, -ux, -uy), (x1, y1, ux, uy)):
+            e_i = len(wall_ends)
+            wall_ends.append((sidx, ex, ey, ox, oy))
+            end_grid[(math.floor(ex / jcell), math.floor(ey / jcell))].append(e_i)
+
     found: list[tuple[float, float, float, float]] = []
 
-    def _nearest_perp_jamb(
+    def _perp_candidates(
         px: float, py: float, sux: float, suy: float
-    ) -> tuple[int, float, float, float, float] | None:
+    ) -> list[tuple[int, float, float, float, float]]:
         gx, gy = math.floor(px / jcell), math.floor(py / jcell)
-        best: tuple[int, float, float, float, float] | None = None
-        best_d = 95.0
+        matches: list[tuple[float, int, float, float, float, float]] = []
         for dx_c in (-1, 0, 1):
             for dy_c in (-1, 0, 1):
-                for j_i in jamb_grid.get((gx + dx_c, gy + dy_c), ()):
-                    sidx, jx, jy, ox, oy = jambs[j_i]
+                for e_i in end_grid.get((gx + dx_c, gy + dy_c), ()):
+                    sidx, jx, jy, ox, oy = wall_ends[e_i]
                     if abs(sux * ox + suy * oy) > 0.35:
                         continue
                     d = math.hypot(px - jx, py - jy)
-                    if d <= best_d:
-                        best_d = d
-                        best = (sidx, jx, jy, ox, oy)
-        return best
+                    if d <= 95.0:
+                        matches.append((d, sidx, jx, jy, ox, oy))
+        matches.sort(key=lambda item: item[0])
+        return [(s, x, y, ox, oy) for _d, s, x, y, ox, oy in matches]
 
     for sx0, sy0, sx1, sy1, sux, suy, sln in sup_segs:
         if not (500.0 <= sln <= 2500.0):
             continue
-        ja = _nearest_perp_jamb(sx0, sy0, sux, suy)
-        if ja is None:
+        cands_a = _perp_candidates(sx0, sy0, sux, suy)
+        if not cands_a:
             continue
-        jb = _nearest_perp_jamb(sx1, sy1, sux, suy)
-        if jb is None or jb[0] == ja[0]:
+        cands_b = _perp_candidates(sx1, sy1, sux, suy)
+        if not cands_b:
             continue
-        # Parallel same-facing alcove/closet wall stubs (e.g. built-in wardrobe sliding door)
-        if (ja[3] * jb[3] + ja[4] * jb[4]) < 0.85:
+        best_pair: (
+            tuple[tuple[int, float, float, float, float], tuple[int, float, float, float, float]]
+            | None
+        ) = None
+        for ja in cands_a:
+            for jb in cands_b:
+                if jb[0] == ja[0]:
+                    continue
+                # Parallel same-facing alcove/closet side walls (built-in wardrobe sliding door)
+                if (ja[3] * jb[3] + ja[4] * jb[4]) >= 0.85:
+                    best_pair = (ja, jb)
+                    break
+            if best_pair is not None:
+                break
+        if best_pair is None:
             continue
+        ja, jb = best_pair
         if _is_clear_wall_span(ja[1], ja[2], jb[1], jb[2], ja[0], jb[0], segs, seg_grid):
             found.append((ja[1], ja[2], jb[1], jb[2]))
     return found
@@ -975,18 +1006,17 @@ def bridge_architectural_openings(
                 bridged_jambs.add(i)
                 bridged_jambs.add(best_j)
 
-    # Pass 2: Perpendicular T-jamb closure (doorway opening directly into a perpendicular wall)
-    for i, (sidx_a, ax, ay, ox_a, oy_a) in enumerate(jambs):
-        if i in bridged_jambs:
-            continue
-        ray_x1 = ax + ox_a * max_t_gap_mm
-        ray_y1 = ay + oy_a * max_t_gap_mm
+    def _find_t_jamb_hit(
+        ax: float, ay: float, ox: float, oy: float, skip_sidx: int
+    ) -> tuple[float, float, float, int] | None:
+        ray_x1 = ax + ox * max_t_gap_mm
+        ray_y1 = ay + oy * max_t_gap_mm
         cx0 = math.floor(min(ax, ray_x1) / cell_sz) - 1
         cx1 = math.floor(max(ax, ray_x1) / cell_sz) + 1
         cy0 = math.floor(min(ay, ray_y1) / cell_sz) - 1
         cy1 = math.floor(max(ay, ray_y1) / cell_sz) + 1
-        best_hit: tuple[float, float, float, int] | None = None
-        checked: set[int] = {sidx_a}
+        best: tuple[float, float, float, int] | None = None
+        checked: set[int] = {skip_sidx}
         for gx in range(cx0, cx1 + 1):
             for gy in range(cy0, cy1 + 1):
                 for sidx_b in seg_grid.get((gx, gy), ()):
@@ -994,31 +1024,49 @@ def bridge_architectural_openings(
                         continue
                     checked.add(sidx_b)
                     bx0, by0, bx1, by1, oux, ouy, bln = segs[sidx_b]
-                    if bln < 450.0 or abs(ox_a * oux + oy_a * ouy) > 0.18:
+                    if bln < 450.0 or abs(ox * oux + oy * ouy) > 0.18:
                         continue
-                    denom = ox_a * (by1 - by0) - oy_a * (bx1 - bx0)
+                    denom = ox * (by1 - by0) - oy * (bx1 - bx0)
                     if abs(denom) < 1e-6:
                         continue
                     t_param = ((bx0 - ax) * (by1 - by0) - (by0 - ay) * (bx1 - bx0)) / denom
-                    u_param = ((bx0 - ax) * oy_a - (by0 - ay) * ox_a) / denom
+                    u_param = ((bx0 - ax) * oy - (by0 - ay) * ox) / denom
                     if not (min_gap_mm <= t_param <= max_t_gap_mm):
                         continue
                     if not (-0.05 <= u_param <= 1.05):
                         continue
-                    hx, hy = ax + ox_a * t_param, ay + oy_a * t_param
-                    if best_hit is None or t_param < best_hit[0]:
-                        best_hit = (t_param, hx, hy, sidx_b)
+                    hx, hy = ax + ox * t_param, ay + oy * t_param
+                    if best is None or t_param < best[0]:
+                        best = (t_param, hx, hy, sidx_b)
+        return best
+
+    # Pass 2: Perpendicular T-jamb closure (doorway opening directly into a perpendicular wall)
+    for i, (sidx_a, ax, ay, ox_a, oy_a) in enumerate(jambs):
+        if i in bridged_jambs:
+            continue
+        best_hit = _find_t_jamb_hit(ax, ay, ox_a, oy_a, sidx_a)
         if best_hit is not None:
             _t, hx, hy, sidx_b = best_hit
             if _is_clear_wall_span(ax, ay, hx, hy, sidx_a, sidx_b, segs, seg_grid):
                 _add_bridge(ax, ay, hx, hy)
                 bridged_jambs.add(i)
 
-    # Pass 3: Drawn sliding-door/alcove closures spanning between parallel dangling wall stubs
+    # Pass 3: Drawn sliding-door/alcove closures spanning between parallel alcove walls, plus
+    # any adjacent perpendicular doorway gap (500-1400 mm) continuing from the closet front.
     for ax, ay, bx, by in _find_parallel_wall_stub_support_bridges(
         jambs, jamb_grid, sup_segs, segs, seg_grid
     ):
         _add_bridge(ax, ay, bx, by)
+        bdx, bdy = bx - ax, by - ay
+        blen = math.hypot(bdx, bdy)
+        if blen >= 500.0:
+            bux, buy = bdx / blen, bdy / blen
+            for ex, ey, eox, eoy in ((ax, ay, -bux, -buy), (bx, by, bux, buy)):
+                hit = _find_t_jamb_hit(ex, ey, eox, eoy, -1)
+                if hit is not None:
+                    _t, hx, hy, sidx_b = hit
+                    if _is_clear_wall_span(ex, ey, hx, hy, -1, sidx_b, segs, seg_grid):
+                        _add_bridge(ex, ey, hx, hy)
 
     return bridges
 
@@ -1188,7 +1236,9 @@ def filter_non_room_polygons(
             keep_mask[i] = False
             continue
 
-        if len(poly.interiors) > 0 and enclosed_count >= 1:
+        if len(poly.interiors) > 0 and (
+            enclosed_count >= 2 or (enclosed_count >= 1 and enclosed_area >= solid_area * 0.30)
+        ):
             keep_mask[i] = False
             continue
 
@@ -1659,6 +1709,7 @@ def integrate_detected_stairwells(
 
     updated = list(room_polys)
     locked_stair_indices: set[int] = set()
+    carved_landing_indices: set[int] = set()
     new_stairs: list[Polygon] = []
 
     for sbox in stair_boxes:
@@ -1686,25 +1737,44 @@ def integrate_detected_stairwells(
         best_idx, best_inter = max(overlaps, key=lambda kv: kv[1])
         host = updated[best_idx]
         host_area_m2 = host.area / 1_000_000.0
-        sbox_area_m2 = sbox.area / 1_000_000.0
 
-        # Case 1: Stair already matches a dedicated compact room (<= 26 m² and stair covers >= 30%)
-        if host_area_m2 <= 26.0 and best_inter >= host.area * 0.30:
+        rem_area_m2 = host_area_m2 - (best_inter / 1_000_000.0)
+        host_solidity = host.area / max(host.convex_hull.area, 1.0)
+        # Case 1: Dedicated compact stairwell enclosure (convex rectangular stair room, or
+        # stair occupies >=68% / leaves <2.2 m² of non-convex landing)
+        if host_area_m2 <= 26.0 and (
+            best_inter >= host.area * 0.68
+            or (best_inter >= host.area * 0.30 and (rem_area_m2 < 2.2 or host_solidity >= 0.95))
+        ):
             locked_stair_indices.add(best_idx)
             continue
 
-        # Case 2: Stair sits inside a giant over-merged blob (> 26 m²): carve the stairwell cleanly!
-        if (
-            host_area_m2 > 26.0
-            and best_inter >= sbox.area * 0.55
-            and host_area_m2 - sbox_area_m2 >= 6.0
-        ):
+        # Case 2: Stair sits inside a merged hallway/landing or open-plan room (>=2.2 m² remainder)
+        min_rem_mm2 = 2_000_000.0 if host_area_m2 <= 26.0 else 4_000_000.0
+        if best_inter >= sbox.area * 0.50 and rem_area_m2 >= 2.2:
             carved, stair_cut = _carve_stair_without_interior_hole(host, sbox)
+            # Clip carved stair strictly inside host so it never overlaps adjacent closets/rooms
+            try:
+                clipped_stair = host.intersection(stair_cut)
+            except GEOSException:
+                clipped_stair = stair_cut
+            if isinstance(clipped_stair, MultiPolygon):
+                st_parts = [g for g in clipped_stair.geoms if isinstance(g, Polygon)]
+                clipped_stair = max(st_parts, key=lambda g: g.area) if st_parts else stair_cut
+            if (
+                isinstance(clipped_stair, Polygon)
+                and clipped_stair.is_valid
+                and clipped_stair.area >= 1_800_000.0
+            ):
+                stair_cut = clipped_stair
+
             if isinstance(carved, MultiPolygon):
                 parts = [
                     g
                     for g in carved.geoms
-                    if isinstance(g, Polygon) and g.area >= 2_500_000.0 and len(g.interiors) == 0
+                    if isinstance(g, Polygon)
+                    and g.area >= min_rem_mm2
+                    and len(g.interiors) == 0
                 ]
                 if parts:
                     carved = max(parts, key=lambda g: g.area)
@@ -1712,8 +1782,9 @@ def integrate_detected_stairwells(
                 isinstance(carved, Polygon)
                 and carved.is_valid
                 and len(carved.interiors) == 0
-                and carved.area >= 4_000_000.0
+                and carved.area >= min_rem_mm2
             ):
+                carved = _prune_thin_carve_slivers(carved)
                 # If carving left only a thin U/C-wrapper skin around the stair, replace host
                 carved_sol = carved.area / max(carved.convex_hull.area, 1.0)
                 if carved_sol < 0.42 and carved.convex_hull.contains(
@@ -1723,10 +1794,43 @@ def integrate_detected_stairwells(
                     locked_stair_indices.add(best_idx)
                 else:
                     updated[best_idx] = carved
+                    if host_area_m2 <= 26.0:
+                        carved_landing_indices.add(best_idx)
                     new_stairs.append(stair_cut)
+                continue
+
+        # Safe fallback when carving could not yield a clean remainder on a compact stair room
+        if host_area_m2 <= 26.0 and best_inter >= host.area * 0.30:
+            locked_stair_indices.add(best_idx)
 
     return StairEnclosureResult(
         locked_room_indices=locked_stair_indices,
         new_stair_polys=new_stairs,
         updated_room_polys=updated,
+        carved_landing_indices=carved_landing_indices,
     )
+
+
+def _prune_thin_carve_slivers(poly: Polygon, min_width_mm: float = 300.0) -> Polygon:
+    """Remove thin (<300 mm) stringer-gap needle tails left after subtracting stair treads."""
+    half = min_width_mm * 0.5
+    try:
+        opened = poly.buffer(-half, quad_segs=1, join_style="mitre").buffer(
+            half + 5.0, quad_segs=1, join_style="mitre"
+        )
+        cleaned = poly.intersection(opened)
+    except GEOSException:
+        return poly
+    if isinstance(cleaned, MultiPolygon):
+        parts = [g for g in cleaned.geoms if isinstance(g, Polygon) and len(g.interiors) == 0]
+        if not parts:
+            return poly
+        cleaned = max(parts, key=lambda g: g.area)
+    if (
+        isinstance(cleaned, Polygon)
+        and cleaned.is_valid
+        and len(cleaned.interiors) == 0
+        and cleaned.area >= poly.area * 0.75
+    ):
+        return cleaned
+    return poly

@@ -198,15 +198,37 @@ def render_floorplan_svg(
     miny = min(p.y_mm for p in all_pts)
     maxy = max(p.y_mm for p in all_pts)
 
+    # Plot-perimeter site works (garden bollards, sliding yard gate, remote pool sub-DB) are
+    # documented on Sheet E-104 (Site Works & Trenching) where the plot fence and driveway live,
+    # keeping E-100..E-103 tightly framed on the architectural building envelope.
+    from cyelec.models.spatial import DeviceType
+
+    plot_site_only_types = {
+        DeviceType.GARDEN_BOLLARD,
+        DeviceType.GATE_MOTOR,
+        DeviceType.POOL_SUB_DB,
+    }
+
     if discipline == "lighting":
-        disc_devices = [d for d in spatial.devices if d.device_type in _LIGHTING_TYPES]
+        disc_devices = [
+            d
+            for d in spatial.devices
+            if d.device_type in _LIGHTING_TYPES and d.device_type not in plot_site_only_types
+        ]
     elif discipline == "power":
-        disc_devices = [d for d in spatial.devices if d.device_type in _POWER_TYPES]
+        disc_devices = [
+            d
+            for d in spatial.devices
+            if d.device_type in _POWER_TYPES and d.device_type not in plot_site_only_types
+        ]
     elif discipline == "elv":
         disc_devices = [d for d in spatial.devices if d.device_type in _ELV_TYPES]
     else:
         disc_devices = [
-            d for d in spatial.devices if d.device_type in (_LIGHTING_TYPES | _POWER_TYPES)
+            d
+            for d in spatial.devices
+            if d.device_type in (_LIGHTING_TYPES | _POWER_TYPES)
+            and d.device_type not in plot_site_only_types
         ]
 
     if active_floor is not None and visible_room_ids is not None:

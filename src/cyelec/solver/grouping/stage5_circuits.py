@@ -176,6 +176,39 @@ def _build_stage5_hvac_and_plant_circuits(
             )
         )
 
+    if brief.heating_provision == "central_boiler":
+        blr_w = 1500.0
+        blr_div = round(blr_w * 0.85, 1)
+        circuits.append(
+            CircuitSpec(
+                circuit_id=_alloc_cid(next_id),
+                board_id=primary_board_id,
+                description="Central Heating Boiler, Circulation Pump & Room Thermostats (20A DP)",
+                category=CircuitCategory.SPACE_HEATING,
+                topology=CircuitTopology.RADIAL,
+                room_ids=[utility_room.id],
+                connected_load_w=blr_w,
+                diversity_factor=0.85,
+                diversified_load_w=blr_div,
+                power_factor=0.90,
+                design_current_ib_a=round(blr_div / (u0 * 0.90), 2),
+                nominal_voltage_v=u0,
+                is_three_phase=False,
+                length_m=_estimate_radial_length_m(
+                    primary_db, [utility_room], defaults.vertical_drop_allowance_m
+                ),
+                installation_method=method,
+                ambient_temp_c=_resolve_ambient_c([utility_room], standards, overrides),
+                grouping_count=1,
+                preferred_curve=BreakerCurve.B,
+                min_breaker_in_a=16,
+                min_cable_mm2=2.5,
+                rcd_protected=True,
+                rcd_idn_ma=rcd_idn,
+                vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+            )
+        )
+
     if brief.include_water_pumps:
         wp_w = 750.0
         wp_div = round(wp_w * 0.50, 1)

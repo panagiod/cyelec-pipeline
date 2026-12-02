@@ -133,10 +133,14 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
     elv_x = 128.0
     earth_x = 180.0
 
-    # Vertical spines (ELV terminates cleanly at top habitable floor, not dangling toward roof)
+    has_tv_mast = (
+        design.residential_brief.include_elv and design.residential_brief.include_tv_sat_antenna
+    )
+    # Vertical spines (ELV rises to ROOF when Roof TV/SAT Antenna Mast & Coax Riser is included)
     y_top_floor = y_bot + max(len(levels) - 2, 1) * step_y
+    y_elv_end = (y_top - 4) if has_tv_mast else (y_top_floor + 5)
     msp.add_line((pwr_x, y_bot + 6), (pwr_x, y_top - 4), dxfattribs={"layer": "E-RISER-PWR"})
-    msp.add_line((elv_x, y_bot + 6), (elv_x, y_top_floor + 5), dxfattribs={"layer": "E-RISER-ELV"})
+    msp.add_line((elv_x, y_bot + 6), (elv_x, y_elv_end), dxfattribs={"layer": "E-RISER-ELV"})
     msp.add_line(
         (earth_x, y_bot + 6), (earth_x, y_top - 4), dxfattribs={"layer": "E-RISER-EARTHING"}
     )
@@ -195,10 +199,19 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
             msp.add_text(pv_txt, dxfattribs={"layer": "E-RISER-PV", "height": 2.1}).set_placement(
                 (pwr_x - 18.0, ly + 3.0)
             )
+            if has_tv_mast:
+                msp.add_text(
+                    "TV/SAT MAST + 2x25mm COAX",
+                    dxfattribs={"layer": "E-RISER-ELV", "height": 1.9},
+                ).set_placement((elv_x - 22.0, ly + 3.0))
             if design.lightning_risk and design.lightning_risk.lps_required:
                 msp.add_text(
                     "LPS CLASS IV AIR TERM", dxfattribs={"layer": "E-RISER-EARTHING", "height": 2.0}
                 ).set_placement((earth_x - 24.0, ly + 3.0))
+            elif has_tv_mast:
+                msp.add_text(
+                    "10mm2 MAST BOND", dxfattribs={"layer": "E-RISER-EARTHING", "height": 1.9}
+                ).set_placement((earth_x - 20.0, ly + 3.0))
         else:
             sm = sm_by_floor.get(lvl)
             if sm:
@@ -218,7 +231,11 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
                 dxfattribs={"layer": "E-RISER-PWR"},
             )
             _dxf_box_text(msp, lbl, pwr_x - 20.0, ly + 6.5, 46.0, 2.0, "E-RISER-PWR")
-            elv_lbl = "9U RACK + ALARM + NVR" if idx == first_hab_idx else f"WIFI AP + DATA ({lvl})"
+            elv_lbl = (
+                "9U RACK + TV/SAT + NVR"
+                if idx == first_hab_idx
+                else f"WIFI AP + DATA/TV ({lvl})"
+            )
             msp.add_text(elv_lbl, dxfattribs={"layer": "E-RISER-ELV", "height": 2.0}).set_placement(
                 (elv_x - 16.0, ly + 5.0)
             )
@@ -459,13 +476,16 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
         ]
     )
 
+    has_tv_mast = (
+        design.residential_brief.include_elv and design.residential_brief.include_tv_sat_antenna
+    )
     y_top, y_bot = 135.0, min(680.0, body_h - 60.0)
     step_y = (y_bot - y_top) / max(len(levels) - 1, 1)
-    y_elv_top = y_bot - max(len(levels) - 2, 1) * step_y - 14.0
+    y_elv_top = (y_top) if has_tv_mast else (y_bot - max(len(levels) - 2, 1) * step_y - 14.0)
     pwr_x, elv_x, ear_x = 180.0, 356.0, 496.0
     first_hab_idx = 2 if has_multi_boards else 1
 
-    # Vertical riser bus lines (ELV stops cleanly at highest habitable floor, not dangling)
+    # Vertical riser bus lines (ELV extends to ROOF when Roof TV/SAT Antenna Mast is included)
     parts.append(
         f'  <line x1="{pwr_x}" y1="{y_top}" x2="{pwr_x}" y2="{y_bot}" '
         'stroke="#c53030" stroke-width="3.5" />'
@@ -541,10 +561,22 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             )
             parts.append(box(pwr_x, ly, 136, 22, "#d69e2e", "", 0))
             parts += _svg_box_text(pwr_x, ly - 13.0, pv_s, 136, "wlbl")
+            if has_tv_mast:
+                ant_s = t_pair(
+                    "TV/SAT MAST + 2xØ25 COAX",
+                    "ΚΕΡΑΙΑ TV/SAT + 2xØ25",
+                    lang,
+                )
+                parts.append(box(elv_x, ly, 136, 22, "#2b6cb0", "", 0))
+                parts += _svg_box_text(elv_x, ly - 13.0, ant_s, 136, "wlbl")
             lps_s = (
                 "LPS CLASS IV"
                 if (design.lightning_risk and design.lightning_risk.lps_required)
-                else t_pair("ROOF BONDING", "ΓΕΦΥΡΩΣΗ ΔΩΜΑΤΟΣ", lang)
+                else (
+                    t_pair("10mm² MAST BOND", "ΓΕΦΥΡΩΣΗ 10mm²", lang)
+                    if has_tv_mast
+                    else t_pair("ROOF BONDING", "ΓΕΦΥΡΩΣΗ ΔΩΜΑΤΟΣ", lang)
+                )
             )
             parts.append(box(ear_x, ly, 96, 22, "#2f855a", "", 0))
             parts += _svg_box_text(ear_x, ly - 13.0, lps_s, 96, "wlbl")
@@ -558,7 +590,11 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
                 p_lbl = f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A)"
             parts.append(box(pwr_x, ly, 144, 24, "#fff5f5", "#c53030", 1.6))
             parts += _svg_box_text(pwr_x, mid, p_lbl, 144, "lbl", "fill:#9b2c2c;")
-            e_lbl = "9U RACK + NVR + ALARM" if idx == first_hab_idx else f"WIFI AP + DATA ({lvl})"
+            e_lbl = (
+                "9U RACK + TV/SAT + NVR"
+                if idx == first_hab_idx
+                else f"WIFI AP + DATA/TV ({lvl})"
+            )
             parts.append(box(elv_x, ly, 136, 24, "#ebf8ff", "#2b6cb0", 1.4))
             parts += _svg_box_text(elv_x, mid, e_lbl, 136, "lbl", "fill:#2c5282;")
             g_lbl = (

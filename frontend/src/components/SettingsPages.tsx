@@ -473,6 +473,28 @@ export function BuildingSystemsPage({
       impactEl: 'Δημιουργεί πλήρες σχέδιο E-103 Ασθενών & Ενότητα 06 BOQ.',
     },
     {
+      id: 'briefTvSatAntenna',
+      key: 'includeTvSatAntenna',
+      titleEn: 'Roof TV/SAT Antenna Mast & Coax Riser',
+      titleEl: 'Κεραία TV/SAT Δώματος & Άνοδος 2×Ø25mm',
+      descEn: 'UHF+Satellite roof mast, 2×Ø25 mm riser to 9U rack multiswitch & 10 mm² bonding.',
+      descEl: 'Ιστός κεραίας UHF+δορυφορικής δώματος, άνοδος 2×Ø25mm στο rack & γείωση 10mm².',
+      std: 'E-103 / E-202',
+      impactEn: 'Adds Roof TV/SAT Mast on E-202 Riser, ANT↑ on E-103 & SEC 06 BOQ item.',
+      impactEl: 'Προσθέτει κεραία δώματος στο E-202 Κατακόρυφο, ANT↑ στο E-103 & BOQ.',
+    },
+    {
+      id: 'briefTowelRails',
+      key: 'includeBathroomTowelRails',
+      titleEn: 'Bathroom Heated Towel Rails (13A SFCU)',
+      titleEl: 'Θερμαινόμενες Πετσετοκρεμάστρες Λουτρού (13A)',
+      descEn: 'IP44 switched 13 A FCU outlet placed strictly outside BS 7671 Sec. 701 Zone 2.',
+      descEl: 'Ασφαλειοδιακόπτης 13 A SFCU (IP44) εκτός Ζώνης 2 λουτρού (BS 7671 Sec. 701).',
+      std: 'BS 7671 Sec 701',
+      impactEn: 'Adds TR badges on E-102, dedicated 16A RCBO heating circuit & BOQ line.',
+      impactEl: 'Προσθέτει σύμβολα TR στο E-102, κύκλωμα RCBO 16A & γραμμή BOQ.',
+    },
+    {
       id: 'briefSmoke',
       key: 'includeSmokeDetectors',
       titleEn: 'Smoke & Heat Detection (Grade D1)',
@@ -619,7 +641,7 @@ export function BuildingSystemsPage({
         {/* Card 2: HVAC, EV, BESS & Building Height */}
         <section className="settings-card">
           <div className="settings-card-hdr">
-            <h3>{isEl ? '2. Κλιματισμός, EV, Μπαταρία & Ύψος' : '2. HVAC, EV Charging, BESS & Height'}</h3>
+            <h3>{isEl ? '2. Κλιματισμός, Θέρμανση, EV & Ύψος' : '2. HVAC, Space Heating, EV & Height'}</h3>
             <span className="settings-card-tag mono">Sec 722 · IEC 62305</span>
           </div>
 
@@ -647,6 +669,48 @@ export function BuildingSystemsPage({
               <option value="split_ac">Split A/C Units per Room</option>
               <option value="vrv">VRV / VRF 3-Phase Central System</option>
               <option value="heat_pump_ufh">Air-to-Water Heat Pump</option>
+            </select>
+          </div>
+
+          <div className="setting-field">
+            <label className="field-label field-label-info" htmlFor="heatingProvSel">
+              <span>{isEl ? 'Πρόνοια Θέρμανσης Χώρων (Θέρμανση)' : 'Space Heating Provision (Thermasis)'}</span>
+              <InfoBadge
+                title={isEl ? 'Διακόπτες Θέρμανσης 20A DP / Λέβητας' : 'Cyprus Space Heating Provision'}
+                badge="HTR / BLR"
+                description={
+                  isEl
+                    ? 'Ηλεκτρικά Σώματα (20A DP): Τοποθετεί διπολικούς διακόπτες θέρμανσης 20A (HTR, H=+450mm) σε σαλόνι & υπνοδωμάτια σε ανεξάρτητα κυκλώματα RCBO 2.5mm². Κεντρικός Λέβητας: Αποζεύκτης λέβητα 20A (BLR) + θερμοστάτες χώρου (T).'
+                    : 'Electric Heaters (20A DP): Places 20A DP heater switches with neon (HTR, H=+450mm) in living & bedrooms on dedicated 2.5mm² RCBO circuits. Central Boiler: 20A DP Boiler Isolator (BLR) + Room Thermostats (T).'
+                }
+              />
+            </label>
+            <select
+              id="heatingProvSel"
+              className="select"
+              value={form.heatingProvision}
+              onChange={(e) =>
+                onChange(
+                  'heatingProvision',
+                  e.target.value as EngineeringFormState['heatingProvision'],
+                )
+              }
+            >
+              <option value="electric_heaters">
+                {isEl
+                  ? 'Διακόπτες Θέρμανσης 20A DP ανά Δωμάτιο (HTR)'
+                  : '20A DP Electric Heater Switches per Room (HTR)'}
+              </option>
+              <option value="central_boiler">
+                {isEl
+                  ? 'Κεντρικός Λέβητας Θέρμανσης (BLR) + Θερμοστάτες (T)'
+                  : 'Central Heating Boiler (BLR) + Room Thermostats (T)'}
+              </option>
+              <option value="none">
+                {isEl
+                  ? 'Καμία (Μόνο A/C ή Αντλία Θερμότητας UFH)'
+                  : 'None (Split A/C or Heat Pump UFH Only)'}
+              </option>
             </select>
           </div>
 

@@ -262,10 +262,10 @@ def _add_dxf_conduit_routes(
             elif discipline == "power":
                 c_devs = [d for d in c_devs if d.device_type in _POWER_DEVICE_TYPES]
             if c_devs:
-                devs_by_flr: dict[str, list[PlacedDevice]] = defaultdict(list)
+                devs_by_flr_room: dict[tuple[str, str], list[PlacedDevice]] = defaultdict(list)
                 for cd in c_devs:
-                    devs_by_flr[room_floor.get(cd.room_id, "GF")].append(cd)
-                for flr, f_devs in devs_by_flr.items():
+                    devs_by_flr_room[(room_floor.get(cd.room_id, "GF"), cd.room_id)].append(cd)
+                for (flr, _rid), f_devs in devs_by_flr_room.items():
                     true_bid = solved_c.spec.board_id if solved_c else db_anchor.id
                     local_bid = board_id_by_floor.get(flr) or true_bid
                     db_xy = board_locs.get(

@@ -51,6 +51,9 @@ _POWER_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.APPLIANCE_OUTLET,
         DeviceType.WATER_HEATER_DP_SWITCH,
         DeviceType.WATER_HEATER_ISOLATOR,
+        DeviceType.HEATER_DP_SWITCH,
+        DeviceType.BOILER_ISOLATOR,
+        DeviceType.TOWEL_RAIL_FCU,
         DeviceType.EAC_METER_CABINET,
         DeviceType.EARTH_PIT,
     }
@@ -60,6 +63,7 @@ _ELV_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.TELECOM_CABINET,
         DeviceType.DATA_RJ45,
         DeviceType.TV_OUTLET,
+        DeviceType.TV_ANTENNA_RISER,
         DeviceType.WIFI_AP,
         DeviceType.INTERCOM_OUTDOOR,
         DeviceType.INTERCOM_INDOOR,

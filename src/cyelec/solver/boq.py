@@ -699,11 +699,36 @@ def _add_boq_stage5_and_commissioning(
         _add(
             "Mechanical & Plant",
             "Room Heating/Cooling Thermostat Point & Control Conduit (H=+1500 mm)",
-            "Θερμοστάτης Χώρου (Ενδοδαπέδια / VRV) με Σωλήνωση Ελέγχου",
+            "Θερμοστάτης Χώρου (Θέρμανση / Ενδοδαπέδια / VRV) με Σωλήνωση Ελέγχου",
             "no.",
             dev_counts[DeviceType.ROOM_THERMOSTAT],
             acc.get("room_thermostat_point", 58.0),
         )
+        _add(
+            "Mechanical & Plant",
+            "20 A Double-Pole Space Heater Switch with Neon Indicator & Flex Outlet (H=+450 mm)",
+            "Διακόπτης Θέρμανσης 20 A Διπολικός με Ενδεικτική Λυχνία & Έξοδο (H=+450 mm)",
+            "no.",
+            dev_counts[DeviceType.HEATER_DP_SWITCH],
+            acc.get("heater_dp_switch_20a", 42.0),
+        )
+        _add(
+            "Mechanical & Plant",
+            "13 A SFCU Bathroom Heated Towel Rail Point (IP44, Outside BS 7671 Sec. 701 Zone 2)",
+            "Παροχή Θερμαινόμενης Πετσετοκρεμάστρας Λουτρού 13 A SFCU (Εκτός Ζώνης 2)",
+            "no.",
+            dev_counts[DeviceType.TOWEL_RAIL_FCU],
+            acc.get("towel_rail_fcu_13a", 46.0),
+        )
+        if dev_counts[DeviceType.BOILER_ISOLATOR] > 0:
+            _add(
+                "Mechanical & Plant",
+                "20 A DP Central Heating Boiler Isolator, Circulation Pump & Timeclock Kit",
+                "Αποζεύκτης Λέβητα Κεντρικής Θέρμανσης 20 A DP, Κυκλοφορητής & Χρονοδιακόπτης",
+                "set",
+                dev_counts[DeviceType.BOILER_ISOLATOR],
+                acc.get("boiler_isolator_20a_kit", 95.0),
+            )
         if dev_counts[DeviceType.HEAT_PUMP_OUTDOOR] > 0:
             _add(
                 "Mechanical & Plant",
@@ -761,6 +786,21 @@ def _add_boq_stage5_and_commissioning(
                 "set",
                 1,
                 acc.get("telecom_cabinet_9u_patch", 390.0),
+            )
+        if dev_counts[DeviceType.TV_ANTENNA_RISER] > 0:
+            _add(
+                "ELV & Security",
+                (
+                    "Roof TV/SAT Antenna Mast (UHF + Satellite), 2xØ25mm Coax Riser, "
+                    "TV/SAT Multiswitch & 10mm² Mast Bonding"
+                ),
+                (
+                    "Ιστός Κεραίας TV/SAT Δώματος (UHF + Δορυφορική), 2xØ25mm Άνοδος, "
+                    "Multiswitch & Γείωση 10mm²"
+                ),
+                "set",
+                dev_counts[DeviceType.TV_ANTENNA_RISER],
+                acc.get("tv_sat_roof_antenna_kit", 240.0),
             )
         _add(
             "ELV & Security",

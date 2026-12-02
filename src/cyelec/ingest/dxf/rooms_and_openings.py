@@ -854,6 +854,7 @@ def _classify_polygons_with_stairs(
     room_raw_polys: list[Polygon],
     *,
     stair_poly_refs: list[Polygon],
+    landing_poly_refs: list[Polygon] | None = None,
     text_labels: list[tuple[str, Point, str]],
     leader_arrows: list[tuple[Point, Point]],
     std: StandardsBundle,
@@ -883,6 +884,14 @@ def _classify_polygons_with_stairs(
             )
             for sp in stair_poly_refs
         )
+        is_carved_landing = (not is_geom_stair) and any(
+            poly.equals(lp)
+            or (
+                poly.intersects(lp)
+                and poly.intersection(lp).area >= min(poly.area, lp.area) * 0.85
+            )
+            for lp in (landing_poly_refs or ())
+        )
         inside_texts = [
             t
             for t, pt, _ in text_labels
@@ -897,8 +906,11 @@ def _classify_polygons_with_stairs(
         valid_inside = [t for t in inside_texts if not is_architectural_note_or_titleblock(t)]
         if not valid_inside and leader_texts_by_room_idx.get(idx - 1):
             inside_texts = list(leader_texts_by_room_idx[idx - 1])
+            valid_inside = [t for t in inside_texts if not is_architectural_note_or_titleblock(t)]
         if is_geom_stair and not valid_inside:
             inside_texts = ["Stairwell"]
+        elif is_carved_landing and not valid_inside:
+            inside_texts = ["Corridor / Hall"]
         room_obj, is_locked = _classify_single_room_polygon(
             idx, rid, poly, inside_texts, std, tier2_fallback, flags, room_flags_by_id
         )
@@ -1130,6 +1142,7 @@ def _build_and_classify_rooms(
     # First-class staircase detection: lock stairwell rooms, carve open stairs out of blobs & add
     # unwalled stair flights when stair geometry is present (preserving explicit A-ROOM plans).
     stair_poly_refs: list[Polygon] = []
+    landing_poly_refs: list[Polygon] = []
     if derived_from_walls or scan.stair_lines:
         stair_res = integrate_detected_stairwells(
             room_raw_polys,
@@ -1141,6 +1154,9 @@ def _build_and_classify_rooms(
             room_raw_polys = list(stair_res.updated_room_polys)
             for s_idx in stair_res.locked_room_indices:
                 stair_poly_refs.append(room_raw_polys[s_idx])
+            for l_idx in stair_res.carved_landing_indices:
+                if 0 <= l_idx < len(room_raw_polys):
+                    landing_poly_refs.append(room_raw_polys[l_idx])
             for new_sp in stair_res.new_stair_polys:
                 room_raw_polys.append(new_sp)
                 stair_poly_refs.append(new_sp)
@@ -1160,6 +1176,7 @@ def _build_and_classify_rooms(
     rooms, room_poly_pairs, room_flags_by_id, locked_room_ids = _classify_polygons_with_stairs(
         room_raw_polys,
         stair_poly_refs=stair_poly_refs,
+        landing_poly_refs=landing_poly_refs,
         text_labels=text_labels,
         leader_arrows=leader_arrows,
         std=std,
@@ -1387,7 +1404,9 @@ def _build_walls_openings_and_db(
             )
             if touching_doors >= 3:
                 room_obj.normalized_type = RoomType.CORRIDOR
-                room_obj.raw_label = "Corridor / Hall (inferred)"
+                has_multi_flr = room_obj.floor and len({r.floor for r in rooms}) >= 2
+                flr_tag = f" ({room_obj.floor})" if has_multi_flr else ""
+                room_obj.raw_label = f"Corridor / Hall{flr_tag}"
                 flags[:] = [
                     f
                     for f in flags
@@ -1448,26 +1467,11 @@ def _build_walls_openings_and_db(
             ),
         )
     else:
-        # BS 7671 Section 701: NEVER place an inferred DB1 inside a wet room or outdoors!
-        dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
-        pref_order = (
-            RoomType.PLANT_ROOM,
-            RoomType.CORRIDOR,
-            RoomType.UTILITY,
-            RoomType.STORAGE,
-            RoomType.STAIRWELL,
-            RoomType.OPEN_OFFICE,
-            RoomType.LIVING_ROOM,
-            RoomType.KITCHEN_LIVING,
+        from cyelec.ingest.plan_splitter import select_accessible_db_location
+
+        host_room, c_pt = select_accessible_db_location(
+            rooms, [poly for _rid, poly in room_poly_pairs], db_points, doors=doors
         )
-        host_room: Room | None = None
-        for rtype in pref_order:
-            host_room = next((r for r in dry_indoor if r.normalized_type == rtype), None)
-            if host_room is not None:
-                break
-        if host_room is None:
-            host_room = dry_indoor[0] if dry_indoor else rooms[0]
-        c_pt = host_room.centroid_mm()
         db_anchor = DistributionBoardAnchor(id="DB1", location_mm=c_pt)
         flags.append(
             ReviewFlag(
@@ -1475,9 +1479,9 @@ def _build_walls_openings_and_db(
                 severity=ReviewSeverity.WARNING,
                 category="geometry",
                 message=(
-                    f"No DB anchor found on layer A-DB; placed DB1 in dry indoor space "
-                    f"'{host_room.raw_label}' ({c_pt.x_mm:.0f}, {c_pt.y_mm:.0f} mm). "
-                    "Confirm DB location on plan."
+                    f"No DB anchor found on layer A-DB; placed DB1 in accessible dry space "
+                    f"'{host_room.raw_label}' ({c_pt.x_mm:.0f}, {c_pt.y_mm:.0f} mm) per "
+                    "BS 7671 Reg. 132.12. Confirm DB location on plan."
                 ),
             )
         )

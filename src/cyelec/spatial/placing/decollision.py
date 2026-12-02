@@ -53,6 +53,7 @@ _EXTERIOR_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
 _PAIRED_WALL_ACCESSORIES: frozenset[frozenset[DeviceType]] = frozenset(
     {
         frozenset({DeviceType.DATA_RJ45, DeviceType.TV_OUTLET}),
+        frozenset({DeviceType.TELECOM_CABINET, DeviceType.TV_ANTENNA_RISER}),
         frozenset({DeviceType.COOKER_OUTLET, DeviceType.COOKER_CONTROL_UNIT}),
         frozenset({DeviceType.WATER_HEATER_ISOLATOR, DeviceType.WATER_HEATER_DP_SWITCH}),
         frozenset({DeviceType.SWITCH, DeviceType.FAN_ISOLATOR_3P}),
@@ -76,6 +77,9 @@ def _wall_priority(dev: PlacedDevice, *, has_telecom_override: bool) -> int:
         DeviceType.COOKER_OUTLET,
         DeviceType.OVEN_OUTLET,
         DeviceType.WATER_HEATER_ISOLATOR,
+        DeviceType.HEATER_DP_SWITCH,
+        DeviceType.BOILER_ISOLATOR,
+        DeviceType.TOWEL_RAIL_FCU,
         DeviceType.APPLIANCE_OUTLET,
         DeviceType.SPLIT_AC,
         DeviceType.HEAT_PUMP_HYDROBOX,

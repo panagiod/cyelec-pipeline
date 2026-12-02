@@ -139,6 +139,7 @@ export function buildOverridesPayload(
     residential_brief: {
       final_circuit_protection: form.finalCircuitProtection,
       hvac_mode: form.hvacMode,
+      heating_provision: form.heatingProvision,
       vrv_outdoor_kw: vrvKw && vrvKw > 0 ? vrvKw : 5.5,
       ev_charger_kw: evKw !== undefined && evKw >= 0 ? evKw : null,
       battery_storage_kwh: bessKwh !== undefined && bessKwh >= 0 ? bessKwh : 0,
@@ -147,6 +148,8 @@ export function buildOverridesPayload(
       include_knx: form.includeKnx,
       include_electric_shutters: form.includeElectricShutters,
       include_elv: form.includeElv,
+      include_tv_sat_antenna: form.includeTvSatAntenna,
+      include_bathroom_towel_rails: form.includeBathroomTowelRails,
       include_smoke_detectors: form.includeSmokeDetectors,
       include_kitchen_fcus: form.includeKitchenFcus,
       include_water_pumps: form.includeWaterPumps,

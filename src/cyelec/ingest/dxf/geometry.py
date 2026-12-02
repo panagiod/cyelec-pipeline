@@ -568,6 +568,62 @@ def _dedup_dense_lines(lines: list[LineString], max_lines: int = 2400) -> list[L
     return kept
 
 
+def _is_labeled_compact_room(
+    poly: Polygon,
+    text_labels: list[tuple[str, Point, str]] | None,
+) -> bool:
+    """Return True if a compact (0.38-1.20 m²) enclosed room contains a valid room label."""
+    if not text_labels or poly.area < 380_000.0:
+        return False
+    bx0, by0, bx1, by1 = poly.bounds
+    bw, bh = bx1 - bx0, by1 - by0
+    short_d, long_d = min(bw, bh), max(bw, bh)
+    if short_d < 450.0 or (long_d / max(short_d, 1.0)) > 3.8:
+        return False
+    from cyelec.ingest.room_classifier import (
+        clean_room_label,
+        is_architectural_note_or_titleblock,
+        is_non_habitable_void_label,
+    )
+
+    for raw_t, pt, _lay in text_labels:
+        if not (poly.contains(pt) or poly.touches(pt)):
+            continue
+        if is_architectural_note_or_titleblock(raw_t) or is_non_habitable_void_label(raw_t):
+            continue
+        if clean_room_label(raw_t):
+            return True
+    return False
+
+
+def _run_poly_pass(
+    seg_lines: list[LineString],
+    is_dense: bool,
+    text_labels: list[tuple[str, Point, str]] | None = None,
+) -> list[Polygon]:
+    """Node, snap, and polygonize wall/opening lines into candidate room polygons."""
+    try:
+        merged_l = unary_union(seg_lines)
+        if is_dense and len(seg_lines) > 950:
+            noded_l = unary_union(set_precision(merged_l, 25.0))
+        else:
+            snap_tol = 65.0 if len(seg_lines) > 450 else 80.0
+            snapped_l = snap(merged_l, merged_l, snap_tol)
+            noded_l = unary_union(snapped_l)
+    except GEOSException:
+        noded_l = unary_union([set_precision(ln, 25.0) for ln in seg_lines])
+
+    return [
+        p
+        for p in polygonize(noded_l)
+        if isinstance(p, Polygon)
+        and (
+            (1_200_000.0 <= p.area <= 5e8 and not _is_wall_cavity_sliver(p))
+            or (380_000.0 <= p.area < 1_200_000.0 and _is_labeled_compact_room(p, text_labels))
+        )
+    ]
+
+
 def _polygonize_rooms_from_walls(
     wall_lines: list[tuple[Point2D, Point2D]],
     door_arcs: list[tuple[Point2D, float, float, float]],
@@ -636,26 +692,7 @@ def _polygonize_rooms_from_walls(
                 )
             )
 
-    def _run_poly_pass(seg_lines: list[LineString], is_dense: bool) -> list[Polygon]:
-        try:
-            merged_l = unary_union(seg_lines)
-            if is_dense and len(seg_lines) > 950:
-                noded_l = unary_union(set_precision(merged_l, 25.0))
-            else:
-                snap_tol = 65.0 if len(seg_lines) > 450 else 80.0
-                snapped_l = snap(merged_l, merged_l, snap_tol)
-                noded_l = unary_union(snapped_l)
-        except GEOSException:
-            noded_l = unary_union([set_precision(ln, 25.0) for ln in seg_lines])
-        return [
-            p
-            for p in polygonize(noded_l)
-            if isinstance(p, Polygon)
-            and 1_200_000.0 <= p.area <= 5e8
-            and not _is_wall_cavity_sliver(p)
-        ]
-
-    raw_polys = _run_poly_pass(lines, dense_raw)
+    raw_polys = _run_poly_pass(lines, dense_raw, text_labels)
 
     # Architectural door-jamb & glazed-opening closure: bridge open/un-arced doorways (500-1550 mm)
     # and glazing-supported wide sliding doors/windows (1550-5500 mm) without distorting corridors!
@@ -664,7 +701,7 @@ def _polygonize_rooms_from_walls(
             clean_walls, support_lines=opening_support_lines
         )
         if jamb_bridges:
-            jamb_polys = _run_poly_pass(lines + jamb_bridges, dense_raw)
+            jamb_polys = _run_poly_pass(lines + jamb_bridges, dense_raw, text_labels)
             jamb_clean = filter_non_room_polygons(
                 jamb_polys, all_lines=all_lines, text_labels=text_labels
             )

@@ -109,8 +109,14 @@ def compute_valid_wall_segments(
     wet_zone: RoomWetZones | None,
     building_outer_ring: BaseGeometry,
     exclude_wet_zones: bool = True,
+    indoor_union: BaseGeometry | None = None,
 ) -> list[_WallSegmentCandidate]:
-    """Compute valid interior wall segments for placing wall-mounted accessories in a room."""
+    """Compute valid interior wall segments for placing wall-mounted accessories in a room.
+
+    For outdoor rooms (verandas, covered terraces, balconies), restricts mounting segments
+    strictly to edges backed by the solid masonry house facade (``indoor_union``) so sockets
+    and switches are never mounted in mid-air on open railings or terrace edges.
+    """
     pts = room.polygon_mm
     forbidden_parts: list[BaseGeometry] = [_door_forbidden_geometry(d) for d in doors]
     forbidden_parts.extend(_window_forbidden_geometry(w) for w in windows)
@@ -124,8 +130,12 @@ def compute_valid_wall_segments(
             )
 
     forbidden = unary_union(forbidden_parts) if forbidden_parts else Polygon()
+    facade_fence: BaseGeometry | None = None
+    if room.is_outdoor and indoor_union is not None and not indoor_union.is_empty:
+        facade_fence = indoor_union.buffer(340.0)
 
     candidates: list[_WallSegmentCandidate] = []
+    fallback_outdoor: list[_WallSegmentCandidate] = []
     n = len(pts)
     for i in range(n):
         a = pts[i]
@@ -140,12 +150,28 @@ def compute_valid_wall_segments(
 
         remaining = trimmed.difference(forbidden) if not forbidden.is_empty else trimmed
         for seg in _extract_linestrings(remaining):
-            if seg.length >= 250.0:
+            if seg.length < 250.0:
+                continue
+            if facade_fence is not None:
+                backed = seg.intersection(facade_fence)
+                backed_segs = [s for s in _extract_linestrings(backed) if s.length >= 250.0]
+                if backed_segs:
+                    for bseg in backed_segs:
+                        candidates.append(
+                            _WallSegmentCandidate(
+                                line=bseg, angle_deg=angle_deg, is_exterior=True
+                            )
+                        )
+                else:
+                    fallback_outdoor.append(
+                        _WallSegmentCandidate(line=seg, angle_deg=angle_deg, is_exterior=is_ext)
+                    )
+            else:
                 candidates.append(
                     _WallSegmentCandidate(line=seg, angle_deg=angle_deg, is_exterior=is_ext)
                 )
 
-    return candidates
+    return candidates if candidates else fallback_outdoor
 
 
 def _place_points_along_candidates(

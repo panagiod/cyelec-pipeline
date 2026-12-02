@@ -126,9 +126,31 @@ def _place_room_sockets_hvac_appliances(
         if is_comm
         else (active_brief.hvac_mode == "split_ac")
     )
+    stove_furn = next((fn for fn in room.furniture if fn.furniture_type == "stove"), None)
+    counter_furn = next(
+        (fn for fn in room.furniture if fn.furniture_type == "kitchen_counter"), None
+    )
+    fridge_furn = next((fn for fn in room.furniture if fn.furniture_type == "fridge"), None)
+    sink_fixt = next((fx for fx in room.fixtures if str(fx.fixture_type) == "sink"), None)
+    kitchen_anchor: Point2D | None = None
+    if stove_furn is not None:
+        kitchen_anchor = stove_furn.centroid_mm
+    elif counter_furn is not None:
+        kitchen_anchor = counter_furn.centroid_mm
+    elif sink_fixt is not None and len(sink_fixt.polygon_mm) >= 3:
+        sc = Polygon([(p.x_mm, p.y_mm) for p in sink_fixt.polygon_mm]).centroid
+        kitchen_anchor = Point2D(x_mm=round(float(sc.x), 1), y_mm=round(float(sc.y), 1))
+    elif fridge_furn is not None:
+        kitchen_anchor = fridge_furn.centroid_mm
+
     if rt.has_split_ac and rt.ac_electrical_w > 0.0 and allow_split_ac:
         ext_walls = [c for c in valid_walls if c.is_exterior]
         ac_pool = ext_walls if ext_walls else valid_walls
+        if kitchen_anchor is not None and len(ac_pool) >= 2:
+            k_pt = Point(kitchen_anchor.x_mm, kitchen_anchor.y_mm)
+            away_from_stove = [c for c in ac_pool if float(c.line.distance(k_pt)) >= 1600.0]
+            if away_from_stove:
+                ac_pool = away_from_stove
         if ac_pool:
             best_wall = max(ac_pool, key=lambda c: c.line.length)
             pt = best_wall.line.interpolate(0.5, normalized=True)
@@ -190,10 +212,36 @@ def _place_room_sockets_hvac_appliances(
             room_apps.append((a, a.key))
 
     if room_apps:
-        app_pts = _place_points_along_candidates(valid_walls, len(room_apps), min_spacing_mm=450.0)
+        app_walls = valid_walls
+        if kitchen_anchor is not None and valid_walls and room.normalized_type in (
+            RoomType.KITCHEN,
+            RoomType.KITCHEN_LIVING,
+        ):
+            k_pt = Point(kitchen_anchor.x_mm, kitchen_anchor.y_mm)
+            near_kitchen_walls = sorted(
+                valid_walls,
+                key=lambda c: float(c.line.distance(k_pt)),
+            )
+            close_walls = [c for c in near_kitchen_walls if float(c.line.distance(k_pt)) <= 2400.0]
+            if close_walls:
+                app_walls = close_walls
+        app_pts = _place_points_along_candidates(app_walls, len(room_apps), min_spacing_mm=420.0)
         for idx, (app, emit_key) in enumerate(room_apps):
             emitted_appliance_keys.add(emit_key)
-            if idx < len(app_pts):
+            if (
+                kitchen_anchor is not None
+                and app.category.value == "cooker"
+                and app_walls
+                and room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+            ):
+                k_pt = Point(kitchen_anchor.x_mm, kitchen_anchor.y_mm)
+                best_kw = min(app_walls, key=lambda c: float(c.line.distance(k_pt)))
+                proj = float(best_kw.line.project(k_pt))
+                clamped = max(140.0, min(best_kw.line.length - 140.0, proj))
+                snapped_p = best_kw.line.interpolate(clamped)
+                loc = Point2D(x_mm=round(float(snapped_p.x), 1), y_mm=round(float(snapped_p.y), 1))
+                ang = best_kw.angle_deg
+            elif idx < len(app_pts):
                 loc, ang = app_pts[idx]
             else:
                 loc, ang = room.centroid_mm(), 0.0
@@ -230,6 +278,8 @@ def _place_room_sockets_hvac_appliances(
             # Pair Cyprus 45A DP Cooker Control Unit (H=+1150mm) beside cooker outlet
             if dtype == DeviceType.COOKER_OUTLET:
                 ccu_loc = _offset_along_wall(loc, ang, 260.0)
+                if not rpoly.buffer(160.0).contains(Point(ccu_loc.x_mm, ccu_loc.y_mm)):
+                    ccu_loc = _offset_along_wall(loc, ang, -260.0)
                 devices.append(
                     PlacedDevice(
                         device_id=_next_dev("CCU"),
@@ -248,6 +298,8 @@ def _place_room_sockets_hvac_appliances(
             # Pair Cyprus 20A DP Switch + Neon (H=+1200mm) beside solar/immersion WH outlet
             elif dtype == DeviceType.WATER_HEATER_ISOLATOR:
                 dp_loc = _offset_along_wall(loc, ang, 260.0)
+                if not rpoly.buffer(160.0).contains(Point(dp_loc.x_mm, dp_loc.y_mm)):
+                    dp_loc = _offset_along_wall(loc, ang, -260.0)
                 devices.append(
                     PlacedDevice(
                         device_id=_next_dev("WHDP"),

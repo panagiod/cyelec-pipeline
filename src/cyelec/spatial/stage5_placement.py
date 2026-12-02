@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass, field
 
 from shapely.geometry import Point, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points, unary_union
 
 from cyelec.knowledge import load_knowledge_db
@@ -13,7 +14,12 @@ from cyelec.models.building import BuildingModel, BuildingType, Point2D, Room, R
 from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice
 from cyelec.solver.grouper import is_commercial_building
-from cyelec.spatial.placing.walls import _place_ceiling_luminaires, safe_room_polygon
+from cyelec.spatial.placing.walls import (
+    _place_ceiling_luminaires,
+    _WallSegmentCandidate,
+    compute_valid_wall_segments,
+    safe_room_polygon,
+)
 
 _HABITABLE_SHUTTER_TYPES: frozenset[RoomType] = frozenset(
     {
@@ -149,10 +155,75 @@ class _Stage5Context:
     new_devices: list[PlacedDevice] = field(default_factory=list)
     flags: list[ReviewFlag] = field(default_factory=list)
     seq: dict[str, int] = field(default_factory=dict)
+    _valid_walls_cache: dict[str, list[_WallSegmentCandidate]] = field(default_factory=dict)
+    _outer_ring: BaseGeometry | None = None
+    _indoor_union: BaseGeometry | None = None
 
     def next_id(self, prefix: str) -> str:
         self.seq[prefix] = self.seq.get(prefix, 0) + 1
         return f"DEV-{prefix}{self.seq[prefix]}"
+
+    def valid_walls(self, room: Room) -> list[_WallSegmentCandidate]:
+        """Return cached solid wall segments for ``room`` excluding doors, windows & railings."""
+        cached = self._valid_walls_cache.get(room.id)
+        if cached is not None:
+            return cached
+        if self._outer_ring is None:
+            all_polys = [safe_room_polygon(r.polygon_mm) for r in self.building.rooms]
+            self._outer_ring = unary_union(all_polys).boundary if all_polys else Polygon()
+            in_polys = [
+                safe_room_polygon(r.polygon_mm) for r in self.building.rooms if not r.is_outdoor
+            ]
+            self._indoor_union = unary_union(in_polys) if in_polys else Polygon()
+        rpoly = safe_room_polygon(room.polygon_mm)
+        bx0, by0, bx1, by1 = rpoly.bounds
+        near_doors = [
+            d
+            for d in self.building.doors
+            if d.room_id == room.id
+            or (
+                bx0 - d.width_mm - 400.0 <= d.hinge.x_mm <= bx1 + d.width_mm + 400.0
+                and by0 - d.width_mm - 400.0 <= d.hinge.y_mm <= by1 + d.width_mm + 400.0
+            )
+        ]
+        room_wins = [w for w in self.building.windows if w.room_id == room.id]
+        segs = compute_valid_wall_segments(
+            room,
+            doors=near_doors,
+            windows=room_wins,
+            wet_zone=None,
+            building_outer_ring=self._outer_ring,
+            exclude_wet_zones=False,
+            indoor_union=self._indoor_union,
+        )
+        self._valid_walls_cache[room.id] = segs
+        return segs
+
+    def wall_point(self, room: Room, frac: float = 0.35) -> tuple[Point2D, float]:
+        """Pick a clean wall point strictly on a solid wall segment (never on glazing/doors)."""
+        segs = self.valid_walls(room)
+        if segs:
+            ordered = sorted(segs, key=lambda c: c.line.length, reverse=True)
+            best = ordered[0]
+            pt = best.line.interpolate(max(0.08, min(0.92, frac)), normalized=True)
+            return (
+                Point2D(x_mm=round(float(pt.x), 1), y_mm=round(float(pt.y), 1)),
+                best.angle_deg,
+            )
+        return _wall_point_and_angle(room, frac=frac)
+
+    def snap_wall(self, room: Room, target: Point2D) -> tuple[Point2D, float]:
+        """Project a target onto the nearest valid solid wall segment of ``room``."""
+        segs = self.valid_walls(room)
+        if segs:
+            tpt = Point(target.x_mm, target.y_mm)
+            best = min(segs, key=lambda c: float(c.line.distance(tpt)))
+            proj = best.line.interpolate(best.line.project(tpt))
+            return (
+                Point2D(x_mm=round(float(proj.x), 1), y_mm=round(float(proj.y), 1)),
+                best.angle_deg,
+            )
+        return _snap_to_nearest_wall(room, target)
 
 
 def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
@@ -191,9 +262,9 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
                 continue
             w_pts = win_by_room.get(room.id)
             if w_pts:
-                sh_pt, sh_ang = _snap_to_nearest_wall(room, w_pts[0])
+                sh_pt, sh_ang = ctx.snap_wall(room, w_pts[0])
             else:
-                sh_pt, sh_ang = _wall_point_and_angle(room, frac=0.72)
+                sh_pt, sh_ang = ctx.wall_point(room, frac=0.72)
             ctx.new_devices.append(
                 PlacedDevice(
                     device_id=ctx.next_id("SH"),
@@ -266,9 +337,9 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
             ]
             for fcu_lbl, fcu_h, snap_pt, frac in fcu_specs:
                 loc, ang = (
-                    _snap_to_nearest_wall(kitchen, snap_pt)
+                    ctx.snap_wall(kitchen, snap_pt)
                     if snap_pt is not None
-                    else _wall_point_and_angle(kitchen, frac=frac)
+                    else ctx.wall_point(kitchen, frac=frac)
                 )
                 ctx.new_devices.append(
                     PlacedDevice(
@@ -300,7 +371,7 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
                 ip_rating="IP65",
             )
         )
-        hb_loc, hb_ang = _wall_point_and_angle(ctx.utility_room, frac=0.30)
+        hb_loc, hb_ang = ctx.wall_point(ctx.utility_room, frac=0.30)
         ctx.new_devices.append(
             PlacedDevice(
                 device_id=ctx.next_id("HB"),
@@ -323,7 +394,7 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
                 ),
                 next(r for r in building.rooms if r.floor == flr),
             )
-            mf_loc, mf_ang = _wall_point_and_angle(flr_host, frac=0.62)
+            mf_loc, mf_ang = ctx.wall_point(flr_host, frac=0.62)
             ctx.new_devices.append(
                 PlacedDevice(
                     device_id=ctx.next_id("UFH"),
@@ -338,7 +409,7 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
             )
         for room in building.rooms:
             if room.normalized_type in _THERMOSTAT_TYPES:
-                th_loc, th_ang = _wall_point_and_angle(room, frac=0.18)
+                th_loc, th_ang = ctx.wall_point(room, frac=0.18)
                 ctx.new_devices.append(
                     PlacedDevice(
                         device_id=ctx.next_id("TH"),
@@ -366,7 +437,7 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
         )
         for room in building.rooms:
             if room.normalized_type in _THERMOSTAT_TYPES:
-                iso_loc, iso_ang = _wall_point_and_angle(room, frac=0.82)
+                iso_loc, iso_ang = ctx.wall_point(room, frac=0.82)
                 ctx.new_devices.append(
                     PlacedDevice(
                         device_id=ctx.next_id("FCUI"),
@@ -379,7 +450,7 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
                         ip_rating="IP20",
                     )
                 )
-                th_loc, th_ang = _wall_point_and_angle(room, frac=0.18)
+                th_loc, th_ang = ctx.wall_point(room, frac=0.18)
                 ctx.new_devices.append(
                     PlacedDevice(
                         device_id=ctx.next_id("TH"),
@@ -394,7 +465,7 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
                 )
 
     if brief.include_water_pumps:
-        wp_loc, wp_ang = _wall_point_and_angle(ctx.utility_room, frac=0.80)
+        wp_loc, wp_ang = ctx.wall_point(ctx.utility_room, frac=0.80)
         ctx.new_devices.append(
             PlacedDevice(
                 device_id=ctx.next_id("WP"),
@@ -467,6 +538,106 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
             )
         )
 
+    # Cyprus Space Heating Provision (Θέρμανση: 20A DP Electric Heater Switches or Central Boiler)
+    if (
+        (not ctx.is_comm)
+        and brief.heating_provision == "electric_heaters"
+        and brief.hvac_mode != "heat_pump_ufh"
+    ):
+        for room in building.rooms:
+            if (
+                room.normalized_type
+                in (
+                    RoomType.LIVING_ROOM,
+                    RoomType.KITCHEN_LIVING,
+                    RoomType.MASTER_BEDROOM,
+                    RoomType.BEDROOM,
+                    RoomType.OPEN_OFFICE,
+                )
+                and not room.is_outdoor
+            ):
+                htr_loc, htr_ang = ctx.wall_point(room, frac=0.68)
+                ctx.new_devices.append(
+                    PlacedDevice(
+                        device_id=ctx.next_id("HTR"),
+                        room_id=room.id,
+                        device_type=DeviceType.HEATER_DP_SWITCH,
+                        label=f"20A DP Space Heater Switch + Neon ({room.raw_label})",
+                        location_mm=htr_loc,
+                        mounting_height_mm=450.0,
+                        wall_angle_deg=htr_ang,
+                        ip_rating="IP20",
+                    )
+                )
+    elif (not ctx.is_comm) and brief.heating_provision == "central_boiler":
+        blr_loc, blr_ang = ctx.wall_point(ctx.utility_room, frac=0.64)
+        ctx.new_devices.append(
+            PlacedDevice(
+                device_id=ctx.next_id("BLR"),
+                room_id=ctx.utility_room.id,
+                device_type=DeviceType.BOILER_ISOLATOR,
+                label=f"20A DP Central Heating Boiler Isolator ({ctx.utility_room.raw_label})",
+                location_mm=blr_loc,
+                mounting_height_mm=1400.0,
+                wall_angle_deg=blr_ang,
+                ip_rating="IP20",
+            )
+        )
+        if brief.hvac_mode == "split_ac":
+            for room in building.rooms:
+                if room.normalized_type in (
+                    RoomType.LIVING_ROOM,
+                    RoomType.KITCHEN_LIVING,
+                    RoomType.MASTER_BEDROOM,
+                ):
+                    th_loc, th_ang = ctx.wall_point(room, frac=0.22)
+                    ctx.new_devices.append(
+                        PlacedDevice(
+                            device_id=ctx.next_id("TH"),
+                            room_id=room.id,
+                            device_type=DeviceType.ROOM_THERMOSTAT,
+                            label=f"Heating Room Thermostat ({room.raw_label})",
+                            location_mm=th_loc,
+                            mounting_height_mm=1500.0,
+                            wall_angle_deg=th_ang,
+                            ip_rating="IP20",
+                        )
+                    )
+
+    if (not ctx.is_comm) and brief.include_bathroom_towel_rails:
+        for room in building.rooms:
+            if room.normalized_type not in (RoomType.BATHROOM, RoomType.ENSUITE):
+                continue
+            # Pick wall point farthest from bathtub/shower (strictly outside Sec. 701 Zone 2)
+            wet_fixts = [
+                Polygon([(p.x_mm, p.y_mm) for p in fx.polygon_mm])
+                for fx in room.fixtures
+                if str(fx.fixture_type) in ("bathtub", "shower_tray") and len(fx.polygon_mm) >= 3
+            ]
+            best_tr: tuple[Point2D, float] = ctx.wall_point(room, frac=0.35)
+            if wet_fixts:
+                best_d = -1.0
+                for frac in (0.12, 0.25, 0.38, 0.52, 0.65, 0.78, 0.90):
+                    cand_loc, cand_ang = ctx.wall_point(room, frac=frac)
+                    cp = Point(cand_loc.x_mm, cand_loc.y_mm)
+                    d_wet = min(float(fp.distance(cp)) for fp in wet_fixts)
+                    if d_wet > best_d:
+                        best_d = d_wet
+                        best_tr = (cand_loc, cand_ang)
+            tr_loc, tr_ang = best_tr
+            ctx.new_devices.append(
+                PlacedDevice(
+                    device_id=ctx.next_id("TR"),
+                    room_id=room.id,
+                    device_type=DeviceType.TOWEL_RAIL_FCU,
+                    label=f"13A SFCU Heated Towel Rail ({room.raw_label}, Outside Zone 2)",
+                    location_mm=tr_loc,
+                    mounting_height_mm=1200.0,
+                    wall_angle_deg=tr_ang,
+                    ip_rating="IP44",
+                )
+            )
+
 
 def _place_elv_and_security_systems(
     ctx: _Stage5Context,
@@ -480,7 +651,7 @@ def _place_elv_and_security_systems(
         )
         rack_ang = 0.0
     else:
-        rack_loc, rack_ang = _wall_point_and_angle(ctx.utility_room, frac=0.42)
+        rack_loc, rack_ang = ctx.wall_point(ctx.utility_room, frac=0.42)
 
     ctx.new_devices.append(
         PlacedDevice(
@@ -490,7 +661,7 @@ def _place_elv_and_security_systems(
             label=(
                 "12U/18U Structured Cabling Rack (Cat6A Patch / Fiber ONT / PoE Switch)"
                 if ctx.is_comm
-                else "9U Telecom Cabinet (Cat6 Patch / Cyta Fiber ONT / PoE Switch)"
+                else "9U Telecom Cabinet (Cat6 Patch / TV-SAT Multiswitch / Cyta Fiber ONT)"
             ),
             location_mm=rack_loc,
             mounting_height_mm=1800.0,
@@ -499,14 +670,33 @@ def _place_elv_and_security_systems(
         )
     )
 
+    if ctx.brief.include_tv_sat_antenna and not ctx.is_comm:
+        rad = math.radians(rack_ang)
+        ant_loc = Point2D(
+            x_mm=round(rack_loc.x_mm + 340.0 * math.cos(rad), 1),
+            y_mm=round(rack_loc.y_mm + 340.0 * math.sin(rad), 1),
+        )
+        ctx.new_devices.append(
+            PlacedDevice(
+                device_id=ctx.next_id("ANT"),
+                room_id=ctx.utility_room.id,
+                device_type=DeviceType.TV_ANTENNA_RISER,
+                label="Roof TV/SAT Antenna Mast Coax Riser (2xØ25mm ↑ROOF + 10mm² Bond)",
+                location_mm=ant_loc,
+                mounting_height_mm=1800.0,
+                wall_angle_deg=rack_ang,
+                ip_rating="IP20",
+            )
+        )
+
     for room in building.rooms:
         tv_furn = next((fn for fn in room.furniture if fn.furniture_type == "tv"), None)
         if room.normalized_type not in _DATA_TV_TYPES and tv_furn is None:
             continue
         if tv_furn is not None:
-            d_loc, d_ang = _snap_to_nearest_wall(room, tv_furn.centroid_mm)
+            d_loc, d_ang = ctx.snap_wall(room, tv_furn.centroid_mm)
         else:
-            d_loc, d_ang = _wall_point_and_angle(room, frac=0.55)
+            d_loc, d_ang = ctx.wall_point(room, frac=0.55)
         ctx.new_devices.append(
             PlacedDevice(
                 device_id=ctx.next_id("DATA"),
@@ -541,24 +731,40 @@ def _place_elv_and_security_systems(
     kb = load_knowledge_db()
     for flr in ctx.distinct_floors:
         flr_rooms = [r for r in building.rooms if r.floor == flr]
-        flr_area_m2 = sum(r.area_m2 for r in flr_rooms if not r.is_outdoor)
+        flr_indoor_dry = [r for r in flr_rooms if not r.is_outdoor and not r.is_wet_room]
+        flr_indoor = [r for r in flr_rooms if not r.is_outdoor]
+        flr_area_m2 = sum(r.area_m2 for r in flr_indoor)
         n_aps = kb.compute_wifi_ap_count(flr_area_m2)
-        pref_ap_rooms = [
-            r
-            for r in flr_rooms
-            if r.normalized_type
-            in (
-                RoomType.OPEN_OFFICE,
-                RoomType.RETAIL_FLOOR,
-                RoomType.CORRIDOR,
-                RoomType.LIVING_ROOM,
-                RoomType.KITCHEN_LIVING,
-                RoomType.MEETING_ROOM,
-            )
-            and not r.is_wet_room
-            and not r.is_outdoor
-        ] or flr_rooms
-        # Rank candidate rooms by area descending so APs spread across major coverage zones
+        pref_ap_rooms = (
+            [
+                r
+                for r in flr_indoor_dry
+                if r.normalized_type
+                in (
+                    RoomType.OPEN_OFFICE,
+                    RoomType.RETAIL_FLOOR,
+                    RoomType.CORRIDOR,
+                    RoomType.LIVING_ROOM,
+                    RoomType.KITCHEN_LIVING,
+                    RoomType.MEETING_ROOM,
+                )
+            ]
+            or [
+                r
+                for r in flr_indoor_dry
+                if r.normalized_type
+                in (
+                    RoomType.MASTER_BEDROOM,
+                    RoomType.BEDROOM,
+                    RoomType.OPEN_OFFICE,
+                    RoomType.UTILITY,
+                )
+            ]
+            or flr_indoor_dry
+            or flr_indoor
+            or flr_rooms
+        )
+        # Rank candidate rooms by area descending so APs spread across major indoor coverage zones
         ordered_ap_rooms = sorted(pref_ap_rooms, key=lambda r: r.area_m2, reverse=True)
         for ap_idx in range(n_aps):
             ap_room = ordered_ap_rooms[ap_idx % len(ordered_ap_rooms)]
@@ -597,10 +803,11 @@ def _place_elv_and_security_systems(
     )
     for flr in ctx.distinct_floors:
         flr_rooms = [r for r in building.rooms if r.floor == flr]
+        flr_indoor_dry = [r for r in flr_rooms if not r.is_outdoor and not r.is_wet_room]
         ic_room = next(
             (
                 r
-                for r in flr_rooms
+                for r in flr_indoor_dry
                 if r.normalized_type
                 in (
                     RoomType.CORRIDOR,
@@ -610,9 +817,9 @@ def _place_elv_and_security_systems(
                     RoomType.KITCHEN_LIVING,
                 )
             ),
-            flr_rooms[0],
+            flr_indoor_dry[0] if flr_indoor_dry else flr_rooms[0],
         )
-        ic_loc, ic_ang = _wall_point_and_angle(ic_room, frac=0.24)
+        ic_loc, ic_ang = ctx.wall_point(ic_room, frac=0.24)
         ctx.new_devices.append(
             PlacedDevice(
                 device_id=ctx.next_id("ICIN"),
@@ -635,9 +842,9 @@ def _place_elv_and_security_systems(
         x_mm=round(rack_loc.x_mm + 680.0 * math.cos(r_rad), 1),
         y_mm=round(rack_loc.y_mm + 680.0 * math.sin(r_rad), 1),
     )
-    alm_loc, alm_ang = _snap_to_nearest_wall(ctx.utility_room, alm_cand)
+    alm_loc, alm_ang = ctx.snap_wall(ctx.utility_room, alm_cand)
     if math.hypot(alm_loc.x_mm - rack_loc.x_mm, alm_loc.y_mm - rack_loc.y_mm) < 420.0:
-        alm_loc, alm_ang = _wall_point_and_angle(ctx.utility_room, frac=0.78)
+        alm_loc, alm_ang = ctx.wall_point(ctx.utility_room, frac=0.78)
     ctx.new_devices.append(
         PlacedDevice(
             device_id=ctx.next_id("ALMP"),
@@ -650,7 +857,7 @@ def _place_elv_and_security_systems(
             ip_rating="IP20",
         )
     )
-    kp_loc, kp_ang = _wall_point_and_angle(ctx.primary_room, frac=0.14)
+    kp_loc, kp_ang = ctx.wall_point(ctx.primary_room, frac=0.14)
     ctx.new_devices.append(
         PlacedDevice(
             device_id=ctx.next_id("KP"),
@@ -808,7 +1015,7 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                 ),
                 ctx.primary_room,
             )
-            facp_loc, facp_ang = _wall_point_and_angle(facp_room, frac=0.18)
+            facp_loc, facp_ang = ctx.wall_point(facp_room, frac=0.18)
             ctx.new_devices.append(
                 PlacedDevice(
                     device_id=ctx.next_id("FACP"),
@@ -837,7 +1044,7 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                 if not mcp_hosts and flr_rooms:
                     mcp_hosts = [max(flr_rooms, key=lambda r: r.area_m2)]
                 for m_room in mcp_hosts:
-                    mcp_loc, mcp_ang = _wall_point_and_angle(m_room, frac=0.82)
+                    mcp_loc, mcp_ang = ctx.wall_point(m_room, frac=0.82)
                     ctx.new_devices.append(
                         PlacedDevice(
                             device_id=ctx.next_id("MCP"),
@@ -863,7 +1070,7 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                 if not snd_hosts and mcp_hosts:
                     snd_hosts = mcp_hosts[:1]
                 for s_room in snd_hosts:
-                    snd_loc, snd_ang = _wall_point_and_angle(s_room, frac=0.42)
+                    snd_loc, snd_ang = ctx.wall_point(s_room, frac=0.42)
                     ctx.new_devices.append(
                         PlacedDevice(
                             device_id=ctx.next_id("SND"),
@@ -918,7 +1125,7 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                 )
             )
         if needs_exit:
-            ex_loc, ex_ang = _wall_point_and_angle(room, frac=0.62)
+            ex_loc, ex_ang = ctx.wall_point(room, frac=0.62)
             ctx.new_devices.append(
                 PlacedDevice(
                     device_id=ctx.next_id("EXIT"),
@@ -937,7 +1144,7 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
     if (not ctx.is_comm) and brief.include_knx:
         for room in building.rooms:
             if room.normalized_type in _HABITABLE_SHUTTER_TYPES:
-                k_loc, k_ang = _wall_point_and_angle(room, frac=0.28)
+                k_loc, k_ang = ctx.wall_point(room, frac=0.28)
                 ctx.new_devices.append(
                     PlacedDevice(
                         device_id=ctx.next_id("KNX"),

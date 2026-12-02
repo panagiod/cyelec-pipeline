@@ -36,7 +36,6 @@ from cyelec.models.building import (
     PlumbingFixture,
     Point2D,
     Room,
-    RoomType,
     SubBoardSpec,
     WallSegment,
     WindowOpening,
@@ -223,32 +222,48 @@ def ingest_dxf(
     )
     _attach_vector_wet_fixtures(scan, rooms, room_poly_pairs, doors)
     arch_underlay_lines = _build_arch_underlay_lines(scan, room_raw_polys, wall_lines)
-    # Keep inferred DB1 strictly outside wet/outdoor spaces after architectural promotion
-    if auto_split_db_anchor is None and not db_points:
-        db_pt = Point(db_anchor.location_mm.x_mm, db_anchor.location_mm.y_mm)
-        in_unsafe = any(
-            (r.is_wet_room or r.is_outdoor) and poly.contains(db_pt)
-            for r, (_rid, poly) in zip(rooms, room_poly_pairs, strict=True)
+    # Keep inferred DB/Sub-DB anchors accessible per BS 7671 Reg. 132.12 (never inside wet rooms,
+    # outdoor spaces, or private closets) after door-inferred corridor promotion.
+    from cyelec.ingest.plan_splitter import select_accessible_db_location
+
+    if sub_boards and not db_points:
+        poly_by_rid = dict(room_poly_pairs)
+        refreshed_sbs: list[SubBoardSpec] = []
+        for sb in sub_boards:
+            flr_rooms = [r for r in rooms if r.floor == sb.floor]
+            flr_polys = [poly_by_rid[r.id] for r in flr_rooms if r.id in poly_by_rid]
+            if flr_rooms and len(flr_polys) == len(flr_rooms):
+                _host, wall_loc = select_accessible_db_location(
+                    flr_rooms, flr_polys, db_points, doors=doors
+                )
+                refreshed_sbs.append(sb.model_copy(update={"location_mm": wall_loc}))
+            else:
+                refreshed_sbs.append(sb)
+        sub_boards = refreshed_sbs
+        if auto_split_db_anchor is not None and sub_boards:
+            primary_sb = next((sb for sb in sub_boards if sb.floor == "GF"), sub_boards[0])
+            flr_polys = [
+                poly_by_rid[r.id]
+                for r in rooms
+                if r.floor == primary_sb.floor and r.id in poly_by_rid
+            ]
+            if flr_polys:
+                f_union = unary_union(flr_polys)
+                minx, _miny, maxx, _maxy = f_union.bounds
+                mdb_x = primary_sb.location_mm.x_mm - 450.0
+                if mdb_x < minx + 150.0:
+                    mdb_x = min(maxx - 150.0, primary_sb.location_mm.x_mm + 450.0)
+                db_anchor = DistributionBoardAnchor(
+                    id=db_anchor.id,
+                    location_mm=Point2D(
+                        x_mm=round(mdb_x, 2), y_mm=round(primary_sb.location_mm.y_mm, 2)
+                    ),
+                )
+    elif auto_split_db_anchor is None and not db_points:
+        _host, wall_loc = select_accessible_db_location(
+            rooms, [poly for _rid, poly in room_poly_pairs], db_points, doors=doors
         )
-        if in_unsafe:
-            dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
-            host = next(
-                (
-                    r
-                    for pref in (
-                        RoomType.PLANT_ROOM,
-                        RoomType.CORRIDOR,
-                        RoomType.UTILITY,
-                        RoomType.STORAGE,
-                        RoomType.OPEN_OFFICE,
-                        RoomType.LIVING_ROOM,
-                    )
-                    for r in dry_indoor
-                    if r.normalized_type == pref
-                ),
-                dry_indoor[0] if dry_indoor else rooms[0],
-            )
-            db_anchor = DistributionBoardAnchor(id=db_anchor.id, location_mm=host.centroid_mm())
+        db_anchor = DistributionBoardAnchor(id=db_anchor.id, location_mm=wall_loc)
 
     inferred_type = _infer_building_type(rooms)
     if building_type is not None:

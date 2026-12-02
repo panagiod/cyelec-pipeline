@@ -73,6 +73,7 @@ class CircuitCategory(StrEnum):
     ELV_POWER = "elv_power"
     KNX_BUS = "knx_bus"
     SMOKE_DETECTION = "smoke_detection"
+    SPACE_HEATING = "space_heating"
     OTHER = "other"
 
 
@@ -227,6 +228,9 @@ class ResidentialSystemsBrief(BaseModel):
     include_water_pumps: bool = True
     include_gate_motor: bool = True
     include_elv: bool = True
+    include_tv_sat_antenna: bool = True
+    heating_provision: Literal["none", "electric_heaters", "central_boiler"] = "electric_heaters"
+    include_bathroom_towel_rails: bool = False
     include_smoke_detectors: bool = True
     include_pool: bool = False
     include_site_works: bool = True

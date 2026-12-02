@@ -13,7 +13,7 @@ from cyelec.models.building import (
     RoomType,
 )
 from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
-from cyelec.models.spatial import PlacedDevice, RoomWetZones
+from cyelec.models.spatial import DeviceType, PlacedDevice, RoomWetZones
 from cyelec.solver.grouper import is_commercial_building
 from cyelec.solver.residential_engineering import size_room_luminaires
 from cyelec.spatial.placing.decollision import (
@@ -118,6 +118,13 @@ def place_electrical_devices(
             )
         )
 
+    all_indoor_polys = [
+        safe_room_polygon(r.polygon_mm) for r in building.rooms if not r.is_outdoor
+    ]
+    all_indoor_union: BaseGeometry = (
+        unary_union(all_indoor_polys) if all_indoor_polys else Polygon()
+    )
+
     for room in building.rooms:
         rt = tmpl_std.rooms[room.normalized_type]
         room_wz = wz_by_room.get(room.id)
@@ -149,7 +156,8 @@ def place_electrical_devices(
         ]
         room_windows = [w for w in building.windows if w.room_id == room.id]
 
-        # Valid walls strictly excluding doors, swings, windows, wardrobes & Sec. 701 wet zones
+        # Valid walls strictly excluding doors, swings, windows, wardrobes, Sec. 701 wet zones,
+        # and (for outdoor terraces/balconies) open railing edges not backed by house masonry.
         valid_walls = compute_valid_wall_segments(
             room,
             doors=nearby_doors,  # check all doors near this room's boundary
@@ -157,6 +165,7 @@ def place_electrical_devices(
             wet_zone=room_wz,
             building_outer_ring=outer_ring,
             exclude_wet_zones=True,
+            indoor_union=all_indoor_union,
         )
 
         room_stair_link = (
@@ -203,6 +212,61 @@ def place_electrical_devices(
             devices,
             flags,
         )
+
+    # Guarantee Cyprus 20A DP Water Heater Switch + Neon (Θερμοσίφωνας, H=+1200mm) in every
+    # residential dwelling even when no dedicated Utility/Laundry room is present.
+    if (not is_comm) and not any(
+        d.device_type == DeviceType.WATER_HEATER_DP_SWITCH for d in devices
+    ):
+        dry_indoor = [r for r in building.rooms if not r.is_wet_room and not r.is_outdoor]
+        wh_host = next(
+            (
+                r
+                for pref in (
+                    RoomType.UTILITY,
+                    RoomType.CORRIDOR,
+                    RoomType.KITCHEN_LIVING,
+                    RoomType.KITCHEN,
+                    RoomType.LIVING_ROOM,
+                )
+                for r in dry_indoor
+                if r.normalized_type == pref
+            ),
+            dry_indoor[0] if dry_indoor else (building.rooms[0] if building.rooms else None),
+        )
+        if wh_host is not None:
+            wh_poly = safe_room_polygon(wh_host.polygon_mm)
+            wh_walls = compute_valid_wall_segments(
+                wh_host,
+                doors=[d for d in building.doors if d.room_id == wh_host.id],
+                windows=[w for w in building.windows if w.room_id == wh_host.id],
+                wet_zone=wz_by_room.get(wh_host.id),
+                building_outer_ring=outer_ring,
+                exclude_wet_zones=True,
+                indoor_union=all_indoor_union,
+            )
+            if wh_walls:
+                best_w = max(wh_walls, key=lambda c: c.line.length)
+                wp = best_w.line.interpolate(0.32, normalized=True)
+                wh_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
+                wh_ang = best_w.angle_deg
+            else:
+                wp = wh_poly.exterior.interpolate(0.32, normalized=True)
+                wh_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
+                wh_ang = 0.0
+            devices.append(
+                PlacedDevice(
+                    device_id=_next_dev("WHDP"),
+                    room_id=wh_host.id,
+                    device_type=DeviceType.WATER_HEATER_DP_SWITCH,
+                    label=f"20A DP Water Heater Switch + Neon ({wh_host.raw_label})",
+                    location_mm=wh_loc,
+                    mounting_height_mm=1200.0,
+                    wall_angle_deg=wh_ang,
+                    ip_rating="IP20",
+                    appliance_key="solar_water_heater",
+                )
+            )
 
     _place_site_meter_and_earth_pit(
         building,

@@ -195,7 +195,7 @@ _BLOCK_SIGN_RULES: tuple[
         "stove",
     ),
     (
-        ("fridge", "refrig", "sngref", "dblref", "freezer", "nevera", "dishwasher", "ψυγει"),
+        ("fridge", "refrig", "sngref", "dblref", "freezer", "nevera", "nev", "dishwasher", "ψυγει"),
         "block_fridge",
         RoomType.KITCHEN,
         3.4,
@@ -294,7 +294,21 @@ _BLOCK_SIGN_RULES: tuple[
         None,
         None,
     ),
-    # Living / dining signs
+    # Living / dining / TV signs
+    (
+        (
+            "entertainment center",
+            "television",
+            "t v",
+            "tv",
+            "τηλεορ",
+        ),
+        "block_tv",
+        RoomType.LIVING_ROOM,
+        2.4,
+        None,
+        "tv",
+    ),
     (
         (
             "sofa",
@@ -303,11 +317,7 @@ _BLOCK_SIGN_RULES: tuple[
             "sectional sofa",
             "armchair",
             "sillon",
-            "entertainment center",
-            "tv",
-            "television",
             "καναπ",
-            "τηλεορ",
         ),
         "block_sofa_tv",
         RoomType.LIVING_ROOM,
@@ -368,7 +378,7 @@ def classify_arch_block_or_element(
     raw = f"{name} {layer}".strip()
     if not raw:
         return None
-    norm = normalize_label(raw.replace("_", " "))
+    norm = normalize_label(raw.replace("_", " ").replace(".", ""))
     if not norm:
         return None
     tokens = set(norm.split())

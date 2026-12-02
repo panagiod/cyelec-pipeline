@@ -145,6 +145,12 @@ def _render_placed_devices_and_tags(
             _badge(dx, dy, "CCU", fill="#fee2e2", stroke="#b91c1c", fg="#991b1b", w=20.0)
         elif dt == DeviceType.WATER_HEATER_DP_SWITCH:
             _badge(dx, dy, "WH", fill="#ffedd5", stroke="#c2410c", fg="#9a3412", w=17.0)
+        elif dt == DeviceType.HEATER_DP_SWITCH:
+            _badge(dx, dy, "HTR", fill="#fff7ed", stroke="#ea580c", fg="#9a3412", w=20.0)
+        elif dt == DeviceType.BOILER_ISOLATOR:
+            _badge(dx, dy, "BLR", fill="#fef2f2", stroke="#dc2626", fg="#991b1b", w=20.0)
+        elif dt == DeviceType.TOWEL_RAIL_FCU:
+            _badge(dx, dy, "TR", fill="#fff1f2", stroke="#e11d48", fg="#9f1239", w=16.0)
         elif dt == DeviceType.SHUTTER_SWITCH:
             _badge(dx, dy, "SH", fill="#e0e7ff", stroke="#4338ca", fg="#312e81", w=16.0)
         elif dt == DeviceType.KITCHEN_FCU:
@@ -213,6 +219,8 @@ def _render_placed_devices_and_tags(
             _badge(dx, dy, "RJ45", fill="#eff6ff", stroke="#2563eb", fg="#1d4ed8", w=22.0)
         elif dt == DeviceType.TV_OUTLET:
             _badge(dx, dy, "TV", fill="#f0fdf4", stroke="#16a34a", fg="#166534", w=16.0)
+        elif dt == DeviceType.TV_ANTENNA_RISER:
+            _badge(dx, dy, "ANT↑", fill="#dcfce7", stroke="#15803d", fg="#14532d", w=24.0)
         elif dt == DeviceType.WIFI_AP:
             _badge(dx, dy, "AP", fill="#e0f2fe", stroke="#0284c7", fg="#0369a1", w=16.0, h=11.0)
         elif dt in (DeviceType.INTERCOM_OUTDOOR, DeviceType.INTERCOM_INDOOR):

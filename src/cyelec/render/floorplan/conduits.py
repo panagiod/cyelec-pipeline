@@ -158,6 +158,106 @@ def _render_elv_conduits(
     _tag_svg_lines(parts, s_elv, {"data-layer": "conduits"})
 
 
+def _extract_ring_arc_pts(
+    ring_coords: list[tuple[float, float]],
+    ring_dists: list[float],
+    ring_len: float,
+    s0: float,
+    s1: float,
+    *,
+    forward: bool,
+) -> list[tuple[float, float]]:
+    """Return ordered ring vertices strictly between distances s0 and s1 along a closed ring."""
+    verts: list[tuple[float, float]] = []
+    if forward:
+        if s1 >= s0:
+            for pt, d in zip(ring_coords, ring_dists, strict=True):
+                if s0 + 40.0 < d < s1 - 40.0:
+                    verts.append(pt)
+        else:
+            for pt, d in zip(ring_coords, ring_dists, strict=True):
+                if d > s0 + 40.0:
+                    verts.append(pt)
+            for pt, d in zip(ring_coords, ring_dists, strict=True):
+                if d < s1 - 40.0:
+                    verts.append(pt)
+    else:
+        if s0 >= s1:
+            for pt, d in reversed(list(zip(ring_coords, ring_dists, strict=True))):
+                if s1 + 40.0 < d < s0 - 40.0:
+                    verts.append(pt)
+        else:
+            for pt, d in reversed(list(zip(ring_coords, ring_dists, strict=True))):
+                if d < s0 - 40.0:
+                    verts.append(pt)
+            for pt, d in reversed(list(zip(ring_coords, ring_dists, strict=True))):
+                if d > s1 + 40.0:
+                    verts.append(pt)
+    return verts
+
+
+def _room_wall_perimeter_trace(
+    room_poly: object,
+    a_mm: tuple[float, float],
+    b_mm: tuple[float, float],
+    wet_excl: object | None,
+) -> list[tuple[float, float]] | None:
+    """Build an inset wall-hugging polyline between two wall devices inside the same room.
+
+    Never crosses room interiors or BS 7671 Section 701 wet zones; returns None if neither
+    perimeter direction stays clear within 12 m.
+    """
+    from shapely.geometry import LineString, Point, Polygon
+
+    if not isinstance(room_poly, Polygon) or room_poly.is_empty:
+        return None
+    inset = room_poly.buffer(-85.0, quad_segs=1, join_style="mitre")
+    ring = (
+        inset.exterior
+        if isinstance(inset, Polygon) and not inset.is_empty
+        else room_poly.exterior
+    )
+    ring_len = float(ring.length)
+    if ring_len < 400.0:
+        return None
+
+    coords = [(float(x), float(y)) for x, y in list(ring.coords)[:-1]]
+    if len(coords) < 3:
+        return None
+    cum_dists: list[float] = [0.0]
+    for i in range(1, len(coords)):
+        cum_dists.append(
+            cum_dists[-1]
+            + math.hypot(coords[i][0] - coords[i - 1][0], coords[i][1] - coords[i - 1][1])
+        )
+
+    sa = float(ring.project(Point(a_mm)))
+    sb = float(ring.project(Point(b_mm)))
+    pa = ring.interpolate(sa)
+    pb = ring.interpolate(sb)
+    d_fwd = (sb - sa) % ring_len
+    d_bwd = (sa - sb) % ring_len
+
+    order = (True, False) if d_fwd <= d_bwd else (False, True)
+    for is_fwd in order:
+        walk_len = d_fwd if is_fwd else d_bwd
+        if walk_len < 120.0 or walk_len > 12_500.0:
+            continue
+        mid_verts = _extract_ring_arc_pts(coords, cum_dists, ring_len, sa, sb, forward=is_fwd)
+        pts: list[tuple[float, float]] = [
+            a_mm,
+            (float(pa.x), float(pa.y)),
+            *mid_verts,
+            (float(pb.x), float(pb.y)),
+            b_mm,
+        ]
+        ls = LineString(pts)
+        if wet_excl is not None and ls.intersects(wet_excl):
+            continue
+        return pts
+    return None
+
+
 def _render_homerun_conduits(
     ctx: _FloorplanCanvas,
     active_devices: list[PlacedDevice],
@@ -169,13 +269,35 @@ def _render_homerun_conduits(
     board_map: dict[str, str],
     board_floor_by_id: dict[str, str],
 ) -> None:
-    """Render per-floor home-run arrows, cross-floor riser stubs, and local circuit loop arcs."""
+    """Render strictly room-fenced conduits, wall-perimeter socket loops & clean home-run arrows."""
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
     building = ctx.result.design.building
+    spatial = ctx.result.spatial
     discipline = ctx.discipline
     tx, ty, parts = ctx.tx, ctx.ty, ctx.parts
     deferred_tags = ctx.deferred_tags
 
-    by_cid_flr: dict[tuple[str, str, bool], list[PlacedDevice]] = {}
+    room_poly_by_id: dict[str, Polygon] = {}
+    for rm in building.rooms:
+        if len(rm.polygon_mm) >= 3:
+            rp = Polygon([(p.x_mm, p.y_mm) for p in rm.polygon_mm])
+            if rp.is_valid and not rp.is_empty:
+                room_poly_by_id[rm.id] = rp
+
+    wet_excl_by_room: dict[str, object] = {}
+    for wz in spatial.wet_zones:
+        wparts = [
+            Polygon([(p.x_mm, p.y_mm) for p in ring])
+            for ring in (wz.zone_0_polygons_mm + wz.zone_2_polygons_mm)
+            if len(ring) >= 3
+        ]
+        if wparts:
+            wet_excl_by_room[wz.room_id] = unary_union(wparts)
+
+    # Group strictly by (circuit_id, room_id, is_ext) so NO chord ever crosses a wall between rooms
+    by_cid_room: dict[tuple[str, str, bool], list[PlacedDevice]] = {}
     for dev in active_devices:
         if not dev.circuit_id or dev.circuit_id not in cat_map:
             continue
@@ -187,7 +309,6 @@ def _render_homerun_conduits(
             DeviceType.EARTH_PIT,
         ):
             continue
-        flr = room_floor.get(dev.room_id, "GF")
         is_ext = dev.device_type in (
             DeviceType.GARDEN_BOLLARD,
             DeviceType.OUTDOOR_PIR_LIGHT,
@@ -197,22 +318,44 @@ def _render_homerun_conduits(
             DeviceType.VRV_OUTDOOR,
             DeviceType.EV_WALLBOX,
         )
-        by_cid_flr.setdefault((dev.circuit_id, flr, is_ext), []).append(dev)
+        by_cid_room.setdefault((dev.circuit_id, dev.room_id, is_ext), []).append(dev)
 
-    for (cid, flr, is_ext), c_devs in by_cid_flr.items():
+    # Identify the primary (closest-to-DB) room per (cid, floor, is_ext) for full home-run badge
+    primary_room_for_cid_flr: dict[tuple[str, str, bool], str] = {}
+    best_dist_for_cid_flr: dict[tuple[str, str, bool], float] = {}
+    for (cid, rid, is_ext), r_devs in by_cid_room.items():
+        flr = room_floor.get(rid, "GF")
+        true_bid = board_map.get(cid, building.db_anchor.id)
+        local_bid = board_id_by_floor.get(flr) or true_bid
+        db_mm = board_mm_by_id.get(local_bid, board_mm_by_id[building.db_anchor.id])
+        d_min = min(
+            math.hypot(d.location_mm.x_mm - db_mm[0], d.location_mm.y_mm - db_mm[1]) for d in r_devs
+        )
+        k_cf = (cid, flr, is_ext)
+        if d_min < best_dist_for_cid_flr.get(k_cf, float("inf")):
+            best_dist_for_cid_flr[k_cf] = d_min
+            primary_room_for_cid_flr[k_cf] = rid
+
+    for (cid, rid, is_ext), c_devs in by_cid_room.items():
         cat = cat_map.get(cid)
         is_lite = cat in (CircuitCategory.LIGHTING, CircuitCategory.EMERGENCY_LIGHTING)
         if (discipline == "lighting" and not is_lite) or (discipline == "power" and is_lite):
             continue
+        is_wall_loop = cat in (
+            CircuitCategory.SOCKET_RING,
+            CircuitCategory.SOCKET_RADIAL,
+            CircuitCategory.SPACE_HEATING,
+        )
         c_stroke = (
             "#b7791f"
             if is_lite
             else (
                 "#0284c7"
                 if cat in (CircuitCategory.SOCKET_RING, CircuitCategory.SOCKET_RADIAL)
-                else "#7c3aed"
+                else ("#ea580c" if cat == CircuitCategory.SPACE_HEATING else "#7c3aed")
             )
         )
+        flr = room_floor.get(rid, "GF")
         true_bid = board_map.get(cid, building.db_anchor.id)
         true_bid_floor = board_floor_by_id.get(true_bid)
         is_cross_floor_feed = true_bid_floor is not None and true_bid_floor != flr
@@ -222,63 +365,107 @@ def _render_homerun_conduits(
         db_x, db_y = board_pts.get(local_bid, board_pts[building.db_anchor.id])
 
         s_cid = len(parts)
-        ordered = _chain_nearest_neighbor(c_devs, db_mm)
-        fx, fy = tx(ordered[0].location_mm.x_mm), ty(ordered[0].location_mm.y_mm)
-
-        if is_cross_floor_feed and true_bid_floor is not None:
-            goes_down = floor_sort_key(true_bid_floor) < floor_sort_key(flr)
-            ux, uy = (0.0, 1.0) if goes_down else (0.0, -1.0)
-            hx, hy = fx + ux * 22.0, fy + uy * 22.0
-            px, py = -uy, ux
-            b1x, b1y = hx - ux * 5.2 + px * 2.6, hy - uy * 5.2 + py * 2.6
-            b2x, b2y = hx - ux * 5.2 - px * 2.6, hy - uy * 5.2 - py * 2.6
-            parts.append(
-                f'  <line x1="{fx:.1f}" y1="{fy:.1f}" x2="{hx:.1f}" y2="{hy:.1f}" '
-                f'stroke="{c_stroke}" stroke-width="1.25" stroke-dasharray="3,2" '
-                'style="pointer-events:none;" />'
+        rpoly = room_poly_by_id.get(rid)
+        if is_wall_loop and rpoly is not None and len(c_devs) >= 2:
+            # Order same-room wall devices sequentially around the room's own perimeter
+            ring = rpoly.exterior
+            proj_pairs = sorted(
+                [
+                    (float(ring.project(Point(d.location_mm.x_mm, d.location_mm.y_mm))), d)
+                    for d in c_devs
+                ],
+                key=lambda item: item[0],
             )
-            pts_a = f"{hx:.1f},{hy:.1f} {b1x:.1f},{b1y:.1f} {b2x:.1f},{b2y:.1f}"
-            parts.append(
-                f'  <polygon points="{pts_a}" fill="{c_stroke}" style="pointer-events:none;" />'
+            ring_devs = [d for _s, d in proj_pairs]
+            start_i = min(
+                range(len(ring_devs)),
+                key=lambda i: math.hypot(
+                    ring_devs[i].location_mm.x_mm - db_mm[0],
+                    ring_devs[i].location_mm.y_mm - db_mm[1],
+                ),
             )
-            arrow = "↓" if goes_down else "↑"
-            deferred_tags.append((hx, hy, f"{cid}{arrow}{true_bid}", c_stroke, cid))
+            ordered = ring_devs[start_i:] + ring_devs[:start_i]
         else:
-            ddx, ddy = db_x - fx, db_y - fy
-            dist = math.hypot(ddx, ddy)
-            if dist > 8.0:
-                ux, uy = ddx / dist, ddy / dist
-                hr_len = min(28.0, dist * 0.48)
-                hx, hy = fx + ux * hr_len, fy + uy * hr_len
+            ordered = _chain_nearest_neighbor(c_devs, db_mm)
+
+        fx, fy = tx(ordered[0].location_mm.x_mm), ty(ordered[0].location_mm.y_mm)
+        is_primary_room = primary_room_for_cid_flr.get((cid, flr, is_ext)) == rid
+        show_hr = is_primary_room or discipline in ("lighting", "power")
+
+        if show_hr:
+            if is_cross_floor_feed and true_bid_floor is not None:
+                goes_down = floor_sort_key(true_bid_floor) < floor_sort_key(flr)
+                ux, uy = (0.0, 1.0) if goes_down else (0.0, -1.0)
+                hx, hy = fx + ux * 22.0, fy + uy * 22.0
                 px, py = -uy, ux
                 b1x, b1y = hx - ux * 5.2 + px * 2.6, hy - uy * 5.2 + py * 2.6
                 b2x, b2y = hx - ux * 5.2 - px * 2.6, hy - uy * 5.2 - py * 2.6
                 parts.append(
                     f'  <line x1="{fx:.1f}" y1="{fy:.1f}" x2="{hx:.1f}" y2="{hy:.1f}" '
-                    f'stroke="{c_stroke}" stroke-width="1.25" style="pointer-events:none;" />'
+                    f'stroke="{c_stroke}" stroke-width="1.25" stroke-dasharray="3,2" '
+                    'style="pointer-events:none;" />'
                 )
                 pts_a = f"{hx:.1f},{hy:.1f} {b1x:.1f},{b1y:.1f} {b2x:.1f},{b2y:.1f}"
                 parts.append(
                     f'  <polygon points="{pts_a}" fill="{c_stroke}" style="pointer-events:none;" />'
                 )
-                hr_target = local_bid if local_bid else building.db_anchor.id
-                deferred_tags.append((hx, hy, f"{cid}→{hr_target}", c_stroke, cid))
+                arrow = "↓" if goes_down else "↑"
+                tag_txt = f"{cid}{arrow}{true_bid}" if is_primary_room else f"{cid}{arrow}"
+                deferred_tags.append((hx, hy, tag_txt, c_stroke, cid))
+            else:
+                ddx, ddy = db_x - fx, db_y - fy
+                dist = math.hypot(ddx, ddy)
+                if dist > 8.0:
+                    ux, uy = ddx / dist, ddy / dist
+                    hr_len = min(24.0 if is_primary_room else 18.0, dist * 0.45)
+                    hx, hy = fx + ux * hr_len, fy + uy * hr_len
+                    px, py = -uy, ux
+                    b1x, b1y = hx - ux * 5.0 + px * 2.5, hy - uy * 5.0 + py * 2.5
+                    b2x, b2y = hx - ux * 5.0 - px * 2.5, hy - uy * 5.0 - py * 2.5
+                    parts.append(
+                        f'  <line x1="{fx:.1f}" y1="{fy:.1f}" x2="{hx:.1f}" y2="{hy:.1f}" '
+                        f'stroke="{c_stroke}" stroke-width="1.2" style="pointer-events:none;" />'
+                    )
+                    pts_a = f"{hx:.1f},{hy:.1f} {b1x:.1f},{b1y:.1f} {b2x:.1f},{b2y:.1f}"
+                    parts.append(
+                        f'  <polygon points="{pts_a}" fill="{c_stroke}" '
+                        'style="pointer-events:none;" />'
+                    )
+                    hr_target = local_bid if local_bid else building.db_anchor.id
+                    tag_txt = f"{cid}→{hr_target}" if is_primary_room else f"{cid}→"
+                    deferred_tags.append((hx, hy, tag_txt, c_stroke, cid))
 
-        if not is_ext:
+        if (not is_ext) and len(ordered) >= 2:
+            # On E-100 Combined, avoid duplicating luminaire chains shown by green switch legs
+            if discipline == "combined" and is_lite:
+                _tag_svg_lines(parts, s_cid, {"data-layer": "conduits", "data-circuit-id": cid})
+                continue
+            wet_excl = wet_excl_by_room.get(rid)
             for idx, (a_d, b_d) in enumerate(itertools.pairwise(ordered)):
-                d_mm = math.hypot(
-                    b_d.location_mm.x_mm - a_d.location_mm.x_mm,
-                    b_d.location_mm.y_mm - a_d.location_mm.y_mm,
-                )
-                if d_mm < 100.0 or d_mm > 6500.0:
+                a_xy = (a_d.location_mm.x_mm, a_d.location_mm.y_mm)
+                b_xy = (b_d.location_mm.x_mm, b_d.location_mm.y_mm)
+                d_mm = math.hypot(b_xy[0] - a_xy[0], b_xy[1] - a_xy[1])
+                if d_mm < 100.0 or d_mm > 9000.0:
                     continue
-                ax, ay = tx(a_d.location_mm.x_mm), ty(a_d.location_mm.y_mm)
-                bx, by = tx(b_d.location_mm.x_mm), ty(b_d.location_mm.y_mm)
+                if is_wall_loop and rpoly is not None:
+                    trace = _room_wall_perimeter_trace(rpoly, a_xy, b_xy, wet_excl)
+                    if trace:
+                        poly_s = " ".join(f"{tx(px):.1f},{ty(py):.1f}" for px, py in trace)
+                        parts.append(
+                            f'  <polyline points="{poly_s}" fill="none" stroke="{c_stroke}" '
+                            'stroke-width="1.05" stroke-opacity="0.72" stroke-linejoin="round" '
+                            'style="pointer-events:none;" />'
+                        )
+                    continue
+                if d_mm > 6500.0:
+                    continue
+                ax, ay = tx(a_xy[0]), ty(a_xy[1])
+                bx, by = tx(b_xy[0]), ty(b_xy[1])
                 ldx, ldy = bx - ax, by - ay
                 ldist = math.hypot(ldx, ldy)
                 if ldist < 4.0:
                     continue
-                bulge = (0.11 if idx % 2 == 0 else -0.11) * ldist
+                bulge = (0.10 if idx % 2 == 0 else -0.10) * ldist
                 cx = (ax + bx) * 0.5 - (ldy / ldist) * bulge
                 cy = (ay + by) * 0.5 + (ldx / ldist) * bulge
                 parts.append(
@@ -554,7 +741,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
             s_rs = len(parts)
             ctx.badge(
                 fx,
-                fy + 18.0,
+                fy - 16.0,
                 f"{arrow} SUB-MAIN←{building.db_anchor.id} (E-202)",
                 fill="#fff7ed",
                 stroke="#c2410c",

@@ -88,9 +88,18 @@ def solve_submain(
     connected_kva = round(
         sum(s.connected_load_w / (1000.0 * s.power_factor) for s in board_specs), 2
     )
-    diversified_kva = round(
-        sum(s.diversified_load_w / (1000.0 * s.power_factor) for s in board_specs), 2
+    raw_div_kva = sum(s.diversified_load_w / (1000.0 * s.power_factor) for s in board_specs)
+    ac_div_kva = sum(
+        s.diversified_load_w / (1000.0 * s.power_factor)
+        for s in board_specs
+        if s.category == CircuitCategory.SPLIT_AC
     )
+    heat_div_kva = sum(
+        s.diversified_load_w / (1000.0 * s.power_factor)
+        for s in board_specs
+        if s.category == CircuitCategory.SPACE_HEATING
+    )
+    diversified_kva = round(max(0.0, raw_div_kva - min(ac_div_kva, heat_div_kva)), 2)
 
     u0 = eac_std.system_nominal.u0_v
     ul = eac_std.system_nominal.ul_v

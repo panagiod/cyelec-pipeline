@@ -259,6 +259,7 @@ def assign_devices_to_circuits(
     socket_by_room: dict[str, str] = {}
     ac_by_room: dict[str, str] = {}
     shutter_by_room: dict[str, str] = {}
+    heating_by_room: dict[str, str] = {}
     app_by_category_room: dict[tuple[str, str], str] = {}
     app_by_category: dict[str, str] = {}
     first_by_category: dict[CircuitCategory, str] = {}
@@ -277,6 +278,8 @@ def assign_devices_to_circuits(
                 ac_by_room[rid] = c.circuit_id
             elif c.category == CircuitCategory.SHUTTERS:
                 shutter_by_room[rid] = c.circuit_id
+            elif c.category == CircuitCategory.SPACE_HEATING:
+                heating_by_room[rid] = c.circuit_id
             elif c.category in (
                 CircuitCategory.COOKER,
                 CircuitCategory.OVEN,
@@ -357,6 +360,14 @@ def assign_devices_to_circuits(
                 CircuitCategory.SHUTTERS
             )
         elif dev.device_type in (
+            DeviceType.HEATER_DP_SWITCH,
+            DeviceType.BOILER_ISOLATOR,
+            DeviceType.TOWEL_RAIL_FCU,
+        ):
+            cid = heating_by_room.get(dev.room_id) or first_by_category.get(
+                CircuitCategory.SPACE_HEATING
+            )
+        elif dev.device_type in (
             DeviceType.HEAT_PUMP_OUTDOOR,
             DeviceType.HEAT_PUMP_HYDROBOX,
             DeviceType.UFH_MANIFOLD,
@@ -369,6 +380,7 @@ def assign_devices_to_circuits(
         elif dev.device_type == DeviceType.ROOM_THERMOSTAT:
             cid = (
                 first_by_category.get(CircuitCategory.HEAT_PUMP)
+                or first_by_category.get(CircuitCategory.SPACE_HEATING)
                 or first_by_category.get(CircuitCategory.SPLIT_AC)
                 or "HVAC-CTRL"
             )
@@ -396,7 +408,7 @@ def assign_devices_to_circuits(
             cid = first_by_category.get(CircuitCategory.ELV_POWER) or "ELV-RACK"
         elif dev.device_type == DeviceType.DATA_RJ45:
             cid = "ELV-DATA"
-        elif dev.device_type == DeviceType.TV_OUTLET:
+        elif dev.device_type in (DeviceType.TV_OUTLET, DeviceType.TV_ANTENNA_RISER):
             cid = "ELV-TV"
         elif dev.device_type == DeviceType.WIFI_AP:
             cid = "ELV-WIFI"

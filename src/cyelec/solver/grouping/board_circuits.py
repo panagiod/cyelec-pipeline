@@ -378,6 +378,101 @@ def _build_board_ac_shutter_appliance_circuits(
                 )
             )
 
+    if (
+        (not is_commercial)
+        and brief.heating_provision == "electric_heaters"
+        and brief.hvac_mode != "heat_pump_ufh"
+    ):
+        heater_rooms = [
+            r
+            for r in rooms
+            if r.normalized_type
+            in (
+                RoomType.LIVING_ROOM,
+                RoomType.KITCHEN_LIVING,
+                RoomType.MASTER_BEDROOM,
+                RoomType.BEDROOM,
+                RoomType.OPEN_OFFICE,
+            )
+            and not r.is_outdoor
+        ]
+        # BS 7671 / Cyprus practice: max 3x 1.5 kW wall heater switches per 20A 2.5mm² RCBO circuit
+        for chunk_i in range(0, len(heater_rooms), 3):
+            chunk = heater_rooms[chunk_i : chunk_i + 3]
+            htr_w = round(1500.0 * len(chunk), 1)
+            htr_div = round(htr_w * 0.70, 1)
+            sfx = f" #{chunk_i // 3 + 1}" if len(heater_rooms) > 3 else ""
+            circuits.append(
+                CircuitSpec(
+                    circuit_id=_alloc_cid(next_id),
+                    board_id=board_id,
+                    description=(
+                        f"{floor_prefix}Space Heating Provision — 20A DP Heater Switches{sfx}"
+                    ),
+                    category=CircuitCategory.SPACE_HEATING,
+                    topology=CircuitTopology.RADIAL,
+                    room_ids=[r.id for r in chunk],
+                    connected_load_w=htr_w,
+                    diversity_factor=0.70,
+                    diversified_load_w=htr_div,
+                    power_factor=1.0,
+                    design_current_ib_a=round(htr_div / u0, 2),
+                    nominal_voltage_v=u0,
+                    is_three_phase=False,
+                    length_m=_estimate_radial_length_m(
+                        db, chunk, defaults.vertical_drop_allowance_m
+                    ),
+                    installation_method=method,
+                    ambient_temp_c=_resolve_ambient_c(chunk, standards, overrides),
+                    grouping_count=1,
+                    preferred_curve=BreakerCurve.B,
+                    min_breaker_in_a=16,
+                    min_cable_mm2=2.5,
+                    rcd_protected=True,
+                    rcd_idn_ma=rcd_idn,
+                    vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+                )
+            )
+
+    if (not is_commercial) and brief.include_bathroom_towel_rails:
+        bath_rooms = [
+            r for r in rooms if r.normalized_type in (RoomType.BATHROOM, RoomType.ENSUITE)
+        ]
+        if bath_rooms:
+            tr_w = round(400.0 * len(bath_rooms), 1)
+            tr_div = round(tr_w * 0.80, 1)
+            circuits.append(
+                CircuitSpec(
+                    circuit_id=_alloc_cid(next_id),
+                    board_id=board_id,
+                    description=(
+                        f"{floor_prefix}Bathroom Heated Towel Rails (13A SFCU, Outside Zone 2)"
+                    ),
+                    category=CircuitCategory.SPACE_HEATING,
+                    topology=CircuitTopology.RADIAL,
+                    room_ids=[r.id for r in bath_rooms],
+                    connected_load_w=tr_w,
+                    diversity_factor=0.80,
+                    diversified_load_w=tr_div,
+                    power_factor=1.0,
+                    design_current_ib_a=round(tr_div / u0, 2),
+                    nominal_voltage_v=u0,
+                    is_three_phase=False,
+                    length_m=_estimate_radial_length_m(
+                        db, bath_rooms, defaults.vertical_drop_allowance_m
+                    ),
+                    installation_method=method,
+                    ambient_temp_c=_resolve_ambient_c(bath_rooms, standards, overrides),
+                    grouping_count=1,
+                    preferred_curve=BreakerCurve.B,
+                    min_breaker_in_a=16,
+                    min_cable_mm2=2.5,
+                    rcd_protected=True,
+                    rcd_idn_ma=rcd_idn,
+                    vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+                )
+            )
+
     mu_pol = kb.circuit_rules.multi_unit_appliance_policy
     min_kitchen_m2 = 2.5 if floor_prefix else mu_pol.min_distinct_kitchen_area_m2
     for room in rooms:
