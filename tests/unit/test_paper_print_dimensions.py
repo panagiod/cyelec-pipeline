@@ -98,6 +98,14 @@ def test_svg_exact_true_metric_scale_and_iso_5457_elements(tmp_path: Path) -> No
         assert denom == 50
         assert float(root.attrib["data-scale"]) == pytest.approx(PX_PER_MM / denom, abs=1e-5)
         assert root.attrib["viewBox"] == "0 0 1260 891"
+        plan_x0 = float(root.attrib["data-plan-x0"])
+        plan_y0 = float(root.attrib["data-plan-y0"])
+        plan_w = float(root.attrib["data-plan-w"])
+        plan_h = float(root.attrib["data-plan-h"])
+        assert 60.0 < plan_x0 < 400.0
+        assert 60.0 < plan_y0 < 400.0
+        assert 200.0 < plan_w < 960.0
+        assert 200.0 < plan_h < 780.0
         assert "ISO 5457" in svg
         assert "1:50" in svg
         assert len(find_svg_text_bbox_overlaps(svg)) == 0

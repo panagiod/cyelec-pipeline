@@ -162,6 +162,10 @@ def _build_iso_sheet_header_parts(
     sub_y0: float,
     sub_lines: list[str],
     lang: ReportLanguage,
+    plan_x0: float,
+    plan_y0: float,
+    plan_w: float,
+    plan_h: float,
 ) -> list[str]:
     """Emit XML header, ISO 216/5457 drawing frame, outward centering marks, and sheet title."""
     floor_attr = f' data-floor="{_esc(active_floor)}"' if active_floor is not None else ""
@@ -182,7 +186,9 @@ def _build_iso_sheet_header_parts(
             f'data-scale-denom="{scale_denom}" '
             f'data-minx="{minx:.2f}" data-maxy="{maxy:.2f}" '
             f'data-scale="{scale:.6f}" data-pad-left="{pad_left:.2f}" '
-            f'data-pad-top="{pad_top:.2f}">'
+            f'data-pad-top="{pad_top:.2f}" '
+            f'data-plan-x0="{plan_x0:.2f}" data-plan-y0="{plan_y0:.2f}" '
+            f'data-plan-w="{plan_w:.2f}" data-plan-h="{plan_h:.2f}">'
         ),
         "  <style>",
         (
@@ -524,6 +530,16 @@ def render_floorplan_svg(
     pad_top = vp_y0 + max(0.0, (vp_h - drawn_h) * 0.5)
     draw_w = vp_w
 
+    # Tight architectural plan framing inside the ISO frame for full-bleed interactive screen view
+    # (keeps the SVG root viewBox at exact ISO 216/5457 paper dimensions for 1:50/1:100 printing).
+    plan_margin = 34.0
+    plan_x0 = max(frame_x0 + 4.0, pad_left - plan_margin)
+    plan_y0 = max(header_bottom_y + 2.0, pad_top - plan_margin)
+    plan_x1 = min(sidebar_x0 - 4.0, pad_left + drawn_w + plan_margin)
+    plan_y1 = min(frame_y1 - 4.0, pad_top + drawn_h + plan_margin)
+    plan_w = max(80.0, plan_x1 - plan_x0)
+    plan_h = max(80.0, plan_y1 - plan_y0)
+
     # Layout engine strictly bounded inside the framed drawing viewport
     canvas_bounds = (vp_x0, vp_y0, vp_x1, vp_y1)
     layout = LabelLayoutEngine(canvas_bounds)
@@ -565,6 +581,10 @@ def render_floorplan_svg(
         sub_y0=sub_y0,
         sub_lines=sub_lines,
         lang=lang,
+        plan_x0=plan_x0,
+        plan_y0=plan_y0,
+        plan_w=plan_w,
+        plan_h=plan_h,
     )
 
     ctx = _FloorplanCanvas(

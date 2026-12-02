@@ -173,7 +173,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [activeFloor, setActiveFloor] = useState<string>('ALL')
   const [navCollapsed, setNavCollapsed] = useState<boolean>(false)
   const [cadDrawer, setCadDrawer] = useState<CadDrawerMode>('none')
-  const [showInspector, setShowInspector] = useState<boolean>(true)
+  const [showInspector, setShowInspector] = useState<boolean>(false)
   const [selection, setSelection] = useState<CadSelection>({ kind: 'none' })
   const [activeTool, setActiveTool] = useState<CadTool>('select')
   const [placeDeviceType, setPlaceDeviceType] = useState<string>('socket_twin')

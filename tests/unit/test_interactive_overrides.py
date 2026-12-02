@@ -70,7 +70,7 @@ def test_workbench_ui_and_api_visual_override_roundtrip() -> None:
 
     # 1. Workbench React SPA contains visual & BOQ widgets, zero external CDNs
     spa = fetch_spa_bundle(client, "/")
-    assert "Relocate DB1 on Floorplan" in spa.js
+    assert "Relocate DB1" in spa.js
     assert "CAD Layer Mapping Wizard" in spa.js
     assert "Bill of Quantities (EUR)" in spa.js
     assert "villa_2storey" in spa.js

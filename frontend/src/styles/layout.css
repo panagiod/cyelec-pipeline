@@ -13,8 +13,8 @@
   background: #0a1526;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   color: #f8fafc;
-  padding: 0 12px;
-  min-height: 38px;
+  padding: 0 10px;
+  min-height: 34px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -25,7 +25,7 @@
 .menubar-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex-wrap: wrap;
 }
@@ -33,21 +33,21 @@
 .menubar-brand {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: transparent;
   border: none;
   color: #ffffff;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   letter-spacing: -0.015em;
-  padding: 6px 8px 6px 2px;
+  padding: 4px 6px 4px 2px;
   cursor: pointer;
   white-space: nowrap;
 }
 
 .menubar-brand img {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 4px;
   flex-shrink: 0;
 }
@@ -62,23 +62,23 @@
 .menubar-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
 /* Row 2: Slim 4-Step Workflow Breadcrumb & Primary Action Ribbon */
 .wb-header {
   position: sticky;
-  top: 38px;
+  top: 34px;
   z-index: 45;
   background: var(--navy-900);
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
   color: #ffffff;
-  padding: 5px 12px;
+  padding: 3px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   box-shadow: var(--shadow-sm);
 }
@@ -86,7 +86,7 @@
 .wb-hdr-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   flex-wrap: wrap;
 }
@@ -96,8 +96,8 @@
   align-items: center;
   gap: 2px;
   background: rgba(255, 255, 255, 0.08);
-  padding: 2px 4px;
-  border-radius: 7px;
+  padding: 2px 3px;
+  border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
@@ -109,7 +109,7 @@
 
 .step-arrow {
   color: rgba(255, 255, 255, 0.36);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   padding: 0 2px;
   user-select: none;
@@ -121,7 +121,7 @@
   color: rgba(255, 255, 255, 0.82);
   font-size: 11px;
   font-weight: 600;
-  padding: 4px 8px;
+  padding: 3px 7px;
   border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
@@ -141,17 +141,16 @@
 .wb-hdr-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
-/* Main 3-Column Studio Shell: Grouped Left Menu + Spacious Page/CAD + Right Inspector */
+/* Main 3-Column Studio Shell: Compact Left Menu + Maximum-Width Plan Canvas + On-Demand Right Inspector */
 .wb-cad-shell {
   flex: 1;
   display: grid;
-  gap: 12px;
-  padding: 12px;
-  max-width: 1920px;
+  gap: 6px;
+  padding: 6px 8px;
   width: 100%;
   margin: 0 auto;
   align-items: start;
@@ -162,36 +161,36 @@
 }
 
 .wb-cad-shell.has-left.has-right {
-  grid-template-columns: 224px minmax(0, 1fr) 280px;
+  grid-template-columns: 182px minmax(0, 1fr) 244px;
 }
 
 .wb-cad-shell.has-left.no-right {
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: 182px minmax(0, 1fr);
 }
 
 .wb-cad-shell.no-left.has-right {
-  grid-template-columns: 54px minmax(0, 1fr) 280px;
+  grid-template-columns: 44px minmax(0, 1fr) 244px;
 }
 
 .wb-cad-shell.no-left.no-right {
-  grid-template-columns: 54px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr);
 }
 
 .wb-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
 }
 
 .wb-right-inspector {
   background: var(--bg-surface);
   border: 1px solid var(--slate-200);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
-  max-height: calc(100vh - 134px);
+  max-height: calc(100vh - 104px);
   overflow-y: auto;
-  padding: 12px;
+  padding: 9px 10px;
 }
 
 .wb-statusbar {
@@ -200,20 +199,20 @@
   z-index: 30;
   background: var(--bg-surface);
   border-top: 1px solid var(--slate-200);
-  padding: 5px 14px;
+  padding: 3px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: 10.5px;
 }
 
 /* Focused CAD Side Drawer inside Stage 2 Drawings */
 .cad-workspace-split {
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 6px;
   align-items: start;
 }
 
@@ -224,7 +223,7 @@
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 
 .row2 {
@@ -236,16 +235,16 @@
 .cad-split-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
-  gap: 10px;
+  gap: 6px;
   align-items: start;
 }
 
-@media (max-width: 1320px) {
+@media (max-width: 1260px) {
   .wb-cad-shell.has-left.has-right {
-    grid-template-columns: 214px minmax(0, 1fr);
+    grid-template-columns: 170px minmax(0, 1fr);
   }
   .wb-cad-shell.no-left.has-right {
-    grid-template-columns: 54px minmax(0, 1fr);
+    grid-template-columns: 44px minmax(0, 1fr);
   }
   .wb-right-inspector {
     grid-column: 1 / -1;
@@ -276,6 +275,7 @@
   .wb-cad-shell.no-left.has-right,
   .wb-cad-shell.no-left.no-right {
     grid-template-columns: minmax(0, 1fr);
+    align-content: start;
     padding: 8px;
     gap: 10px;
   }

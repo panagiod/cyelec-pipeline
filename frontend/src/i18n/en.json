@@ -107,7 +107,7 @@
   "pendingOverrides": "unsaved edits — click Apply & Recalculate to update plans & BOQ.",
   "applyOverrides": "Apply & Recalculate",
   "clearOverrides": "Discard",
-  "relocateDbBtn": "Relocate DB1 on Floorplan",
+  "relocateDbBtn": "Relocate DB1",
   "relocateCancel": "Click Floorplan to Place",
   "anchorDb": "DB1 Main Board",
   "anchorMeter": "EAC Meter Cabinet",

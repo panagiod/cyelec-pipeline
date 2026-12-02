@@ -142,7 +142,26 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert desktop_metrics["hasGroupedNav"] is True
         assert page.locator("#floorplanSvg svg").is_visible()
         assert page.locator("#demoStrip").is_visible()
+        # Idle right inspector starts collapsed to maximize canvas; Plan Focus fills viewport
+        assert page.locator(".wb-right-inspector").count() == 0
+        assert page.locator("#floorplanSvg").get_attribute("data-view-mode") == "plan"
+        assert page.locator("#btnViewPlanFocus").is_visible()
+        assert page.locator("#btnViewIsoSheet").is_visible()
+        plan_box = page.locator("#floorplanSvg svg").bounding_box()
+        assert plan_box is not None and plan_box["width"] >= 600 and plan_box["height"] >= 450, (
+            f"Expected large readable floorplan on 1440px desktop, got {plan_box}"
+        )
+        plan_vb = page.locator("#floorplanSvg svg").get_attribute("viewBox") or ""
+        assert not plan_vb.startswith("0 0 "), f"Expected cropped plan viewBox, got {plan_vb}"
         page.screenshot(path=str(shot_dir / "v4_01_landing_floorplan.png"), full_page=False)
+
+        # Toggle to full ISO 5457 print sheet preview & back to Plan Focus
+        page.click("#btnViewIsoSheet")
+        assert page.locator("#floorplanSvg").get_attribute("data-view-mode") == "sheet"
+        sheet_vb = page.locator("#floorplanSvg svg").get_attribute("viewBox") or ""
+        assert sheet_vb.startswith("0 0 "), f"Expected full ISO sheet viewBox, got {sheet_vb}"
+        page.click("#btnViewPlanFocus")
+        assert page.locator("#floorplanSvg").get_attribute("data-view-mode") == "plan"
 
         # Open Stage 3 (Calcs & Boards -> Circuit Schedule) & verify Photometrics + Circuits
         page.click("#stageBtn_3")
@@ -463,14 +482,21 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert "Ισχύς" in (page.locator("#btnSheetPower").text_content() or "")
         svg_tb = page.locator("#floorplanSvg").locator("..").inner_text()
         assert "Προσαρμογή" in svg_tb and "Πλήρης Οθόνη" in svg_tb and "Αποθήκευση SVG" in svg_tb
+        assert "Κάτοψη" in svg_tb and "Φύλλο ISO" in svg_tb
         assert "Fullscreen" not in svg_tb and "Save SVG" not in svg_tb
+        assert "ISO Sheet" not in svg_tb
+        # Right inspector starts collapsed on landing to maximize floorplan readability
+        assert page.locator(".wb-right-inspector").count() == 0
+        page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
+        page.click("#btnToggleInspector")
+        page.wait_for_selector(".wb-right-inspector", timeout=10000)
         insp_txt = page.locator(".wb-right-inspector").inner_text()
         assert "ΣΥΝΟΨΗ ΜΕΛΕΤΗΣ" in insp_txt
         assert "ΧΩΡΟΙ" in insp_txt and "ΚΥΚΛΩΜΑΤΑ" in insp_txt
         assert "ACTIVE REVIEW FLAGS" not in insp_txt and "KB Lookup" not in insp_txt
+        page.click("#btnToggleInspector")
         footer_txt = page.locator(".wb-statusbar").inner_text()
         assert "Εργαλείο:" in footer_txt and "Tool:" not in footer_txt
-        page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
 
         # Verify top Drawings dropdown is cleanly localized in Greek
         page.click("#topMenu_drawings")
@@ -659,7 +685,7 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
 
         # 1. Stage 3 -> Click a circuit row -> BS 7671 Calculation Card opens in Right Inspector
         page.click("#stageBtn_3")
-        page.locator("#circuitsBody tr").first.click()
+        page.locator("#circuitsBody tr").first.locator("td").first.click()
         page.wait_for_selector("#inspCircuitCalcCard", timeout=10000)
         calc_txt = page.locator("#inspCircuitCalcCard").inner_text()
         assert "Design Ib / Breaker In" in calc_txt

@@ -95,6 +95,10 @@ export function SvgSheetViewer({
   const isEl = uiLang === 'el'
   const [zoomPct, setZoomPct] = useState<number>(100)
   const [fitToViewport, setFitToViewport] = useState<boolean>(isFloorplan)
+  const [sheetViewMode, setSheetViewMode] = useState<'plan' | 'sheet'>(
+    isFloorplan ? 'plan' : 'sheet',
+  )
+  const [vpSize, setVpSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
   const [rulerStart, setRulerStart] = useState<RulerPoint | null>(null)
   const [rulerEnd, setRulerEnd] = useState<RulerPoint | null>(null)
   const [isPanning, setIsPanning] = useState(false)
@@ -114,12 +118,49 @@ export function SvgSheetViewer({
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpaceHeld(false)
     }
+    const onBlur = () => setSpaceHeld(false)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
     }
+  }, [])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const updateSize = () => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      setVpSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }))
+    }
+    updateSize()
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateSize)
+      ro.observe(el)
+      return () => ro.disconnect()
+    }
+    window.addEventListener('resize', updateSize)
+    return () => window.removeEventListener('resize', updateSize)
+  }, [])
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      setFitToViewport(false)
+      setZoomPct((z) => {
+        const delta = e.deltaY < 0 ? 20 : -20
+        return Math.min(350, Math.max(50, z + delta))
+      })
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
   const resolvedTitle = exportTitle || title || id
@@ -134,7 +175,7 @@ export function SvgSheetViewer({
     document.body.appendChild(a)
     a.click()
     a.remove()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const getArchCoords = (
@@ -153,12 +194,14 @@ export function SvgSheetViewer({
     }
     const rect = svgEl.getBoundingClientRect()
     const vb = svgEl.viewBox?.baseVal
+    const vbX = vb && vb.width > 0 ? vb.x : 0
+    const vbY = vb && vb.height > 0 ? vb.y : 0
     const vbW = vb && vb.width > 0 ? vb.width : rect.width
     const vbH = vb && vb.height > 0 ? vb.height : rect.height
     const relX = (clientX - rect.left) / Math.max(rect.width, 1)
     const relY = (clientY - rect.top) / Math.max(rect.height, 1)
-    const sx = relX * vbW
-    const sy = relY * vbH
+    const sx = vbX + relX * vbW
+    const sy = vbY + relY * vbH
     const xMm = Math.round(minx + (sx - padLeft) / scale)
     const yMm = Math.round(maxy - (sy - padTop) / scale)
     return { xMm, yMm, xPct: relX * 100, yPct: relY * 100 }
@@ -296,16 +339,6 @@ export function SvgSheetViewer({
     panOriginRef.current = null
   }
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!e.ctrlKey && !e.metaKey) return
-    e.preventDefault()
-    setFitToViewport(false)
-    setZoomPct((z) => {
-      const delta = e.deltaY < 0 ? 20 : -20
-      return Math.min(350, Math.max(50, z + delta))
-    })
-  }
-
   const scopedDynamicCss = useMemo(() => {
     const rules: string[] = []
     if (isFloorplan) {
@@ -365,40 +398,115 @@ export function SvgSheetViewer({
   }, [activeTool, deletedDeviceIds, hiddenLayers, id, isFloorplan, relocateActive, selection])
 
   const movedEntries = useMemo(() => Object.entries(movedDevicesMm), [movedDevicesMm])
-  const needsProjectionMeta =
-    isFloorplan && (pendingCustomDevices.length > 0 || movedEntries.length > 0)
 
-  const svgMeta = useMemo(() => {
-    if (!needsProjectionMeta) return null
+  const svgGeom = useMemo(() => {
+    const openTagMatch = svgMarkup.match(/<svg\b[^>]*>/)
+    const openTag = openTagMatch ? openTagMatch[0] : ''
     const getAttr = (name: string) => {
-      const m = svgMarkup.match(new RegExp(`${name}="([^"]+)"`))
+      const m = openTag.match(new RegExp(`${name}="([^"]+)"`))
       return m ? Number.parseFloat(m[1]) : Number.NaN
     }
-    const vbMatch = svgMarkup.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/)
+    const vbMatch = openTag.match(/viewBox="([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)"/)
+    const fullVb = vbMatch
+      ? {
+          x: Number.parseFloat(vbMatch[1]),
+          y: Number.parseFloat(vbMatch[2]),
+          w: Number.parseFloat(vbMatch[3]),
+          h: Number.parseFloat(vbMatch[4]),
+        }
+      : { x: 0, y: 0, w: 1260, h: 891 }
+
+    const px0 = getAttr('data-plan-x0')
+    const py0 = getAttr('data-plan-y0')
+    const pw = getAttr('data-plan-w')
+    const ph = getAttr('data-plan-h')
+    const planBox =
+      Number.isFinite(px0) &&
+      Number.isFinite(py0) &&
+      Number.isFinite(pw) &&
+      Number.isFinite(ph) &&
+      pw > 40 &&
+      ph > 40
+        ? { x: px0, y: py0, w: pw, h: ph }
+        : null
+
     const minx = getAttr('data-minx')
     const maxy = getAttr('data-maxy')
     const scale = getAttr('data-scale')
     const padLeft = getAttr('data-pad-left')
     const padTop = getAttr('data-pad-top')
-    if (
-      !vbMatch ||
-      !Number.isFinite(minx) ||
-      !Number.isFinite(maxy) ||
-      !Number.isFinite(scale) ||
-      scale <= 0
-    ) {
-      return null
+    const archMeta =
+      Number.isFinite(minx) && Number.isFinite(maxy) && Number.isFinite(scale) && scale > 0
+        ? {
+            minx,
+            maxy,
+            scale,
+            padLeft: Number.isFinite(padLeft) ? padLeft : 60,
+            padTop: Number.isFinite(padTop) ? padTop : 64,
+          }
+        : null
+
+    return { fullVb, planBox, archMeta }
+  }, [svgMarkup])
+
+  const hasPlanFocus = isFloorplan && svgGeom.planBox !== null
+  const effectiveViewMode: 'plan' | 'sheet' =
+    hasPlanFocus && sheetViewMode === 'plan' ? 'plan' : 'sheet'
+  const activeVb =
+    effectiveViewMode === 'plan' && svgGeom.planBox ? svgGeom.planBox : svgGeom.fullVb
+
+  const displaySvgMarkup = useMemo(() => {
+    if (effectiveViewMode !== 'plan' || !svgGeom.planBox) return svgMarkup
+    const { x, y, w, h } = svgGeom.planBox
+    const vbVal = `${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`
+    return svgMarkup.replace(/<svg\b[^>]*>/, (openTag) =>
+      openTag
+        .replace(/viewBox="[^"]*"/, `viewBox="${vbVal}"`)
+        .replace(/\bwidth="[^"]*"/, `width="${Math.round(w)}"`)
+        .replace(/\bheight="[^"]*"/, `height="${Math.round(h)}"`),
+    )
+  }, [effectiveViewMode, svgGeom.planBox, svgMarkup])
+
+  const { stageStyle, hasFixedStageSize } = useMemo(() => {
+    const vbW = activeVb.w
+    const vbH = activeVb.h
+    const hasVp = vpSize.w > 40 && vpSize.h > 40
+    if (hasVp && vbW > 0 && vbH > 0 && (fitToViewport || isFloorplan)) {
+      const availW = Math.max(120, vpSize.w - 4)
+      const availH = Math.max(120, vpSize.h - 4)
+      const fitScale = Math.min(availW / vbW, availH / vbH)
+      const factor = fitToViewport ? 1 : zoomPct / 100
+      const pxW = Math.max(120, Math.round(vbW * fitScale * factor))
+      const pxH = Math.max(120, Math.round(vbH * fitScale * factor))
+      return {
+        hasFixedStageSize: true,
+        stageStyle: {
+          width: `${pxW}px`,
+          height: `${pxH}px`,
+          position: 'relative' as const,
+          margin: fitToViewport ? undefined : '0 auto',
+        },
+      }
+    }
+    if (fitToViewport) {
+      return {
+        hasFixedStageSize: false,
+        stageStyle: {
+          width: '100%',
+          position: 'relative' as const,
+        },
+      }
     }
     return {
-      vbW: Number.parseFloat(vbMatch[1]),
-      vbH: Number.parseFloat(vbMatch[2]),
-      minx,
-      maxy,
-      scale,
-      padLeft: Number.isFinite(padLeft) ? padLeft : 60,
-      padTop: Number.isFinite(padTop) ? padTop : 64,
+      hasFixedStageSize: false,
+      stageStyle: {
+        width: `${zoomPct}%`,
+        minWidth: '100%',
+        position: 'relative' as const,
+        transformOrigin: 'top left',
+      },
     }
-  }, [needsProjectionMeta, svgMarkup])
+  }, [activeVb.h, activeVb.w, fitToViewport, isFloorplan, vpSize.h, vpSize.w, zoomPct])
 
   const rulerMeasurement =
     rulerStart && rulerEnd ? measureDistanceMm(rulerStart, rulerEnd) : null
@@ -412,10 +520,14 @@ export function SvgSheetViewer({
         : 'default'
 
   const toPct = (xMm: number, yMm: number) => {
-    if (!svgMeta) return { leftPct: 0, topPct: 0 }
-    const sx = svgMeta.padLeft + (xMm - svgMeta.minx) * svgMeta.scale
-    const sy = svgMeta.padTop + (svgMeta.maxy - yMm) * svgMeta.scale
-    return { leftPct: (sx / svgMeta.vbW) * 100, topPct: (sy / svgMeta.vbH) * 100 }
+    if (!svgGeom.archMeta) return { leftPct: 0, topPct: 0 }
+    const { minx, maxy, scale, padLeft, padTop } = svgGeom.archMeta
+    const sx = padLeft + (xMm - minx) * scale
+    const sy = padTop + (maxy - yMm) * scale
+    return {
+      leftPct: ((sx - activeVb.x) / Math.max(activeVb.w, 1)) * 100,
+      topPct: ((sy - activeVb.y) / Math.max(activeVb.h, 1)) * 100,
+    }
   }
 
   return (
@@ -463,6 +575,48 @@ export function SvgSheetViewer({
                 }}
               >
                 ✕
+              </button>
+            </div>
+          )}
+          {hasPlanFocus && (
+            <div
+              className="view-mode-seg"
+              role="group"
+              aria-label={isEl ? 'Λειτουργία Προβολής Σχεδίου' : 'Drawing View Mode'}
+            >
+              <button
+                id="btnViewPlanFocus"
+                type="button"
+                className={`btn btn-xs ${effectiveViewMode === 'plan' ? 'btn-accent' : 'btn-secondary'}`}
+                title={
+                  isEl
+                    ? 'Μεγιστοποίηση κάτοψης χωρίς κενά περιθώρια εκτύπωσης (η εκτύπωση PDF/DXF παραμένει πλήρης ISO)'
+                    : 'Fill viewport with floorplan geometry (PDF/DXF print stays full ISO sheet)'
+                }
+                onClick={() => {
+                  setSheetViewMode('plan')
+                  setZoomPct(100)
+                  setFitToViewport(true)
+                }}
+              >
+                ⤢ {isEl ? 'Κάτοψη' : 'Plan'}
+              </button>
+              <button
+                id="btnViewIsoSheet"
+                type="button"
+                className={`btn btn-xs ${effectiveViewMode === 'sheet' ? 'btn-accent' : 'btn-secondary'}`}
+                title={
+                  isEl
+                    ? 'Πλήρης προεπισκόπηση φύλλου εκτύπωσης ISO 5457 (περιθώριο 20mm, υπόμνημα & πινακίδα ΕΤΕΚ)'
+                    : 'Full ISO 5457 print sheet preview (20mm filing margin, legend & ETEK title block)'
+                }
+                onClick={() => {
+                  setSheetViewMode('sheet')
+                  setZoomPct(100)
+                  setFitToViewport(true)
+                }}
+              >
+                📄 {isEl ? 'Φύλλο ISO' : 'ISO Sheet'}
               </button>
             </div>
           )}
@@ -525,7 +679,8 @@ export function SvgSheetViewer({
       <div
         id={id}
         ref={containerRef}
-        className={`svg-viewport ${isFloorplan ? 'is-floorplan-vp' : ''} ${fitToViewport ? 'is-fit' : ''}`}
+        className={`svg-viewport ${isFloorplan ? 'is-floorplan-vp' : ''} ${fitToViewport ? 'is-fit' : ''} ${effectiveViewMode === 'sheet' ? 'is-iso-sheet' : 'is-plan-focus'}`}
+        data-view-mode={effectiveViewMode}
         style={{ cursor: viewportCursor }}
         onClick={handleViewportClick}
         onMouseMove={handleMouseMove}
@@ -535,7 +690,6 @@ export function SvgSheetViewer({
           stopPan()
           onCursorMm?.(null)
         }}
-        onWheel={handleWheel}
       >
         {modeBanner && (
           <div className="cad-mode-banner" id="cadModeBanner">
@@ -556,26 +710,17 @@ export function SvgSheetViewer({
         )}
 
         <div
-          className={`svg-canvas-stage ${fitToViewport ? 'is-fit' : ''}`}
-          style={
-            fitToViewport
-              ? { position: 'relative' }
-              : {
-                  width: `${zoomPct}%`,
-                  minWidth: '100%',
-                  position: 'relative',
-                  transformOrigin: 'top left',
-                }
-          }
+          className={`svg-canvas-stage ${fitToViewport ? 'is-fit' : ''} ${hasFixedStageSize ? 'has-fixed-size' : ''}`}
+          style={stageStyle}
         >
           <div
             className="svg-markup-host"
             // Server-generated deterministic SVG from trusted FastAPI backend
-            dangerouslySetInnerHTML={{ __html: svgMarkup }}
+            dangerouslySetInnerHTML={{ __html: displaySvgMarkup }}
           />
 
           {/* Ghost markers for unsaved engineer-placed devices prior to Recalculate */}
-          {svgMeta && pendingCustomDevices.length > 0 && (
+          {svgGeom.archMeta && pendingCustomDevices.length > 0 && (
             <div className="cad-overlay-layer" aria-hidden="true">
               {pendingCustomDevices.map((d) => {
                 const { leftPct, topPct } = toPct(d.x_mm, d.y_mm)
@@ -595,7 +740,7 @@ export function SvgSheetViewer({
           )}
 
           {/* Dashed move vectors & destination badges for unsaved moved devices */}
-          {svgMeta && movedEntries.length > 0 && (
+          {svgGeom.archMeta && movedEntries.length > 0 && (
             <svg
               className="cad-ruler-overlay"
               viewBox="0 0 100 100"
@@ -627,30 +772,41 @@ export function SvgSheetViewer({
           )}
 
           {/* Live vector ruler overlay */}
-          {rulerStart && (
-            <svg
-              className="cad-ruler-overlay"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <circle cx={rulerStart.xPct} cy={rulerStart.yPct} r="0.7" fill="#dc2626" />
-              {rulerEnd && (
-                <>
-                  <line
-                    x1={rulerStart.xPct}
-                    y1={rulerStart.yPct}
-                    x2={rulerEnd.xPct}
-                    y2={rulerEnd.yPct}
-                    stroke="#dc2626"
-                    strokeWidth="0.35"
-                    strokeDasharray="1.2,0.8"
-                  />
-                  <circle cx={rulerEnd.xPct} cy={rulerEnd.yPct} r="0.7" fill="#dc2626" />
-                </>
-              )}
-            </svg>
-          )}
+          {rulerStart &&
+            (() => {
+              const p1 = svgGeom.archMeta
+                ? toPct(rulerStart.xMm, rulerStart.yMm)
+                : { leftPct: rulerStart.xPct, topPct: rulerStart.yPct }
+              const p2 = rulerEnd
+                ? svgGeom.archMeta
+                  ? toPct(rulerEnd.xMm, rulerEnd.yMm)
+                  : { leftPct: rulerEnd.xPct, topPct: rulerEnd.yPct }
+                : null
+              return (
+                <svg
+                  className="cad-ruler-overlay"
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <circle cx={p1.leftPct} cy={p1.topPct} r="0.7" fill="#dc2626" />
+                  {p2 && (
+                    <>
+                      <line
+                        x1={p1.leftPct}
+                        y1={p1.topPct}
+                        x2={p2.leftPct}
+                        y2={p2.topPct}
+                        stroke="#dc2626"
+                        strokeWidth="0.35"
+                        strokeDasharray="1.2,0.8"
+                      />
+                      <circle cx={p2.leftPct} cy={p2.topPct} r="0.7" fill="#dc2626" />
+                    </>
+                  )}
+                </svg>
+              )
+            })()}
         </div>
       </div>
     </div>

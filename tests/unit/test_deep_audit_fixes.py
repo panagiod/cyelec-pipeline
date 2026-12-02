@@ -375,7 +375,9 @@ def test_bugs14_to_20_workbench_ui_markup_and_invariants() -> None:
 
     # Core interactive controls & Stage 5 / BOQ / Auth / CAD v2 features in built React JS bundle
     for token in (
-        "Relocate DB1 on Floorplan",
+        "Relocate DB1",
+        "btnViewPlanFocus",
+        "btnViewIsoSheet",
         "briefBox",
         "btnSheetElv",
         "anchorTargetSel",

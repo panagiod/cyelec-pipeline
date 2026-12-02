@@ -1929,7 +1929,7 @@ export function ResultsWorkspace({
                           </td>
                           <td>{c.spec.board_id ?? 'DB1'}</td>
                           <td>{formatCircuitDescription(c.spec.description, isEl)}</td>
-                          <td onClick={(e) => e.stopPropagation()}>
+                          <td>
                             {is3p ? (
                               <span className="badge b-info">{isEl ? '3Φ' : '3P'}</span>
                             ) : (
@@ -1937,6 +1937,7 @@ export function ResultsWorkspace({
                                 className="select"
                                 style={{ padding: '2px 4px', fontSize: '11px', minWidth: '82px' }}
                                 value={draft?.phase ?? ''}
+                                onClick={(e) => e.stopPropagation()}
                                 onChange={(e) =>
                                   onPatchCircuit(cid, {
                                     phase: (e.target.value || undefined) as
@@ -1956,7 +1957,7 @@ export function ResultsWorkspace({
                               </select>
                             )}
                           </td>
-                          <td onClick={(e) => e.stopPropagation()}>
+                          <td>
                             <input
                               className="input mono"
                               style={{ width: '54px', padding: '2px 4px', fontSize: '11px' }}
@@ -1965,6 +1966,7 @@ export function ResultsWorkspace({
                               min="1"
                               max="12"
                               value={draft?.grouping_count ?? c.spec.grouping_count}
+                              onClick={(e) => e.stopPropagation()}
                               onChange={(e) => {
                                 const val = Number.parseInt(e.target.value, 10)
                                 if (Number.isFinite(val) && val >= 1) {
