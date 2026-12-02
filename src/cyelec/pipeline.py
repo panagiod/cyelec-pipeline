@@ -534,6 +534,7 @@ def run_phase1_pipeline(
             "din_rail_boards": din_rail_boards,
             "selectivity_analysis": selectivity_analysis,
             "review_flags": all_flags,
+            "has_blockers": any(f.severity == ReviewSeverity.BLOCKER for f in all_flags),
         }
     )
     boq = generate_boq(
@@ -673,18 +674,27 @@ def _resolve_room_id_for_point(
     preferred_room_id: str,
     x_mm: float,
     y_mm: float,
+    *,
+    floor_filter: str | None = None,
 ) -> str:
-    """Resolve the enclosing room ID for an engineer-placed device, or fall back to nearest room."""
+    """Resolve enclosing room ID for an engineer-placed/moved device, respecting active floor."""
     room_ids = {r.id for r in building.rooms}
     if preferred_room_id and preferred_room_id in room_ids:
         return preferred_room_id
-    for room in building.rooms:
+    candidates = (
+        [r for r in building.rooms if r.floor == floor_filter]
+        if floor_filter
+        else list(building.rooms)
+    )
+    if not candidates:
+        candidates = list(building.rooms)
+    for room in candidates:
         if _point_in_poly_mm(x_mm, y_mm, room.polygon_mm):
             return room.id
-    if not building.rooms:
+    if not candidates:
         return preferred_room_id or "R1"
     nearest = min(
-        building.rooms,
+        candidates,
         key=lambda r: math.hypot(r.centroid_mm().x_mm - x_mm, r.centroid_mm().y_mm - y_mm),
     )
     return nearest.id
@@ -745,7 +755,11 @@ def _apply_device_overrides(
             continue
         if dev.device_id in moved_map:
             new_pt = moved_map[dev.device_id]
-            new_rid = _resolve_room_id_for_point(building, "", new_pt.x_mm, new_pt.y_mm)
+            orig_room = rooms_by_id.get(dev.room_id)
+            orig_floor = orig_room.floor if orig_room is not None else None
+            new_rid = _resolve_room_id_for_point(
+                building, "", new_pt.x_mm, new_pt.y_mm, floor_filter=orig_floor
+            )
             out.append(dev.model_copy(update={"location_mm": new_pt, "room_id": new_rid}))
             moved_ids.append(dev.device_id)
         else:
@@ -794,7 +808,9 @@ def _apply_device_overrides(
                 )
             )
             continue
-        rid = _resolve_room_id_for_point(building, spec.room_id, spec.x_mm, spec.y_mm)
+        rid = _resolve_room_id_for_point(
+            building, spec.room_id, spec.x_mm, spec.y_mm, floor_filter=spec.floor
+        )
         room = rooms_by_id.get(rid)
         is_wet = bool(room and room.is_wet_room)
         is_ext = bool(room and room.is_outdoor)
@@ -1289,6 +1305,11 @@ def export_phase3_deliverables(
             per_floor_pdf_targets.extend(
                 [
                     (f"e101_lighting_{slug_l}_pdf", flr_e101, f"E101_lighting_{slug}.pdf"),
+                    (
+                        f"e101_lighting_heatmap_{slug_l}_pdf",
+                        flr_e101_hm,
+                        f"E101_lighting_heatmap_{slug}.pdf",
+                    ),
                     (f"e102_power_{slug_l}_pdf", flr_e102, f"E102_power_{slug}.pdf"),
                     (f"e103_elv_{slug_l}_pdf", flr_e103, f"E103_elv_{slug}.pdf"),
                 ]
@@ -1398,6 +1419,12 @@ def export_phase3_deliverables(
         pdf_targets: list[tuple[str, Path, str, str]] = [
             ("e100_combined_pdf", floorplan_svg_path, "E100_combined_layout.pdf", "A3 landscape"),
             ("e101_lighting_pdf", e101_svg_path, "E101_lighting_layout.pdf", "A3 landscape"),
+            (
+                "e101_lighting_heatmap_pdf",
+                e101_hm_path,
+                "E101_lighting_heatmap.pdf",
+                "A3 landscape",
+            ),
             ("e102_power_pdf", e102_svg_path, "E102_power_layout.pdf", "A3 landscape"),
             ("e103_elv_pdf", e103_svg_path, "E103_elv_layout.pdf", "A3 landscape"),
             *[(k, p, n, "A3 landscape") for k, p, n in per_floor_e100_pdfs],

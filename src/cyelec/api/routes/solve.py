@@ -26,6 +26,7 @@ from cyelec.api.schemas import (
 from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
 from cyelec.api.workers import (
     SUPPORTED_CAD_SUFFIXES,
+    export_result_bundle_sync,
     inspect_dxf_layers_sync,
     parse_layer_mapping_json,
     parse_multifloor_uploads,
@@ -66,6 +67,57 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
             len(payload.model_dump_json().encode("utf-8")),
         )
         return SolveResponseEnvelope(tenant_id=tid, result=p2)
+
+    @router.post("/v1/solve/building/preview", response_model=SolvePreviewEnvelope)
+    async def solve_building_preview(
+        request: Request,
+        payload: SolveBuildingRequest,
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> SolvePreviewEnvelope:
+        """Solve a canonical BuildingModel with overrides and return full E-100..E-301 SVGs."""
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        t0 = time.perf_counter()
+        eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
+        p2 = await run_cad_sync(
+            lambda: run_phase2_pipeline(payload.building, overrides=eff_overrides)
+        )
+        ctx.store.record_usage(
+            tid,
+            "solve_building_preview",
+            (time.perf_counter() - t0) * 1000.0,
+            len(payload.model_dump_json().encode("utf-8")),
+        )
+        return await render_preview_envelope_async(tid, p2)
+
+    @router.post("/v1/solve/building/bundle")
+    async def solve_building_bundle(
+        request: Request,
+        payload: SolveBuildingRequest,
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> Response:
+        """Solve a canonical BuildingModel with overrides and return the full EAC ZIP pack."""
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        t0 = time.perf_counter()
+        eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
+        p2 = await run_cad_sync(
+            lambda: run_phase2_pipeline(payload.building, overrides=eff_overrides)
+        )
+        zip_bytes = await run_cad_sync(export_result_bundle_sync, p2)
+        ctx.store.record_usage(
+            tid,
+            "solve_building_bundle",
+            (time.perf_counter() - t0) * 1000.0,
+            len(zip_bytes),
+        )
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": 'attachment; filename="eac_submission_pack.zip"',
+                "X-Tenant-ID": tid,
+                "X-Input-SHA256": p2.design.provenance.input_sha256,
+            },
+        )
 
     @router.post("/v1/solve/benchmark/{template}", response_model=SolvePreviewEnvelope)
     def solve_benchmark_preview(

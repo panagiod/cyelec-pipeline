@@ -914,6 +914,36 @@ export function BuildingSystemsPage({
               />
             </div>
           </div>
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="briefPlotW">
+                {isEl ? 'Πλάτος Οικοπέδου E-104 (m)' : 'Site Plot Width E-104 (m)'}
+              </label>
+              <input
+                id="briefPlotW"
+                className="input mono"
+                type="number"
+                step="1"
+                min="6"
+                value={form.plotWidthM}
+                onChange={(e) => onChange('plotWidthM', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label" htmlFor="briefPlotL">
+                {isEl ? 'Μήκος Οικοπέδου E-104 (m)' : 'Site Plot Length E-104 (m)'}
+              </label>
+              <input
+                id="briefPlotL"
+                className="input mono"
+                type="number"
+                step="1"
+                min="6"
+                value={form.plotLengthM}
+                onChange={(e) => onChange('plotLengthM', e.target.value)}
+              />
+            </div>
+          </div>
         </section>
 
         {/* Card 3: Dedicated System Toggles */}
@@ -1003,8 +1033,8 @@ export function EacFormBrandingPage({
           <h2>{isEl ? 'Έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1 & Πινακίδιο Μελετητή' : 'Cyprus EAC Form HMY 58.18-1 & ETEK Title Block'}</h2>
           <p>
             {isEl
-              ? 'Τα στοιχεία αυτά συμπληρώνουν αυτόματα το επίσημο έντυπο αίτησης ΑΗΚ (Η.Μ.Υ. 58.18-1) και το πινακίδιο τίτλου σε όλα τα 12 σχέδια PDF του πακέτου υποβολής.'
-              : 'These details automatically pre-fill the statutory Cyprus EAC Form HMY 58.18-1 PDF and stamp your consulting firm title block across all 12 A3 PDF drawing sheets.'}
+              ? 'Τα στοιχεία αυτά συμπληρώνουν αυτόματα το επίσημο έντυπο αίτησης ΑΗΚ (Η.Μ.Υ. 58.18-1) και το πινακίδιο τίτλου σε όλα τα σχέδια PDF του πακέτου υποβολής.'
+              : 'These details automatically pre-fill the statutory Cyprus EAC Form HMY 58.18-1 PDF and stamp your consulting firm title block across all PDF drawing sheets.'}
           </p>
         </div>
         <div className="page-hdr-actions">
@@ -1025,6 +1055,33 @@ export function EacFormBrandingPage({
           <div className="settings-card-hdr">
             <h3>{isEl ? '1. Στοιχεία Υποστατικού & Παροχής ΑΗΚ' : '1. Premises & EAC Service Connection'}</h3>
             <span className="settings-card-tag mono">{isEl ? 'Η.Μ.Υ. 58.18-1' : 'HMY 58.18-1'}</span>
+          </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label" htmlFor="eacOwnerName">
+                {isEl ? 'Ιδιοκτήτης / Αιτητής' : 'Property Owner / Applicant'}
+              </label>
+              <input
+                id="eacOwnerName"
+                className="input"
+                placeholder={isEl ? 'π.χ. Γιώργος Παπαδόπουλος' : 'e.g. George Papadopoulos'}
+                value={form.eacOwnerName}
+                onChange={(e) => onChange('eacOwnerName', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label" htmlFor="eacPermitNo">
+                {isEl ? 'Αρ. Άδειας Οικοδομής' : 'Building Permit No.'}
+              </label>
+              <input
+                id="eacPermitNo"
+                className="input mono"
+                placeholder={isEl ? 'π.χ. ΑΟ/2026/1428' : 'e.g. BP/2026/1428'}
+                value={form.eacPermitNo}
+                onChange={(e) => onChange('eacPermitNo', e.target.value)}
+              />
+            </div>
           </div>
 
           <div className="row2">

@@ -430,6 +430,21 @@ def solve_benchmark_bundle_sync(
             gc.collect()
 
 
+def export_result_bundle_sync(p2: Phase2DesignResult) -> bytes:
+    """Export an already-solved Phase2DesignResult (e.g., saved revision) into a full ZIP pack."""
+    with _BUNDLE_SEMAPHORE:
+        try:
+            with tempfile.TemporaryDirectory(prefix="cyelec_resb_") as tmp_dir:
+                tmp = Path(tmp_dir)
+                outputs = export_phase3_deliverables(
+                    p2, tmp / "pack", export_pdf=is_weasyprint_available()
+                )
+                zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
+                return zip_path.read_bytes()
+        finally:
+            gc.collect()
+
+
 def solve_dxf_bundle_sync(
     data: bytes,
     suffix: str,

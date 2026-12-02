@@ -147,6 +147,7 @@ export function ProjectSetupStudio({
   acceptExts.push(
     isEl ? '.PDF Διανυσματικό' : '.PDF Vector',
     isEl ? '.PDF Σαρωμένο + OCR' : '.PDF Scan + OCR',
+    '.PNG / .JPG',
   )
 
   const hasUploadedFile = stage.kind !== 'benchmark'
@@ -160,6 +161,8 @@ export function ProjectSetupStudio({
           : `${stage.files.length} ${isEl ? 'αρχεία' : 'files'}: ${stage.files.map((f) => f.name).join(', ')}`
       case 'traced_cad_ready':
         return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} ${isEl ? 'χώροι' : 'rooms'})`
+      case 'saved_revision':
+        return `${stage.projectName} · v${stage.revisionNumber}`
       default:
         return stage.file.name
     }
@@ -429,12 +432,46 @@ export function ProjectSetupStudio({
                 {dict.tracedReadyHdr} ({stage.files.length} {isEl ? 'όροφ.' : 'floor(s)'} ·{' '}
                 {stage.roomCount} {isEl ? 'χώροι' : 'rooms'})
               </strong>
+              {stage.savedReview && (
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                  <button
+                    id="btnReopenBlueprintReview"
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={onOpenBlueprintReview}
+                  >
+                    ✎ {isEl ? 'Επεξεργασία Χώρων & Κλίμακας Κάτοψης' : 'Edit Blueprint Rooms & Scale'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {stage.kind === 'saved_revision' && (
+            <div id="cadPreflightAlert" className="alert-card alert-ok">
+              <strong>
+                {isEl ? 'Αποθηκευμένη Αναθεώρηση Cloud' : 'Loaded Cloud Revision'}:{' '}
+                {stage.projectName} · v{stage.revisionNumber}
+              </strong>
+              <span>
+                {isEl
+                  ? 'Μπορείτε να τροποποιήσετε ρυθμίσεις παροχής, συστήματα ή θέσεις συσκευών στην κάτοψη, να επανυπολογίσετε και να εξάγετε νέο πακέτο ZIP ή αναθεώρηση.'
+                  : 'You can modify supply specs, building systems, or CAD device placements, recalculate, and export a fresh ZIP pack or save a new revision.'}
+              </span>
             </div>
           )}
 
           {stage.kind === 'pdf_error' && (
             <div id="cadPreflightAlert" className="alert-card alert-err">
-              <strong>{isEl ? 'Σφάλμα PDF' : 'PDF Error'}</strong>
+              <strong>
+                {stage.retryable === false
+                  ? isEl
+                    ? 'Μη Υποστηριζόμενο Αρχείο'
+                    : 'Unsupported File Upload'
+                  : isEl
+                    ? 'Σφάλμα PDF'
+                    : 'PDF Error'}
+              </strong>
               <span>{stage.message}</span>
             </div>
           )}
@@ -568,7 +605,8 @@ export function ProjectSetupStudio({
           {/* Primary Action Bar — Unmistakable Next Step */}
           {!uploadSolved &&
             stage.kind !== 'pdf_vector_multipage' &&
-            stage.kind !== 'pdf_scanned_review' && (
+            stage.kind !== 'pdf_scanned_review' &&
+            !(stage.kind === 'pdf_error' && stage.retryable === false) && (
               <div className="upload-generate-bar">
                 <div className="upload-generate-copy">
                   <strong>

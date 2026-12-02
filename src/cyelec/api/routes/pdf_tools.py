@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from cyelec.api.context import AppContext
@@ -101,6 +102,52 @@ def _auto_detect_pdf_sync(
         pdf_p = Path(tmp_dir) / "upload.pdf"
         pdf_p.write_bytes(data)
         return auto_analyze_scanned_pdf(pdf_p, target_pages=target_pages)
+
+
+def _combine_files_to_pdf_bytes_sync(blobs: list[tuple[str, bytes]]) -> bytes:
+    """Combine multiple PDFs and/or raster floorplan images into one PDF (max 20 pages)."""
+    import pypdfium2 as pdfium
+    from PIL import Image, ImageOps
+
+    dest = pdfium.PdfDocument.new()
+    page_count = 0
+    max_pages = 20
+    try:
+        for sfx, raw in blobs:
+            if page_count >= max_pages:
+                break
+            if sfx == ".pdf":
+                src = pdfium.PdfDocument(raw)
+                try:
+                    n = len(src)
+                    if n == 0:
+                        continue
+                    take = min(n, max_pages - page_count)
+                    dest.import_pages(src, pages=list(range(take)))
+                    page_count += take
+                finally:
+                    src.close()
+            else:
+                with Image.open(io.BytesIO(raw)) as im:
+                    rgb = ImageOps.exif_transpose(im).convert("RGB")
+                    # Cap extreme photo dimensions cleanly for fast OCR & low RAM
+                    if max(rgb.size) > 3600:
+                        rgb.thumbnail((3600, 3600))
+                    pdf_buf = io.BytesIO()
+                    rgb.save(pdf_buf, format="PDF", resolution=150.0)
+                src = pdfium.PdfDocument(pdf_buf.getvalue())
+                try:
+                    dest.import_pages(src)
+                    page_count += len(src)
+                finally:
+                    src.close()
+        if page_count == 0:
+            raise ValueError("Uploaded files contained zero readable pages.")
+        out = io.BytesIO()
+        dest.save(out)
+        return out.getvalue()
+    finally:
+        dest.close()
 
 
 def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
@@ -247,5 +294,58 @@ def build_pdf_tools_router(ctx: AppContext) -> APIRouter:
             return await run_cad_sync(_build_traced_dxf_sync, payload)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=sanitize_client_error(exc)) from exc
+
+    @router.post("/v1/pdf/combine")
+    async def combine_to_pdf(
+        request: Request,
+        files: Annotated[
+            list[UploadFile],
+            File(description="One or more .pdf / .png / .jpg / .jpeg / .webp / .tif floorplans"),
+        ],
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> Response:
+        """Merge multiple PDFs and/or floorplan images into a single PDF for preflight & OCR."""
+        from cyelec.api.workers import (
+            MAX_MULTIFLOOR_FILES,
+            MAX_MULTIFLOOR_TOTAL_BYTES,
+            read_upload_bounded,
+        )
+
+        ctx.effective_tenant(request, x_tenant_id)
+        if not files:
+            raise HTTPException(status_code=400, detail="At least one PDF or image is required.")
+        if len(files) > MAX_MULTIFLOOR_FILES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"At most {MAX_MULTIFLOOR_FILES} files can be combined at once.",
+            )
+        allowed = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp")
+        blobs: list[tuple[str, bytes]] = []
+        total = 0
+        for uf in files:
+            fname = uf.filename or "plan.png"
+            sfx = Path(fname).suffix.lower()
+            if sfx not in allowed:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported file '{fname}'. Upload PDF or PNG/JPG/TIFF images.",
+                )
+            raw = await read_upload_bounded(uf)
+            total += len(raw)
+            if total > MAX_MULTIFLOOR_TOTAL_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Combined upload exceeds maximum allowed size (50 MB).",
+                )
+            blobs.append((sfx, raw))
+        try:
+            merged_bytes = await run_cad_sync(_combine_files_to_pdf_bytes_sync, blobs)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=sanitize_client_error(exc)) from exc
+        return Response(
+            content=merged_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'inline; filename="combined_plans.pdf"'},
+        )
 
     return router

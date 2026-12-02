@@ -1,28 +1,40 @@
 import { useState } from 'react'
 import { buildAuthHeaders } from '../api/client'
 import type { I18nDict } from '../i18n'
-import type { AuthSession } from '../types/cyelec'
+import type { AuthSession, SolvePreviewEnvelope } from '../types/cyelec'
 
 interface WorkspacePanelProps {
   dict: I18nDict
   uiLang?: 'en' | 'el'
   session: AuthSession
   currentResultPresent: boolean
+  currentBuilding?: Record<string, unknown> | null
+  currentOverridesPayload?: Record<string, unknown>
   onApiKeyChange: (apiKey: string) => void
+  onLoadRevisionPreview?: (meta: {
+    projectId: string
+    projectName: string
+    revisionNumber: number
+    envelope: SolvePreviewEnvelope
+  }) => void
   onStatus: (msg: string, tone: '' | 'ok' | 'err') => void
 }
 
 interface ProjectRow {
   project_id: string
   name: string
-  latest_revision_no?: number
+  latest_revision_number?: number
 }
 
 interface RevisionRow {
-  revision_no: number
+  revision_id?: string
+  revision_number: number
   created_at: string
   input_sha256: string
   supply_tier?: string
+  diversified_kva?: number
+  boq_grand_total_eur?: number
+  notes?: string
 }
 
 export function WorkspacePanel({
@@ -30,15 +42,24 @@ export function WorkspacePanel({
   uiLang = 'en',
   session,
   currentResultPresent,
+  currentBuilding = null,
+  currentOverridesPayload,
   onApiKeyChange,
+  onLoadRevisionPreview,
   onStatus,
 }: WorkspacePanelProps) {
   const isEl = uiLang === 'el'
   const [projects, setProjects] = useState<ProjectRow[]>([])
   const [selectedPid, setSelectedPid] = useState<string>('')
   const [newProjName, setNewProjName] = useState<string>('')
+  const [revNotes, setRevNotes] = useState<string>('')
   const [revisions, setRevisions] = useState<RevisionRow[]>([])
   const [diffSummary, setDiffSummary] = useState<string>('')
+  const [isSavingRev, setIsSavingRev] = useState<boolean>(false)
+  const [loadingRevNo, setLoadingRevNo] = useState<number | null>(null)
+
+  const selectedProjectName =
+    projects.find((p) => p.project_id === selectedPid)?.name ?? selectedPid
 
   const loadProjects = async () => {
     try {
@@ -78,8 +99,12 @@ export function WorkspacePanel({
         body: JSON.stringify({ name: newProjName.trim() }),
       })
       if (!resp.ok) throw new Error(await resp.text())
+      const created = (await resp.json()) as ProjectRow
       setNewProjName('')
+      setSelectedPid(created.project_id)
       await loadProjects()
+      setRevisions([])
+      setDiffSummary('')
     } catch (err) {
       onStatus(
         err instanceof Error ? err.message : isEl ? 'Αποτυχία δημιουργίας έργου' : 'Failed to create project',
@@ -98,15 +123,18 @@ export function WorkspacePanel({
       const body = (await resp.json()) as { revisions?: RevisionRow[] } | RevisionRow[]
       const list = Array.isArray(body) ? body : (body.revisions ?? [])
       setRevisions(list)
+      setDiffSummary('')
       if (list.length >= 2) {
-        const a = list[list.length - 2].revision_no
-        const b = list[list.length - 1].revision_no
-        const dResp = await fetch(
-          `/v1/projects/${encodeURIComponent(pid)}/diff?from_rev=${a}&to_rev=${b}`,
-          { headers: buildAuthHeaders(session, false) },
-        )
-        if (dResp.ok) {
-          setDiffSummary(JSON.stringify(await dResp.json(), null, 2))
+        const a = list[list.length - 2].revision_number
+        const b = list[list.length - 1].revision_number
+        if (Number.isFinite(a) && Number.isFinite(b)) {
+          const dResp = await fetch(
+            `/v1/projects/${encodeURIComponent(pid)}/diff/${a}/${b}`,
+            { headers: buildAuthHeaders(session, false) },
+          )
+          if (dResp.ok) {
+            setDiffSummary(JSON.stringify(await dResp.json(), null, 2))
+          }
         }
       }
     } catch (err) {
@@ -118,6 +146,131 @@ export function WorkspacePanel({
             : 'Failed to load revisions',
         'err',
       )
+    }
+  }
+
+  const saveCurrentRevision = async () => {
+    if (!selectedPid) {
+      onStatus(
+        isEl
+          ? 'Επιλέξτε ή δημιουργήστε πρώτα ένα έργο για αποθήκευση αναθεώρησης.'
+          : 'Select or create a workspace project first before saving a revision.',
+        'err',
+      )
+      return
+    }
+    if (!currentBuilding) {
+      onStatus(
+        isEl
+          ? 'Εκτελέστε πρώτα τη μελέτη πριν την αποθήκευση αναθεώρησης.'
+          : 'Generate a design first before saving a revision.',
+        'err',
+      )
+      return
+    }
+    setIsSavingRev(true)
+    try {
+      const resp = await fetch(`/v1/projects/${encodeURIComponent(selectedPid)}/revisions`, {
+        method: 'POST',
+        headers: buildAuthHeaders(session, true),
+        body: JSON.stringify({
+          building: currentBuilding,
+          overrides: currentOverridesPayload ?? null,
+          carry_forward_overrides: false,
+          notes: revNotes.trim(),
+        }),
+      })
+      if (!resp.ok) throw new Error(await resp.text())
+      const saved = (await resp.json()) as { summary?: { revision_number?: number } }
+      const revNo = saved.summary?.revision_number ?? revisions.length + 1
+      setRevNotes('')
+      await loadRevisions(selectedPid)
+      onStatus(
+        isEl
+          ? `Αποθηκεύτηκε η αναθεώρηση v${revNo} στο έργο «${selectedProjectName}».`
+          : `Saved revision v${revNo} to project "${selectedProjectName}".`,
+        'ok',
+      )
+    } catch (err) {
+      onStatus(
+        err instanceof Error
+          ? err.message
+          : isEl
+            ? 'Αποτυχία αποθήκευσης αναθεώρησης'
+            : 'Failed to save revision',
+        'err',
+      )
+    } finally {
+      setIsSavingRev(false)
+    }
+  }
+
+  const openRevisionInWorkbench = async (revNo: number) => {
+    if (!selectedPid || !onLoadRevisionPreview) return
+    setLoadingRevNo(revNo)
+    try {
+      const resp = await fetch(
+        `/v1/projects/${encodeURIComponent(selectedPid)}/revisions/${revNo}/preview`,
+        { headers: buildAuthHeaders(session, false) },
+      )
+      if (!resp.ok) throw new Error(await resp.text())
+      const envelope = (await resp.json()) as SolvePreviewEnvelope
+      onLoadRevisionPreview({
+        projectId: selectedPid,
+        projectName: selectedProjectName,
+        revisionNumber: revNo,
+        envelope,
+      })
+    } catch (err) {
+      onStatus(
+        err instanceof Error
+          ? err.message
+          : isEl
+            ? 'Αποτυχία ανοίγματος αναθεώρησης'
+            : 'Failed to open revision',
+        'err',
+      )
+    } finally {
+      setLoadingRevNo(null)
+    }
+  }
+
+  const downloadRevisionZip = async (revNo: number) => {
+    if (!selectedPid) return
+    setLoadingRevNo(revNo)
+    try {
+      const resp = await fetch(
+        `/v1/projects/${encodeURIComponent(selectedPid)}/revisions/${revNo}/bundle`,
+        { headers: buildAuthHeaders(session, false) },
+      )
+      if (!resp.ok) throw new Error(await resp.text())
+      const blob = await resp.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      const cleanName = selectedProjectName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || selectedPid
+      a.download = `${cleanName}_v${revNo}_EAC_Pack.zip`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      onStatus(
+        isEl
+          ? `Ολοκληρώθηκε η λήψη του πακέτου ZIP για την έκδοση v${revNo}.`
+          : `Downloaded EAC ZIP pack for revision v${revNo}.`,
+        'ok',
+      )
+    } catch (err) {
+      onStatus(
+        err instanceof Error
+          ? err.message
+          : isEl
+            ? 'Αποτυχία λήψης πακέτου αναθεώρησης'
+            : 'Failed to download revision ZIP',
+        'err',
+      )
+    } finally {
+      setLoadingRevNo(null)
     }
   }
 
@@ -217,7 +370,50 @@ export function WorkspacePanel({
         </button>
       </div>
 
-      {!currentResultPresent && (
+      {currentResultPresent ? (
+        <div
+          id="saveRevisionBar"
+          style={{
+            display: 'flex',
+            gap: '8px',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            padding: '10px 12px',
+            background: '#f8fafc',
+            border: '1px solid var(--slate-200)',
+            borderRadius: '6px',
+          }}
+        >
+          <input
+            id="revisionNotesInput"
+            className="input"
+            style={{ maxWidth: '320px' }}
+            placeholder={
+              isEl
+                ? 'Σημείωση αναθεώρησης (π.χ. Προσθήκη EV + A3 1:50)'
+                : 'Revision note (e.g. Added EV charger + ISO A3 1:50)'
+            }
+            value={revNotes}
+            onChange={(e) => setRevNotes(e.target.value)}
+          />
+          <button
+            id="btnSaveRevision"
+            type="button"
+            className="btn btn-primary btn-xs"
+            style={{ width: 'auto' }}
+            disabled={!selectedPid || !currentBuilding || isSavingRev}
+            onClick={() => void saveCurrentRevision()}
+          >
+            {isSavingRev
+              ? isEl
+                ? 'Αποθήκευση…'
+                : 'Saving…'
+              : isEl
+                ? '💾 Αποθήκευση Τρέχουσας Μελέτης ως Αναθεώρηση'
+                : '💾 Save Current Study as Revision'}
+          </button>
+        </div>
+      ) : (
         <div className="alert-card alert-info">
           {isEl
             ? 'Εκτελέστε πρώτα έναν υπολογισμό μελέτης για αρχειοθέτηση και σύγκριση αναθεωρήσεων.'
@@ -232,15 +428,46 @@ export function WorkspacePanel({
               <tr>
                 <th>{isEl ? 'Έκδοση' : 'Rev'}</th>
                 <th>{isEl ? 'Ημερομηνία' : 'Created'}</th>
+                <th>{isEl ? 'Παροχή / BOQ' : 'Supply / BOQ'}</th>
                 <th>{isEl ? 'Αποτύπωμα SHA-256' : 'Input SHA-256'}</th>
+                <th>{isEl ? 'Ενέργειες' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody>
               {revisions.map((r) => (
-                <tr key={r.revision_no}>
-                  <td>v{r.revision_no}</td>
+                <tr key={r.revision_number}>
+                  <td className="mono">
+                    v{r.revision_number}
+                    {r.notes ? <div style={{ fontSize: '10.5px', color: 'var(--slate-600)' }}>{r.notes}</div> : null}
+                  </td>
                   <td>{r.created_at}</td>
+                  <td className="mono">
+                    {r.supply_tier ?? '—'}
+                    {r.boq_grand_total_eur !== undefined ? ` · €${Math.round(r.boq_grand_total_eur).toLocaleString()}` : ''}
+                  </td>
                   <td style={{ fontFamily: 'var(--font-mono)' }}>{r.input_sha256.slice(0, 12)}</td>
+                  <td>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {onLoadRevisionPreview && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          disabled={loadingRevNo === r.revision_number}
+                          onClick={() => void openRevisionInWorkbench(r.revision_number)}
+                        >
+                          {isEl ? 'Άνοιγμα στο CAD' : 'Open in CAD'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        disabled={loadingRevNo === r.revision_number}
+                        onClick={() => void downloadRevisionZip(r.revision_number)}
+                      >
+                        ⬇ ZIP
+                      </button>
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -465,6 +465,7 @@ export interface CircuitOverrideDraft {
 export interface CustomDeviceDraft {
   device_id: string
   room_id: string
+  floor?: string
   device_type: string
   x_mm: number
   y_mm: number

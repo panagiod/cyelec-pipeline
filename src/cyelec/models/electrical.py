@@ -445,6 +445,7 @@ class CustomDeviceSpec(BaseModel):
 
     device_id: str = Field(min_length=1, max_length=64)
     room_id: str = ""
+    floor: str | None = Field(default=None, max_length=16)
     device_type: str = Field(min_length=1, max_length=64)
     x_mm: float
     y_mm: float

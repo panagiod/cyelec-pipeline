@@ -14,6 +14,19 @@ import type {
  * lifecycle. Eliminates conflicting global variables and guarantees that a scanned raster PDF
  * can NEVER be sent blindly to `/v1/solve/dxf/preview` for an HTTP 422 crash.
  */
+export interface SavedBlueprintReviewSnapshot {
+  file: File
+  preflight: PdfPreflightResult
+  floors: Record<number, TracedFloorState>
+  activePageNo: number
+  summary: string
+  ocrAvailable: boolean
+  overallCoveragePct?: number
+  crossCheckStatus?: 'pass' | 'review' | 'incomplete'
+  detectedFeatures?: string[]
+  crossCheckNotes?: string[]
+}
+
 export type InputStage =
   | { kind: 'benchmark'; template: BenchmarkId }
   | { kind: 'inspecting_pdf'; file: File }
@@ -32,33 +45,30 @@ export type InputStage =
       picks: VectorPagePick[]
     }
   | { kind: 'pdf_scanned_auto_detecting'; file: File; preflight: PdfPreflightResult }
-  | {
-      kind: 'pdf_scanned_review'
-      file: File
-      preflight: PdfPreflightResult
-      floors: Record<number, TracedFloorState>
-      activePageNo: number
-      summary: string
-      ocrAvailable: boolean
-      overallCoveragePct?: number
-      crossCheckStatus?: 'pass' | 'review' | 'incomplete'
-      detectedFeatures?: string[]
-      crossCheckNotes?: string[]
-    }
+  | ({ kind: 'pdf_scanned_review' } & SavedBlueprintReviewSnapshot)
   | {
       kind: 'traced_cad_ready'
       files: File[]
       floorRows: FloorRowSpec[]
       sourcePdfName: string
       roomCount: number
+      savedReview?: SavedBlueprintReviewSnapshot
     }
-  | { kind: 'pdf_error'; file: File; message: string }
+  | {
+      kind: 'saved_revision'
+      projectId: string
+      projectName: string
+      revisionNumber: number
+      building: Record<string, unknown>
+    }
+  | { kind: 'pdf_error'; file: File; message: string; retryable?: boolean }
 
 export type PrimaryActionKind =
   | 'busy_wait'
   | 'solve_benchmark'
   | 'solve_cad'
   | 'solve_vector_pdf'
+  | 'solve_building'
   | 'extract_multipage_vector_pdf'
   | 'open_blueprint_review'
   | 'solve_confirmed_blueprint'
@@ -107,6 +117,8 @@ export function resolvePrimaryAction(
   switch (stage.kind) {
     case 'benchmark':
       return { action: 'solve_benchmark', disabled: false, labelKey: 'runSolveBtn' }
+    case 'saved_revision':
+      return { action: 'solve_building', disabled: false, labelKey: 'runSolveBtn' }
     case 'inspecting_pdf':
       return { action: 'busy_wait', disabled: true, labelKey: 'inspectingPdfBtn' }
     case 'pdf_scanned_auto_detecting':
@@ -148,7 +160,11 @@ export function resolvePrimaryAction(
       }
     }
     case 'pdf_error':
-      return { action: 'retry_pdf_inspect', disabled: false, labelKey: 'retryInspectBtn' }
+      return {
+        action: 'retry_pdf_inspect',
+        disabled: stage.retryable === false,
+        labelKey: 'retryInspectBtn',
+      }
   }
 }
 

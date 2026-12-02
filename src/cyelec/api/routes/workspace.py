@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Response, UploadFile
 
 from cyelec.api.context import AppContext
 from cyelec.api.schemas import (
@@ -14,14 +14,17 @@ from cyelec.api.schemas import (
     CreateProjectRequest,
     CreateRevisionRequest,
     ProjectDeletedResponse,
+    SolvePreviewEnvelope,
     TenantDeletedResponse,
     TenantUpdateRequest,
 )
 from cyelec.api.workers import (
     SUPPORTED_CAD_SUFFIXES,
+    export_result_bundle_sync,
     parse_layer_mapping_json,
     parse_overrides_json,
     read_upload_bounded,
+    render_preview_envelope_async,
     run_cad_sync,
     solve_dxf_bytes_sync,
     validate_safe_id,
@@ -274,6 +277,50 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         if rec is None:
             raise HTTPException(status_code=404, detail="Revision not found.")
         return rec
+
+    @router.get(
+        "/v1/projects/{project_id}/revisions/{revision_number}/preview",
+        response_model=SolvePreviewEnvelope,
+    )
+    async def get_project_revision_preview(
+        request: Request,
+        project_id: str,
+        revision_number: int,
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> SolvePreviewEnvelope:
+        """Render full E-100..E-301 SVG preview envelope for a saved cloud revision."""
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        safe_pid = validate_safe_id(project_id, "project_id")
+        rec = ctx.store.get_revision(tid, safe_pid, revision_number)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Revision not found.")
+        return await render_preview_envelope_async(tid, rec.result)
+
+    @router.get("/v1/projects/{project_id}/revisions/{revision_number}/bundle")
+    async def download_project_revision_bundle(
+        request: Request,
+        project_id: str,
+        revision_number: int,
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> Response:
+        """Download complete Phase-3 EAC ZIP bundle for a saved cloud revision."""
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        safe_pid = validate_safe_id(project_id, "project_id")
+        rec = ctx.store.get_revision(tid, safe_pid, revision_number)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Revision not found.")
+        zip_bytes = await run_cad_sync(export_result_bundle_sync, rec.result)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="eac_pack_{safe_pid}_v{revision_number}.zip"'
+                ),
+                "X-Tenant-ID": tid,
+                "X-Input-SHA256": rec.result.design.provenance.input_sha256,
+            },
+        )
 
     @router.get(
         "/v1/projects/{project_id}/diff/{rev_a}/{rev_b}",

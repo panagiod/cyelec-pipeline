@@ -428,6 +428,28 @@ export async function exportTracedDxfApi(
   return data.floors
 }
 
+export async function combineFilesToPdfApi(
+  files: File[],
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<File> {
+  const fd = new FormData()
+  for (const fl of files) fd.append('files', fl)
+  const resp = await fetch('/v1/pdf/combine', {
+    method: 'POST',
+    headers: buildAuthHeaders(session, false),
+    body: fd,
+    signal,
+  })
+  if (!resp.ok) throw new ApiError(resp.status, await parseErrorDetail(resp))
+  const blob = await resp.blob()
+  const baseStem =
+    files.length === 1
+      ? files[0].name.replace(/\.[^.]+$/, '')
+      : `${files[0].name.replace(/\.[^.]+$/, '')}_combined_${files.length}files`
+  return new File([blob], `${baseStem}.pdf`, { type: 'application/pdf' })
+}
+
 export async function solveBenchmarkApi(
   template: BenchmarkId,
   overrides: Record<string, unknown>,
@@ -438,6 +460,20 @@ export async function solveBenchmarkApi(
     method: 'POST',
     headers: buildAuthHeaders(session, true),
     body: JSON.stringify(overrides),
+    signal,
+  })
+}
+
+export async function solveBuildingPreviewApi(
+  building: Record<string, unknown>,
+  overrides: Record<string, unknown>,
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<{ data: SolvePreviewEnvelope; processTimeMs: string }> {
+  return requestJson<SolvePreviewEnvelope>('/v1/solve/building/preview', {
+    method: 'POST',
+    headers: buildAuthHeaders(session, true),
+    body: JSON.stringify({ building, overrides }),
     signal,
   })
 }
@@ -516,7 +552,15 @@ export async function solveCadFilesApi(
 }
 
 export async function downloadBundleApi(
-  mode: { kind: 'benchmark'; template: BenchmarkId } | { kind: 'cad'; files: File[]; floorRows: FloorRowSpec[]; layerChoices: Record<string, string> },
+  mode:
+    | { kind: 'benchmark'; template: BenchmarkId }
+    | { kind: 'building'; building: Record<string, unknown> }
+    | {
+        kind: 'cad'
+        files: File[]
+        floorRows: FloorRowSpec[]
+        layerChoices: Record<string, string>
+      },
   overrides: Record<string, unknown>,
   session: AuthSession,
 ): Promise<Blob> {
@@ -527,14 +571,23 @@ export async function downloadBundleApi(
       headers: buildAuthHeaders(session, true),
       body: JSON.stringify(overrides),
     })
+  } else if (mode.kind === 'building') {
+    resp = await fetch('/v1/solve/building/bundle', {
+      method: 'POST',
+      headers: buildAuthHeaders(session, true),
+      body: JSON.stringify({ building: mode.building, overrides }),
+    })
   } else if (mode.files.length > 1) {
     const fd = new FormData()
     const layerMapping = buildLayerMappingPayload(mode.layerChoices)
     for (const fl of mode.files) fd.append('files', fl)
-    fd.append('floors_json', JSON.stringify(mode.floorRows.map((r, i) => r.floor || `${i}F`)))
+    fd.append(
+      'floors_json',
+      JSON.stringify(mode.floorRows.map((r, i) => r.floor || (i === 0 ? 'GF' : `${i}F`))),
+    )
     const submains: Record<string, number> = {}
     mode.floorRows.forEach((r, i) => {
-      submains[r.floor || `${i}F`] = r.submainM || 10
+      submains[r.floor || (i === 0 ? 'GF' : `${i}F`)] = r.submainM || 10
     })
     fd.append('submain_lengths_json', JSON.stringify(submains))
     fd.append('overrides_json', JSON.stringify(overrides))

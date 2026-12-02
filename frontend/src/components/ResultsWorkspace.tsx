@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react'
-import { pdfPageImageApi } from '../api/client'
+import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import {
   formatBoqUnit,
@@ -112,6 +112,12 @@ interface ResultsWorkspaceProps {
   onOpenHowToUse: () => void
   onOpenAuth: () => void
   onApiKeyChange: (apiKey: string) => void
+  onLoadRevisionPreview?: (meta: {
+    projectId: string
+    projectName: string
+    revisionNumber: number
+    envelope: SolvePreviewEnvelope
+  }) => void
   onFormChange: <K extends keyof EngineeringFormState>(key: K, value: EngineeringFormState[K]) => void
   onOpenFullscreen: (title: string, svg: string) => void
   onSearchKnowledge: (q: string) => void
@@ -201,6 +207,7 @@ export function ResultsWorkspace({
   onOpenHowToUse,
   onOpenAuth,
   onApiKeyChange,
+  onLoadRevisionPreview,
   onFormChange,
   onOpenFullscreen,
   onSearchKnowledge,
@@ -273,6 +280,8 @@ export function ResultsWorkspace({
           : `${stage.files.length} ${isEl ? 'αρχεία' : 'files'}: ${stage.files.map((f) => f.name).join(', ')}`
       case 'traced_cad_ready':
         return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} ${isEl ? 'χώροι' : 'rooms'})`
+      case 'saved_revision':
+        return `${stage.projectName} · v${stage.revisionNumber}`
       default:
         return stage.file.name
     }
@@ -1489,6 +1498,20 @@ export function ResultsWorkspace({
                             : `Relocate ${anchorLabelMap[anchorTarget]}`}
                     </button>
                   </RichTooltip>
+
+                  {stage.kind === 'traced_cad_ready' && stage.savedReview && (
+                    <>
+                      <span className="tb-sep" aria-hidden="true" />
+                      <button
+                        id="btnEditBlueprintRoomsFromPlan"
+                        type="button"
+                        className="btn btn-xs btn-secondary"
+                        onClick={onOpenBlueprintReview}
+                      >
+                        ✎ {isEl ? 'Χώροι Κάτοψης' : 'Blueprint Rooms'}
+                      </button>
+                    </>
+                  )}
                 </div>
               )
 
@@ -2292,12 +2315,34 @@ export function ResultsWorkspace({
                   type="button"
                   className="btn btn-primary btn-sm"
                   style={{ width: 'auto' }}
-                  disabled={isDownloading || !data}
+                  disabled={isDownloading || isSolving || !data}
                   onClick={onDownloadZip}
                 >
                   ⬇ {isDownloading ? dict.downloadingZipBtn : dict.downloadZipBtn}
                 </button>
               </div>
+
+              {(isDirty || pendingEditsCount > 0) && (
+                <div
+                  id="exportUnappliedNotice"
+                  className="alert-card alert-info"
+                  style={{ marginBottom: '12px', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}
+                >
+                  <span>
+                    {isEl
+                      ? 'Έχετε μη εφαρμοσμένες ρυθμίσεις ή αλλαγές CAD — το πακέτο ZIP θα τις συμπεριλάβει αυτόματα, ή πατήστε Επανυπολογισμό για ενημέρωση της προεπισκόπησης πρώτα.'
+                      : 'You have unapplied settings or CAD edits — the downloaded ZIP automatically includes your latest changes, or click Recalculate to refresh on-screen previews first.'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-accent btn-xs"
+                    disabled={isSolving}
+                    onClick={onApplyOverrides}
+                  >
+                    {isSolving ? dict.solvingBtn : dict.applyOverrides}
+                  </button>
+                </div>
+              )}
 
               <div className="export-print-bar" id="exportPrintSettingsBar">
                 <div className="export-print-controls">
@@ -2397,8 +2442,8 @@ export function ResultsWorkspace({
                   <strong>{isEl ? 'Πλήρες Σετ Σχεδίων E-100..E-301' : 'Complete E-100..E-301 Drawing Set'}</strong>
                   <p>
                     {isEl
-                      ? 'Έτοιμα για εκτύπωση σε ακριβή μετρική κλίμακα (ISO 5457 με περιθώριο 20 mm αριστερά, γραφική κλίμακα & πινακίδα ΕΤΕΚ): E-100..E-104 ανά όροφο, E-201..E-204 (1 σελίδα A3 ανά πίνακα) & E-301.'
-                      : 'Print-ready at exact metric scale (ISO 5457 20 mm left filing margin, graphic scale bar & ETEK title block): per-floor E-100..E-104, E-201..E-204 (1 full A3 page per board) & E-301.'}
+                      ? 'Έτοιμα για εκτύπωση σε ακριβή μετρική κλίμακα (ISO 5457 με περιθώριο 20 mm αριστερά, γραφική κλίμακα & πινακίδα ΕΤΕΚ): E-100..E-104 & Χάρτης Φωτισμού 2D (Lux Heatmap) ανά όροφο, E-201..E-204 (1 σελίδα A3 ανά πίνακα) & E-301.'
+                      : 'Print-ready at exact metric scale (ISO 5457 20 mm left filing margin, graphic scale bar & ETEK title block): per-floor E-100..E-104 & E-101 2D Lux Heatmap, E-201..E-204 (1 full A3 page per board) & E-301.'}
                   </p>
                 </div>
                 <div className="deliverable-tile">
@@ -2444,7 +2489,13 @@ export function ResultsWorkspace({
               uiLang={uiLang}
               session={session}
               currentResultPresent={Boolean(data)}
+              currentBuilding={
+                (data?.result.design.building as unknown as Record<string, unknown> | undefined) ??
+                null
+              }
+              currentOverridesPayload={buildOverridesPayload(form, overrides)}
               onApiKeyChange={onApiKeyChange}
+              onLoadRevisionPreview={onLoadRevisionPreview}
               onStatus={onStatus}
             />
           )}

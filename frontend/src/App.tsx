@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   buildOverridesPayload,
+  combineFilesToPdfApi,
   downloadBundleApi,
   exportTracedDxfApi,
   extractVectorPdfFloorsApi,
@@ -9,6 +10,7 @@ import {
   pdfPreflightApi,
   releaseStagedUploadApi,
   solveBenchmarkApi,
+  solveBuildingPreviewApi,
   solveCadFilesApi,
 } from './api/client'
 import { AppNavSidebar } from './components/AppNavSidebar'
@@ -33,6 +35,7 @@ import {
   getCalibratedFloorsWithRooms,
   resolvePrimaryAction,
   type InputStage,
+  type SavedBlueprintReviewSnapshot,
 } from './state/inputPipeline'
 import { EMPTY_CAD_OVERRIDES, useCadOverrides } from './state/useCadOverrides'
 import type {
@@ -124,6 +127,25 @@ function defaultForm(uiLang: 'en' | 'el'): EngineeringFormState {
   }
 }
 
+const PDF_IMAGE_EXTS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff', '.bmp'])
+const CAD_MULTI_EXTS = new Set(['.dxf', '.dwg'])
+const SINGLE_BIM_EXTS = new Set(['.ifc'])
+
+function fileExtLower(filename: string): string {
+  const dot = filename.lastIndexOf('.')
+  return dot >= 0 ? filename.slice(dot).toLowerCase() : ''
+}
+
+function buildExportZipName(projectName?: string | null): string {
+  if (!projectName) return 'cyelec_eac_submission_pack.zip'
+  const cleaned = projectName
+    .trim()
+    .replace(/[^\w\u0370-\u03ff\u1f00-\u1fff-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48)
+  return cleaned ? `${cleaned}_EAC_Pack.zip` : 'cyelec_eac_submission_pack.zip'
+}
+
 function triggerFileDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -196,11 +218,19 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const solveAbortRef = useRef<AbortController | null>(null)
   const uploadSeqRef = useRef<number>(0)
   const customDevCounterRef = useRef<number>(1)
+  const autoEnabledPoolRef = useRef<boolean>(false)
 
   const acceptExts = ['.dxf']
   if (config.dwgAvailable) acceptExts.push('.dwg')
   if (config.ifcAvailable) acceptExts.push('.ifc')
-  acceptExts.push('.pdf')
+  acceptExts.push('.pdf', '.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff')
+
+  const resetAutoEnabledPool = useCallback(() => {
+    if (autoEnabledPoolRef.current) {
+      autoEnabledPoolRef.current = false
+      setForm((prev) => (prev.includePool ? { ...prev, includePool: false } : prev))
+    }
+  }, [])
 
   const syncFloorSelectionForEnvelope = useCallback(
     (env: SolvePreviewEnvelope, resetToPrimary: boolean) => {
@@ -233,7 +263,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     async (
       target:
         | { kind: 'benchmark'; template: BenchmarkId }
-        | { kind: 'cad'; files: File[]; floorRows: FloorRowSpec[]; layerChoices: Record<string, string> },
+        | { kind: 'cad'; files: File[]; floorRows: FloorRowSpec[]; layerChoices: Record<string, string> }
+        | { kind: 'building'; building: Record<string, unknown> },
       overrideForm?: EngineeringFormState,
       overrideCad?: CadOverridesState,
       opts?: { navigateToDrawingsOnSuccess?: boolean; resetFloorToPrimary?: boolean },
@@ -252,21 +283,23 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         const res =
           target.kind === 'benchmark'
             ? await solveBenchmarkApi(target.template, payload, session, ac.signal)
-            : await solveCadFilesApi(
-                target.files,
-                target.floorRows,
-                target.layerChoices,
-                payload,
-                session,
-                ac.signal,
-              )
+            : target.kind === 'building'
+              ? await solveBuildingPreviewApi(target.building, payload, session, ac.signal)
+              : await solveCadFilesApi(
+                  target.files,
+                  target.floorRows,
+                  target.layerChoices,
+                  payload,
+                  session,
+                  ac.signal,
+                )
         if (ac.signal.aborted) return
         setResult(res.data)
         syncFloorSelectionForEnvelope(
           res.data,
           Boolean(opts?.resetFloorToPrimary || opts?.navigateToDrawingsOnSuccess),
         )
-        setHasSolvedUpload(target.kind === 'cad')
+        setHasSolvedUpload(target.kind === 'cad' || target.kind === 'building')
         setIsDirty(false)
         setAppliedOverridesKey(JSON.stringify(activeCad))
         if (opts?.navigateToDrawingsOnSuccess) {
@@ -430,7 +463,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         const features = autoRes.detected_features ?? []
         const poolDetected = features.includes('swimming_pool')
         if (poolDetected) {
-          setForm((prev) => (prev.includePool ? prev : { ...prev, includePool: true }))
+          setForm((prev) => {
+            if (prev.includePool) return prev
+            autoEnabledPoolRef.current = true
+            return { ...prev, includePool: true }
+          })
         }
         setStage({
           kind: 'pdf_scanned_review',
@@ -467,6 +504,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       initAbortRef.current?.abort()
       solveAbortRef.current?.abort()
       uploadAbortRef.current?.abort()
+      resetAutoEnabledPool()
       clearOverrides()
       setBlueprintCrossCheck(null)
       if (files.length === 0) return
@@ -479,8 +517,68 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       setActiveTab('setup')
 
       const first = files[0]
-      if (files.length === 1 && first.name.toLowerCase().endsWith('.pdf')) {
-        await inspectUploadedPdf(first)
+      const exts = files.map((f) => fileExtLower(f.name))
+      const unsupported = files.filter((f) => {
+        const ext = fileExtLower(f.name)
+        return !PDF_IMAGE_EXTS.has(ext) && !CAD_MULTI_EXTS.has(ext) && !SINGLE_BIM_EXTS.has(ext)
+      })
+      if (unsupported.length > 0) {
+        const badNames = unsupported.map((f) => f.name).join(', ')
+        const msg = isEl
+          ? `Μη υποστηριζόμενη μορφή αρχείου (${badNames}). Ανεβάστε αρχεία .DXF, .DWG, .IFC, .PDF ή εικόνες κατόψεων (.PNG, .JPG, .WEBP, .TIF).`
+          : `Unsupported file format (${badNames}). Please upload .DXF, .DWG, .IFC, .PDF, or floorplan images (.PNG, .JPG, .WEBP, .TIF).`
+        setStage({ kind: 'pdf_error', file: first, message: msg, retryable: false })
+        setStatus({ msg, tone: 'err' })
+        return
+      }
+
+      const hasPdfOrImg = exts.some((e) => PDF_IMAGE_EXTS.has(e))
+      const hasCad = exts.some((e) => CAD_MULTI_EXTS.has(e))
+      const hasIfc = exts.some((e) => SINGLE_BIM_EXTS.has(e))
+      if ((hasPdfOrImg && (hasCad || hasIfc)) || (hasCad && hasIfc)) {
+        const msg = isEl
+          ? 'Μην αναμειγνύετε αρχεία CAD (.dxf/.dwg), BIM (.ifc) και PDF/εικόνες στην ίδια μεταφόρτωση. Επιλέξτε έναν τύπο αρχείων ανά έργο.'
+          : 'Do not mix CAD (.dxf/.dwg), BIM (.ifc), and PDF/image files in the same upload. Select one file family per project.'
+        setStage({ kind: 'pdf_error', file: first, message: msg, retryable: false })
+        setStatus({ msg, tone: 'err' })
+        return
+      }
+
+      if (hasIfc && files.length > 1) {
+        const msg = isEl
+          ? 'Ανεβάστε ένα μόνο αρχείο .IFC ανά έργο — το μοντέλο BIM περιέχει ήδη όλους τους ορόφους.'
+          : 'Upload a single .IFC file per project — an IFC BIM model already contains all building storeys.'
+        setStage({ kind: 'pdf_error', file: first, message: msg, retryable: false })
+        setStatus({ msg, tone: 'err' })
+        return
+      }
+
+      if (hasPdfOrImg) {
+        if (files.length === 1 && exts[0] === '.pdf') {
+          await inspectUploadedPdf(first)
+          return
+        }
+        const ac = new AbortController()
+        uploadAbortRef.current = ac
+        const seq = ++uploadSeqRef.current
+        setStage({ kind: 'inspecting_pdf', file: first })
+        setStatus({
+          msg: isEl
+            ? `Συνένωση ${files.length} αρχείων κάτοψης (PDF/εικόνες) για έλεγχο & OCR...`
+            : `Combining ${files.length} floorplan file(s) (PDF/images) for preflight & OCR...`,
+          tone: '',
+        })
+        try {
+          const mergedPdf = await combineFilesToPdfApi(files, session, ac.signal)
+          if (ac.signal.aborted || seq !== uploadSeqRef.current) return
+          await inspectUploadedPdf(mergedPdf)
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return
+          if (seq !== uploadSeqRef.current) return
+          const message = err instanceof Error ? err.message : String(err)
+          setStage({ kind: 'pdf_error', file: first, message, retryable: false })
+          setStatus({ msg: message, tone: 'err' })
+        }
         return
       }
 
@@ -517,7 +615,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
       }
     },
-    [clearOverrides, inspectUploadedPdf, isEl, session],
+    [clearOverrides, inspectUploadedPdf, isEl, resetAutoEnabledPool, session],
   )
 
   const handleClearFiles = useCallback(() => {
@@ -530,7 +628,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       releaseStagedUploadApi(stage.file, session)
     } else if (stage.kind === 'cad_ready' && stage.files.length === 1) {
       releaseStagedUploadApi(stage.files[0], session)
+    } else if (stage.kind === 'traced_cad_ready' && stage.savedReview) {
+      releaseStagedUploadApi(stage.savedReview.file, session)
     }
+    resetAutoEnabledPool()
     setBlueprintModalOpen(false)
     setBlueprintCrossCheck(null)
     setHasSolvedUpload(false)
@@ -539,10 +640,15 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setStage({ kind: 'benchmark', template: benchmark })
     setActiveTab('setup')
     void runSolveForTarget({ kind: 'benchmark', template: benchmark }, form, EMPTY_CAD_OVERRIDES)
-  }, [benchmark, clearOverrides, form, runSolveForTarget, session, stage])
+  }, [benchmark, clearOverrides, form, resetAutoEnabledPool, runSolveForTarget, session, stage])
 
   const loadExportedFloorsAndSolve = useCallback(
-    async (floorsList: ExportedFloorDxf[], sourcePdfName: string, autoSolve: boolean) => {
+    async (
+      floorsList: ExportedFloorDxf[],
+      sourcePdfName: string,
+      autoSolve: boolean,
+      savedReview?: SavedBlueprintReviewSnapshot,
+    ) => {
       if (floorsList.length === 0) return
       if (!autoSolve) {
         for (const fl of floorsList) {
@@ -564,7 +670,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       }))
       const roomCount = floorsList.reduce((acc, fl) => acc + fl.room_count, 0)
       setBlueprintModalOpen(false)
-      setStage({ kind: 'traced_cad_ready', files, floorRows, sourcePdfName, roomCount })
+      setStage({
+        kind: 'traced_cad_ready',
+        files,
+        floorRows,
+        sourcePdfName,
+        roomCount,
+        savedReview,
+      })
       await runSolveForTarget(
         { kind: 'cad', files, floorRows, layerChoices: {} },
         undefined,
@@ -582,6 +695,18 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       if (!payload) {
         setStatus({ msg: dict.bpNeedRoom, tone: 'err' })
         return
+      }
+      const savedReview: SavedBlueprintReviewSnapshot = {
+        file: stage.file,
+        preflight: stage.preflight,
+        floors: stage.floors,
+        activePageNo: stage.activePageNo,
+        summary: stage.summary,
+        ocrAvailable: stage.ocrAvailable,
+        overallCoveragePct: stage.overallCoveragePct,
+        crossCheckStatus: stage.crossCheckStatus,
+        detectedFeatures: stage.detectedFeatures,
+        crossCheckNotes: stage.crossCheckNotes,
       }
       const orderRank: Record<string, number> = { B2: 0, B1: 1, GF: 2, '1F': 3, '2F': 4, '3F': 5 }
       const readyFloors = getCalibratedFloorsWithRooms(stage.floors).sort(
@@ -612,10 +737,22 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         notes: stage.crossCheckNotes ?? [],
         floors: snapshotFloors,
       })
-      const floorsList = await exportTracedDxfApi(payload, session)
-      await loadExportedFloorsAndSolve(floorsList, stage.file.name, autoSolve)
+      try {
+        const floorsList = await exportTracedDxfApi(payload, session)
+        await loadExportedFloorsAndSolve(floorsList, stage.file.name, autoSolve, savedReview)
+      } catch (err) {
+        setStatus({
+          msg:
+            err instanceof Error
+              ? err.message
+              : isEl
+                ? 'Αποτυχία εξαγωγής ιχνηλατημένης κάτοψης σε DXF'
+                : 'Traced blueprint DXF export failed',
+          tone: 'err',
+        })
+      }
     },
-    [stage, session, dict.bpNeedRoom, loadExportedFloorsAndSolve],
+    [stage, session, dict.bpNeedRoom, isEl, loadExportedFloorsAndSolve],
   )
 
   const handleExtractVectorFloors = useCallback(async () => {
@@ -657,6 +794,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         (!hasSolvedUpload || activeTab === 'setup')
       if (stage.kind === 'benchmark') {
         await runSolveForTarget({ kind: 'benchmark', template: benchmark }, form, nextCad)
+      } else if (stage.kind === 'saved_revision') {
+        await runSolveForTarget(
+          { kind: 'building', building: stage.building },
+          form,
+          nextCad,
+          { navigateToDrawingsOnSuccess: openDrawings },
+        )
       } else if (stage.kind === 'cad_ready' || stage.kind === 'traced_cad_ready') {
         await runSolveForTarget(
           {
@@ -693,6 +837,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       case 'solve_benchmark':
       case 'solve_cad':
       case 'solve_vector_pdf':
+      case 'solve_building':
         await runCurrentTargetWithOverrides()
         return
       case 'extract_multipage_vector_pdf':
@@ -705,7 +850,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         await handleExportBlueprint(true)
         return
       case 'retry_pdf_inspect':
-        if (stage.kind === 'pdf_error') {
+        if (stage.kind === 'pdf_error' && stage.retryable !== false) {
           await inspectUploadedPdf(stage.file)
         }
         return
@@ -730,21 +875,23 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       const target: Parameters<typeof downloadBundleApi>[0] =
         stage.kind === 'benchmark'
           ? { kind: 'benchmark', template: benchmark }
-          : stage.kind === 'pdf_vector_single'
-            ? {
-                kind: 'cad',
-                files: [stage.file],
-                floorRows: [{ filename: stage.file.name, floor: 'GF', submainM: 10 }],
-                layerChoices: {},
-              }
-            : {
-                kind: 'cad',
-                files: stage.files,
-                floorRows: stage.floorRows,
-                layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
-              }
+          : stage.kind === 'saved_revision'
+            ? { kind: 'building', building: stage.building }
+            : stage.kind === 'pdf_vector_single'
+              ? {
+                  kind: 'cad',
+                  files: [stage.file],
+                  floorRows: [{ filename: stage.file.name, floor: 'GF', submainM: 10 }],
+                  layerChoices: {},
+                }
+              : {
+                  kind: 'cad',
+                  files: stage.files,
+                  floorRows: stage.floorRows,
+                  layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
+                }
       const blob = await downloadBundleApi(target, payload, session)
-      triggerFileDownload(blob, 'cyelec_eac_submission_pack.zip')
+      triggerFileDownload(blob, buildExportZipName(result?.result.design.building.project_name))
       setStatus({
         msg: isEl
           ? 'Ολοκληρώθηκε η λήψη του πλήρους πακέτου υποβολής ΑΗΚ (ZIP).'
@@ -780,6 +927,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     key: K,
     value: EngineeringFormState[K],
   ) => {
+    if (key === 'includePool') autoEnabledPoolRef.current = false
     setForm((f) => ({ ...f, [key]: value }))
     setIsDirty(true)
   }
@@ -812,6 +960,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     cad.addCustomDevice({
       device_id: deviceId,
       room_id: roomId,
+      floor: activeFloor !== 'ALL' ? activeFloor : undefined,
       device_type: placeDeviceType,
       x_mm: xMm,
       y_mm: yMm,
@@ -867,6 +1016,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleSelectDemo = (id: BenchmarkId) => {
     if (globalFileInputRef.current) globalFileInputRef.current.value = ''
+    resetAutoEnabledPool()
     setBenchmark(id)
     setHasSolvedUpload(false)
     setBlueprintCrossCheck(null)
@@ -880,6 +1030,42 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       { resetFloorToPrimary: true },
     )
   }
+
+  const handleLoadRevisionPreview = useCallback(
+    (meta: {
+      projectId: string
+      projectName: string
+      revisionNumber: number
+      envelope: SolvePreviewEnvelope
+    }) => {
+      initAbortRef.current?.abort()
+      uploadAbortRef.current?.abort()
+      solveAbortRef.current?.abort()
+      resetAutoEnabledPool()
+      clearOverrides()
+      setBlueprintModalOpen(false)
+      setBlueprintCrossCheck(null)
+      setIsDirty(false)
+      setStage({
+        kind: 'saved_revision',
+        projectId: meta.projectId,
+        projectName: meta.projectName,
+        revisionNumber: meta.revisionNumber,
+        building: meta.envelope.result.design.building as unknown as Record<string, unknown>,
+      })
+      setResult(meta.envelope)
+      setHasSolvedUpload(true)
+      syncFloorSelectionForEnvelope(meta.envelope, true)
+      setActiveTab('drawings')
+      setStatus({
+        msg: isEl
+          ? `Φορτώθηκε η αναθεώρηση v${meta.revisionNumber} του έργου «${meta.projectName}» στο CAD Studio.`
+          : `Loaded revision v${meta.revisionNumber} of "${meta.projectName}" in CAD Studio.`,
+        tone: 'ok',
+      })
+    },
+    [clearOverrides, isEl, resetAutoEnabledPool, syncFloorSelectionForEnvelope],
+  )
 
   const handleTriggerFilePicker = () => {
     globalFileInputRef.current?.click()
@@ -965,6 +1151,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           : `${stage.files.length} ${isEl ? 'αρχεία CAD' : 'CAD files'}`
       case 'traced_cad_ready':
         return stage.sourcePdfName
+      case 'saved_revision':
+        return `${stage.projectName} · v${stage.revisionNumber}`
       default:
         return stage.file.name
     }
@@ -981,8 +1169,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const downloadDisabled =
     isSolving ||
     isDownloading ||
+    !result ||
     stage.kind === 'inspecting_pdf' ||
     stage.kind === 'pdf_scanned_auto_detecting' ||
+    stage.kind === 'pdf_vector_multipage' ||
+    stage.kind === 'pdf_scanned_review' ||
     stage.kind === 'pdf_error'
 
   const shellGridClass = [
@@ -1020,6 +1211,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         multiple
         onChange={(e) => {
           const list = e.target.files ? Array.from(e.target.files) : []
+          e.target.value = ''
           if (list.length > 0) void handleFilesSelected(list)
         }}
       />
@@ -1172,20 +1364,22 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onCursorMm={setCursorMm}
           onFilesSelected={(files) => void handleFilesSelected(files)}
           onClearFiles={handleClearFiles}
-          onFloorRowChange={(idx, patch) =>
+          onFloorRowChange={(idx, patch) => {
+            setIsDirty(true)
             setStage((prev) => {
               if (prev.kind !== 'cad_ready' && prev.kind !== 'traced_cad_ready') return prev
               const floorRows = prev.floorRows.map((r, i) => (i === idx ? { ...r, ...patch } : r))
               return { ...prev, floorRows }
             })
-          }
-          onLayerChoiceChange={(layerName, role) =>
+          }}
+          onLayerChoiceChange={(layerName, role) => {
+            setIsDirty(true)
             setStage((prev) =>
               prev.kind === 'cad_ready'
                 ? { ...prev, layerChoices: { ...prev.layerChoices, [layerName]: role } }
                 : prev,
             )
-          }
+          }}
           onVectorPickChange={(pageNo, patch) =>
             setStage((prev) =>
               prev.kind === 'pdf_vector_multipage'
@@ -1212,6 +1406,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 summary: '',
                 ocrAvailable: stage.preflight.ocr_available,
               })
+            } else if (stage.kind === 'traced_cad_ready' && stage.savedReview) {
+              setStage({ kind: 'pdf_scanned_review', ...stage.savedReview })
             }
             setBlueprintModalOpen(true)
           }}
@@ -1223,6 +1419,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onOpenHowToUse={() => setHowToUseOpen(true)}
           onOpenAuth={() => setAuthModalOpen(true)}
           onApiKeyChange={(apiKey) => setSession((s) => ({ ...s, apiKey }))}
+          onLoadRevisionPreview={handleLoadRevisionPreview}
           onFormChange={updateFormField}
           onOpenFullscreen={(title, svg) => setFsModal({ title, svg })}
           onSearchKnowledge={handleSearchKnowledge}
