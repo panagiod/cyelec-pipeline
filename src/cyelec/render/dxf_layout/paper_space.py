@@ -77,23 +77,24 @@ def _add_dxf_border_and_paper_space(
 def _select_true_scale_sheet(
     span_x_mm: float,
     span_y_mm: float,
+    *,
+    preferred_paper: str = "auto",
+    preferred_scale: str = "auto",
 ) -> tuple[str, float, float, int, float]:
-    """Select the smallest ISO A3/A1 sheet & standard metric scale fitting at 100% EXACT scale."""
-    # (sheet_label, sheet_w_mm, sheet_h_mm, scale_denom, title_strip_w_mm)
-    candidates: list[tuple[str, float, float, int, float]] = [
-        ("ISO A3", 420.0, 297.0, 50, 92.0),
-        ("ISO A3", 420.0, 297.0, 100, 92.0),
-        ("ISO A1", 841.0, 594.0, 50, 130.0),
-        ("ISO A1", 841.0, 594.0, 100, 130.0),
-        ("ISO A1", 841.0, 594.0, 200, 130.0),
-    ]
-    margin = 10.0
-    for label, sw, sh, denom, strip_w in candidates:
-        vp_w = (sw - 2.0 * margin) - strip_w - 6.0
-        vp_h = (sh - 2.0 * margin) - 8.0
-        if span_x_mm * 1.08 <= vp_w * denom and span_y_mm * 1.08 <= vp_h * denom:
-            return label, sw, sh, denom, strip_w
-    return candidates[-1]
+    """Select the smallest ISO A3/A2/A1 sheet and metric scale fitting at exact scale."""
+    from typing import cast
+
+    from cyelec.render.paper import DrawingScaleChoice, PaperSizeChoice, select_floorplan_sheet
+
+    spec = select_floorplan_sheet(
+        span_x_mm,
+        span_y_mm,
+        preferred_paper=cast(PaperSizeChoice, preferred_paper),
+        preferred_scale=cast(DrawingScaleChoice, preferred_scale),
+        for_dxf=True,
+    )
+    p = spec.paper
+    return p.label, p.width_mm, p.height_mm, spec.scale_denom, p.dxf_strip_w_mm
 
 
 def _add_iso_paper_space_sheet(
@@ -106,8 +107,14 @@ def _add_iso_paper_space_sheet(
     dwg_no: str = "E-101",
     discipline: LayoutDiscipline = "combined",
 ) -> None:
-    """Create a true-scale ISO A3/A1 Paper-Space tab with right title strip, legend & VIEWPORT."""
+    """Create a true-scale ISO A3/A2/A1 Paper-Space tab with ISO 5457 20 mm left filing margin."""
     from cyelec.models.building import Room
+    from cyelec.render.paper import (
+        ISO_MARGIN_BOTTOM_MM,
+        ISO_MARGIN_LEFT_MM,
+        ISO_MARGIN_RIGHT_MM,
+        ISO_MARGIN_TOP_MM,
+    )
 
     rooms = [r for r in rooms_subset if isinstance(r, Room)]
     all_pts = [p for r in rooms for p in r.polygon_mm]
@@ -122,9 +129,12 @@ def _add_iso_paper_space_sheet(
     span_y_mm = max(1000.0, raw_maxy - raw_miny)
 
     sheet_label, sheet_w, sheet_h, scale_denom, strip_w = _select_true_scale_sheet(
-        span_x_mm, span_y_mm
+        span_x_mm,
+        span_y_mm,
+        preferred_paper=result.design.paper_size,
+        preferred_scale=result.design.drawing_scale,
     )
-    size_tag = "A3" if sheet_w < 500.0 else "A1"
+    size_tag = "A3" if sheet_w < 500.0 else ("A2" if sheet_w < 700.0 else "A1")
     disc_pfx = (
         "E101-LITE"
         if discipline == "lighting"
@@ -138,17 +148,17 @@ def _add_iso_paper_space_sheet(
     if tab_name in doc.layouts:
         doc.layouts.delete(tab_name)
     psp = doc.layouts.new(tab_name)
+    # BS EN ISO 5457 margins: (top, right, bottom, left) = (10, 10, 10, 20) mm
     psp.page_setup(
         size=(sheet_w, sheet_h),
-        margins=(10.0, 10.0, 10.0, 10.0),
+        margins=(ISO_MARGIN_TOP_MM, ISO_MARGIN_RIGHT_MM, ISO_MARGIN_BOTTOM_MM, ISO_MARGIN_LEFT_MM),
         units="mm",
     )
 
-    margin = 10.0
-    inner_x0, inner_y0 = margin, margin
-    inner_x1, inner_y1 = sheet_w - margin, sheet_h - margin
+    inner_x0, inner_y0 = ISO_MARGIN_LEFT_MM, ISO_MARGIN_BOTTOM_MM
+    inner_x1, inner_y1 = sheet_w - ISO_MARGIN_RIGHT_MM, sheet_h - ISO_MARGIN_TOP_MM
 
-    # Outer paper boundary & inner printable border (Paper-Space mm)
+    # Outer paper boundary & ISO 5457 inner printable border (Paper-Space mm)
     psp.add_lwpolyline(
         [(0.0, 0.0), (sheet_w, 0.0), (sheet_w, sheet_h), (0.0, sheet_h)],
         close=True,

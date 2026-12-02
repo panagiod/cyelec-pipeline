@@ -450,20 +450,40 @@ def render_details_notes_dxf(result: Phase2DesignResult | ElectricalDesignResult
         (366.0, 44.0)
     )
 
-    # ISO A3 Paper-Space Layout Tab (EAC-DETAILS-A3)
-    tab_name = "EAC-DETAILS-A3"
+    from cyelec.render.paper import (
+        ISO_MARGIN_BOTTOM_MM,
+        ISO_MARGIN_LEFT_MM,
+        ISO_MARGIN_RIGHT_MM,
+        ISO_MARGIN_TOP_MM,
+        select_schematic_paper,
+    )
+
+    paper = select_schematic_paper(preferred_paper=design.paper_size, sheet_kind="details")
+    pw_dxf, ph_dxf = paper.width_mm, paper.height_mm
+    uw_dxf = pw_dxf - ISO_MARGIN_LEFT_MM - ISO_MARGIN_RIGHT_MM
+    uh_dxf = ph_dxf - ISO_MARGIN_TOP_MM - ISO_MARGIN_BOTTOM_MM
+    tab_name = f"EAC-DETAILS-{paper.code}"
     if tab_name in doc.layouts:
         doc.layouts.delete(tab_name)
     psp = doc.layouts.new(tab_name)
-    psp.page_setup(size=(420.0, 297.0), margins=(10.0, 10.0, 10.0, 10.0), units="mm")
+    psp.page_setup(
+        size=(pw_dxf, ph_dxf),
+        margins=(ISO_MARGIN_TOP_MM, ISO_MARGIN_RIGHT_MM, ISO_MARGIN_BOTTOM_MM, ISO_MARGIN_LEFT_MM),
+        units="mm",
+    )
     psp.add_lwpolyline(
-        [(10.0, 10.0), (410.0, 10.0), (410.0, 287.0), (10.0, 287.0)],
+        [
+            (ISO_MARGIN_LEFT_MM, ISO_MARGIN_BOTTOM_MM),
+            (pw_dxf - ISO_MARGIN_RIGHT_MM, ISO_MARGIN_BOTTOM_MM),
+            (pw_dxf - ISO_MARGIN_RIGHT_MM, ph_dxf - ISO_MARGIN_TOP_MM),
+            (ISO_MARGIN_LEFT_MM, ph_dxf - ISO_MARGIN_TOP_MM),
+        ],
         close=True,
         dxfattribs={"layer": "E-TITLE"},
     )
     psp.add_viewport(
-        center=(210.0, 148.5),
-        size=(394.0, 270.0),
+        center=(ISO_MARGIN_LEFT_MM + uw_dxf * 0.5, ISO_MARGIN_BOTTOM_MM + uh_dxf * 0.5),
+        size=(uw_dxf - 4.0, uh_dxf - 4.0),
         view_center_point=(200.0, 137.5),
         view_height=282.0,
         dxfattribs={"layer": "E-TITLE"},

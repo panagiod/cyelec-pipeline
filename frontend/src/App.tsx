@@ -81,6 +81,8 @@ function defaultForm(uiLang: 'en' | 'el'): EngineeringFormState {
     zeOhm: '',
     ambientC: '',
     reportLanguage: uiLang,
+    paperSize: 'auto',
+    drawingScale: 'auto',
     pvKva: '0',
     supplyHeadroomPct: '0',
     applyCorridorCg: false,

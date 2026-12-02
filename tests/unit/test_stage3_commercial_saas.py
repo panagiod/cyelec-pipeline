@@ -825,21 +825,33 @@ def test_eac_application_form_excel_sheet_and_iso_paperspace_dxf(tmp_path: Path)
     assert "SCALE 1:50 (METRIC)" in psp_texts
     assert "ETEK-E-9021" in psp_texts
 
-    # B) Commercial Office (span > A3 capacity -> exact true-scale ISO A1 1:50 layout)
+    # B) Commercial Office (span > A3 -> exact true-scale ISO A2 1:100 default, or A1 1:50 locked)
     off_dxf = tmp_path / "office.dxf"
     off_bldg = generate_benchmark_dxf(BenchmarkTemplate.COMMERCIAL_OFFICE, out_dxf=off_dxf)
     off_res = run_phase2_pipeline(off_bldg)
     off_out = export_phase3_deliverables(off_res, tmp_path / "office_pack")
 
     off_doc = ezdxf.readfile(str(off_out["layout_dxf"]))
-    assert "EAC-A1-1-50" in off_doc.layouts
-    off_psp = off_doc.layouts.get("EAC-A1-1-50")
+    assert "EAC-A2-1-100" in off_doc.layouts
+    off_psp = off_doc.layouts.get("EAC-A2-1-100")
     off_vps = [v for v in off_psp.query("VIEWPORT") if v.dxf.id != 1]
     assert len(off_vps) == 1
-    assert off_vps[0].dxf.view_height / off_vps[0].dxf.height == pytest.approx(50.0, abs=1e-4)
+    assert off_vps[0].dxf.view_height / off_vps[0].dxf.height == pytest.approx(100.0, abs=1e-4)
     off_texts = " ".join(e.dxf.text for e in off_psp.query("TEXT"))
-    assert "SCALE 1:50 (METRIC)" in off_texts
+    assert "SCALE 1:100 (METRIC)" in off_texts
     assert "Commercial Office" in off_out["eac_form_html"].read_text(encoding="utf-8")
+
+    # Locking 1:50 upgrades Commercial Office to exact ISO A1 (841x594mm) 1:50
+    off_150_res = run_phase2_pipeline(off_bldg, overrides=DesignOverrides(drawing_scale="1:50"))
+    off_150_out = export_phase3_deliverables(off_150_res, tmp_path / "office_150_pack")
+    off_150_doc = ezdxf.readfile(str(off_150_out["layout_dxf"]))
+    assert "EAC-A1-1-50" in off_150_doc.layouts
+    off_150_vps = [
+        v for v in off_150_doc.layouts.get("EAC-A1-1-50").query("VIEWPORT") if v.dxf.id != 1
+    ]
+    assert off_150_vps[0].dxf.view_height / off_150_vps[0].dxf.height == pytest.approx(
+        50.0, abs=1e-4
+    )
 
     # C) 2-storey villa renders Section F Sub-Distribution Boards table in EAC Application Form
     v2_bldg = generate_benchmark_dxf(BenchmarkTemplate.VILLA_2STOREY, out_dxf=tmp_path / "v2.dxf")

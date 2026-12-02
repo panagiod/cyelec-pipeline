@@ -120,6 +120,9 @@ def _populate_boq_sheet(
     ws.views.sheetView[0].showGridLines = True
     ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
 
     mode_lbl = (
         "CONTRACTOR TENDER SCHEDULE (UNPRICED — ENTER RATES IN GREEN CELLS)"
@@ -304,6 +307,9 @@ def export_tender_boq_10section_xlsx(
     ws_sum.views.sheetView[0].showGridLines = True
     ws_sum.page_setup.orientation = ws_sum.ORIENTATION_LANDSCAPE
     ws_sum.page_setup.paperSize = ws_sum.PAPERSIZE_A4
+    ws_sum.sheet_properties.pageSetUpPr.fitToPage = True
+    ws_sum.page_setup.fitToWidth = 1
+    ws_sum.page_setup.fitToHeight = 0
 
     ws_sum["A1"] = f"10-SECTION ELECTRICAL TENDER SUMMARY — {result.building.project_name}"
     ws_sum["A1"].font = _TITLE_FONT

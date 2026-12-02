@@ -447,6 +447,8 @@ def localize_circuit_description(desc: str, lang: ReportLanguage) -> str:
     out = out.replace("Cross-Floor 2-Way", "Διαώροφος 2-Way")
     out = out.replace("Shared from ", "Κοινό από ")
     out = out.replace("Sub-DB Feeder to ", "Υποπαροχή προς ")
+    out = out.replace("Sub-Main Feeder to Secondary Board ", "Υποπαροχή Υποπίνακα ")
+    out = out.replace("Local Disconnection for Secondary Board ", "Τοπικός Απομονωτής Υποπίνακα ")
     return strip_bilingual_english(out)
 
 
@@ -456,7 +458,9 @@ def localize_device_spec(spec: str, lang: ReportLanguage) -> str:
         return spec
     out = spec
     replacements = (
+        ("Local Main Isolator", "Τοπικός Γεν. Διακόπτης"),
         ("Main Isolator", "Γεν. Διακόπτης"),
+        ("Sub-Main from ", "Υποπαροχή από "),
         ("Phase L1 Switch-Disconnector", "Διακόπτης Φάσης L1"),
         ("Phase L2 Switch-Disconnector", "Διακόπτης Φάσης L2"),
         ("Phase L3 Switch-Disconnector", "Διακόπτης Φάσης L3"),

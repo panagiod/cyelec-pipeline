@@ -16,6 +16,8 @@ function sampleForm(): EngineeringFormState {
     zeOhm: '',
     ambientC: '',
     reportLanguage: 'en',
+    paperSize: 'auto',
+    drawingScale: 'auto',
     pvKva: '0',
     supplyHeadroomPct: '0',
     applyCorridorCg: false,
@@ -98,7 +100,12 @@ describe('cadOverridesReducer & Undo/Redo history', () => {
     expect(h.present.deviceCircuitOverrides['D1']).toBe('C3')
 
     // Serialize into backend DesignOverrides payload
-    const payload = buildOverridesPayload(sampleForm(), h.present)
+    const payload = buildOverridesPayload(
+      { ...sampleForm(), paperSize: 'A3', drawingScale: '1:50' },
+      h.present,
+    )
+    expect(payload.paper_size).toBe('A3')
+    expect(payload.drawing_scale).toBe('1:50')
     expect(payload.room_type_overrides).toEqual({ R1: 'kitchen' })
     expect(payload.room_ceiling_overrides_mm).toEqual({ R1: 3200 })
     expect(payload.deleted_device_ids).toEqual(['D2'])

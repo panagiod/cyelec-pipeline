@@ -44,6 +44,17 @@ class _FloorplanCanvas:
     visible_wet_zones: list[RoomWetZones] | None = None
     visible_underlay_lines: list[tuple[Point2D, Point2D]] | None = None
     visible_board_ids: set[str] | None = None
+    paper_code: str = "A3"
+    paper_w_mm: float = 420.0
+    paper_h_mm: float = 297.0
+    scale_denom: int = 50
+    frame_x0: float = 60.0
+    frame_y0: float = 30.0
+    frame_x1: float = 1230.0
+    frame_y1: float = 861.0
+    header_bottom_y: float = 92.0
+    sidebar_x0: float = 978.0
+    dwg_no: str = "E-100"
 
     def tx(self, x_mm: float) -> float:
         return self.pad_left + (x_mm - self.minx) * self.scale

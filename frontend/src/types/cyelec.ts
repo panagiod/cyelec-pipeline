@@ -592,6 +592,8 @@ export interface EngineeringFormState {
   zeOhm: string
   ambientC: string
   reportLanguage: 'en' | 'el' | 'bilingual'
+  paperSize: 'auto' | 'A3' | 'A2' | 'A1'
+  drawingScale: 'auto' | '1:50' | '1:100' | '1:200'
   pvKva: string
   supplyHeadroomPct: string
   applyCorridorCg: boolean

@@ -621,9 +621,16 @@ def export_selectivity_deliverables(
     svg_path.write_text(svg_str, encoding="utf-8")
     out: dict[str, Path] = {"e203_selectivity_svg": svg_path}
     if export_pdf:
+        from cyelec.render.paper import select_schematic_paper
+
+        paper = select_schematic_paper(
+            preferred_paper=result.design.paper_size, sheet_kind="selectivity"
+        )
         # NOTE: the exporters return (pdf_path | None, ReviewFlag | None); a None flag means
         # success. Register the sheet whenever a PDF path is returned.
-        pdf_path, _flag = export_svg_sheet_to_pdf(svg_path, out_dir / "E203_selectivity_curves.pdf")
+        pdf_path, _flag = export_svg_sheet_to_pdf(
+            svg_path, out_dir / "E203_selectivity_curves.pdf", page_size=f"{paper.code} landscape"
+        )
         if pdf_path is not None and pdf_path.exists():
             out["e203_selectivity_pdf"] = pdf_path
     return out

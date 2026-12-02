@@ -487,6 +487,8 @@ def run_phase1_pipeline(
     )
 
     report_language = overrides.report_language if overrides is not None else ReportLanguage.EN
+    paper_size = overrides.paper_size if overrides is not None else "auto"
+    drawing_scale = overrides.drawing_scale if overrides is not None else "auto"
     branding = overrides.branding if overrides is not None else None
 
     is_commercial = effective_building.building_type in (
@@ -512,6 +514,8 @@ def run_phase1_pipeline(
         phase_balance=phase_balance,
         eac_compliance=eac_compliance,
         report_language=report_language,
+        paper_size=paper_size,
+        drawing_scale=drawing_scale,
         branding=branding,
         include_tt_main_rcd_s=(overrides.include_tt_main_rcd_s if overrides is not None else True),
         eac_metadata=overrides.eac_metadata if overrides is not None else None,
@@ -1357,19 +1361,74 @@ def export_phase3_deliverables(
         pack_pdf, _ = export_html_to_pdf(pack_html_path, out_dir / "eac_submission_pack.pdf")
         if pack_pdf is not None:
             outputs["eac_pack_pdf"] = pack_pdf
-        # Printable A3 landscape PDF drawing sheets for site electrician & EAC filing
-        pdf_targets: list[tuple[str, Path, str]] = [
-            ("e101_lighting_pdf", e101_svg_path, "E101_lighting_layout.pdf"),
-            ("e102_power_pdf", e102_svg_path, "E102_power_layout.pdf"),
-            ("e103_elv_pdf", e103_svg_path, "E103_elv_layout.pdf"),
-            *per_floor_pdf_targets,
-            ("e104_site_pdf", site_out["e104_site_svg"], "E104_site_earthing_plan.pdf"),
-            ("e201_sld_pdf", e201_svg_path, "E201_single_line_diagram.pdf"),
-            ("e202_riser_pdf", riser_out["e202_riser_svg"], "E202_riser_and_db_layout.pdf"),
-            ("e301_details_pdf", details_out["e301_details_svg"], "E301_details_notes.pdf"),
+        # Dedicated per-floor E-100 combined PDFs too
+        from cyelec.render.paper import select_schematic_paper
+
+        per_floor_e100_pdfs: list[tuple[str, Path, str]] = []
+        if len(distinct_floors) >= 2:
+            for flr in distinct_floors:
+                slug = safe_floor_slug(flr)
+                slug_l = slug.lower()
+                flr_e100_key = f"e100_combined_{slug_l}_svg"
+                if flr_e100_key in outputs:
+                    per_floor_e100_pdfs.append(
+                        (
+                            f"e100_combined_{slug_l}_pdf",
+                            outputs[flr_e100_key],
+                            f"E100_combined_{slug}.pdf",
+                        )
+                    )
+
+        pref_paper = result.design.paper_size
+        sld_paper = select_schematic_paper(
+            preferred_paper=pref_paper,
+            circuit_count=len(result.design.circuits),
+            board_count=max(1, len(result.design.din_rail_boards)),
+            sheet_kind="sld",
+        )
+        riser_paper = select_schematic_paper(
+            preferred_paper=pref_paper,
+            board_count=max(1, len(result.design.din_rail_boards)),
+            sheet_kind="riser",
+        )
+        site_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="site")
+        det_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="details")
+
+        # Printable true-scale ISO A3/A2/A1 landscape PDF drawing sheets for site & EAC filing
+        pdf_targets: list[tuple[str, Path, str, str]] = [
+            ("e100_combined_pdf", floorplan_svg_path, "E100_combined_layout.pdf", "A3 landscape"),
+            ("e101_lighting_pdf", e101_svg_path, "E101_lighting_layout.pdf", "A3 landscape"),
+            ("e102_power_pdf", e102_svg_path, "E102_power_layout.pdf", "A3 landscape"),
+            ("e103_elv_pdf", e103_svg_path, "E103_elv_layout.pdf", "A3 landscape"),
+            *[(k, p, n, "A3 landscape") for k, p, n in per_floor_e100_pdfs],
+            *[(k, p, n, "A3 landscape") for k, p, n in per_floor_pdf_targets],
+            (
+                "e104_site_pdf",
+                site_out["e104_site_svg"],
+                "E104_site_earthing_plan.pdf",
+                f"{site_paper.code} landscape",
+            ),
+            (
+                "e201_sld_pdf",
+                e201_svg_path,
+                "E201_single_line_diagram.pdf",
+                f"{sld_paper.code} landscape",
+            ),
+            (
+                "e202_riser_pdf",
+                riser_out["e202_riser_svg"],
+                "E202_riser_and_db_layout.pdf",
+                f"{riser_paper.code} landscape",
+            ),
+            (
+                "e301_details_pdf",
+                details_out["e301_details_svg"],
+                "E301_details_notes.pdf",
+                f"{det_paper.code} landscape",
+            ),
         ]
-        for key, src_svg, out_name in pdf_targets:
-            pdf_p, _ = export_svg_sheet_to_pdf(src_svg, out_dir / out_name)
+        for key, src_svg, out_name, pg_size in pdf_targets:
+            pdf_p, _ = export_svg_sheet_to_pdf(src_svg, out_dir / out_name, page_size=pg_size)
             if pdf_p is not None:
                 outputs[key] = pdf_p
 

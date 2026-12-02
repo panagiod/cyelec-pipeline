@@ -479,6 +479,8 @@ class DesignOverrides(BaseModel):
     telecom_location_override_mm: Point2D | None = None
     residential_brief: ResidentialSystemsBrief | None = None
     report_language: ReportLanguage = ReportLanguage.EN
+    paper_size: Literal["auto", "A3", "A2", "A1"] = "auto"
+    drawing_scale: Literal["auto", "1:50", "1:100", "1:200"] = "auto"
     branding: TenantBranding | None = None
     boq_rate_overrides: BoqRateOverrides | None = None
     tender_boq_blank_rates: bool = False
@@ -722,6 +724,8 @@ class ElectricalDesignResult(BaseModel):
     eac_compliance: EacComplianceResult
     boq: BoqSummary | None = None
     report_language: ReportLanguage = ReportLanguage.EN
+    paper_size: Literal["auto", "A3", "A2", "A1"] = "auto"
+    drawing_scale: Literal["auto", "1:50", "1:100", "1:200"] = "auto"
     branding: TenantBranding | None = None
     include_tt_main_rcd_s: bool = True
     eac_metadata: EacProjectMetadata | None = None

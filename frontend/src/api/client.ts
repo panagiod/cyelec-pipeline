@@ -109,6 +109,8 @@ export function buildOverridesPayload(
     earthing_system: form.earthingSystem,
     include_tt_main_rcd_s: form.includeTtMainRcdS,
     report_language: form.reportLanguage,
+    paper_size: form.paperSize,
+    drawing_scale: form.drawingScale,
     apply_corridor_grouping: form.applyCorridorCg,
     tender_boq_blank_rates: form.tenderBlankRates,
     circuit_overrides: circuitOverrides,

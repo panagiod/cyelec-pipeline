@@ -30,7 +30,14 @@ from cyelec.render.i18n import (
     t,
     t_pair,
 )
-from cyelec.render.pdf_export import export_svg_sheet_to_pdf
+from cyelec.render.paper import (
+    ISO_MARGIN_BOTTOM_MM,
+    ISO_MARGIN_LEFT_MM,
+    ISO_MARGIN_RIGHT_MM,
+    ISO_MARGIN_TOP_MM,
+    select_schematic_paper,
+)
+from cyelec.render.pdf_export import export_svg_pages_to_pdf, export_svg_sheet_to_pdf
 from cyelec.render.svg_utils import unwrap_design as _unwrap
 from cyelec.render.text_fit import (
     fit_single_line_font,
@@ -501,7 +508,12 @@ def _render_board_door_directory_svg(
         row_y += rh
 
 
-def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult) -> str:
+def render_board_designs_svg(
+    result: Phase2DesignResult | ElectricalDesignResult,
+    *,
+    boards_subset: list[DinRailBoardLayout] | None = None,
+    page_tag: str = "",
+) -> str:
     """Render Sheet E-204 Main & Secondary Distribution Board Front Elevations & Door Schedules.
 
     Every label is rendered in full: long project names, standard references, supply specs,
@@ -512,20 +524,22 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
     b = design.building
     eac = design.eac_compliance
     lang = design.report_language
-    boards = design.din_rail_boards
+    all_boards = design.din_rail_boards
+    boards = boards_subset if boards_subset is not None else all_boards
 
     svg_w = 1240
     left_x, left_w = 24.0, 590.0
     right_x, right_w = 630.0, 586.0
 
-    main_cnt = sum(1 for bd in boards if bd.board_role == "main")
-    sec_cnt = len(boards) - main_cnt
-    sec_names = ", ".join(bd.board_id for bd in boards if bd.board_role != "main") or t_pair(
+    main_cnt = sum(1 for bd in all_boards if bd.board_role == "main")
+    sec_cnt = len(all_boards) - main_cnt
+    sec_names = ", ".join(bd.board_id for bd in all_boards if bd.board_role != "main") or t_pair(
         "None needed", "Δεν απαιτούνται", lang
     )
 
+    page_suffix = f" [{page_tag}]" if page_tag else ""
     title_lines, title_fs = fit_text_lines(
-        f"{t('sheet_e204', lang)} — {localize_project_name(b.project_name, lang)}",
+        f"{t('sheet_e204', lang)}{page_suffix} — {localize_project_name(b.project_name, lang)}",
         float(svg_w - 48),
         14.5,
         max_lines=1,
@@ -828,11 +842,24 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
 
         y_top = y_bot - 10.0
 
-    psp = doc.layouts.new("E204-BOARDS-A1")
-    psp.page_setup(size=(841.0, 594.0), margins=(10.0, 10.0, 10.0, 10.0), units="mm")
+    paper = select_schematic_paper(
+        preferred_paper=design.paper_size,
+        board_count=max(1, len(boards)),
+        sheet_kind="boards",
+    )
+    pw_dxf, ph_dxf = (paper.width_mm, paper.height_mm) if len(boards) <= 1 else (841.0, 594.0)
+    dxf_code = paper.code if len(boards) <= 1 else "A1"
+    psp = doc.layouts.new(f"E204-BOARDS-{dxf_code}")
+    psp.page_setup(
+        size=(pw_dxf, ph_dxf),
+        margins=(ISO_MARGIN_TOP_MM, ISO_MARGIN_RIGHT_MM, ISO_MARGIN_BOTTOM_MM, ISO_MARGIN_LEFT_MM),
+        units="mm",
+    )
+    uw_dxf = pw_dxf - ISO_MARGIN_LEFT_MM - ISO_MARGIN_RIGHT_MM
+    uh_dxf = ph_dxf - ISO_MARGIN_TOP_MM - ISO_MARGIN_BOTTOM_MM
     psp.add_viewport(
-        center=(420.5, 297.0),
-        size=(815.0, 568.0),
+        center=(ISO_MARGIN_LEFT_MM + uw_dxf * 0.5, ISO_MARGIN_BOTTOM_MM + uh_dxf * 0.5),
+        size=(uw_dxf - 4.0, uh_dxf - 4.0),
         view_center_point=(w_tot * 0.5, h_tot * 0.5),
         view_height=h_tot + 8.0,
         dxfattribs={"layer": "E-TITLE"},
@@ -846,15 +873,38 @@ def export_board_designs_deliverables(
     *,
     export_pdf: bool = False,
 ) -> dict[str, Path]:
-    """Write E-204 Main & Secondary Board Designs DXF, SVG, and optional WeasyPrint PDF."""
+    """Write E-204 Main & Secondary Board Designs DXF, SVG, and 1-board-per-page ISO PDF."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    design = _unwrap(result)
     dxf_p = out_dir / "E204_board_designs.dxf"
     svg_p = out_dir / "E204_board_designs.svg"
     render_board_designs_dxf(result).saveas(str(dxf_p))
     svg_p.write_text(render_board_designs_svg(result), encoding="utf-8")
     out: dict[str, Path] = {"e204_boards_dxf": dxf_p, "e204_boards_svg": svg_p}
     if export_pdf:
-        pdf_p, _flag = export_svg_sheet_to_pdf(svg_p, out_dir / "E204_board_designs.pdf")
+        paper = select_schematic_paper(
+            preferred_paper=design.paper_size,
+            board_count=max(1, len(design.din_rail_boards)),
+            sheet_kind="boards",
+        )
+        pg_size = f"{paper.code} landscape"
+        boards = design.din_rail_boards
+        if len(boards) > 1:
+            page_svgs = [
+                render_board_designs_svg(
+                    result,
+                    boards_subset=[brd],
+                    page_tag=f"{idx}/{len(boards)} · {brd.board_id}",
+                )
+                for idx, brd in enumerate(boards, 1)
+            ]
+            pdf_p, _flag = export_svg_pages_to_pdf(
+                page_svgs, out_dir / "E204_board_designs.pdf", page_size=pg_size
+            )
+        else:
+            pdf_p, _flag = export_svg_sheet_to_pdf(
+                svg_p, out_dir / "E204_board_designs.pdf", page_size=pg_size
+            )
         if pdf_p is not None and pdf_p.exists():
             out["e204_boards_pdf"] = pdf_p
     return out

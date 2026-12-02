@@ -296,13 +296,33 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
             y_cur = bar_bot - 3.6
         y_cur -= 4.5
 
-    psp = doc.layouts.new("E202-RISER-DB-A1")
-    psp.page_setup(size=(841.0, 594.0), margins=(10.0, 10.0, 10.0, 10.0), units="mm")
+    from cyelec.render.paper import (
+        ISO_MARGIN_BOTTOM_MM,
+        ISO_MARGIN_LEFT_MM,
+        ISO_MARGIN_RIGHT_MM,
+        ISO_MARGIN_TOP_MM,
+        select_schematic_paper,
+    )
+
+    paper = select_schematic_paper(
+        preferred_paper=design.paper_size,
+        board_count=max(1, len(boards)),
+        sheet_kind="riser",
+    )
+    pw_dxf, ph_dxf = paper.width_mm, paper.height_mm
+    uw_dxf = pw_dxf - ISO_MARGIN_LEFT_MM - ISO_MARGIN_RIGHT_MM
+    uh_dxf = ph_dxf - ISO_MARGIN_TOP_MM - ISO_MARGIN_BOTTOM_MM
+    psp = doc.layouts.new(f"E202-RISER-DB-{paper.code}")
+    psp.page_setup(
+        size=(pw_dxf, ph_dxf),
+        margins=(ISO_MARGIN_TOP_MM, ISO_MARGIN_RIGHT_MM, ISO_MARGIN_BOTTOM_MM, ISO_MARGIN_LEFT_MM),
+        units="mm",
+    )
     psp.add_viewport(
-        center=(420.5, 297.0),
-        size=(815.0, 568.0),
+        center=(ISO_MARGIN_LEFT_MM + uw_dxf * 0.5, ISO_MARGIN_BOTTOM_MM + uh_dxf * 0.5),
+        size=(uw_dxf - 4.0, uh_dxf - 4.0),
         view_center_point=(w_tot * 0.5, (h_tot + title_extra) * 0.5),
-        view_height=max(h_tot + title_extra + 8.0, (w_tot + 8.0) * 568.0 / 815.0),
+        view_height=max(h_tot + title_extra + 8.0, (w_tot + 8.0) * (uh_dxf - 4.0) / (uw_dxf - 4.0)),
         dxfattribs={"layer": "E-TITLE"},
     )
     return doc

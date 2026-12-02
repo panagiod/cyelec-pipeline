@@ -250,6 +250,100 @@ export function SupplyStandardsPage({
               </option>
             </select>
           </div>
+
+          <div className="row2">
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="paperSizeSel">
+                <span>{isEl ? 'Μέγεθος Χαρτιού Εκτύπωσης' : 'Print Paper Size (ISO 216)'}</span>
+                <InfoBadge
+                  title={
+                    isEl
+                      ? 'Διαστάσεις Χαρτιού Εκτύπωσης (BS EN ISO 216 / ISO 5457)'
+                      : 'Print Sheet Dimensions (BS EN ISO 216 / ISO 5457)'
+                  }
+                  badge="ISO A3 / A2 / A1"
+                  description={
+                    isEl
+                      ? 'Ορίζει τις ακριβείς διαστάσεις εκτύπωσης για όλα τα PDF & AutoCAD DXF σχέδια (E-100..E-301) με περιθώριο αρχειοθέτησης 20 mm αριστερά, γραφική κλίμακα και πινακίδα ΕΤΕΚ.'
+                      : 'Sets exact physical paper dimensions for all PDF & AutoCAD DXF drawings (E-100..E-301) with 20 mm left filing margin, metric scale bar, and ETEK title block.'
+                  }
+                  impact={
+                    isEl
+                      ? 'Προεπιλογή: ISO A3 (420×297 mm) σε 1:50 ή 1:100 · αυτόματη αναβάθμιση σε A2/A1 για μεγάλα κτίρια.'
+                      : 'Default: ISO A3 (420×297 mm) at 1:50 or 1:100 · auto-upgrades to A2/A1 for large buildings.'
+                  }
+                />
+              </label>
+              <select
+                id="paperSizeSel"
+                className="select"
+                value={form.paperSize}
+                onChange={(e) =>
+                  onChange('paperSize', e.target.value as EngineeringFormState['paperSize'])
+                }
+              >
+                <option value="auto">
+                  {isEl
+                    ? 'Αυτόματο (A3 προεπιλογή · A2/A1 αν χρειάζεται)'
+                    : 'Auto (A3 default · A2/A1 when needed)'}
+                </option>
+                <option value="A3">
+                  {isEl ? 'ISO A3 Οριζόντιο (420 × 297 mm)' : 'ISO A3 Landscape (420 × 297 mm)'}
+                </option>
+                <option value="A2">
+                  {isEl ? 'ISO A2 Οριζόντιο (594 × 420 mm)' : 'ISO A2 Landscape (594 × 420 mm)'}
+                </option>
+                <option value="A1">
+                  {isEl ? 'ISO A1 Οριζόντιο (841 × 594 mm)' : 'ISO A1 Landscape (841 × 594 mm)'}
+                </option>
+              </select>
+            </div>
+
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="drawingScaleSel">
+                <span>{isEl ? 'Μετρική Κλίμακα Εκτύπωσης' : 'Metric Drawing Scale'}</span>
+                <InfoBadge
+                  title={
+                    isEl
+                      ? 'Ακριβής Μετρική Κλίμακα Εκτύπωσης (1:50 / 1:100)'
+                      : 'Exact True Metric Print Scale (1:50 / 1:100)'
+                  }
+                  badge="1:50 · 1:100"
+                  description={
+                    isEl
+                      ? 'Όλες οι κατόψεις εκτυπώνονται σε ακριβή μετρική κλίμακα ώστε να μετρώνται απευθείας στο χαρτί με κλιμακόμετρο (20 mm = 1 m στην 1:50, 10 mm = 1 m στην 1:100).'
+                      : 'All floorplans plot at exact true metric scale for direct scale-ruler measurement on paper (20 mm = 1 m at 1:50, 10 mm = 1 m at 1:100).'
+                  }
+                  impact={
+                    isEl
+                      ? 'Κλειδώνει την κλίμακα 1:50, 1:100 ή 1:200 σε PDF, SVG και AutoCAD Paper Space.'
+                      : 'Locks 1:50, 1:100, or 1:200 across PDF sheets, SVG viewports, and AutoCAD Paper Space.'
+                  }
+                />
+              </label>
+              <select
+                id="drawingScaleSel"
+                className="select"
+                value={form.drawingScale}
+                onChange={(e) =>
+                  onChange('drawingScale', e.target.value as EngineeringFormState['drawingScale'])
+                }
+              >
+                <option value="auto">
+                  {isEl ? 'Αυτόματη (1:50 προεπιλογή · 1:100)' : 'Auto (1:50 preferred · 1:100)'}
+                </option>
+                <option value="1:50">
+                  {isEl ? '1:50 (Κατοικίες / Λεπτομερής κάτοψη)' : '1:50 (Residential / Detailed plan)'}
+                </option>
+                <option value="1:100">
+                  {isEl ? '1:100 (Μεγάλοι όροφοι / Εμπορικά)' : '1:100 (Large floors / Commercial)'}
+                </option>
+                <option value="1:200">
+                  {isEl ? '1:200 (Πολύ μεγάλα κτίρια / Γενική)' : '1:200 (Very large buildings / Overall)'}
+                </option>
+              </select>
+            </div>
+          </div>
         </section>
 
         {/* Card 3: Advanced BS 7671 Engineering Overrides */}

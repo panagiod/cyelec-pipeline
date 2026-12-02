@@ -336,12 +336,27 @@ def render_site_plan_dxf(result: Phase2DesignResult) -> Drawing:
             y_cur -= 3.6
         y_cur -= 3.6
 
-    # ISO A3 Paper-Space tab
-    psp = doc.layouts.new("E104-SITE-A3")
-    psp.page_setup(size=(420.0, 297.0), margins=(10.0, 10.0, 10.0, 10.0), units="mm")
+    from cyelec.render.paper import (
+        ISO_MARGIN_BOTTOM_MM,
+        ISO_MARGIN_LEFT_MM,
+        ISO_MARGIN_RIGHT_MM,
+        ISO_MARGIN_TOP_MM,
+        select_schematic_paper,
+    )
+
+    paper = select_schematic_paper(preferred_paper=d.paper_size, sheet_kind="site")
+    pw_dxf, ph_dxf = paper.width_mm, paper.height_mm
+    uw_dxf = pw_dxf - ISO_MARGIN_LEFT_MM - ISO_MARGIN_RIGHT_MM
+    uh_dxf = ph_dxf - ISO_MARGIN_TOP_MM - ISO_MARGIN_BOTTOM_MM
+    psp = doc.layouts.new(f"E104-SITE-{paper.code}")
+    psp.page_setup(
+        size=(pw_dxf, ph_dxf),
+        margins=(ISO_MARGIN_TOP_MM, ISO_MARGIN_RIGHT_MM, ISO_MARGIN_BOTTOM_MM, ISO_MARGIN_LEFT_MM),
+        units="mm",
+    )
     psp.add_viewport(
-        center=(210.0, 148.5),
-        size=(396.0, 273.0),
+        center=(ISO_MARGIN_LEFT_MM + uw_dxf * 0.5, ISO_MARGIN_BOTTOM_MM + uh_dxf * 0.5),
+        size=(uw_dxf - 4.0, uh_dxf - 4.0),
         view_center_point=(w_tot * 0.5, (h_tot + title_extra) * 0.5),
         view_height=h_tot + title_extra + 6.0,
         dxfattribs={"layer": "E-TITLE"},

@@ -287,7 +287,7 @@ def test_full_turnkey_stage5_pack_all_6_systems_and_zero_overlaps(tmp_path: Path
         n.startswith("E103-") for n in ezdxf.readfile(str(outputs["e103_elv_dxf"])).layouts.names()
     )
     assert "E104-SITE-A3" in ezdxf.readfile(str(outputs["e104_site_dxf"])).layouts
-    assert "E202-RISER-DB-A1" in ezdxf.readfile(str(outputs["e202_riser_dxf"])).layouts
+    assert "E202-RISER-DB-A3" in ezdxf.readfile(str(outputs["e202_riser_dxf"])).layouts
 
     # 8. Strict-XML SVGs for E-103, E-104, E-202
     for svg_key in ("e103_elv_svg", "e104_site_svg", "e202_riser_svg"):

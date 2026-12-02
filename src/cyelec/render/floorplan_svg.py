@@ -11,6 +11,7 @@ from cyelec.floors import (
     safe_floor_slug,
 )
 from cyelec.models.building import BuildingModel, Point2D, Room
+from cyelec.models.electrical import ReportLanguage
 from cyelec.models.spatial import Phase2DesignResult, PlacedDevice
 from cyelec.render.floorplan.canvas import (
     _FloorplanCanvas,
@@ -26,6 +27,7 @@ from cyelec.render.floorplan.legend import _render_legend_sidebar
 from cyelec.render.floorplan.symbols import _ELV_TYPES, _LIGHTING_TYPES, _POWER_TYPES, SvgDiscipline
 from cyelec.render.i18n import localize_project_name, t, t_pair
 from cyelec.render.label_layout import LabelLayoutEngine
+from cyelec.render.paper import PX_PER_MM, select_floorplan_sheet
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.text_fit import (
     fit_text_lines,
@@ -131,6 +133,137 @@ def _format_per_floor_sheet_title(base_title: str, floor: str, floor_human: str)
     if len(parts) == 2 and parts[0].startswith("E-"):
         return f"{parts[0]}-{slug} {parts[1]} — {floor_human}"
     return f"{base_title} — {floor_human}"
+
+
+def _build_iso_sheet_header_parts(
+    *,
+    active_floor: str | None,
+    svg_w: int,
+    svg_h: int,
+    paper_code: str,
+    paper_w_mm: float,
+    paper_h_mm: float,
+    scale_denom: int,
+    minx: float,
+    maxy: float,
+    scale: float,
+    pad_left: float,
+    pad_top: float,
+    frame_x0: float,
+    frame_y0: float,
+    frame_x1: float,
+    frame_y1: float,
+    header_bottom_y: float,
+    title_x: float,
+    title_y0: float,
+    title_lh: float,
+    title_fs: float,
+    title_lines: list[str],
+    sub_y0: float,
+    sub_lines: list[str],
+    lang: ReportLanguage,
+) -> list[str]:
+    """Emit XML header, ISO 216/5457 drawing frame, outward centering marks, and sheet title."""
+    floor_attr = f' data-floor="{_esc(active_floor)}"' if active_floor is not None else ""
+    mid_x = (frame_x0 + frame_x1) * 0.5
+    mid_y = (frame_y0 + frame_y1) * 0.5
+    filing_note = t_pair(
+        "ISO 5457 FILING MARGIN 20 mm",
+        "ΠΕΡΙΘΩΡΙΟ ΑΡΧΕΙΟΘΕΤΗΣΗΣ ISO 5457 (20 mm)",
+        lang,
+    )
+    parts: list[str] = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" class="cy-plan"{floor_attr} '
+            f'viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" '
+            f'data-paper-size="{paper_code}" '
+            f'data-paper-w-mm="{paper_w_mm:.1f}" data-paper-h-mm="{paper_h_mm:.1f}" '
+            f'data-scale-denom="{scale_denom}" '
+            f'data-minx="{minx:.2f}" data-maxy="{maxy:.2f}" '
+            f'data-scale="{scale:.6f}" data-pad-left="{pad_left:.2f}" '
+            f'data-pad-top="{pad_top:.2f}">'
+        ),
+        "  <style>",
+        (
+            '    .cy-plan text { font-family: "DejaVu Sans", "Noto Sans", Arial, sans-serif; '
+            "fill: #1a202c; }"
+        ),
+        "    .cy-plan .fp-title { font-size: 13.0px; font-weight: 700; fill: #0f2942; }",
+        "    .cy-plan .fp-sub { font-size: 9.2px; fill: #475569; }",
+        "    .cy-plan .room-poly { cursor: pointer; transition: fill-opacity 0.12s; }",
+        "    .cy-plan .room-poly:hover { stroke: #1b365d; stroke-width: 2; }",
+        "    .cy-plan [data-device-id] { cursor: pointer; }",
+        "    .cy-plan [data-board-id] { cursor: pointer; }",
+        (
+            "    .cy-plan .room-lbl { font-weight: 600; fill: #334155; pointer-events: none; "
+            "paint-order: stroke; stroke: #ffffff; stroke-width: 2.2px; stroke-linejoin: round; }"
+        ),
+        (
+            "    .cy-plan .room-area { font-size: 7.2px; fill: #64748b; pointer-events: none; "
+            "paint-order: stroke; stroke: #ffffff; stroke-width: 2.0px; stroke-linejoin: round; }"
+        ),
+        (
+            "    .cy-plan .dev-tag { font-size: 6.6px; font-weight: 700; fill: #0f172a; "
+            "paint-order: stroke; stroke: #ffffff; stroke-width: 2.6px; stroke-linejoin: round; }"
+        ),
+        "    .cy-plan .leg-hdr { font-size: 8.6px; font-weight: 700; fill: #0f2942; }",
+        "    .cy-plan .leg-txt { font-size: 7.6px; fill: #1e293b; }",
+        "    .cy-plan .tb-whdr { font-size: 8.2px; font-weight: 700; fill: #ffffff; }",
+        "    .cy-plan .tb-hdr { font-size: 7.4px; font-weight: 700; fill: #0f2942; }",
+        "    .cy-plan .tb-lbl { font-size: 5.8px; font-weight: 700; fill: #64748b; }",
+        "    .cy-plan .tb-val { font-size: 7.4px; font-weight: 600; fill: #0f172a; }",
+        "    .cy-plan .tb-xs { font-size: 6.4px; fill: #334155; }",
+        "    .cy-plan .iso-note { font-size: 6.2px; fill: #94a3b8; letter-spacing: 0.4px; }",
+        "  </style>",
+        f'  <rect x="0" y="0" width="{svg_w}" height="{svg_h}" fill="#ffffff" />',
+        (
+            f'  <rect x="1.5" y="1.5" width="{svg_w - 3}" height="{svg_h - 3}" '
+            'fill="none" stroke="#e2e8f0" stroke-width="0.8" />'
+        ),
+        (
+            f'  <rect x="{frame_x0:.1f}" y="{frame_y0:.1f}" '
+            f'width="{frame_x1 - frame_x0:.1f}" height="{frame_y1 - frame_y0:.1f}" '
+            'fill="none" stroke="#1b365d" stroke-width="2.1" />'
+        ),
+        (
+            f'  <line x1="{mid_x:.1f}" y1="{frame_y0 - 12:.1f}" x2="{mid_x:.1f}" '
+            f'y2="{frame_y0:.1f}" stroke="#1b365d" stroke-width="1.4" />'
+        ),
+        (
+            f'  <line x1="{mid_x:.1f}" y1="{frame_y1:.1f}" x2="{mid_x:.1f}" '
+            f'y2="{frame_y1 + 12:.1f}" stroke="#1b365d" stroke-width="1.4" />'
+        ),
+        (
+            f'  <line x1="{frame_x0 - 12:.1f}" y1="{mid_y:.1f}" x2="{frame_x0:.1f}" '
+            f'y2="{mid_y:.1f}" stroke="#1b365d" stroke-width="1.4" />'
+        ),
+        (
+            f'  <line x1="{frame_x1:.1f}" y1="{mid_y:.1f}" x2="{frame_x1 + 12:.1f}" '
+            f'y2="{mid_y:.1f}" stroke="#1b365d" stroke-width="1.4" />'
+        ),
+        (
+            f'  <text x="26" y="{mid_y:.1f}" text-anchor="middle" class="iso-note" '
+            f'transform="rotate(-90 26 {mid_y:.1f})">{_esc(filing_note)}</text>'
+        ),
+        (
+            f'  <line x1="{frame_x0:.1f}" y1="{header_bottom_y:.1f}" '
+            f'x2="{frame_x1:.1f}" y2="{header_bottom_y:.1f}" '
+            'stroke="#1b365d" stroke-width="1.2" />'
+        ),
+    ]
+    for i, t_line in enumerate(title_lines):
+        fs_attr = f' style="font-size:{title_fs:.1f}px;"' if title_fs != 13.0 else ""
+        parts.append(
+            f'  <text x="{title_x:.1f}" y="{title_y0 + i * title_lh:.1f}" '
+            f'class="fp-title"{fs_attr}>{_esc(t_line)}</text>'
+        )
+    for i, s_line in enumerate(sub_lines):
+        parts.append(
+            f'  <text x="{title_x:.1f}" y="{sub_y0 + i * 12.5:.1f}" class="fp-sub">'
+            f"{_esc(s_line)}</text>"
+        )
+    return parts
 
 
 def render_floorplan_svg(
@@ -272,12 +405,22 @@ def render_floorplan_svg(
     span_x = max(1000.0, maxx - minx)
     span_y = max(1000.0, maxy - miny)
 
-    # Map architectural mm -> SVG pixels (flipping Y axis so north is up)
-    pad_left = 60.0
-    pad_right = 258.0  # Legend + Mounting Heights sidebar
-    pad_bottom = 52.0
-    draw_w = 900.0
-    svg_w = math.ceil(pad_left + draw_w + pad_right)
+    # Resolve exact BS EN ISO 216 paper format (A3/A2/A1) & true metric scale (1:50 / 1:100 / 1:200)
+    paper_spec = select_floorplan_sheet(
+        span_x,
+        span_y,
+        preferred_paper=result.design.paper_size,
+        preferred_scale=result.design.drawing_scale,
+    )
+    paper = paper_spec.paper
+    svg_w = paper.svg_w
+    svg_h = paper.svg_h
+    frame_x0 = paper.frame_x0_mm * PX_PER_MM  # 20 mm left filing margin = 60 px
+    frame_y0 = paper.frame_y0_mm * PX_PER_MM  # 10 mm top border = 30 px
+    frame_x1 = paper.frame_x1_mm * PX_PER_MM  # 10 mm right border
+    frame_y1 = paper.frame_y1_mm * PX_PER_MM  # 10 mm bottom border
+    sidebar_w = paper.sidebar_w_mm * PX_PER_MM
+    sidebar_x0 = frame_x1 - sidebar_w
 
     sheet_key = (
         "sheet_e101"
@@ -288,18 +431,26 @@ def render_floorplan_svg(
             else ("sheet_e103" if discipline == "elv" else "sheet_e100")
         )
     )
+    base_dwg = (
+        "E-101"
+        if discipline == "lighting"
+        else ("E-102" if discipline == "power" else ("E-103" if discipline == "elv" else "E-100"))
+    )
+    dwg_no = f"{base_dwg}-{safe_floor_slug(active_floor)}" if active_floor else base_dwg
     sheet_title = t(sheet_key, lang)
     if active_floor is not None:
         floor_human = floor_display_name(active_floor, lang)
         sheet_title = _format_per_floor_sheet_title(sheet_title, active_floor, floor_human)
-    # Full-length title band: wrap (never truncate) the title + project name and subtitle.
-    title_max_w = svg_w - pad_left - 24.0
+
+    # Full-length title band inside the ISO 5457 drawing frame (never truncated)
+    title_x = frame_x0 + 12.0
+    title_max_w = (frame_x1 - frame_x0) - 24.0
     title_lines, title_fs = fit_text_lines(
         f"{sheet_title} — {localize_project_name(building.project_name, lang)}",
         title_max_w,
-        13.5,
+        13.0,
         max_lines=2,
-        min_font_px=11.0,
+        min_font_px=10.5,
         bold=True,
     )
     profile_el = (
@@ -307,20 +458,24 @@ def render_floorplan_svg(
         if "18th" in eac.eac_profile.value
         else "BS 7671 17η Έκδ. (Κ.Δ.Π. 168/2017)"
     )
+    paper_tag = (
+        f"{paper.label} ({paper.width_mm:.0f}×{paper.height_mm:.0f} mm) "
+        f"· 1:{paper_spec.scale_denom}"
+    )
     if active_floor is not None:
         flr_area_m2 = sum(r.area_m2 for r in visible_rooms)
         tot_area_m2 = building.total_floor_area_m2
         sub_txt = t_pair(
             (
-                f"Floor Area: {flr_area_m2:.1f} m² (Building: {tot_area_m2:.1f} m²) | "
-                f"Rooms: {len(visible_rooms)} | "
+                f"Sheet: {paper_tag} | Floor Area: {flr_area_m2:.1f} m² "
+                f"(Building: {tot_area_m2:.1f} m²) | Rooms: {len(visible_rooms)} | "
                 f"Profile: {eac.eac_profile.value} "
                 f"(Bath excl: {eac.bathroom_socket_exclusion_m:.1f} m) | "
                 f"Floor Points: {len(active_devices)}"
             ),
             (
-                f"Εμβαδόν Ορόφου: {flr_area_m2:.1f} m² (Σύνολο: {tot_area_m2:.1f} m²) | "
-                f"Χώροι: {len(visible_rooms)} | "
+                f"Φύλλο: {paper_tag} | Εμβαδόν Ορόφου: {flr_area_m2:.1f} m² "
+                f"(Σύνολο: {tot_area_m2:.1f} m²) | Χώροι: {len(visible_rooms)} | "
                 f"Πρότυπο: {profile_el} "
                 f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
                 f"Σημεία Ορόφου: {len(active_devices)}"
@@ -330,14 +485,14 @@ def render_floorplan_svg(
     else:
         sub_txt = t_pair(
             (
-                f"Area: {building.total_floor_area_m2:.1f} m² | "
+                f"Sheet: {paper_tag} | Area: {building.total_floor_area_m2:.1f} m² | "
                 f"Profile: {eac.eac_profile.value} "
                 f"(Bath excl: {eac.bathroom_socket_exclusion_m:.1f} m) | "
                 f"Points: {len(active_devices)} | "
                 f"Total Conduit: {spatial.total_conduit_m:.1f} m"
             ),
             (
-                f"Εμβαδόν: {building.total_floor_area_m2:.1f} m² | "
+                f"Φύλλο: {paper_tag} | Εμβαδόν: {building.total_floor_area_m2:.1f} m² | "
                 f"Πρότυπο: {profile_el} "
                 f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
                 f"Σημεία: {len(active_devices)} | "
@@ -345,23 +500,32 @@ def render_floorplan_svg(
             ),
             lang,
         )
-    sub_lines = wrap_text_to_width(sub_txt, title_max_w, 9.8)
-    title_lh = title_fs * 1.2
-    sub_y0 = 26.0 + (len(title_lines) - 1) * title_lh + 16.0
-    hdr_extra = (len(title_lines) - 1) * title_lh + (len(sub_lines) - 1) * 12.5
-    pad_top = 64.0 + math.ceil(hdr_extra)
-
-    scale = draw_w / span_x
-    draw_h = max(480.0, span_y * scale)
-    svg_h = math.ceil(pad_top + draw_h + pad_bottom)
-
-    # Layout engine strictly bounded to the drawing canvas (excluding title band & legend sidebar)
-    canvas_bounds = (
-        10.0,
-        pad_top - 10.0,
-        pad_left + draw_w + 8.0,
-        svg_h - 10.0,
+    sub_lines = wrap_text_to_width(sub_txt, title_max_w, 9.2)
+    title_lh = round(title_fs * 1.35, 1)
+    title_y0 = frame_y0 + 18.0
+    sub_y0 = title_y0 + (len(title_lines) - 1) * title_lh + 15.0
+    header_bottom_y = max(
+        frame_y0 + paper.header_h_mm * PX_PER_MM,
+        sub_y0 + (len(sub_lines) - 1) * 12.5 + 8.0,
     )
+
+    # Exact True-Scale Viewport centered inside the ISO 5457 drawing frame
+    vp_x0 = frame_x0 + 8.0
+    vp_x1 = sidebar_x0 - 8.0
+    vp_y0 = header_bottom_y + 8.0
+    vp_y1 = frame_y1 - 8.0
+    vp_w = max(120.0, vp_x1 - vp_x0)
+    vp_h = max(120.0, vp_y1 - vp_y0)
+
+    scale = paper_spec.svg_scale
+    drawn_w = span_x * scale
+    drawn_h = span_y * scale
+    pad_left = vp_x0 + max(0.0, (vp_w - drawn_w) * 0.5)
+    pad_top = vp_y0 + max(0.0, (vp_h - drawn_h) * 0.5)
+    draw_w = vp_w
+
+    # Layout engine strictly bounded inside the framed drawing viewport
+    canvas_bounds = (vp_x0, vp_y0, vp_x1, vp_y1)
     layout = LabelLayoutEngine(canvas_bounds)
 
     board_mm_by_id: dict[str, tuple[float, float]] = {
@@ -375,60 +539,33 @@ def render_floorplan_svg(
         board_mm_by_id[sb.board_id] = (sb.location_mm.x_mm, sb.location_mm.y_mm)
         board_id_by_floor[sb.floor] = sb.board_id
 
-    floor_attr = f' data-floor="{_esc(active_floor)}"' if active_floor is not None else ""
-    parts: list[str] = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        (
-            f'<svg xmlns="http://www.w3.org/2000/svg" class="cy-plan"{floor_attr} '
-            f'viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" '
-            f'data-minx="{minx:.2f}" data-maxy="{maxy:.2f}" '
-            f'data-scale="{scale:.6f}" data-pad-left="{pad_left:.2f}" '
-            f'data-pad-top="{pad_top:.2f}">'
-        ),
-        "  <style>",
-        (
-            '    .cy-plan text { font-family: "DejaVu Sans", "Noto Sans", Arial, sans-serif; '
-            "fill: #1a202c; }"
-        ),
-        "    .cy-plan .fp-title { font-size: 13.5px; font-weight: 700; fill: #0f2942; }",
-        "    .cy-plan .fp-sub { font-size: 9.8px; fill: #475569; }",
-        "    .cy-plan .room-poly { cursor: pointer; transition: fill-opacity 0.12s; }",
-        "    .cy-plan .room-poly:hover { stroke: #1b365d; stroke-width: 2; }",
-        "    .cy-plan [data-device-id] { cursor: pointer; }",
-        "    .cy-plan [data-board-id] { cursor: pointer; }",
-        (
-            "    .cy-plan .room-lbl { font-weight: 600; fill: #334155; pointer-events: none; "
-            "paint-order: stroke; stroke: #ffffff; stroke-width: 2.2px; stroke-linejoin: round; }"
-        ),
-        (
-            "    .cy-plan .room-area { font-size: 7.2px; fill: #64748b; pointer-events: none; "
-            "paint-order: stroke; stroke: #ffffff; stroke-width: 2.0px; stroke-linejoin: round; }"
-        ),
-        (
-            "    .cy-plan .dev-tag { font-size: 6.6px; font-weight: 700; fill: #0f172a; "
-            "paint-order: stroke; stroke: #ffffff; stroke-width: 2.6px; stroke-linejoin: round; }"
-        ),
-        "    .cy-plan .leg-hdr { font-size: 9.6px; font-weight: 700; fill: #0f2942; }",
-        "    .cy-plan .leg-txt { font-size: 8.2px; fill: #1e293b; }",
-        "  </style>",
-        f'  <rect x="0" y="0" width="{svg_w}" height="{svg_h}" fill="#ffffff" />',
-        # Crisp drafting frame border
-        (
-            f'  <rect x="6" y="6" width="{svg_w - 12}" height="{svg_h - 12}" '
-            'fill="none" stroke="#cbd5e1" stroke-width="1.0" />'
-        ),
-    ]
-    for i, t_line in enumerate(title_lines):
-        fs_attr = f' style="font-size:{title_fs:.1f}px;"' if title_fs != 13.5 else ""
-        parts.append(
-            f'  <text x="{pad_left:.0f}" y="{26.0 + i * title_lh:.1f}" class="fp-title"{fs_attr}>'
-            f"{_esc(t_line)}</text>"
-        )
-    for i, s_line in enumerate(sub_lines):
-        parts.append(
-            f'  <text x="{pad_left:.0f}" y="{sub_y0 + i * 12.5:.1f}" class="fp-sub">'
-            f"{_esc(s_line)}</text>"
-        )
+    parts = _build_iso_sheet_header_parts(
+        active_floor=active_floor,
+        svg_w=svg_w,
+        svg_h=svg_h,
+        paper_code=paper.code,
+        paper_w_mm=paper.width_mm,
+        paper_h_mm=paper.height_mm,
+        scale_denom=paper_spec.scale_denom,
+        minx=minx,
+        maxy=maxy,
+        scale=scale,
+        pad_left=pad_left,
+        pad_top=pad_top,
+        frame_x0=frame_x0,
+        frame_y0=frame_y0,
+        frame_x1=frame_x1,
+        frame_y1=frame_y1,
+        header_bottom_y=header_bottom_y,
+        title_x=title_x,
+        title_y0=title_y0,
+        title_lh=title_lh,
+        title_fs=title_fs,
+        title_lines=title_lines,
+        sub_y0=sub_y0,
+        sub_lines=sub_lines,
+        lang=lang,
+    )
 
     ctx = _FloorplanCanvas(
         result=result,
@@ -452,6 +589,17 @@ def render_floorplan_svg(
         visible_wet_zones=visible_wet_zones,
         visible_underlay_lines=visible_underlay_lines,
         visible_board_ids=visible_board_ids,
+        paper_code=paper.code,
+        paper_w_mm=paper.width_mm,
+        paper_h_mm=paper.height_mm,
+        scale_denom=paper_spec.scale_denom,
+        frame_x0=frame_x0,
+        frame_y0=frame_y0,
+        frame_x1=frame_x1,
+        frame_y1=frame_y1,
+        header_bottom_y=header_bottom_y,
+        sidebar_x0=sidebar_x0,
+        dwg_no=dwg_no,
     )
     _render_rooms_wet_zones_and_furniture(ctx)
     _render_walls_windows_and_doors(ctx)

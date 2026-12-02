@@ -324,6 +324,16 @@ def carry_forward_overrides(
             prev_overrides.report_language,
             defaults.report_language,
         ),
+        paper_size=_pick(
+            new_overrides.paper_size,
+            prev_overrides.paper_size,
+            defaults.paper_size,
+        ),
+        drawing_scale=_pick(
+            new_overrides.drawing_scale,
+            prev_overrides.drawing_scale,
+            defaults.drawing_scale,
+        ),
         branding=_pick(new_overrides.branding, prev_overrides.branding, defaults.branding),
         boq_rate_overrides=_pick(
             new_overrides.boq_rate_overrides,

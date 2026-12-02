@@ -1392,18 +1392,35 @@ def _add_sld_paper_space_sheet(
     sheet_w: float,
     sheet_h: float,
 ) -> None:
-    """Create a print-ready ISO A3 or A1 Paper-Space layout tab for single_line_diagram.dxf."""
-    use_a1 = len(result.circuits) > 24 or bool(result.sub_mains)
-    paper_w, paper_h = (841.0, 594.0) if use_a1 else (420.0, 297.0)
-    tab_name = "EAC-SLD-A1" if use_a1 else "EAC-SLD-A3"
+    """Create a print-ready ISO A3/A2/A1 Paper-Space layout tab for single_line_diagram.dxf."""
+    from cyelec.render.paper import (
+        ISO_MARGIN_BOTTOM_MM,
+        ISO_MARGIN_LEFT_MM,
+        ISO_MARGIN_RIGHT_MM,
+        ISO_MARGIN_TOP_MM,
+        select_schematic_paper,
+    )
+
+    paper = select_schematic_paper(
+        preferred_paper=result.paper_size,
+        circuit_count=len(result.circuits),
+        board_count=max(1, len(result.din_rail_boards)),
+        sheet_kind="sld",
+    )
+    paper_w, paper_h = paper.width_mm, paper.height_mm
+    tab_name = f"EAC-SLD-{paper.code}"
 
     if tab_name in doc.layouts:
         doc.layouts.delete(tab_name)
     psp = doc.layouts.new(tab_name)
-    psp.page_setup(size=(paper_w, paper_h), margins=(10.0, 10.0, 10.0, 10.0), units="mm")
+    psp.page_setup(
+        size=(paper_w, paper_h),
+        margins=(ISO_MARGIN_TOP_MM, ISO_MARGIN_RIGHT_MM, ISO_MARGIN_BOTTOM_MM, ISO_MARGIN_LEFT_MM),
+        units="mm",
+    )
 
-    m = 10.0
-    ix0, iy0, ix1, iy1 = m, m, paper_w - m, paper_h - m
+    ix0, iy0 = ISO_MARGIN_LEFT_MM, ISO_MARGIN_BOTTOM_MM
+    ix1, iy1 = paper_w - ISO_MARGIN_RIGHT_MM, paper_h - ISO_MARGIN_TOP_MM
     psp.add_lwpolyline(
         [(0.0, 0.0), (paper_w, 0.0), (paper_w, paper_h), (0.0, paper_h)],
         close=True,

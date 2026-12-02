@@ -342,6 +342,22 @@ export function ResultsWorkspace({
     }
   })()
 
+  const activeSheetPaper = (() => {
+    const src = activeDrawingSvg || data?.floorplan_svg || ''
+    if (!src) return null
+    const sizeMatch = src.match(/data-paper-size="([^"]+)"/)
+    const wMatch = src.match(/data-paper-w-mm="([^"]+)"/)
+    const hMatch = src.match(/data-paper-h-mm="([^"]+)"/)
+    const scaleMatch = src.match(/data-scale-denom="([^"]+)"/)
+    if (!sizeMatch) return null
+    return {
+      code: sizeMatch[1],
+      wMm: wMatch ? Math.round(Number(wMatch[1])) : 420,
+      hMm: hMatch ? Math.round(Number(hMatch[1])) : 297,
+      scaleDenom: scaleMatch ? Math.round(Number(scaleMatch[1])) : 50,
+    }
+  })()
+
   const mapBoqItemSection = (catRaw: string, descRaw: string): string => {
     const cat = catRaw.toLowerCase()
     const desc = descRaw.toLowerCase()
@@ -1229,6 +1245,32 @@ export function ResultsWorkspace({
                 >
                   {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
                 </button>
+              )}
+
+              {activeTab === 'drawings' && activeSheetPaper && (
+                <RichTooltip
+                  title={
+                    isEl
+                      ? `Μέγεθος Εκτύπωσης: ISO ${activeSheetPaper.code} (${activeSheetPaper.wMm}×${activeSheetPaper.hMm} mm) · 1:${activeSheetPaper.scaleDenom}`
+                      : `Print Sheet: ISO ${activeSheetPaper.code} (${activeSheetPaper.wMm}×${activeSheetPaper.hMm} mm) · 1:${activeSheetPaper.scaleDenom}`
+                  }
+                  badge="ISO 5457"
+                  description={
+                    isEl
+                      ? 'Το σχέδιο εκτυπώνεται σε ακριβή μετρική κλίμακα με περιθώριο αρχειοθέτησης 20 mm αριστερά, γραφική κλίμακα και πινακίδα ΕΤΕΚ. Κάντε κλικ για αλλαγή χαρτιού (A3/A2/A1) ή κλίμακας.'
+                      : 'Plotted at exact true metric scale with 20 mm left filing margin, graphic scale bar & ETEK title block. Click to lock paper size (A3/A2/A1) or scale.'
+                  }
+                  side="bottom"
+                >
+                  <button
+                    id="paperSpecChip"
+                    type="button"
+                    className="paper-spec-chip mono"
+                    onClick={() => onActiveTabChange('export')}
+                  >
+                    🖨 ISO {activeSheetPaper.code} ({activeSheetPaper.wMm}×{activeSheetPaper.hMm}mm) · 1:{activeSheetPaper.scaleDenom}
+                  </button>
+                </RichTooltip>
               )}
 
               {activeTab === 'drawings' && (
@@ -2257,27 +2299,119 @@ export function ResultsWorkspace({
                 </button>
               </div>
 
+              <div className="export-print-bar" id="exportPrintSettingsBar">
+                <div className="export-print-controls">
+                  <div className="export-print-field">
+                    <label htmlFor="exportPaperSizeSel">
+                      {isEl ? 'Χαρτί Εκτύπωσης Σχεδίων (ISO 216)' : 'Drawing Paper Size (ISO 216)'}
+                    </label>
+                    <select
+                      id="exportPaperSizeSel"
+                      className="select"
+                      value={form.paperSize}
+                      onChange={(e) =>
+                        onFormChange(
+                          'paperSize',
+                          e.target.value as EngineeringFormState['paperSize'],
+                        )
+                      }
+                    >
+                      <option value="auto">
+                        {isEl ? 'Αυτόματο (A3 · A2/A1 αν χρειάζεται)' : 'Auto (A3 · A2/A1 when needed)'}
+                      </option>
+                      <option value="A3">ISO A3 (420 × 297 mm)</option>
+                      <option value="A2">ISO A2 (594 × 420 mm)</option>
+                      <option value="A1">ISO A1 (841 × 594 mm)</option>
+                    </select>
+                  </div>
+
+                  <div className="export-print-field">
+                    <label htmlFor="exportDrawingScaleSel">
+                      {isEl ? 'Μετρική Κλίμακα Κατόψεων' : 'Floorplan Metric Scale'}
+                    </label>
+                    <select
+                      id="exportDrawingScaleSel"
+                      className="select"
+                      value={form.drawingScale}
+                      onChange={(e) =>
+                        onFormChange(
+                          'drawingScale',
+                          e.target.value as EngineeringFormState['drawingScale'],
+                        )
+                      }
+                    >
+                      <option value="auto">
+                        {isEl ? 'Αυτόματη (1:50 προεπιλογή · 1:100)' : 'Auto (1:50 preferred · 1:100)'}
+                      </option>
+                      <option value="1:50">1:50 (20 mm = 1 m)</option>
+                      <option value="1:100">1:100 (10 mm = 1 m)</option>
+                      <option value="1:200">1:200 (5 mm = 1 m)</option>
+                    </select>
+                  </div>
+
+                  {isDirty && (
+                    <button
+                      id="btnApplyPrintSettings"
+                      type="button"
+                      className="btn btn-accent btn-sm"
+                      style={{ width: 'auto' }}
+                      disabled={isSolving}
+                      onClick={onApplyOverrides}
+                    >
+                      {isSolving
+                        ? dict.solvingBtn
+                        : isEl
+                          ? '↻ Εφαρμογή στα Σχέδια'
+                          : '↻ Apply to Drawings'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="export-print-summary mono">
+                  <span className="export-iso-pill">
+                    {activeSheetPaper
+                      ? `E-100..E-103: ISO ${activeSheetPaper.code} (${activeSheetPaper.wMm}×${activeSheetPaper.hMm}mm) · 1:${activeSheetPaper.scaleDenom}`
+                      : 'E-100..E-103: ISO A3 (420×297mm) · 1:50'}
+                  </span>
+                  <span className="export-iso-pill">
+                    {isEl
+                      ? `E-204: ${Math.max(1, design?.din_rail_boards?.length ?? 1)} σελ. A3 (1/πίνακα)`
+                      : `E-204: ${Math.max(1, design?.din_rail_boards?.length ?? 1)}× A3 (1/board)`}
+                  </span>
+                  <span className="export-iso-pill">
+                    {isEl ? 'ΑΗΚ Η.Μ.Υ.: A4 Κάθετο' : 'EAC Form: A4 Portrait'}
+                  </span>
+                  <span className="export-iso-pill">
+                    {isEl ? 'Τεύχος & BOQ: A4 Οριζόντιο' : 'Report & BOQ: A4 Landscape'}
+                  </span>
+                </div>
+              </div>
+
               <div className="deliverables-grid">
                 <div className="deliverable-tile">
-                  <span className="deliv-code mono">12 × A3 PDF</span>
+                  <span className="deliv-code mono">
+                    {activeSheetPaper
+                      ? `ISO ${activeSheetPaper.code} · 1:${activeSheetPaper.scaleDenom} PDF`
+                      : 'ISO A3/A2/A1 PDF'}
+                  </span>
                   <strong>{isEl ? 'Πλήρες Σετ Σχεδίων E-100..E-301' : 'Complete E-100..E-301 Drawing Set'}</strong>
                   <p>
                     {isEl
-                      ? 'Συνδυασμένη κάτοψη, Φωτισμός, Χάρτης Φωτισμού 2D (Lux), Ισχύς, Ασθενή, Χωροταξικό, Μονογραμμικό, Στήλη, Επιλεκτικότητα I-t, Όψεις Πινάκων & Λεπτομέρειες.'
-                      : 'Combined, Lighting, 2D Lux Heatmap, Power, ELV/Fire, Site/Earthing, SLD, Riser, I-t Selectivity, DIN-Rail Board Elevations & Construction Details.'}
+                      ? 'Έτοιμα για εκτύπωση σε ακριβή μετρική κλίμακα (ISO 5457 με περιθώριο 20 mm αριστερά, γραφική κλίμακα & πινακίδα ΕΤΕΚ): E-100..E-104 ανά όροφο, E-201..E-204 (1 σελίδα A3 ανά πίνακα) & E-301.'
+                      : 'Print-ready at exact metric scale (ISO 5457 20 mm left filing margin, graphic scale bar & ETEK title block): per-floor E-100..E-104, E-201..E-204 (1 full A3 page per board) & E-301.'}
                   </p>
                 </div>
                 <div className="deliverable-tile">
                   <span className="deliv-code mono">AutoCAD .DXF</span>
-                  <strong>{isEl ? 'Επεξεργάσιμο Ηλεκτρολογικό CAD' : 'Editable Layered Electrical DXF'}</strong>
+                  <strong>{isEl ? 'Επεξεργάσιμο Ηλεκτρολογικό CAD (Paper Space)' : 'Editable Layered Electrical DXF (Paper Space)'}</strong>
                   <p>
                     {isEl
-                      ? 'Έτοιμο για AutoCAD / BricsCAD με ξεχωριστά επίπεδα CAD φωτισμού, ρευματοδοτών, σωληνώσεων, συμβόλων IEC και ετικετών.'
-                      : 'Ready for AutoCAD / BricsCAD with separate electrical layers for lighting, sockets, conduits, IEC symbols, and annotations.'}
+                      ? 'Έτοιμο για AutoCAD / BricsCAD με Paper Space ISO A3/A2/A1 στην ίδια ακριβή κλίμακα, περιθώριο 20 mm & ξεχωριστά επίπεδα CAD φωτισμού, ισχύος και συμβόλων IEC.'
+                      : 'Ready for AutoCAD / BricsCAD with matching ISO A3/A2/A1 Paper Space layouts at exact true scale, 20 mm filing margin & separated IEC electrical layers.'}
                   </p>
                 </div>
                 <div className="deliverable-tile">
-                  <span className="deliv-code mono">Excel .XLSX</span>
+                  <span className="deliv-code mono">Excel .XLSX (A4)</span>
                   <strong>
                     {isEl
                       ? 'Αναλυτική Προμέτρηση BOQ (Ενότητες 01–10)'
@@ -2285,19 +2419,19 @@ export function ResultsWorkspace({
                   </strong>
                   <p>
                     {isEl
-                      ? 'Δίγλωσση προμέτρηση σε EUR με ΦΠΑ Κύπρου ή κενές τιμές μονάδας για διαγωνισμούς εργολάβων.'
-                      : 'Bilingual EN/EL BOQ in EUR with Cyprus VAT or blank tender rates ready for contractor pricing.'}
+                      ? 'Δίγλωσση προμέτρηση σε EUR με ΦΠΑ Κύπρου ή κενές τιμές μονάδας, ρυθμισμένη για εκτύπωση A4 οριζόντιο (1 σελίδα πλάτος).'
+                      : 'Bilingual EN/EL BOQ in EUR with Cyprus VAT or blank tender rates, pre-configured for A4 Landscape fit-to-1-page-wide printing.'}
                   </p>
                 </div>
                 <div className="deliverable-tile">
                   <span className="deliv-code mono">
-                    {isEl ? 'ΑΗΚ Η.Μ.Υ. 58.18-1' : 'EAC HMY 58.18-1'}
+                    {isEl ? 'ΑΗΚ Η.Μ.Υ. 58.18-1 (A4)' : 'EAC HMY 58.18-1 (A4)'}
                   </span>
                   <strong>{isEl ? 'Έντυπο ΑΗΚ & Τεύχος Υπολογισμών ΕΤΕΚ' : 'EAC Form HMY 58.18-1 & ETEK Report'}</strong>
                   <p>
                     {isEl
-                      ? 'Προσυμπληρωμένο έντυπο αίτησης ΑΗΚ και πλήρες τεύχος υπολογισμών BS 7671 & EN 12464-1.'
-                      : 'Pre-filled Cyprus EAC application form plus full auditable BS 7671 & EN 12464-1 calculation schedules.'}
+                      ? 'Προσυμπληρωμένο έντυπο αίτησης ΑΗΚ σε A4 Κάθετο και πλήρες τεύχος υπολογισμών BS 7671 & EN 12464-1 σε A4 Οριζόντιο.'
+                      : 'Pre-filled Cyprus EAC application form on A4 Portrait plus full auditable BS 7671 & EN 12464-1 calculation schedules on A4 Landscape.'}
                   </p>
                 </div>
               </div>
