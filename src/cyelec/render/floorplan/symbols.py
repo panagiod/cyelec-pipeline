@@ -156,7 +156,22 @@ def _render_iec_switch(
         f'fill="{fill}" stroke="{stroke}" stroke-width="1.45" />'
     ]
     st_up = switch_type.upper()
-    if "2W" in st_up or "INT" in st_up:
+    if "INT" in st_up:
+        # IEC 60617 Intermediate (1G-INT / cross-switch): 4 diagonal opposing stems + ticks
+        for sx_d, sy_d in ((1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, 1.0)):
+            x1, y1 = dx + sx_d * 2.2, dy + sy_d * 2.4
+            x2, y2 = dx + sx_d * 6.8, dy + sy_d * 7.4
+            out.append(
+                f'  <line x1="{x1:.1f}" y1="{y1:.1f}" '
+                f'x2="{x2:.1f}" y2="{y2:.1f}" stroke="{stroke}" stroke-width="1.3" />'
+            )
+            # Short perpendicular tick at tip
+            tx_p, ty_p = -sy_d * 1.8, sx_d * 1.8
+            out.append(
+                f'  <line x1="{x2 - tx_p:.1f}" y1="{y2 - ty_p:.1f}" '
+                f'x2="{x2 + tx_p:.1f}" y2="{y2 + ty_p:.1f}" stroke="{stroke}" stroke-width="1.2" />'
+            )
+    elif "2W" in st_up:
         # Authentic IEC 60617 2-way (αλέ-ρετούρ): opposing angled actuator stems with ticks
         out.append(
             f'  <line x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '

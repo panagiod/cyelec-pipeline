@@ -118,6 +118,11 @@ def _primary_floor_envelope(
             building.sub_boards[0].floor,
         )
         prooms = [r for r in building.rooms if r.floor == pfloor] or building.rooms
+    elif len({r.floor for r in building.rooms}) >= 2:
+        from cyelec.floors import ordered_building_floors, primary_floor_code
+
+        pfloor = primary_floor_code(ordered_building_floors(building))
+        prooms = [r for r in building.rooms if r.floor == pfloor] or building.rooms
     else:
         prooms = building.rooms
     polys = [safe_room_polygon(r.polygon_mm) for r in prooms]

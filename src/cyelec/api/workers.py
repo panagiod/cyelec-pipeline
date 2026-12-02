@@ -313,7 +313,23 @@ async def parse_multifloor_uploads(
 
 
 def render_preview_envelope_sync(tenant_id: str, p2: Phase2DesignResult) -> SolvePreviewEnvelope:
-    """Render all 11 vector preview SVGs (E-100..E-301) for a solved Phase-2 design."""
+    """Render all 11 vector preview SVGs (E-100..E-301) plus per-floor sheets on multi-storey."""
+    from cyelec.floors import ordered_building_floors
+
+    floors = ordered_building_floors(p2.design.building)
+    floor_sheets: dict[str, dict[str, str]] = {}
+    if len(floors) >= 2:
+        for flr in floors:
+            floor_sheets[flr] = {
+                "combined": render_floorplan_svg(p2, discipline="combined", floor=flr),
+                "lighting": render_floorplan_svg(p2, discipline="lighting", floor=flr),
+                "heatmap": render_floorplan_svg(
+                    p2, discipline="lighting", show_lux_heatmap=True, floor=flr
+                ),
+                "power": render_floorplan_svg(p2, discipline="power", floor=flr),
+                "elv": render_floorplan_svg(p2, discipline="elv", floor=flr),
+            }
+
     return SolvePreviewEnvelope(
         tenant_id=tenant_id,
         result=p2,
@@ -328,6 +344,8 @@ def render_preview_envelope_sync(tenant_id: str, p2: Phase2DesignResult) -> Solv
         selectivity_svg=render_selectivity_curves_svg(p2.design),
         boards_svg=render_board_designs_svg(p2),
         details_svg=render_details_notes_svg(p2),
+        floors=floors,
+        floor_sheets=floor_sheets,
     )
 
 

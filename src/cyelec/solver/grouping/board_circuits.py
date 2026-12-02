@@ -35,8 +35,17 @@ def _build_board_lighting_circuits(
     overrides: DesignOverrides | None,
     next_id: list[int],
     is_commercial: bool,
+    exclude_lighting_room_ids: set[str] | None = None,
 ) -> list[CircuitSpec]:
     """Build BS 7671 Reg 314.1 split lighting circuits for a single board."""
+    light_rooms = (
+        [r for r in rooms if r.id not in exclude_lighting_room_ids]
+        if exclude_lighting_room_ids
+        else rooms
+    )
+    if not light_rooms:
+        return []
+
     tmpl_std = standards.room_templates
     defaults = tmpl_std.circuit_defaults
     eac_std = standards.eac_rules
@@ -47,7 +56,7 @@ def _build_board_lighting_circuits(
     lighting_w: dict[str, float] = {}
     day_rooms: list[Room] = []
     night_rooms: list[Room] = []
-    for room in rooms:
+    for room in light_rooms:
         rt = tmpl_std.rooms[room.normalized_type]
         est_w = max(room.area_m2 * rt.lighting_w_per_m2, rt.min_lighting_points * 40.0)
         lighting_w[room.id] = round(est_w, 1)
@@ -56,10 +65,10 @@ def _build_board_lighting_circuits(
         else:
             night_rooms.append(room)
 
-    if (not day_rooms or not night_rooms) and len(rooms) >= 2:
-        midpoint = math.ceil(len(rooms) / 2)
-        day_rooms = rooms[:midpoint]
-        night_rooms = rooms[midpoint:]
+    if (not day_rooms or not night_rooms) and len(light_rooms) >= 2:
+        midpoint = math.ceil(len(light_rooms) / 2)
+        day_rooms = light_rooms[:midpoint]
+        night_rooms = light_rooms[midpoint:]
 
     primary_light_lbl = (
         "Lighting - General / Task Zone" if is_commercial else "Lighting - Day / Living Zone"
@@ -505,6 +514,7 @@ def _generate_board_circuits(
     emitted_keys: set[str],
     is_commercial: bool = False,
     use_central_comm_hvac: bool = False,
+    exclude_lighting_room_ids: set[str] | None = None,
 ) -> list[CircuitSpec]:
     """Generate lighting, socket ring, split A/C, and appliance circuits for one board."""
     circuits = _build_board_lighting_circuits(
@@ -516,6 +526,7 @@ def _generate_board_circuits(
         overrides=overrides,
         next_id=next_id,
         is_commercial=is_commercial,
+        exclude_lighting_room_ids=exclude_lighting_room_ids,
     )
     circuits.extend(
         _build_board_socket_circuits(

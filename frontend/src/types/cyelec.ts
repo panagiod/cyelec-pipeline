@@ -443,6 +443,8 @@ export interface SolvePreviewEnvelope {
   selectivity_svg: string
   boards_svg: string
   details_svg: string
+  floors?: string[]
+  floor_sheets?: Record<string, Record<string, string>>
 }
 
 export type PlanSheet = 'combined' | 'lighting' | 'heatmap' | 'power' | 'elv'

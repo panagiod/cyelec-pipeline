@@ -274,7 +274,8 @@ def _render_placed_devices_and_tags(
 
     # 8b. Place Room Bilingual Titles + Area via LabelLayoutEngine (avoiding DB1, badges & lights!)
     lang = ctx.result.design.report_language
-    for room in building.rooms:
+    label_rooms = ctx.visible_rooms if ctx.visible_rooms is not None else building.rooms
+    for room in label_rooms:
         c = room.centroid_mm()
         cx, cy = tx(c.x_mm), ty(c.y_mm)
         r_xs = [tx(p.x_mm) for p in room.polygon_mm]

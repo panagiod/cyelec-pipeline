@@ -55,6 +55,8 @@ interface ResultsWorkspaceProps {
   onCadDrawerChange: (mode: CadDrawerMode) => void
   planSheet: PlanSheet
   onPlanSheetChange: (sheet: PlanSheet) => void
+  activeFloor?: string
+  onActiveFloorChange?: (floor: string) => void
   blueprintCrossCheck?: BlueprintCrossCheckSnapshot | null
   overrides: CadOverridesState
   pendingEditsCount: number
@@ -142,6 +144,8 @@ export function ResultsWorkspace({
   onCadDrawerChange,
   planSheet,
   onPlanSheetChange,
+  activeFloor = 'ALL',
+  onActiveFloorChange,
   blueprintCrossCheck = null,
   overrides,
   pendingEditsCount,
@@ -263,8 +267,56 @@ export function ResultsWorkspace({
     }
   })()
 
+  const availableFloors = (() => {
+    if (!data?.floors || !data.floor_sheets) return []
+    const valid = data.floors.filter((f) => Boolean(data.floor_sheets?.[f]))
+    return valid.length >= 2 ? valid : []
+  })()
+
+  const effectiveFloor =
+    availableFloors.length >= 2 && activeFloor !== 'ALL' && data?.floor_sheets?.[activeFloor]
+      ? activeFloor
+      : 'ALL'
+
+  const formatFloorPillName = (flr: string): string => {
+    const code = flr.toUpperCase()
+    if (code === 'B1') return isEl ? 'B1 · Υπόγειο' : 'B1 · Basement'
+    if (code === 'B2') return isEl ? 'B2 · Υπόγειο 2' : 'B2 · Basement 2'
+    if (code === 'GF') return isEl ? 'GF · Ισόγειο' : 'GF · Ground Floor'
+    if (code === 'M') return isEl ? 'M · Μεσοπάτωμα' : 'M · Mezzanine'
+    if (code === '1F') return isEl ? '1F · 1ος Όροφος' : '1F · First Floor'
+    if (code === '2F') return isEl ? '2F · 2ος Όροφος' : '2F · Second Floor'
+    if (code === '3F') return isEl ? '3F · 3ος Όροφος' : '3F · Third Floor'
+    if (code === 'RF') return isEl ? 'RF · Δώμα' : 'RF · Roof'
+    return code
+  }
+
+  const floorStats = (() => {
+    const map = new Map<string, { rooms: number; areaM2: number }>()
+    for (const r of design?.building.rooms ?? []) {
+      const cur = map.get(r.floor) ?? { rooms: 0, areaM2: 0 }
+      cur.rooms += 1
+      cur.areaM2 += r.area_m2
+      map.set(r.floor, cur)
+    }
+    return map
+  })()
+
+  const stairFloors = (() => {
+    const s = new Set<string>()
+    for (const r of design?.building.rooms ?? []) {
+      if (r.normalized_type === 'stairwell') s.add(r.floor)
+    }
+    return availableFloors.filter((f) => s.has(f))
+  })()
+  const hasLinkedStairwell = stairFloors.length >= 2
+
   const activeDrawingSvg = (() => {
     if (!data) return ''
+    if (effectiveFloor !== 'ALL') {
+      const flrSvg = data.floor_sheets?.[effectiveFloor]?.[planSheet]
+      if (flrSvg) return flrSvg
+    }
     switch (planSheet) {
       case 'lighting':
         return data.lighting_svg
@@ -440,35 +492,36 @@ export function ResultsWorkspace({
     ],
   ]
 
+  const flrCodeSfx = effectiveFloor !== 'ALL' ? `-${effectiveFloor}` : ''
   const planSheetDefs: Array<[PlanSheet, string, string, string]> = [
     [
       'combined',
       'btnSheetCombined',
-      'E-100 Combined',
+      `E-100${flrCodeSfx} Combined`,
       isEl ? 'Όλα τα συστήματα σε 1 κάτοψη: φωτισμός, ισχύς, A/C, ασθενή & ζώνες λουτρού.' : 'All electrical disciplines together: lighting, power, HVAC, ELV & wet zones.',
     ],
     [
       'lighting',
       'btnSheetLighting',
-      'E-101 Lighting',
+      `E-101${flrCodeSfx} Lighting`,
       isEl ? 'Φωτιστικά LED, φωτιστικά ασφαλείας, διακόπτες & τόξα ελέγχου.' : 'LED luminaires, emergency lighting, wall switches & curved switch-drop arcs.',
     ],
     [
       'heatmap',
       'btnSheetHeatmap',
-      'E-101 Lux Heatmap',
+      `E-101${flrCodeSfx} Lux Heatmap`,
       isEl ? 'Χάρτης φωτεινότητας επιπέδου εργασίας (50–500+ lx) με κλίμακα EN 12464-1.' : '2D working-plane illuminance grid (50–500+ lx) verified against EN 12464-1.',
     ],
     [
       'power',
       'btnSheetPower',
-      'E-102 Power',
+      `E-102${flrCodeSfx} Power`,
       isEl ? 'Ρευματοδότες 13A, συσκευές κουζίνας, απομονωτές A/C & ζώνες 3.0m.' : '13A sockets, kitchen FCUs, A/C isolators, EV wallbox & Sec 701 wet zones.',
     ],
     [
       'elv',
       'btnSheetElv',
-      'E-103 ELV',
+      `E-103${flrCodeSfx} ELV`,
       isEl ? 'Δίκτυο Cat6 RJ45, Wi-Fi AP, TV, θυροτηλεόραση & πυρανίχνευση.' : 'Cat6 RJ45 outlets, PoE Wi-Fi APs, TV, intercom & BS 5839 fire detection.',
     ],
   ]
@@ -983,6 +1036,76 @@ export function ResultsWorkspace({
       {/* STAGE 2: Full-Bleed Interactive Floorplan CAD Studio + Focused Collapsible CAD Drawer */}
       {isStage2Page && data && (
         <div className="surface-card cad-studio-card">
+          {activeTab === 'drawings' && availableFloors.length >= 2 && (
+            <div
+              id="floorPlanBar"
+              className="floor-plan-bar"
+              role="tablist"
+              aria-label={isEl ? 'Επιλογή Ορόφου Κάτοψης' : 'Dedicated Floor Plan Selector'}
+            >
+              <div className="floor-plan-bar-left">
+                <span className="floor-bar-kicker">
+                  {isEl ? 'ΚΑΤΟΨΕΙΣ ΟΡΟΦΩΝ' : 'FLOOR PLANS'}
+                </span>
+                {availableFloors.map((flr) => {
+                  const st = floorStats.get(flr)
+                  const isActive = effectiveFloor === flr
+                  return (
+                    <button
+                      key={flr}
+                      id={`floorBtn_${flr}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className={`floor-pill ${isActive ? 'active' : ''}`}
+                      onClick={() => onActiveFloorChange?.(flr)}
+                    >
+                      <span>{formatFloorPillName(flr)}</span>
+                      {st && (
+                        <span className="floor-pill-meta mono">
+                          {st.rooms}r · {st.areaM2.toFixed(0)} m²
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+                <button
+                  id="floorBtn_ALL"
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveFloor === 'ALL'}
+                  className={`floor-pill ${effectiveFloor === 'ALL' ? 'active' : ''}`}
+                  onClick={() => onActiveFloorChange?.('ALL')}
+                >
+                  {isEl ? 'Όλοι οι Όροφοι' : 'All Floors'}
+                </button>
+              </div>
+              {hasLinkedStairwell && (
+                <RichTooltip
+                  title={
+                    isEl
+                      ? 'Κοινό Κύκλωμα Κλιμακοστασίου (BS 7671 Καν. 314.1)'
+                      : 'Shared Cross-Floor Stairwell Circuit (BS 7671 Reg. 314.1)'
+                  }
+                  badge={stairFloors.length >= 3 ? '1G2W + 1G-INT' : '1G2W αλέ-ρετούρ'}
+                  description={
+                    isEl
+                      ? `Το κλιμακοστάσιο (${stairFloors.join('–')}) τροφοδοτείται από ΕΝΑ κύριο πίνακα με διακόπτες αλέ-ρετούρ/μεσαίους, φωτιστικό ασφαλείας BS 5266 (EM), ανιχνευτή καπνού BS 5839 (SD) και 0 πρίζες στα σκαλοπάτια.`
+                      : `Stairwell across ${stairFloors.join('–')} is fed from ONE distribution board with cross-floor 2-way/intermediate switching, BS 5266 emergency lighting (EM), BS 5839 smoke detection (SD), and 0 tread sockets.`
+                  }
+                  side="bottom"
+                >
+                  <span id="stairLinkChip" className="stair-link-chip">
+                    ⇅{' '}
+                    {isEl
+                      ? `Κλιμακοστάσιο ${stairFloors.join('–')} (${stairFloors.length >= 3 ? '1G2W+INT' : '1G2W'})`
+                      : `Stairwell ${stairFloors.join('–')} (${stairFloors.length >= 3 ? '1G2W+INT' : '1G2W'})`}
+                  </span>
+                </RichTooltip>
+              )}
+            </div>
+          )}
+
           <div className="sub-bar" role="tablist" aria-label="Electrical Plan Sheets">
             <div className="sub-bar-group">
               {planSheetDefs.map(([sh, btnId, lbl, tipDesc]) => (
@@ -1293,14 +1416,14 @@ export function ResultsWorkspace({
 
               const floorplanExportTitle =
                 planSheet === 'lighting'
-                  ? 'E-101 Lighting Layout'
+                  ? `E-101${flrCodeSfx} Lighting Layout`
                   : planSheet === 'heatmap'
-                    ? 'E-101 2D Lux Heatmap'
+                    ? `E-101${flrCodeSfx} 2D Lux Heatmap`
                     : planSheet === 'power'
-                      ? 'E-102 Power Layout'
+                      ? `E-102${flrCodeSfx} Power Layout`
                       : planSheet === 'elv'
-                        ? 'E-103 ELV Fire Layout'
-                        : 'E-100 Combined Layout'
+                        ? `E-103${flrCodeSfx} ELV Fire Layout`
+                        : `E-100${flrCodeSfx} Combined Layout`
 
               const drawingViewer = (
                 <SvgSheetViewer

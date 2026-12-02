@@ -278,11 +278,17 @@ def _place_site_meter_and_earth_pit(
     """Place EAC Meter Cabinet & TT Earth Inspection Pit site markers on exterior boundary."""
     # 6. EAC Meter Cabinet & TT Earth Inspection Pit Site Markers on exterior wall nearest DB
     if building.rooms:
-        if building.sub_boards:
-            primary_floor = next(
-                (sb.floor for sb in building.sub_boards if sb.floor == "GF"),
-                building.sub_boards[0].floor,
-            )
+        distinct_flrs = {r.floor for r in building.rooms}
+        if building.sub_boards or len(distinct_flrs) >= 2:
+            from cyelec.floors import ordered_building_floors, primary_floor_code
+
+            if building.sub_boards:
+                primary_floor = next(
+                    (sb.floor for sb in building.sub_boards if sb.floor == "GF"),
+                    building.sub_boards[0].floor,
+                )
+            else:
+                primary_floor = primary_floor_code(ordered_building_floors(building))
             primary_rooms = [
                 r for r in building.rooms if r.floor == primary_floor
             ] or building.rooms

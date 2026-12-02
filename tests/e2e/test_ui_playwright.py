@@ -238,18 +238,27 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             arg=prev_st,
             timeout=45000,
         )
+        # Dedicated Per-Floor Plan Switcher (multi-storey villa defaults to GF)
+        assert page.locator("#floorPlanBar").is_visible()
+        assert page.locator("#floorBtn_GF").get_attribute("aria-selected") == "true"
         page.click("button[data-zoom='in']")
         assert (page.locator("#zoomLbl_floorplanSvg").text_content() or "") == "125%"
         page.click("button:has-text('Fullscreen')")
         assert page.locator("#fsModal").is_visible()
         assert (page.locator("#fsModal .fs-hdr strong").text_content() or "").strip() == (
-            "E-100 Combined Layout"
+            "E-100-GF Combined Layout"
         )
         page.keyboard.press("Escape")
         assert page.locator("#fsModal").count() == 0
         with page.expect_download(timeout=15000) as svg_dl:
             page.click("#resultsSection button:has-text('Save SVG')")
-        assert svg_dl.value.suggested_filename == "E-100_Combined_Layout.svg"
+        assert svg_dl.value.suggested_filename == "E-100-GF_Combined_Layout.svg"
+        # Switch to dedicated First Floor (1F) sheet, then All Floors overview
+        page.click("#floorBtn_1F")
+        assert page.locator("#floorBtn_1F").get_attribute("aria-selected") == "true"
+        assert page.locator("#floorplanSvg svg").get_attribute("data-floor") == "1F"
+        page.click("#floorBtn_ALL")
+        assert page.locator("#floorBtn_ALL").get_attribute("aria-selected") == "true"
 
         # 5. E-104 Site (Stage 2) + E-201, E-202, E-204, E-301 (Stage 3) & white header CSS check
         page.click("#tabSite")

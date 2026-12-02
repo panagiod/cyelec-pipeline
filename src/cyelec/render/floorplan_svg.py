@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import math
 
-from cyelec.models.spatial import Phase2DesignResult
+from cyelec.floors import (
+    floor_display_name,
+    ordered_building_floors,
+    primary_floor_code,
+    safe_floor_slug,
+)
+from cyelec.models.building import BuildingModel, Point2D, Room
+from cyelec.models.spatial import Phase2DesignResult, PlacedDevice
 from cyelec.render.floorplan.canvas import (
     _FloorplanCanvas,
     _render_rooms_wet_zones_and_furniture,
@@ -27,19 +34,162 @@ from cyelec.render.text_fit import (
 )
 
 
+def _dist_to_bbox(px: float, py: float, bbox: tuple[float, float, float, float]) -> float:
+    """Euclidean distance from point (px, py) to axis-aligned bounding box (0 if inside)."""
+    x0, y0, x1, y1 = bbox
+    dx = (x0 - px) if px < x0 else ((px - x1) if px > x1 else 0.0)
+    dy = (y0 - py) if py < y0 else ((py - y1) if py > y1 else 0.0)
+    return math.hypot(dx, dy)
+
+
+def _compute_floor_bboxes(rooms: list[Room]) -> dict[str, tuple[float, float, float, float]]:
+    """Compute (minx, miny, maxx, maxy) mm bounding box for each distinct floor."""
+    by_flr: dict[str, list[Point2D]] = {}
+    for r in rooms:
+        by_flr.setdefault(r.floor, []).extend(r.polygon_mm)
+    return {
+        flr: (
+            min(p.x_mm for p in pts),
+            min(p.y_mm for p in pts),
+            max(p.x_mm for p in pts),
+            max(p.y_mm for p in pts),
+        )
+        for flr, pts in by_flr.items()
+        if pts
+    }
+
+
+def _nearest_floor_for_point(
+    px: float,
+    py: float,
+    flr_bboxes: dict[str, tuple[float, float, float, float]],
+    primary_flr: str,
+) -> str:
+    """Assign a 2D point to the nearest floor bbox, breaking ties toward primary_flr."""
+    best_flr = primary_flr
+    best_d = float("inf")
+    for flr, bbox in flr_bboxes.items():
+        d = _dist_to_bbox(px, py, bbox)
+        if d < best_d - 1e-3 or (abs(d - best_d) <= 1e-3 and flr == primary_flr):
+            best_d = d
+            best_flr = flr
+    return best_flr
+
+
+def _segment_belongs_to_floor(
+    p0: Point2D,
+    p1: Point2D,
+    target_floor: str,
+    flr_bboxes: dict[str, tuple[float, float, float, float]],
+) -> bool:
+    """Return True if a wall or CAD underlay line belongs spatially to target_floor."""
+    target_bbox = flr_bboxes.get(target_floor)
+    if target_bbox is None:
+        return True
+    mx = (p0.x_mm + p1.x_mm) * 0.5
+    my = (p0.y_mm + p1.y_mm) * 0.5
+    d_self = _dist_to_bbox(mx, my, target_bbox)
+    if d_self > 1500.0:
+        return False
+    other_d = min(
+        (_dist_to_bbox(mx, my, bb) for flr, bb in flr_bboxes.items() if flr != target_floor),
+        default=float("inf"),
+    )
+    return d_self <= other_d + 1e-3
+
+
+def _resolve_visible_boards(
+    building: BuildingModel,
+    target_floor: str,
+    flr_bboxes: dict[str, tuple[float, float, float, float]],
+    primary_flr: str,
+) -> set[str]:
+    """Return IDs of distribution boards (MDB / DB1 / Sub-DB) physically located on target_floor."""
+    vis: set[str] = set()
+    db_in_sub = False
+    for sb in building.sub_boards:
+        if sb.board_id == building.db_anchor.id:
+            db_in_sub = True
+        if sb.floor == target_floor:
+            vis.add(sb.board_id)
+    if not db_in_sub:
+        anchor_flr = _nearest_floor_for_point(
+            building.db_anchor.location_mm.x_mm,
+            building.db_anchor.location_mm.y_mm,
+            flr_bboxes,
+            primary_flr,
+        )
+        if anchor_flr == target_floor:
+            vis.add(building.db_anchor.id)
+    return vis
+
+
+def _format_per_floor_sheet_title(base_title: str, floor: str, floor_human: str) -> str:
+    """Insert ISO/ETEK floor code into sheet header (e.g. 'E-101-GF ... — Ground Floor')."""
+    slug = safe_floor_slug(floor)
+    parts = base_title.split(" ", 1)
+    if len(parts) == 2 and parts[0].startswith("E-"):
+        return f"{parts[0]}-{slug} {parts[1]} — {floor_human}"
+    return f"{base_title} — {floor_human}"
+
+
 def render_floorplan_svg(
     result: Phase2DesignResult,
     *,
     discipline: SvgDiscipline = "combined",
     show_lux_heatmap: bool = False,
+    floor: str | None = None,
 ) -> str:
-    """Render AutoCAD-grade architectural floorplan + discipline electrical overlay as SVG."""
+    """Render AutoCAD-grade architectural floorplan + discipline electrical overlay as SVG.
+
+    When ``floor`` is specified (e.g. ``"GF"``, ``"1F"``, ``"B1"``), renders a dedicated full-scale
+    ISO/ETEK electrical plan strictly scoped to that storey with zero cross-floor bleed-through.
+    """
     building = result.design.building
     spatial = result.spatial
     eac = result.design.eac_compliance
     lang = result.design.report_language
 
-    all_pts = [p for r in building.rooms for p in r.polygon_mm]
+    room_floor: dict[str, str] = {r.id: r.floor for r in building.rooms}
+    all_floors = ordered_building_floors(building)
+    primary_flr = primary_floor_code(all_floors)
+    flr_bboxes = _compute_floor_bboxes(building.rooms)
+
+    # Resolve floor-scoped vs full-building geometry collections
+    active_floor: str | None = None
+    visible_rooms: list[Room] = building.rooms
+    visible_room_ids: set[str] | None = None
+    visible_walls = None
+    visible_doors = None
+    visible_windows = None
+    visible_wet_zones = None
+    visible_underlay_lines = None
+    visible_board_ids: set[str] | None = None
+
+    if floor is not None:
+        matched_rooms = [r for r in building.rooms if r.floor == floor]
+        if matched_rooms:
+            active_floor = floor
+            visible_rooms = matched_rooms
+            visible_room_ids = {r.id for r in visible_rooms}
+            visible_wet_zones = [wz for wz in spatial.wet_zones if wz.room_id in visible_room_ids]
+            visible_doors = [d for d in building.doors if d.room_id in visible_room_ids]
+            visible_windows = [w for w in building.windows if w.room_id in visible_room_ids]
+            visible_walls = [
+                w
+                for w in building.walls
+                if _segment_belongs_to_floor(w.start, w.end, active_floor, flr_bboxes)
+            ]
+            visible_underlay_lines = [
+                (p0, p1)
+                for p0, p1 in building.arch_underlay_lines
+                if _segment_belongs_to_floor(p0, p1, active_floor, flr_bboxes)
+            ]
+            visible_board_ids = _resolve_visible_boards(
+                building, active_floor, flr_bboxes, primary_flr
+            )
+
+    all_pts = [p for r in visible_rooms for p in r.polygon_mm]
     if not all_pts:
         return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"></svg>'
 
@@ -49,15 +199,33 @@ def render_floorplan_svg(
     maxy = max(p.y_mm for p in all_pts)
 
     if discipline == "lighting":
-        active_devices = [d for d in spatial.devices if d.device_type in _LIGHTING_TYPES]
+        disc_devices = [d for d in spatial.devices if d.device_type in _LIGHTING_TYPES]
     elif discipline == "power":
-        active_devices = [d for d in spatial.devices if d.device_type in _POWER_TYPES]
+        disc_devices = [d for d in spatial.devices if d.device_type in _POWER_TYPES]
     elif discipline == "elv":
-        active_devices = [d for d in spatial.devices if d.device_type in _ELV_TYPES]
+        disc_devices = [d for d in spatial.devices if d.device_type in _ELV_TYPES]
     else:
-        active_devices = [
+        disc_devices = [
             d for d in spatial.devices if d.device_type in (_LIGHTING_TYPES | _POWER_TYPES)
         ]
+
+    if active_floor is not None and visible_room_ids is not None:
+        active_devices: list[PlacedDevice] = []
+        for dev in disc_devices:
+            if dev.room_id in room_floor:
+                if dev.room_id in visible_room_ids:
+                    active_devices.append(dev)
+            else:
+                dev_flr = _nearest_floor_for_point(
+                    dev.location_mm.x_mm,
+                    dev.location_mm.y_mm,
+                    flr_bboxes,
+                    primary_flr,
+                )
+                if dev_flr == active_floor:
+                    active_devices.append(dev)
+    else:
+        active_devices = disc_devices
 
     # Expand bounds so exterior devices (Meter, Earth Pit, CCTV, Gate, EV, Pool) fit cleanly
     for dev in active_devices:
@@ -65,6 +233,19 @@ def render_floorplan_svg(
         maxx = max(maxx, dev.location_mm.x_mm + 350.0)
         miny = min(miny, dev.location_mm.y_mm - 350.0)
         maxy = max(maxy, dev.location_mm.y_mm + 350.0)
+
+    if visible_board_ids is not None:
+        if building.db_anchor.id in visible_board_ids:
+            minx = min(minx, building.db_anchor.location_mm.x_mm - 350.0)
+            maxx = max(maxx, building.db_anchor.location_mm.x_mm + 350.0)
+            miny = min(miny, building.db_anchor.location_mm.y_mm - 350.0)
+            maxy = max(maxy, building.db_anchor.location_mm.y_mm + 350.0)
+        for sb in building.sub_boards:
+            if sb.board_id in visible_board_ids:
+                minx = min(minx, sb.location_mm.x_mm - 350.0)
+                maxx = max(maxx, sb.location_mm.x_mm + 350.0)
+                miny = min(miny, sb.location_mm.y_mm - 350.0)
+                maxy = max(maxy, sb.location_mm.y_mm + 350.0)
 
     span_x = max(1000.0, maxx - minx)
     span_y = max(1000.0, maxy - miny)
@@ -86,6 +267,9 @@ def render_floorplan_svg(
         )
     )
     sheet_title = t(sheet_key, lang)
+    if active_floor is not None:
+        floor_human = floor_display_name(active_floor, lang)
+        sheet_title = _format_per_floor_sheet_title(sheet_title, active_floor, floor_human)
     # Full-length title band: wrap (never truncate) the title + project name and subtitle.
     title_max_w = svg_w - pad_left - 24.0
     title_lines, title_fs = fit_text_lines(
@@ -96,23 +280,44 @@ def render_floorplan_svg(
         min_font_px=11.0,
         bold=True,
     )
-    sub_txt = t_pair(
-        (
-            f"Area: {building.total_floor_area_m2:.1f} m² | "
-            f"Profile: {eac.eac_profile.value} "
-            f"(Bath excl: {eac.bathroom_socket_exclusion_m:.1f} m) | "
-            f"Points: {len(active_devices)} | "
-            f"Total Conduit: {spatial.total_conduit_m:.1f} m"
-        ),
-        (
-            f"Εμβαδόν: {building.total_floor_area_m2:.1f} m² | "
-            f"Πρότυπο: {eac.eac_profile.value} "
-            f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
-            f"Σημεία: {len(active_devices)} | "
-            f"Σωλήνωση: {spatial.total_conduit_m:.1f} m"
-        ),
-        lang,
-    )
+    if active_floor is not None:
+        flr_area_m2 = sum(r.area_m2 for r in visible_rooms)
+        tot_area_m2 = building.total_floor_area_m2
+        sub_txt = t_pair(
+            (
+                f"Floor Area: {flr_area_m2:.1f} m² (Building: {tot_area_m2:.1f} m²) | "
+                f"Rooms: {len(visible_rooms)} | "
+                f"Profile: {eac.eac_profile.value} "
+                f"(Bath excl: {eac.bathroom_socket_exclusion_m:.1f} m) | "
+                f"Floor Points: {len(active_devices)}"
+            ),
+            (
+                f"Εμβαδόν Ορόφου: {flr_area_m2:.1f} m² (Σύνολο: {tot_area_m2:.1f} m²) | "
+                f"Χώροι: {len(visible_rooms)} | "
+                f"Πρότυπο: {eac.eac_profile.value} "
+                f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
+                f"Σημεία Ορόφου: {len(active_devices)}"
+            ),
+            lang,
+        )
+    else:
+        sub_txt = t_pair(
+            (
+                f"Area: {building.total_floor_area_m2:.1f} m² | "
+                f"Profile: {eac.eac_profile.value} "
+                f"(Bath excl: {eac.bathroom_socket_exclusion_m:.1f} m) | "
+                f"Points: {len(active_devices)} | "
+                f"Total Conduit: {spatial.total_conduit_m:.1f} m"
+            ),
+            (
+                f"Εμβαδόν: {building.total_floor_area_m2:.1f} m² | "
+                f"Πρότυπο: {eac.eac_profile.value} "
+                f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
+                f"Σημεία: {len(active_devices)} | "
+                f"Σωλήνωση: {spatial.total_conduit_m:.1f} m"
+            ),
+            lang,
+        )
     sub_lines = wrap_text_to_width(sub_txt, title_max_w, 9.8)
     title_lh = title_fs * 1.2
     sub_y0 = 26.0 + (len(title_lines) - 1) * title_lh + 16.0
@@ -132,7 +337,6 @@ def render_floorplan_svg(
     )
     layout = LabelLayoutEngine(canvas_bounds)
 
-    room_floor: dict[str, str] = {r.id: r.floor for r in building.rooms}
     board_mm_by_id: dict[str, tuple[float, float]] = {
         building.db_anchor.id: (
             building.db_anchor.location_mm.x_mm,
@@ -144,10 +348,11 @@ def render_floorplan_svg(
         board_mm_by_id[sb.board_id] = (sb.location_mm.x_mm, sb.location_mm.y_mm)
         board_id_by_floor[sb.floor] = sb.board_id
 
+    floor_attr = f' data-floor="{_esc(active_floor)}"' if active_floor is not None else ""
     parts: list[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         (
-            f'<svg xmlns="http://www.w3.org/2000/svg" class="cy-plan" '
+            f'<svg xmlns="http://www.w3.org/2000/svg" class="cy-plan"{floor_attr} '
             f'viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" '
             f'data-minx="{minx:.2f}" data-maxy="{maxy:.2f}" '
             f'data-scale="{scale:.6f}" data-pad-left="{pad_left:.2f}" '
@@ -211,6 +416,15 @@ def render_floorplan_svg(
         canvas_bounds=canvas_bounds,
         layout=layout,
         parts=parts,
+        floor_filter=active_floor,
+        visible_rooms=visible_rooms if active_floor is not None else None,
+        visible_room_ids=visible_room_ids,
+        visible_walls=visible_walls,
+        visible_doors=visible_doors,
+        visible_windows=visible_windows,
+        visible_wet_zones=visible_wet_zones,
+        visible_underlay_lines=visible_underlay_lines,
+        visible_board_ids=visible_board_ids,
     )
     _render_rooms_wet_zones_and_furniture(ctx)
     _render_walls_windows_and_doors(ctx)

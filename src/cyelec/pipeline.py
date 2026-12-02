@@ -1240,6 +1240,56 @@ def export_phase3_deliverables(
     floorplan_svg_path.write_text(floorplan_svg_text, encoding="utf-8")
     outputs["floorplan_svg"] = floorplan_svg_path
 
+    # Dedicated Per-Floor Electrical Plans (ISO 128 / ETEK: E-100-GF, E-101-1F, etc.)
+    from cyelec.floors import ordered_building_floors, safe_floor_slug
+
+    distinct_floors = ordered_building_floors(result.design.building)
+    per_floor_pdf_targets: list[tuple[str, Path, str]] = []
+    if len(distinct_floors) >= 2:
+        for flr in distinct_floors:
+            slug = safe_floor_slug(flr)
+            slug_l = slug.lower()
+            flr_e100 = out_dir / f"E100_combined_{slug}.svg"
+            flr_e100.write_text(
+                render_floorplan_svg(result, discipline="combined", floor=flr), encoding="utf-8"
+            )
+            outputs[f"e100_combined_{slug_l}_svg"] = flr_e100
+
+            flr_e101 = out_dir / f"E101_lighting_{slug}.svg"
+            flr_e101.write_text(
+                render_floorplan_svg(result, discipline="lighting", floor=flr), encoding="utf-8"
+            )
+            outputs[f"e101_lighting_{slug_l}_svg"] = flr_e101
+
+            flr_e101_hm = out_dir / f"E101_lighting_heatmap_{slug}.svg"
+            flr_e101_hm.write_text(
+                render_floorplan_svg(
+                    result, discipline="lighting", show_lux_heatmap=True, floor=flr
+                ),
+                encoding="utf-8",
+            )
+            outputs[f"e101_lighting_heatmap_{slug_l}_svg"] = flr_e101_hm
+
+            flr_e102 = out_dir / f"E102_power_{slug}.svg"
+            flr_e102.write_text(
+                render_floorplan_svg(result, discipline="power", floor=flr), encoding="utf-8"
+            )
+            outputs[f"e102_power_{slug_l}_svg"] = flr_e102
+
+            flr_e103 = out_dir / f"E103_elv_{slug}.svg"
+            flr_e103.write_text(
+                render_floorplan_svg(result, discipline="elv", floor=flr), encoding="utf-8"
+            )
+            outputs[f"e103_elv_{slug_l}_svg"] = flr_e103
+
+            per_floor_pdf_targets.extend(
+                [
+                    (f"e101_lighting_{slug_l}_pdf", flr_e101, f"E101_lighting_{slug}.pdf"),
+                    (f"e102_power_{slug_l}_pdf", flr_e102, f"E102_power_{slug}.pdf"),
+                    (f"e103_elv_{slug_l}_pdf", flr_e103, f"E103_elv_{slug}.pdf"),
+                ]
+            )
+
     # E-104 Site Works, Underground Trenching, Earthing & IEC 62305-2 LPS
     site_out = export_site_plan_deliverables(result, out_dir)
     outputs.update(site_out)
@@ -1308,15 +1358,17 @@ def export_phase3_deliverables(
         if pack_pdf is not None:
             outputs["eac_pack_pdf"] = pack_pdf
         # Printable A3 landscape PDF drawing sheets for site electrician & EAC filing
-        for key, src_svg, out_name in (
+        pdf_targets: list[tuple[str, Path, str]] = [
             ("e101_lighting_pdf", e101_svg_path, "E101_lighting_layout.pdf"),
             ("e102_power_pdf", e102_svg_path, "E102_power_layout.pdf"),
             ("e103_elv_pdf", e103_svg_path, "E103_elv_layout.pdf"),
+            *per_floor_pdf_targets,
             ("e104_site_pdf", site_out["e104_site_svg"], "E104_site_earthing_plan.pdf"),
             ("e201_sld_pdf", e201_svg_path, "E201_single_line_diagram.pdf"),
             ("e202_riser_pdf", riser_out["e202_riser_svg"], "E202_riser_and_db_layout.pdf"),
             ("e301_details_pdf", details_out["e301_details_svg"], "E301_details_notes.pdf"),
-        ):
+        ]
+        for key, src_svg, out_name in pdf_targets:
             pdf_p, _ = export_svg_sheet_to_pdf(src_svg, out_dir / out_name)
             if pdf_p is not None:
                 outputs[key] = pdf_p

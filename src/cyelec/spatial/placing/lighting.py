@@ -10,6 +10,7 @@ from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
+from cyelec.floors import StairwellFloorLink
 from cyelec.knowledge import load_knowledge_db
 from cyelec.models.building import (
     BuildingModel,
@@ -278,6 +279,7 @@ def _place_room_luminaires(
     flags: list[ReviewFlag],
     *,
     is_commercial: bool = False,
+    stair_link: StairwellFloorLink | None = None,
 ) -> _RoomLightingOutcome:
     """Place ceiling luminaires, uniformity fills, pendants, sconces, mirror lights & fans."""
     kb = load_knowledge_db()
@@ -335,7 +337,11 @@ def _place_room_luminaires(
             )
             else room.ceiling_height_mm
         )
-        grp = "b" if (is_large_split and idx > split_idx) else "a"
+        grp = (
+            "s"
+            if stair_link is not None
+            else ("b" if (is_large_split and idx > split_idx) else "a")
+        )
         lid = _next_dev("L")
         room_lum_ids.append(lid)
         if grp == "b":
@@ -610,14 +616,16 @@ def _place_room_switches(
     lighting: _RoomLightingOutcome,
     _next_dev: Callable[[str], str],
     devices: list[PlacedDevice],
+    *,
+    stair_link: StairwellFloorLink | None = None,
 ) -> FurnitureItem | None:
-    """Place 1G1W / 2G1W / 1G2W room switches, bedside 2-way switches & 3P fan isolators."""
+    """Place 1G1W / 2G1W / 1G2W / 1G-INT room switches, bedside 2-way & 3P fan isolators."""
     is_large_split = lighting.is_large_split
     room_lum_ids = lighting.room_lum_ids
     room_lum_group_a = lighting.room_lum_group_a
     mirror_id = lighting.mirror_id
     fan_id = lighting.fan_id
-    # 2. Room Light Switch(es) with deterministic 1G1W / 2G1W / 1G2W (2-way αλέ-ρετούρ)
+    # 2. Room Light Switch(es) with deterministic 1G1W / 2G1W / 1G2W / 1G-INT
     sw_pt, sw_ang = _place_room_switch(
         room, room_doors, valid_walls, room_wz, indoor_union=indoor_union
     )
@@ -651,6 +659,42 @@ def _place_room_switches(
         RoomType.LIVING_ROOM,
         RoomType.KITCHEN_LIVING,
     ) and _has_separated_doors(room_doors, min_sep_mm=1800.0)
+
+    if stair_link is not None and room.normalized_type == RoomType.STAIRWELL:
+        # Cross-floor linked stairwell switching (BS 7671 Reg. 314.1):
+        # Bottom & top landings receive 1G2W (2-way αλέ-ρετούρ); middle landings receive 1G-INT.
+        if stair_link.role == "middle":
+            sw_type = "1G-INT"
+            sw_lbl = (
+                f"1G-INT Stair Mid Landing ({room.raw_label}) — "
+                f"Strapper ↓{stair_link.prev_floor} / ↑{stair_link.next_floor}"
+            )
+        elif stair_link.role == "bottom":
+            sw_type = "1G2W"
+            sw_lbl = (
+                f"1G2W Stair Bottom Landing ({room.raw_label}) — Strapper ↑{stair_link.next_floor}"
+            )
+        else:
+            sw_type = "1G2W"
+            sw_lbl = (
+                f"1G2W Stair Top Landing ({room.raw_label}) — Strapper ↓{stair_link.prev_floor}"
+            )
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("SW"),
+                room_id=room.id,
+                device_type=DeviceType.SWITCH,
+                label=sw_lbl,
+                location_mm=sw_pt,
+                mounting_height_mm=1200.0,
+                wall_angle_deg=sw_ang,
+                ip_rating=sw_ip,
+                switch_group="s",
+                switch_type=sw_type,
+                controlled_device_ids=room_lum_ids,
+            )
+        )
+        return bed_furn
 
     if room.is_wet_room:
         ctrl_ids = (

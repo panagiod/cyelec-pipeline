@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from cyelec.models.building import BenchmarkTemplate, BuildingModel, DxfLayerInfo
 from cyelec.models.electrical import (
@@ -73,6 +73,8 @@ class SolvePreviewEnvelope(BaseModel):
     selectivity_svg: str = ""
     boards_svg: str = ""
     details_svg: str = ""
+    floors: list[str] = Field(default_factory=list)
+    floor_sheets: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class DxfLayersResponse(BaseModel):

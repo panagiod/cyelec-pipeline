@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from cyelec.floors import compute_stairwell_floor_links, floor_sort_key
 from cyelec.models.building import BuildingModel, Room, RoomType
 from cyelec.models.electrical import (
     BreakerCurve,
@@ -52,6 +53,21 @@ def generate_circuits(
         building.total_floor_area_m2, len(building.rooms), has_plant_room=has_plant_room
     )
 
+    # BS 7671 Reg 314.1: Multi-storey stairwells share ONE lighting circuit from ONE board
+    # (never split across two floor distribution boards due to borrowed-neutral / isolation hazard).
+    stair_links = compute_stairwell_floor_links(building)
+    linked_stair_rooms: list[Room] = (
+        sorted(
+            [r for r in building.rooms if r.normalized_type == RoomType.STAIRWELL],
+            key=lambda r: (floor_sort_key(r.floor), r.id),
+        )
+        if stair_links
+        else []
+    )
+    exclude_stair_ids: set[str] | None = (
+        {r.id for r in linked_stair_rooms} if linked_stair_rooms else None
+    )
+
     next_id = [1]
     emitted_keys: set[str] = set()
     circuits: list[CircuitSpec] = []
@@ -80,13 +96,16 @@ def generate_circuits(
                     emitted_keys=emitted_keys,
                     is_commercial=is_commercial,
                     use_central_comm_hvac=use_central_comm_hvac,
+                    exclude_lighting_room_ids=exclude_stair_ids,
                 )
             )
         primary_board_id = default_board.board_id
         primary_db = default_board.location_mm
+        primary_board_floor = default_board.floor
     else:
         primary_board_id = building.db_anchor.id
         primary_db = building.db_anchor.location_mm
+        primary_board_floor = building.rooms[0].floor if building.rooms else "GF"
         circuits.extend(
             _generate_board_circuits(
                 rooms=building.rooms,
@@ -99,6 +118,66 @@ def generate_circuits(
                 emitted_keys=emitted_keys,
                 is_commercial=is_commercial,
                 use_central_comm_hvac=use_central_comm_hvac,
+                exclude_lighting_room_ids=exclude_stair_ids,
+            )
+        )
+
+    if linked_stair_rooms:
+        tmpl_std = standards.room_templates
+        stair_conn_w = max(
+            120.0,
+            round(
+                sum(
+                    max(
+                        r.area_m2 * tmpl_std.rooms[r.normalized_type].lighting_w_per_m2,
+                        tmpl_std.rooms[r.normalized_type].min_lighting_points * 40.0,
+                    )
+                    for r in linked_stair_rooms
+                ),
+                1,
+            ),
+        )
+        stair_div_w = round(stair_conn_w * defaults.lighting_diversity, 1)
+        stair_pf = defaults.lighting_power_factor
+        stair_ib = round(stair_div_w / (u0 * stair_pf), 2)
+        ordered_stair_flrs = sorted(stair_links.keys(), key=floor_sort_key)
+        flr_span = "–".join(ordered_stair_flrs)
+        sw_mode = "2-Way + Intermediate" if len(ordered_stair_flrs) >= 3 else "2-Way"
+        base_stair_rooms = [
+            r for r in linked_stair_rooms if r.floor == primary_board_floor
+        ] or linked_stair_rooms[:1]
+        base_len = _estimate_radial_length_m(
+            primary_db, base_stair_rooms, defaults.vertical_drop_allowance_m
+        )
+        riser_strapper_m = (len(ordered_stair_flrs) - 1) * 4.5
+        circuits.append(
+            CircuitSpec(
+                circuit_id=_alloc_cid(next_id),
+                board_id=primary_board_id,
+                description=(
+                    f"Stairwell Lighting ({flr_span}, Cross-Floor {sw_mode}, "
+                    f"Shared from {primary_board_id})"
+                ),
+                category=CircuitCategory.LIGHTING,
+                topology=CircuitTopology.RADIAL,
+                room_ids=[r.id for r in linked_stair_rooms],
+                connected_load_w=stair_conn_w,
+                diversity_factor=defaults.lighting_diversity,
+                diversified_load_w=stair_div_w,
+                power_factor=stair_pf,
+                design_current_ib_a=stair_ib,
+                nominal_voltage_v=u0,
+                is_three_phase=False,
+                length_m=round(base_len + riser_strapper_m, 2),
+                installation_method=method,
+                ambient_temp_c=_resolve_ambient_c(linked_stair_rooms, standards, overrides),
+                grouping_count=1,
+                preferred_curve=BreakerCurve.B,
+                min_breaker_in_a=6,
+                min_cable_mm2=1.5,
+                rcd_protected=True,
+                rcd_idn_ma=rcd_idn,
+                vd_limit_pct=eac_std.voltage_drop_limits_pct.lighting,
             )
         )
 

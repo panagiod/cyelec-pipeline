@@ -5,8 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from cyelec.models.building import Point2D
-from cyelec.models.spatial import Phase2DesignResult
+from cyelec.models.building import DoorOpening, Point2D, Room, WallSegment, WindowOpening
+from cyelec.models.spatial import Phase2DesignResult, RoomWetZones
 from cyelec.render.floorplan.symbols import (
     SvgDiscipline,
     _logger,
@@ -35,6 +35,15 @@ class _FloorplanCanvas:
     layout: LabelLayoutEngine
     parts: list[str]
     deferred_tags: list[tuple[float, float, str, str, str]] = field(default_factory=list)
+    floor_filter: str | None = None
+    visible_rooms: list[Room] | None = None
+    visible_room_ids: set[str] | None = None
+    visible_walls: list[WallSegment] | None = None
+    visible_doors: list[DoorOpening] | None = None
+    visible_windows: list[WindowOpening] | None = None
+    visible_wet_zones: list[RoomWetZones] | None = None
+    visible_underlay_lines: list[tuple[Point2D, Point2D]] | None = None
+    visible_board_ids: set[str] | None = None
 
     def tx(self, x_mm: float) -> float:
         return self.pad_left + (x_mm - self.minx) * self.scale
@@ -92,8 +101,9 @@ class _FloorplanCanvas:
     ) -> tuple[float, float]:
         """Draw a collision-free rectangular text badge (with leader line if shifted)."""
         est_w, _ = estimate_text_size(text, font_px, bold=True)
-        eff_w = max(w, est_w + 5.0)
-        eff_h = max(h, font_px * 1.55)
+        h_pad = 9.5 if any(ch in text for ch in "↑↓↕→←") or len(text) >= 10 else 5.0
+        eff_w = max(w, est_w + h_pad)
+        eff_h = max(h, font_px * 1.65)
         fx, fy, shifted = self.find_free_badge_center(bx, by, eff_w, eff_h)
         self.layout.register_badge(fx, fy, eff_w, eff_h)
         if shifted:
@@ -130,8 +140,16 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
     ty = ctx.ty
     poly_points = ctx.poly_points
     parts = ctx.parts
+    rooms = ctx.visible_rooms if ctx.visible_rooms is not None else building.rooms
+    underlay = (
+        ctx.visible_underlay_lines
+        if ctx.visible_underlay_lines is not None
+        else building.arch_underlay_lines
+    )
+    wet_zones = ctx.visible_wet_zones if ctx.visible_wet_zones is not None else spatial.wet_zones
+
     # 1. Room fills (interactive polygons for Pass-2 visual room override)
-    for room in building.rooms:
+    for room in rooms:
         fill = "#f1f5f9" if room.is_wet_room else ("#f0fdf4" if room.is_outdoor else "#fafbfc")
         parts.append(
             f'  <polygon class="room-poly" data-layer="rooms" data-room-id="{_esc(room.id)}" '
@@ -143,12 +161,12 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
         )
 
     # 1a. Muted 1:1 Architectural CAD Detail Underlay (stair treads, tracks, fixtures, columns)
-    if building.arch_underlay_lines:
+    if underlay:
         parts.append(
             '  <g data-layer="arch_underlay" stroke="#94a3b8" stroke-opacity="0.48" '
             'stroke-width="0.65" stroke-linecap="round" style="pointer-events:none;">'
         )
-        for p0, p1 in building.arch_underlay_lines:
+        for p0, p1 in underlay:
             parts.append(
                 f'    <line x1="{tx(p0.x_mm):.1f}" y1="{ty(p0.y_mm):.1f}" '
                 f'x2="{tx(p1.x_mm):.1f}" y2="{ty(p1.y_mm):.1f}" />'
@@ -164,6 +182,7 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
                 tx=tx,
                 ty=ty,
                 scale_px_per_mm=scale,
+                room_ids=ctx.visible_room_ids,
             )
             if hm_svg:
                 s0 = len(parts)
@@ -175,7 +194,7 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
     # 2. BS 7671 Section 701 Wet Zones (Power & Combined sheets)
     if discipline in ("combined", "power"):
         s0 = len(parts)
-        for wz in spatial.wet_zones:
+        for wz in wet_zones:
             for ring in wz.socket_exclusion_polygons_mm:
                 parts.append(
                     f'  <polygon points="{poly_points(ring)}" '
@@ -198,7 +217,7 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
 
     # 3. Plumbing fixtures & auto-detected architectural furniture outlines
     s0 = len(parts)
-    for room in building.rooms:
+    for room in rooms:
         for fixt in room.fixtures:
             parts.append(
                 f'  <polygon points="{poly_points(fixt.polygon_mm)}" '
@@ -222,11 +241,15 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
     tx = ctx.tx
     ty = ctx.ty
     parts = ctx.parts
+    walls = ctx.visible_walls if ctx.visible_walls is not None else building.walls
+    windows = ctx.visible_windows if ctx.visible_windows is not None else building.windows
+    doors = ctx.visible_doors if ctx.visible_doors is not None else building.doors
+
     # 4. AutoCAD-Style Double-Line Masonry Walls, Glazed Windows, and Quarter-Circle Door Swings
     ext_thick_px = max(4.4, min(11.0, 200.0 * scale))
     int_thick_px = max(2.4, min(6.5, 100.0 * scale))
     s_walls = len(parts)
-    for wall in building.walls:
+    for wall in walls:
         wx1, wy1 = tx(wall.start.x_mm), ty(wall.start.y_mm)
         wx2, wy2 = tx(wall.end.x_mm), ty(wall.end.y_mm)
         if wall.is_exterior:
@@ -241,7 +264,7 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
 
     # Architectural double-glazed windows (clean sill break + twin glass panes)
     s_open = len(parts)
-    for win in building.windows:
+    for win in windows:
         x1, y1 = tx(win.start.x_mm), ty(win.start.y_mm)
         x2, y2 = tx(win.end.x_mm), ty(win.end.y_mm)
         parts.append(
@@ -259,7 +282,7 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
         )
 
     # Architectural doors: sill opening gap + leaf + 90-degree quarter-circle swing arc
-    for door in building.doors:
+    for door in doors:
         hx, hy = door.hinge.x_mm, door.hinge.y_mm
         closed_rad = math.radians(door.angle_deg)
         cx_mm = hx + door.width_mm * math.cos(closed_rad)

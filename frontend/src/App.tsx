@@ -136,6 +136,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   // CyElec Studio v4 Navigation & CAD State
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('drawings')
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
+  const [activeFloor, setActiveFloor] = useState<string>('ALL')
   const [navCollapsed, setNavCollapsed] = useState<boolean>(false)
   const [cadDrawer, setCadDrawer] = useState<CadDrawerMode>('none')
   const [showInspector, setShowInspector] = useState<boolean>(true)
@@ -189,6 +190,26 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   if (config.ifcAvailable) acceptExts.push('.ifc')
   acceptExts.push('.pdf')
 
+  const syncFloorSelectionForEnvelope = useCallback(
+    (env: SolvePreviewEnvelope, resetToPrimary: boolean) => {
+      const flrs = env.floors ?? []
+      const sheets = env.floor_sheets ?? {}
+      const validFloors = flrs.filter((f) => Boolean(sheets[f]))
+      if (validFloors.length < 2) {
+        setActiveFloor('ALL')
+        return
+      }
+      const primary = validFloors.includes('GF') ? 'GF' : validFloors[0]
+      setActiveFloor((prev) => {
+        if (!resetToPrimary && (prev === 'ALL' || validFloors.includes(prev))) {
+          return prev
+        }
+        return primary
+      })
+    },
+    [],
+  )
+
   const clearOverrides = useCallback(() => {
     cad.resetAll()
     setAppliedOverridesKey(JSON.stringify(EMPTY_CAD_OVERRIDES))
@@ -203,7 +224,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         | { kind: 'cad'; files: File[]; floorRows: FloorRowSpec[]; layerChoices: Record<string, string> },
       overrideForm?: EngineeringFormState,
       overrideCad?: CadOverridesState,
-      opts?: { navigateToDrawingsOnSuccess?: boolean },
+      opts?: { navigateToDrawingsOnSuccess?: boolean; resetFloorToPrimary?: boolean },
     ) => {
       initAbortRef.current?.abort()
       solveAbortRef.current?.abort()
@@ -229,6 +250,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               )
         if (ac.signal.aborted) return
         setResult(res.data)
+        syncFloorSelectionForEnvelope(
+          res.data,
+          Boolean(opts?.resetFloorToPrimary || opts?.navigateToDrawingsOnSuccess),
+        )
         setHasSolvedUpload(target.kind === 'cad')
         setIsDirty(false)
         setAppliedOverridesKey(JSON.stringify(activeCad))
@@ -250,7 +275,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         if (!ac.signal.aborted) setIsSolving(false)
       }
     },
-    [form, cad.overrides, session, dict],
+    [form, cad.overrides, session, dict, syncFloorSelectionForEnvelope],
   )
 
   // Initial auto-solve of default benchmark on first mount
@@ -263,6 +288,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       .then((res) => {
         if (ac.signal.aborted) return
         setResult(res.data)
+        syncFloorSelectionForEnvelope(res.data, true)
         setHasSolvedUpload(false)
         const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
         setStatus({
@@ -795,7 +821,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setStage({ kind: 'benchmark', template: id })
     clearOverrides()
     setActiveTab('drawings')
-    void runSolveForTarget({ kind: 'benchmark', template: id }, form, EMPTY_CAD_OVERRIDES)
+    void runSolveForTarget(
+      { kind: 'benchmark', template: id },
+      form,
+      EMPTY_CAD_OVERRIDES,
+      { resetFloorToPrimary: true },
+    )
   }
 
   const handleTriggerFilePicker = () => {
@@ -810,6 +841,24 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handleSelectEntity = (sel: CadSelection) => {
     setSelection(sel)
     if (sel.kind !== 'none') setShowInspector(true)
+    if (result?.floor_sheets && activeFloor !== 'ALL') {
+      const rooms = result.result.design.building.rooms
+      const subBoards = result.result.design.building.sub_boards ?? []
+      let targetFloor: string | undefined
+      if (sel.kind === 'room') {
+        targetFloor = rooms.find((r) => r.id === sel.roomId)?.floor
+      } else if (sel.kind === 'device') {
+        const dev = result.result.spatial.devices.find((d) => d.device_id === sel.deviceId)
+        if (dev) {
+          targetFloor = rooms.find((r) => r.id === dev.room_id)?.floor
+        }
+      } else if (sel.kind === 'board') {
+        targetFloor = subBoards.find((sb) => sb.board_id === sel.boardId)?.floor
+      }
+      if (targetFloor && targetFloor !== activeFloor && result.floor_sheets[targetFloor]) {
+        setActiveFloor(targetFloor)
+      }
+    }
   }
 
   const handleSearchKnowledge = (q: string) => {
@@ -1028,6 +1077,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onCadDrawerChange={setCadDrawer}
           planSheet={planSheet}
           onPlanSheetChange={handlePlanSheetChange}
+          activeFloor={activeFloor}
+          onActiveFloorChange={setActiveFloor}
           blueprintCrossCheck={blueprintCrossCheck}
           overrides={cad.overrides}
           pendingEditsCount={unappliedPendingCount}

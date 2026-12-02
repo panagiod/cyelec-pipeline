@@ -266,11 +266,10 @@ def _add_dxf_conduit_routes(
                 for cd in c_devs:
                     devs_by_flr[room_floor.get(cd.room_id, "GF")].append(cd)
                 for flr, f_devs in devs_by_flr.items():
-                    target_bid = board_id_by_floor.get(flr) or (
-                        solved_c.spec.board_id if solved_c else db_anchor.id
-                    )
+                    true_bid = solved_c.spec.board_id if solved_c else db_anchor.id
+                    local_bid = board_id_by_floor.get(flr) or true_bid
                     db_xy = board_locs.get(
-                        target_bid,
+                        local_bid,
                         (db_anchor.location_mm.x_mm, db_anchor.location_mm.y_mm),
                     )
                     ordered = sorted(
@@ -318,7 +317,7 @@ def _add_dxf_conduit_routes(
                         cores = 5 if solved_c.spec.is_three_phase else 3
                         conduit_d = "25mm" if solved_c.cable_mm2 >= 4.0 else "20mm"
                         callout = (
-                            f"->{target_bid} {rc.circuit_id}:{conduit_d} "
+                            f"->{true_bid} {rc.circuit_id}:{conduit_d} "
                             f"{cores}x{solved_c.cable_mm2:g}"
                         )
                         trunk_callout_anchors.append((hx, hy, callout, cond_layer))
@@ -327,6 +326,33 @@ def _add_dxf_conduit_routes(
                 sx1, sy1 = _s(s0.start_mm.x_mm), _s(s0.start_mm.y_mm)
                 sx2, sy2 = _s(s0.end_mm.x_mm), _s(s0.end_mm.y_mm)
                 msp.add_line((sx1, sy1), (sx2, sy2), dxfattribs={"layer": cond_layer})
+
+    # Add inter-floor stairwell strapper callouts in Model Space on lighting / combined sheets
+    if discipline in ("combined", "lighting"):
+        from cyelec.floors import compute_stairwell_floor_links
+        from cyelec.models.building import RoomType
+
+        stair_links = compute_stairwell_floor_links(result.design.building)
+        if stair_links:
+            stair_cid_by_room: dict[str, str] = {}
+            for c in result.design.circuits:
+                if c.spec.category == CircuitCategory.LIGHTING:
+                    for rid in c.spec.room_ids:
+                        stair_cid_by_room[rid] = c.spec.circuit_id
+            for room in result.design.building.rooms:
+                if room.normalized_type != RoomType.STAIRWELL or room.floor not in stair_links:
+                    continue
+                link = stair_links[room.floor]
+                cid_s = stair_cid_by_room.get(room.id, "")
+                sfx = f" ({cid_s})" if cid_s else ""
+                if link.role == "bottom" and link.next_floor:
+                    txt = f"UP STRAP->{link.next_floor}{sfx}"
+                elif link.role == "top" and link.prev_floor:
+                    txt = f"DN STRAP<-{link.prev_floor}{sfx}"
+                else:
+                    txt = f"UP/DN STRAP {link.prev_floor}/{link.next_floor}{sfx}"
+                c_pt = room.centroid_mm()
+                trunk_callout_anchors.append((_s(c_pt.x_mm), _s(c_pt.y_mm), txt, "E-COND-LITE"))
 
     return room_floor, trunk_callout_anchors
 

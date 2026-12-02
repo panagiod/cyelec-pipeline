@@ -277,22 +277,26 @@ def render_lux_heatmap_svg_group(
     tx: Callable[[float], float],
     ty: Callable[[float], float],
     scale_px_per_mm: float,
+    room_ids: set[str] | None = None,
 ) -> str:
-    """Render a compact SVG `<g class="lux-heatmap">` overlay across all rooms."""
+    """Render a compact SVG `<g class="lux-heatmap">` overlay across active rooms."""
     devs_by_room: dict[str, list[PlacedDevice]] = {}
     for d in devices:
         if d.device_type in _LUM_DEVICE_TYPES:
             devs_by_room.setdefault(d.room_id, []).append(d)
 
+    target_rooms = (
+        [r for r in building.rooms if r.id in room_ids] if room_ids is not None else building.rooms
+    )
     rects: list[str] = [
         '  <g class="lux-heatmap" fill-opacity="0.52" style="pointer-events:none;">'
     ]
-    for room in building.rooms:
+    for room in target_rooms:
         lums = devs_by_room.get(room.id, [])
         if not lums:
             continue
         # Adaptive tile step keeps SVG heatmap lightweight (<15 KB residential, fast on 48-room)
-        step_mm = 600.0 if (len(building.rooms) > 20 or room.area_m2 > 60.0) else 350.0
+        step_mm = 600.0 if (len(target_rooms) > 20 or room.area_m2 > 60.0) else 350.0
         res = evaluate_room_photometrics_2d(room, lums, grid_step_mm=step_mm)
         cell_px = max(2.0, res.step_mm * scale_px_per_mm)
         half = cell_px * 0.5

@@ -457,7 +457,7 @@ def build_switch_legs(devices: list[PlacedDevice]) -> list[SwitchLeg]:
                 room_id=dev.room_id,
                 group_label=dev.switch_group or "a",
                 switch_type=st,
-                is_two_way="2W" in st,
+                is_two_way=("2W" in st or "INT" in st),
                 target_device_ids=list(dev.controlled_device_ids),
                 circuit_id=dev.circuit_id,
             )

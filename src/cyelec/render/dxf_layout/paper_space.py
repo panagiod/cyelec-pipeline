@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from ezdxf.document import Drawing
 from ezdxf.layouts.layout import Modelspace
 
+from cyelec.floors import ordered_building_floors, safe_floor_slug
 from cyelec.models.building import Room
 from cyelec.models.spatial import Phase2DesignResult
 from cyelec.render.dxf_layout.underlay import LayoutDiscipline
@@ -58,10 +59,9 @@ def _add_dxf_border_and_paper_space(
     )
 
     # For multi-floor buildings, also create one dedicated true-scale print sheet per floor!
-    sb_order = [sb.floor for sb in result.design.building.sub_boards]
-    distinct_floors = list(dict.fromkeys([*sb_order, *(r.floor for r in all_rooms)]))
+    distinct_floors = ordered_building_floors(result.design.building)
     if len(distinct_floors) >= 2:
-        for f_idx, flr in enumerate(distinct_floors, start=1):
+        for flr in distinct_floors:
             flr_rooms = [r for r in all_rooms if r.floor == flr]
             _add_iso_paper_space_sheet(
                 doc,
@@ -69,7 +69,7 @@ def _add_dxf_border_and_paper_space(
                 rooms_subset=flr_rooms,
                 inv_scale=inv_scale,
                 floor_tag=flr,
-                dwg_no=f"{base_dwg_no}.{f_idx}",
+                dwg_no=f"{base_dwg_no}-{safe_floor_slug(flr)}",
                 discipline=discipline,
             )
 

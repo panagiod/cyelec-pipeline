@@ -6,11 +6,13 @@ from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
+from cyelec.floors import compute_stairwell_floor_links, floor_sort_key
 from cyelec.models.building import (
     BuildingModel,
     Point2D,
+    RoomType,
 )
-from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag
+from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
 from cyelec.models.spatial import PlacedDevice, RoomWetZones
 from cyelec.solver.grouper import is_commercial_building
 from cyelec.solver.residential_engineering import size_room_luminaires
@@ -89,6 +91,32 @@ def place_electrical_devices(
         return f"DEV-{prefix}{counters[prefix]}"
 
     emitted_appliance_keys: set[str] = set()
+    stair_links = compute_stairwell_floor_links(building)
+    if stair_links:
+        ordered_st_flrs = sorted(stair_links.keys(), key=floor_sort_key)
+        chain_desc = " ↔ ".join(
+            f"{flr} ({'1G-INT' if stair_links[flr].role == 'middle' else '1G2W'})"
+            for flr in ordered_st_flrs
+        )
+        primary_bid = next(
+            (sb.board_id for sb in building.sub_boards if sb.floor == "GF"),
+            building.sub_boards[0].board_id if building.sub_boards else building.db_anchor.id,
+        )
+        flags.append(
+            ReviewFlag(
+                code="STAIRWELL_SHARED_CROSS_FLOOR_CIRCUIT",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="BS 7671 Reg. 314.1 / BS 5266-1 / BS 5839-6",
+                message=(
+                    f"Multi-storey stairwell across {'–'.join(ordered_st_flrs)} is engineered on "
+                    f"ONE shared lighting circuit from {primary_bid} (no cross-board borrowed "
+                    f"neutral), linked via cross-floor switching [{chain_desc}], with BS 5266-1 "
+                    "emergency lighting (EM), BS 5839-6 smoke detection (SD), and 0 tread sockets."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
 
     for room in building.rooms:
         rt = tmpl_std.rooms[room.normalized_type]
@@ -131,6 +159,9 @@ def place_electrical_devices(
             exclude_wet_zones=True,
         )
 
+        room_stair_link = (
+            stair_links.get(room.floor) if room.normalized_type == RoomType.STAIRWELL else None
+        )
         lighting_out = _place_room_luminaires(
             room,
             rpoly,
@@ -145,6 +176,7 @@ def place_electrical_devices(
             devices,
             flags,
             is_commercial=is_comm,
+            stair_link=room_stair_link,
         )
         bed_furn = _place_room_switches(
             building,
@@ -157,6 +189,7 @@ def place_electrical_devices(
             lighting_out,
             _next_dev,
             devices,
+            stair_link=room_stair_link,
         )
         _place_room_sockets_hvac_appliances(
             building,
