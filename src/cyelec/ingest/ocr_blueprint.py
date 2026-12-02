@@ -35,6 +35,7 @@ from cyelec.ingest.blueprint_cv import (
     orthogonal_partition_chamber,
     segment_blueprint_walls_and_chambers,
 )
+from cyelec.ingest.pdf_pdfium_extract import bounded_pdfium_scale
 from cyelec.ingest.room_classifier import classify_room_label
 from cyelec.models.building import RoomType
 from cyelec.standards_loader import load_standards, normalize_label
@@ -484,9 +485,19 @@ def ocr_classify_scanned_pages(
             for idx in ocr_subset:
                 pg = doc[idx]
                 try:
-                    w_pt, _ = pg.get_size()
-                    scale = min(1.4, 1400.0 / max(float(w_pt), 1.0))
-                    img = pg.render(scale=scale).to_pil().convert("L")
+                    w_pt, h_pt = pg.get_size()
+                    scale = bounded_pdfium_scale(
+                        w_pt,
+                        h_pt,
+                        target_max_dim_px=1400.0,
+                        max_scale=1.4,
+                        min_scale=0.1,
+                    )
+                    bmp = pg.render(scale=scale)
+                    try:
+                        img = bmp.to_pil().convert("L")
+                    finally:
+                        bmp.close()
                 finally:
                     pg.close()
                 w, h = img.size
@@ -1403,7 +1414,13 @@ def detect_floor_rooms_on_page(
         pg = doc[page_no - 1]
         try:
             w_pt, h_pt = pg.get_size()
-            canvas_scale = min(2.5, float(canvas_max_width_px) / max(float(w_pt), 1.0))
+            canvas_scale = bounded_pdfium_scale(
+                w_pt,
+                h_pt,
+                target_max_dim_px=float(canvas_max_width_px),
+                max_scale=2.5,
+                min_scale=0.1,
+            )
             est_w = max(1, round(float(w_pt) * canvas_scale))
             est_h = max(1, round(float(h_pt) * canvas_scale))
 
@@ -1434,7 +1451,11 @@ def detect_floor_rooms_on_page(
                 )
 
             # Render directly at native PDFium scale (no bicubic resize blur on 1px lines!)
-            canvas_img = pg.render(scale=canvas_scale).to_pil().convert("L")
+            canvas_bmp = pg.render(scale=canvas_scale)
+            try:
+                canvas_img = canvas_bmp.to_pil().convert("L")
+            finally:
+                canvas_bmp.close()
             canvas_w, canvas_h = canvas_img.size
             paper_w_mm = (float(w_pt) / 72.0) * 25.4
             if paper_w_mm > 1300.0:
@@ -1458,8 +1479,18 @@ def detect_floor_rooms_on_page(
 
             hi_img: Image.Image | None = None
             if len(emb_labels) < 2:
-                hi_scale = min(3.4, 3600.0 / max(float(w_pt), 1.0))
-                hi_img = pg.render(scale=hi_scale).to_pil().convert("L")
+                hi_scale = bounded_pdfium_scale(
+                    w_pt,
+                    h_pt,
+                    target_max_dim_px=3600.0,
+                    max_scale=3.4,
+                    min_scale=0.1,
+                )
+                hi_bmp = pg.render(scale=hi_scale)
+                try:
+                    hi_img = hi_bmp.to_pil().convert("L")
+                finally:
+                    hi_bmp.close()
         finally:
             pg.close()
     finally:

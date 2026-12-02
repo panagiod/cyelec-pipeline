@@ -7,10 +7,15 @@ margins, 10 mm outer borders, and WeasyPrint-safe vector text halos.
 
 from __future__ import annotations
 
+import hmac
 import importlib.util
+import logging
 import re
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
+from cyelec.assets import get_logo_svg_data_uri
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.render.paper import (
     ISO_MARGIN_BOTTOM_MM,
@@ -20,8 +25,14 @@ from cyelec.render.paper import (
     ISO_PAPERS,
 )
 
+_logger = logging.getLogger(__name__)
+
 _PAPER_W_RE = re.compile(r'data-paper-w-mm="([0-9.]+)"')
 _PAPER_H_RE = re.compile(r'data-paper-h-mm="([0-9.]+)"')
+_ALLOWED_RASTER_DATA_URI_RE = re.compile(
+    r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+)
+_MAX_PDF_DATA_URI_LEN = 512 * 1024
 _PAINT_ORDER_CSS_RE = re.compile(
     r"paint-order\s*:\s*stroke\s*;\s*stroke\s*:\s*#ffffff\s*;"
     r"\s*stroke-width\s*:\s*[0-9.]+px\s*;\s*stroke-linejoin\s*:\s*round\s*;",
@@ -37,6 +48,73 @@ _HALO_TEXT_RE = re.compile(
 def is_weasyprint_available() -> bool:
     """Return True if optional BSD-licensed weasyprint package is importable."""
     return importlib.util.find_spec("weasyprint") is not None
+
+
+def _validate_safe_pdf_url(url: str) -> str:
+    """Validate that a PDF subresource URI is an allowlisted raster data URI or built-in logo.
+
+    Blocks all ``http://``, ``https://``, ``file://``, relative filesystem paths, and
+    untrusted ``data:image/svg+xml`` URIs to prevent SSRF and local file exfiltration.
+    """
+    cleaned = url.strip()
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() != "data":
+        raise ValueError(
+            f"Blocked external/local URL scheme '{parsed.scheme or 'relative'}' in PDF renderer."
+        )
+    if len(cleaned) > _MAX_PDF_DATA_URI_LEN:
+        raise ValueError("Blocked oversized data URI in PDF renderer.")
+
+    builtin_logo = get_logo_svg_data_uri()
+    is_allowed_raster = _ALLOWED_RASTER_DATA_URI_RE.fullmatch(cleaned) is not None
+    is_builtin_logo = hmac.compare_digest(cleaned, builtin_logo)
+    if not (is_allowed_raster or is_builtin_logo):
+        raise ValueError("Blocked non-allowlisted data URI in PDF renderer.")
+    return cleaned
+
+
+def _build_safe_weasyprint_url_fetcher() -> Any:
+    """Build a WeasyPrint 70+ ``URLFetcher`` (or pre-70 callable) enforcing data-URI allowlist."""
+    import weasyprint
+
+    url_fetcher_cls: Any = getattr(weasyprint, "URLFetcher", None)
+    base_fetch: Any = (
+        getattr(url_fetcher_cls, "fetch", None) if isinstance(url_fetcher_cls, type) else None
+    )
+    if isinstance(url_fetcher_cls, type) and callable(base_fetch):
+        def _safe_fetch(
+            self: Any,
+            url: str,
+            headers: dict[str, str] | None = None,
+        ) -> Any:
+            cleaned = _validate_safe_pdf_url(url)
+            return base_fetch(self, cleaned, headers=headers)
+
+        safe_cls: Any = type("_SafeURLFetcher", (url_fetcher_cls,), {"fetch": _safe_fetch})
+        return safe_cls(
+            allowed_protocols=("data",),
+            allow_redirects=False,
+            fail_on_errors=False,
+        )
+
+    default_fetcher: Any = getattr(weasyprint, "default_url_fetcher", None)
+    if not callable(default_fetcher):
+        raise RuntimeError("WeasyPrint URLFetcher interface unavailable.")
+
+    def _legacy_safe_fetcher(
+        url: str,
+        timeout: int = 10,
+        ssl_context: Any = None,
+    ) -> dict[str, Any]:
+        cleaned = _validate_safe_pdf_url(url)
+        result: dict[str, Any] = default_fetcher(
+            cleaned,
+            timeout=timeout,
+            ssl_context=ssl_context,
+        )
+        return result
+
+    return _legacy_safe_fetcher
 
 
 def _extract_svg_paper_mm(svg_content: str) -> tuple[float, float] | None:
@@ -116,10 +194,15 @@ def export_html_to_pdf(
     try:
         import weasyprint
 
+        html_content = html_path.read_text(encoding="utf-8")
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        weasyprint.HTML(filename=str(html_path)).write_pdf(str(pdf_path))
+        weasyprint.HTML(
+            string=html_content,
+            url_fetcher=_build_safe_weasyprint_url_fetcher(),
+        ).write_pdf(str(pdf_path))
         return pdf_path, None
     except Exception as exc:  # pragma: no cover - system Cairo/Pango library absence
+        _logger.warning("WeasyPrint HTML-to-PDF export failed for '%s': %s", pdf_path.name, exc)
         return None, ReviewFlag(
             code="PDF_EXPORT_SKIPPED",
             severity=ReviewSeverity.INFO,
@@ -186,9 +269,13 @@ def export_svg_sheet_to_pdf(
                 f"</head><body>{svg_body}</body></html>"
             )
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        weasyprint.HTML(string=html_doc).write_pdf(str(pdf_path))
+        weasyprint.HTML(
+            string=html_doc,
+            url_fetcher=_build_safe_weasyprint_url_fetcher(),
+        ).write_pdf(str(pdf_path))
         return pdf_path, None
     except Exception as exc:  # pragma: no cover
+        _logger.warning("WeasyPrint SVG-to-PDF export failed for '%s': %s", pdf_path.name, exc)
         return None, ReviewFlag(
             code="PDF_EXPORT_SKIPPED",
             severity=ReviewSeverity.INFO,
@@ -238,9 +325,13 @@ def export_svg_pages_to_pdf(
             f"</head><body>{''.join(blocks)}</body></html>"
         )
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
-        weasyprint.HTML(string=html_doc).write_pdf(str(pdf_path))
+        weasyprint.HTML(
+            string=html_doc,
+            url_fetcher=_build_safe_weasyprint_url_fetcher(),
+        ).write_pdf(str(pdf_path))
         return pdf_path, None
     except Exception as exc:  # pragma: no cover
+        _logger.warning("WeasyPrint multi-page PDF export failed for '%s': %s", pdf_path.name, exc)
         return None, ReviewFlag(
             code="PDF_EXPORT_SKIPPED",
             severity=ReviewSeverity.INFO,

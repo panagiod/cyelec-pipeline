@@ -1,4 +1,4 @@
-import { useCallback, useReducer } from 'react'
+import { useCallback, useMemo, useReducer } from 'react'
 import type {
   AnchorTarget,
   CadOverridesState,
@@ -167,9 +167,12 @@ export function cadOverridesReducer(
       if (cur.deletedDeviceIds.includes(action.deviceId)) return state
       const nextMoved = { ...cur.movedDevicesMm }
       delete nextMoved[action.deviceId]
+      const nextReassign = { ...cur.deviceCircuitOverrides }
+      delete nextReassign[action.deviceId]
       return pushHistory(state, {
         ...cur,
         movedDevicesMm: nextMoved,
+        deviceCircuitOverrides: nextReassign,
         deletedDeviceIds: [...cur.deletedDeviceIds, action.deviceId],
       })
     }
@@ -258,21 +261,47 @@ export function useCadOverrides() {
   const redo = useCallback(() => dispatch({ type: 'REDO' }), [])
   const resetAll = useCallback(() => dispatch({ type: 'RESET_ALL' }), [])
 
-  return {
-    overrides: history.present,
-    canUndo: history.past.length > 0,
-    canRedo: history.future.length > 0,
-    pendingCount: countPendingOverrides(history.present),
-    patchCircuit,
-    setRoomType,
-    setRoomCeiling,
-    setAnchor,
-    addCustomDevice,
-    moveDevice,
-    deleteDevice,
-    reassignDeviceCircuit,
-    undo,
-    redo,
-    resetAll,
-  }
+  const pendingCount = useMemo(
+    () => countPendingOverrides(history.present),
+    [history.present],
+  )
+  const canUndo = history.past.length > 0
+  const canRedo = history.future.length > 0
+
+  return useMemo(
+    () => ({
+      overrides: history.present,
+      canUndo,
+      canRedo,
+      pendingCount,
+      patchCircuit,
+      setRoomType,
+      setRoomCeiling,
+      setAnchor,
+      addCustomDevice,
+      moveDevice,
+      deleteDevice,
+      reassignDeviceCircuit,
+      undo,
+      redo,
+      resetAll,
+    }),
+    [
+      history.present,
+      canUndo,
+      canRedo,
+      pendingCount,
+      patchCircuit,
+      setRoomType,
+      setRoomCeiling,
+      setAnchor,
+      addCustomDevice,
+      moveDevice,
+      deleteDevice,
+      reassignDeviceCircuit,
+      undo,
+      redo,
+      resetAll,
+    ],
+  )
 }

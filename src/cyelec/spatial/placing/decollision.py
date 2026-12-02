@@ -18,7 +18,19 @@ from cyelec.models.spatial import DeviceType, PlacedDevice, RoomWetZones, Switch
 from cyelec.spatial.placing.walls import (
     _door_forbidden_geometry,
 )
-from cyelec.spatial.wet_zones import is_point_in_socket_exclusion
+from cyelec.spatial.wet_zones import (
+    is_point_in_socket_exclusion,
+    is_point_in_wet_zone_0_1,
+    is_point_in_wet_zone_0_1_2,
+)
+
+_ZONE_2_PERMITTED_WALL_TYPES: frozenset[DeviceType] = frozenset(
+    {
+        DeviceType.MIRROR_LIGHT,
+        DeviceType.SHAVER_SOCKET,
+        DeviceType.TOWEL_RAIL_FCU,
+    }
+)
 
 _CEILING_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
     {
@@ -333,18 +345,21 @@ def _decollide_wall_devices(
                     pt = boundary.interpolate((s0 + delta) % perim)
                     cx, cy = float(pt.x), float(pt.y)
                     cand_p2d = Point2D(x_mm=round(cx, 1), y_mm=round(cy, 1))
-                    if dev.device_type == DeviceType.SOCKET_TWIN:
-                        if prep_window_buf is not None and prep_window_buf.contains(pt):
-                            continue
-                        if prep_door_buf is not None and prep_door_buf.contains(pt):
-                            continue
-                        if is_point_in_socket_exclusion(cand_p2d, room_wz):
-                            continue
-                    elif (
+                    if prep_door_buf is not None and prep_door_buf.contains(pt):
+                        continue
+                    if (
                         dev.device_type != DeviceType.SHUTTER_SWITCH
                         and prep_window_buf is not None
                         and prep_window_buf.contains(pt)
                     ):
+                        continue
+                    if dev.device_type == DeviceType.SOCKET_TWIN:
+                        if is_point_in_socket_exclusion(cand_p2d, room_wz):
+                            continue
+                    elif dev.device_type in _ZONE_2_PERMITTED_WALL_TYPES:
+                        if is_point_in_wet_zone_0_1(cand_p2d, room_wz):
+                            continue
+                    elif is_point_in_wet_zone_0_1_2(cand_p2d, room_wz):
                         continue
                     if not _violates(cx, cy, dev.device_type, same_flr_wall):
                         best_xy = (cx, cy)

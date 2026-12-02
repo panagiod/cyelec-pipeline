@@ -1158,6 +1158,7 @@ def export_phase2_deliverables(
     out_dir: Path,
     *,
     source_dxf_path: Path | None = None,
+    allowed_underlay_dir: Path | None = None,
 ) -> dict[str, Path]:
     """Write all Phase 1 deliverables plus spatial_layout.json and electrical_layout.dxf."""
     outputs = export_phase1_deliverables(result.design, out_dir)
@@ -1168,7 +1169,12 @@ def export_phase2_deliverables(
     layout_dxf = out_dir / "electrical_layout.dxf"
 
     spatial_json.write_text(result.spatial.model_dump_json(indent=2), encoding="utf-8")
-    export_electrical_layout_dxf(result, layout_dxf, source_dxf_path=source_dxf_path)
+    export_electrical_layout_dxf(
+        result,
+        layout_dxf,
+        source_dxf_path=source_dxf_path,
+        allowed_underlay_dir=allowed_underlay_dir,
+    )
 
     outputs["spatial_json"] = spatial_json
     outputs["layout_dxf"] = layout_dxf
@@ -1182,6 +1188,7 @@ def export_phase3_deliverables(
     run_qet_subprocess: bool = False,
     export_pdf: bool = False,
     source_dxf_path: Path | None = None,
+    allowed_underlay_dir: Path | None = None,
 ) -> dict[str, Path]:
     """Write complete Turnkey Cyprus EAC & Tender Pack: E-100..E-301 DXF/SVG/PDF + 10-sec BOQ."""
     export_disc_dxf = export_electrical_layout_dxf
@@ -1189,14 +1196,22 @@ def export_phase3_deliverables(
     # convert it once inside a scoped temp directory so E-100..E-103 keep the real underlay.
     dwg_ctx: tempfile.TemporaryDirectory[str] | None = None
     resolved_dxf = source_dxf_path
+    eff_allowed_dir = allowed_underlay_dir
     if resolved_dxf is None:
         raw_src = result.design.building.source_file
         if raw_src and "," not in raw_src:
             src_p = Path(raw_src)
-            if src_p.is_file() and src_p.suffix.lower() == ".dwg":
+            allowed_dwg = True
+            if allowed_underlay_dir is not None:
+                try:
+                    allowed_dwg = src_p.resolve().is_relative_to(allowed_underlay_dir.resolve())
+                except OSError:
+                    allowed_dwg = False
+            if allowed_dwg and src_p.is_file() and src_p.suffix.lower() == ".dwg":
                 try:
                     dwg_ctx = tempfile.TemporaryDirectory(prefix="cyelec_dwg_underlay_")
                     resolved_dxf, _ = convert_dwg_to_dxf(src_p, Path(dwg_ctx.name))
+                    eff_allowed_dir = Path(dwg_ctx.name)
                 except Exception:
                     if dwg_ctx is not None:
                         dwg_ctx.cleanup()
@@ -1204,7 +1219,12 @@ def export_phase3_deliverables(
                     resolved_dxf = None
 
     try:
-        outputs = export_phase2_deliverables(result, out_dir, source_dxf_path=resolved_dxf)
+        outputs = export_phase2_deliverables(
+            result,
+            out_dir,
+            source_dxf_path=resolved_dxf,
+            allowed_underlay_dir=eff_allowed_dir,
+        )
 
         eac_form_outputs = export_eac_application_form(result, out_dir, export_pdf=export_pdf)
         outputs.update(eac_form_outputs)
@@ -1215,18 +1235,21 @@ def export_phase3_deliverables(
             out_dir / "E101_lighting_layout.dxf",
             source_dxf_path=resolved_dxf,
             discipline="lighting",
+            allowed_underlay_dir=eff_allowed_dir,
         )
         e102_dxf = export_disc_dxf(
             result,
             out_dir / "E102_power_layout.dxf",
             source_dxf_path=resolved_dxf,
             discipline="power",
+            allowed_underlay_dir=eff_allowed_dir,
         )
         e103_dxf = export_disc_dxf(
             result,
             out_dir / "E103_elv_layout.dxf",
             source_dxf_path=resolved_dxf,
             discipline="elv",
+            allowed_underlay_dir=eff_allowed_dir,
         )
         outputs["e101_lighting_dxf"] = e101_dxf
         outputs["e102_power_dxf"] = e102_dxf

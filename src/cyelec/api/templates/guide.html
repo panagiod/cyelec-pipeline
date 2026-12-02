@@ -48,7 +48,6 @@ __GUIDE_CSS__  </style>
         class="search-box"
         type="search"
         placeholder="Search e.g. TT, 2.5 m, BOQ, PV, GDPR..."
-        oninput="filterGuide(this.value)"
       />
       <div class="toc-title">Chapters</div>
       <a href="#quickstart">1. 5-Minute Quickstart</a>
@@ -451,14 +450,6 @@ curl -sS -X PUT https://&lt;your-cyelec-host&gt;/v1/tenants/me \
     &bull; Zero Commercial CAD Licenses &bull; EU GDPR Compliant
   </footer>
 
-  <script>
-    function filterGuide(raw) {
-      const q = (raw || '').trim().toLowerCase();
-      document.querySelectorAll('section.doc-card').forEach(sec => {
-        const match = !q || sec.textContent.toLowerCase().includes(q);
-        sec.classList.toggle('hidden', !match);
-      });
-    }
-  </script>
+  <script src="/guide.js" defer></script>
 </body>
 </html>

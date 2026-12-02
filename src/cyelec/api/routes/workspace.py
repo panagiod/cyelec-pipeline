@@ -26,6 +26,7 @@ from cyelec.api.workers import (
     read_upload_bounded,
     render_preview_envelope_async,
     run_cad_sync,
+    sanitize_untrusted_building,
     solve_dxf_bytes_sync,
     validate_safe_id,
 )
@@ -161,7 +162,7 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Project not found.")
 
         if payload.building is not None:
-            building = payload.building
+            building = sanitize_untrusted_building(payload.building)
         elif payload.benchmark_template is not None:
             building = generate_benchmark_dxf(payload.benchmark_template)
         else:

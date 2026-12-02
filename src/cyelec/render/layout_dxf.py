@@ -37,13 +37,22 @@ def render_electrical_layout_dxf(
     source_dxf_path: Path | None = None,
     discipline: LayoutDiscipline = "combined",
     force_clean_r2018: bool = False,
+    allowed_underlay_dir: Path | None = None,
 ) -> Drawing:
     """Overlay IEC 60617 electrical blocks, offset conduits & true-scale ISO sheets onto DXF."""
-    orig_path = _resolve_original_dxf_path(result, source_dxf_path)
+    orig_path = _resolve_original_dxf_path(
+        result,
+        source_dxf_path,
+        allowed_underlay_dir=allowed_underlay_dir,
+    )
     preserved_underlay = False
     inv_scale = 1.0
 
-    mf_doc = _build_multifloor_underlay_doc(result) if orig_path is None else None
+    mf_doc = (
+        _build_multifloor_underlay_doc(result, allowed_underlay_dir=allowed_underlay_dir)
+        if orig_path is None
+        else None
+    )
     if mf_doc is not None:
         doc = mf_doc
         preserved_underlay = True
@@ -137,6 +146,7 @@ def export_electrical_layout_dxf(
     *,
     source_dxf_path: Path | None = None,
     discipline: LayoutDiscipline = "combined",
+    allowed_underlay_dir: Path | None = None,
 ) -> Path:
     """Write stampable Phase 2 electrical overlay R2018 DXF with IEC blocks & true-scale sheets."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +155,7 @@ def export_electrical_layout_dxf(
             result,
             source_dxf_path=source_dxf_path,
             discipline=discipline,
+            allowed_underlay_dir=allowed_underlay_dir,
         )
         doc.saveas(str(out_path))
     except Exception:
@@ -153,6 +164,7 @@ def export_electrical_layout_dxf(
             source_dxf_path=source_dxf_path,
             discipline=discipline,
             force_clean_r2018=True,
+            allowed_underlay_dir=allowed_underlay_dir,
         )
         doc.saveas(str(out_path))
     return out_path

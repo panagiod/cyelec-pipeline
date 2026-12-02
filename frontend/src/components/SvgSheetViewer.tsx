@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatDeviceType } from '../i18n/labels'
 import { measureDistanceMm } from '../state/useCadOverrides'
+import { escapeCssAttrValue, sanitizeSvgMarkup } from '../utils/sanitize'
 import type {
   CadLayerKey,
   CadSelection,
@@ -63,10 +64,6 @@ interface RulerPoint {
   yPct: number
 }
 
-function escapeCssAttr(val: string): string {
-  return val.replace(/["\\]/g, '\\$&')
-}
-
 export function SvgSheetViewer({
   id,
   uiLang = 'en',
@@ -99,8 +96,13 @@ export function SvgSheetViewer({
     isFloorplan ? 'plan' : 'sheet',
   )
   const [vpSize, setVpSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
-  const [rulerStart, setRulerStart] = useState<RulerPoint | null>(null)
-  const [rulerEnd, setRulerEnd] = useState<RulerPoint | null>(null)
+  const [rulerState, setRulerState] = useState<{
+    sheet: string
+    start: RulerPoint | null
+    end: RulerPoint | null
+  }>({ sheet: '', start: null, end: null })
+  const rulerStart = rulerState.sheet === svgMarkup ? rulerState.start : null
+  const rulerEnd = rulerState.sheet === svgMarkup ? rulerState.end : null
   const [isPanning, setIsPanning] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
   const panOriginRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
@@ -225,10 +227,9 @@ export function SvgSheetViewer({
       const pt = getArchCoords(e.clientX, e.clientY)
       if (!pt) return
       if (!rulerStart || rulerEnd) {
-        setRulerStart(pt)
-        setRulerEnd(null)
+        setRulerState({ sheet: svgMarkup, start: pt, end: null })
       } else {
-        setRulerEnd(pt)
+        setRulerState({ sheet: svgMarkup, start: rulerStart, end: pt })
       }
       return
     }
@@ -353,28 +354,30 @@ export function SvgSheetViewer({
       }
       for (const [layer, hidden] of Object.entries(hiddenLayers)) {
         if (hidden) {
-          rules.push(`#${id} [data-layer="${escapeCssAttr(layer)}"] { display: none !important; }`)
+          rules.push(
+            `#${id} [data-layer="${escapeCssAttrValue(layer)}"] { display: none !important; }`,
+          )
         }
       }
       for (const delId of deletedDeviceIds) {
-        const d = escapeCssAttr(delId)
+        const d = escapeCssAttrValue(delId)
         rules.push(
           `#${id} [data-device-id="${d}"] { opacity: 0.2 !important; filter: grayscale(1); }`,
         )
       }
     }
     if (selection.kind === 'room' && isFloorplan) {
-      const rid = escapeCssAttr(selection.roomId)
+      const rid = escapeCssAttrValue(selection.roomId)
       rules.push(
         `#${id} .room-poly[data-room-id="${rid}"] { fill: #dbeafe !important; stroke: #1d4ed8 !important; stroke-width: 2.8 !important; }`,
       )
     } else if (selection.kind === 'device' && isFloorplan) {
-      const did = escapeCssAttr(selection.deviceId)
+      const did = escapeCssAttrValue(selection.deviceId)
       rules.push(
         `#${id} [data-device-id="${did}"] { filter: drop-shadow(0 0 4px #2563eb); stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
       )
     } else if (selection.kind === 'circuit') {
-      const cid = escapeCssAttr(selection.circuitId)
+      const cid = escapeCssAttrValue(selection.circuitId)
       if (isFloorplan) {
         rules.push(`#${id} [data-layer="conduits"] { opacity: 0.22; }`)
         rules.push(
@@ -389,7 +392,7 @@ export function SvgSheetViewer({
         )
       }
     } else if (selection.kind === 'board') {
-      const bid = escapeCssAttr(selection.boardId)
+      const bid = escapeCssAttrValue(selection.boardId)
       rules.push(
         `#${id} [data-board-id="${bid}"] { filter: drop-shadow(0 0 4px #dc2626); }`,
       )
@@ -456,15 +459,20 @@ export function SvgSheetViewer({
     effectiveViewMode === 'plan' && svgGeom.planBox ? svgGeom.planBox : svgGeom.fullVb
 
   const displaySvgMarkup = useMemo(() => {
-    if (effectiveViewMode !== 'plan' || !svgGeom.planBox) return svgMarkup
-    const { x, y, w, h } = svgGeom.planBox
-    const vbVal = `${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`
-    return svgMarkup.replace(/<svg\b[^>]*>/, (openTag) =>
-      openTag
-        .replace(/viewBox="[^"]*"/, `viewBox="${vbVal}"`)
-        .replace(/\bwidth="[^"]*"/, `width="${Math.round(w)}"`)
-        .replace(/\bheight="[^"]*"/, `height="${Math.round(h)}"`),
-    )
+    const raw =
+      effectiveViewMode !== 'plan' || !svgGeom.planBox
+        ? svgMarkup
+        : (() => {
+            const { x, y, w, h } = svgGeom.planBox
+            const vbVal = `${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`
+            return svgMarkup.replace(/<svg\b[^>]*>/, (openTag) =>
+              openTag
+                .replace(/viewBox="[^"]*"/, `viewBox="${vbVal}"`)
+                .replace(/\bwidth="[^"]*"/, `width="${Math.round(w)}"`)
+                .replace(/\bheight="[^"]*"/, `height="${Math.round(h)}"`),
+            )
+          })()
+    return sanitizeSvgMarkup(raw)
   }, [effectiveViewMode, svgGeom.planBox, svgMarkup])
 
   const { stageStyle, hasFixedStageSize } = useMemo(() => {
@@ -570,8 +578,7 @@ export function SvgSheetViewer({
                 type="button"
                 className="btn btn-secondary btn-xs"
                 onClick={() => {
-                  setRulerStart(null)
-                  setRulerEnd(null)
+                  setRulerState({ sheet: '', start: null, end: null })
                 }}
               >
                 ✕

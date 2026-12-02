@@ -210,6 +210,7 @@ class GoogleAuthRequest(BaseModel):
 
     id_token: str
     firm_name: str = ""
+    invite_code: str = ""
 
 
 class AuthTokenResponse(BaseModel):
@@ -232,6 +233,7 @@ class AuthMeResponse(BaseModel):
     principal: AuthPrincipal
     tenant: TenantProfile
     quota: QuotaStatus
+    user: UserRecord | None = None
 
 
 class AddMemberRequest(BaseModel):

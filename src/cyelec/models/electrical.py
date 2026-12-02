@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import re
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cyelec.models.building import BuildingModel, Point2D, RoomType
 
@@ -130,6 +132,12 @@ class ReportLanguage(StrEnum):
     BILINGUAL = "bilingual"
 
 
+_LOGO_DATA_URI_RE = re.compile(
+    r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$"
+)
+_MAX_LOGO_DECODED_BYTES = 256 * 1024
+
+
 class TenantBranding(BaseModel):
     """Consulting firm & licensed ETEK engineer branding for branded deliverables."""
 
@@ -141,6 +149,31 @@ class TenantBranding(BaseModel):
     phone: str = ""
     email: str = ""
     logo_data_uri: str | None = None
+
+    @field_validator("logo_data_uri")
+    @classmethod
+    def _validate_logo_data_uri(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        match = _LOGO_DATA_URI_RE.fullmatch(cleaned)
+        if match is None:
+            raise ValueError(
+                "logo_data_uri must be a base64-encoded PNG, JPEG, or WebP data URI "
+                "(data:image/<png|jpeg|webp>;base64,...)."
+            )
+        b64_payload = match.group(2)
+        if len(b64_payload) > 360_000:
+            raise ValueError("logo_data_uri exceeds maximum allowed size of 256 KiB.")
+        try:
+            decoded = base64.b64decode(b64_payload, validate=True)
+        except Exception as exc:
+            raise ValueError("logo_data_uri contains invalid base64 data.") from exc
+        if len(decoded) > _MAX_LOGO_DECODED_BYTES:
+            raise ValueError("logo_data_uri exceeds maximum allowed size of 256 KiB.")
+        return cleaned
 
 
 class BoqRateOverrides(BaseModel):

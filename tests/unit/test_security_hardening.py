@@ -43,8 +43,10 @@ def test_security_headers_on_html_api_and_error_responses(
     assert r_html.headers["x-content-type-options"] == "nosniff"
     assert r_html.headers["referrer-policy"] == "no-referrer"
     assert "strict-transport-security" in r_html.headers
-    assert "frame-ancestors 'none'" in r_html.headers["content-security-policy"]
-    assert "script-src 'self' 'unsafe-inline'" in r_html.headers["content-security-policy"]
+    csp = r_html.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in csp
+    assert "script-src 'self';" in csp
+    assert "script-src 'self' 'unsafe-inline'" not in csp
 
     # JSON API health response uses strict default-src 'none' CSP
     r_api = client.get("/health", headers={"X-Forwarded-Proto": "https"})

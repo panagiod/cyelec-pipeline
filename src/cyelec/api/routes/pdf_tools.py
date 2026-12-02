@@ -128,13 +128,23 @@ def _combine_files_to_pdf_bytes_sync(blobs: list[tuple[str, bytes]]) -> bytes:
                 finally:
                     src.close()
             else:
+                max_raster_pixels = 25_000_000
+                Image.MAX_IMAGE_PIXELS = max_raster_pixels
                 with Image.open(io.BytesIO(raw)) as im:
+                    if im.width * im.height > max_raster_pixels:
+                        raise ValueError(
+                            f"Uploaded image resolution ({im.width}x{im.height} px) exceeds "
+                            f"the {max_raster_pixels:,} pixel safety limit."
+                        )
                     rgb = ImageOps.exif_transpose(im).convert("RGB")
-                    # Cap extreme photo dimensions cleanly for fast OCR & low RAM
-                    if max(rgb.size) > 3600:
-                        rgb.thumbnail((3600, 3600))
-                    pdf_buf = io.BytesIO()
-                    rgb.save(pdf_buf, format="PDF", resolution=150.0)
+                    try:
+                        # Cap extreme photo dimensions cleanly for fast OCR & low RAM
+                        if max(rgb.size) > 3600:
+                            rgb.thumbnail((3600, 3600))
+                        pdf_buf = io.BytesIO()
+                        rgb.save(pdf_buf, format="PDF", resolution=150.0)
+                    finally:
+                        rgb.close()
                 src = pdfium.PdfDocument(pdf_buf.getvalue())
                 try:
                     dest.import_pages(src)

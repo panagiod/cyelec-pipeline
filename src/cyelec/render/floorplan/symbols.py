@@ -6,80 +6,19 @@ import logging
 import math
 from typing import Literal
 
-from cyelec.models.spatial import DeviceType, PlacedDevice
+from cyelec.models.spatial import (
+    ELV_DEVICE_TYPES,
+    LIGHTING_DEVICE_TYPES,
+    POWER_DEVICE_TYPES,
+    DeviceType,
+    PlacedDevice,
+)
 
 SvgDiscipline = Literal["combined", "lighting", "power", "elv"]
 
-_LIGHTING_TYPES: frozenset[DeviceType] = frozenset(
-    {
-        DeviceType.LUMINAIRE,
-        DeviceType.PENDANT_LIGHT,
-        DeviceType.WALL_SCONCE,
-        DeviceType.LINEAR_COVE,
-        DeviceType.OUTDOOR_PIR_LIGHT,
-        DeviceType.GARDEN_BOLLARD,
-        DeviceType.MIRROR_LIGHT,
-        DeviceType.EXHAUST_FAN,
-        DeviceType.SWITCH,
-        DeviceType.DIMMER_SWITCH,
-        DeviceType.FAN_ISOLATOR_3P,
-        DeviceType.EMERGENCY_LUMINAIRE,
-        DeviceType.EXIT_SIGN,
-        DeviceType.PIR_OCCUPANCY_SENSOR,
-    }
-)
-_POWER_TYPES: frozenset[DeviceType] = frozenset(
-    {
-        DeviceType.SOCKET_TWIN,
-        DeviceType.SHAVER_SOCKET,
-        DeviceType.KITCHEN_FCU,
-        DeviceType.SPLIT_AC,
-        DeviceType.SHUTTER_SWITCH,
-        DeviceType.HEAT_PUMP_OUTDOOR,
-        DeviceType.HEAT_PUMP_HYDROBOX,
-        DeviceType.UFH_MANIFOLD,
-        DeviceType.ROOM_THERMOSTAT,
-        DeviceType.VRV_OUTDOOR,
-        DeviceType.VRV_INDOOR_ISOLATOR,
-        DeviceType.WATER_BOOSTER_PUMP,
-        DeviceType.GATE_MOTOR,
-        DeviceType.EV_WALLBOX,
-        DeviceType.POOL_SUB_DB,
-        DeviceType.COOKER_CONTROL_UNIT,
-        DeviceType.COOKER_OUTLET,
-        DeviceType.OVEN_OUTLET,
-        DeviceType.APPLIANCE_OUTLET,
-        DeviceType.WATER_HEATER_DP_SWITCH,
-        DeviceType.WATER_HEATER_ISOLATOR,
-        DeviceType.HEATER_DP_SWITCH,
-        DeviceType.BOILER_ISOLATOR,
-        DeviceType.TOWEL_RAIL_FCU,
-        DeviceType.EAC_METER_CABINET,
-        DeviceType.EARTH_PIT,
-    }
-)
-_ELV_TYPES: frozenset[DeviceType] = frozenset(
-    {
-        DeviceType.TELECOM_CABINET,
-        DeviceType.DATA_RJ45,
-        DeviceType.TV_OUTLET,
-        DeviceType.TV_ANTENNA_RISER,
-        DeviceType.WIFI_AP,
-        DeviceType.INTERCOM_OUTDOOR,
-        DeviceType.INTERCOM_INDOOR,
-        DeviceType.ALARM_PANEL,
-        DeviceType.ALARM_PIR,
-        DeviceType.ALARM_KEYPAD,
-        DeviceType.ALARM_SIREN,
-        DeviceType.CCTV_CAMERA,
-        DeviceType.SMOKE_DETECTOR,
-        DeviceType.HEAT_DETECTOR,
-        DeviceType.FIRE_ALARM_PANEL,
-        DeviceType.FIRE_CALL_POINT,
-        DeviceType.FIRE_SOUNDER,
-        DeviceType.KNX_KEYPAD,
-    }
-)
+_LIGHTING_TYPES: frozenset[DeviceType] = LIGHTING_DEVICE_TYPES
+_POWER_TYPES: frozenset[DeviceType] = POWER_DEVICE_TYPES
+_ELV_TYPES: frozenset[DeviceType] = ELV_DEVICE_TYPES
 
 
 _logger = logging.getLogger(__name__)

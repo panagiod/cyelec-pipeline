@@ -144,8 +144,14 @@ variable "jwt_secret_id" {
   default     = ""
 }
 
+variable "pilot_invite_secret_id" {
+  description = "Recommended: Secret Manager secret ID for prod CYELEC_PILOT_INVITE_CODE (takes precedence over plaintext pilot_invite_code)."
+  type        = string
+  default     = ""
+}
+
 variable "pilot_invite_code" {
-  description = "Optional closed-pilot registration invite code on prod (auto-grants pilot tier: 100 solves/mo, 3 seats)."
+  description = "Legacy fallback: plaintext closed-pilot registration invite code on prod (prefer pilot_invite_secret_id)."
   type        = string
   default     = ""
   sensitive   = true

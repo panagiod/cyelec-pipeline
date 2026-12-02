@@ -1,6 +1,7 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
+import { sanitizeHtmlMarkup } from '../utils/sanitize'
 import {
   formatBoqUnit,
   formatCircuitDescription,
@@ -423,7 +424,7 @@ export function ResultsWorkspace({
   }
 
   const groupedBoqSections = (() => {
-    const items = design?.boq.items ?? []
+    const items = design?.boq?.items ?? []
     const map = new Map<string, typeof items>()
     for (const item of items) {
       const sec = mapBoqItemSection(item.category, item.description_en)
@@ -436,7 +437,7 @@ export function ResultsWorkspace({
 
   const boqGrouped = (() => {
     const map = new Map(groupedBoqSections)
-    if (!map.has('10') && design && design.boq.items.length > 0) {
+    if (!map.has('10') && (design?.boq?.items?.length ?? 0) > 0) {
       map.set('10', [
         {
           item_no: 'BOQ-T1',
@@ -453,10 +454,12 @@ export function ResultsWorkspace({
     return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))
   })()
 
+  const safeGuideHtml = useMemo(() => sanitizeHtmlMarkup(guideTabHtml), [guideTabHtml])
+
   const isUnpricedTender =
-    Boolean(design) &&
-    (Boolean(design?.boq.is_tender_blank_rates || design?.boq.tender_blank_rates) ||
-      (form.tenderBlankRates && (design?.boq.grand_total_eur ?? 0) === 0))
+    Boolean(design?.boq) &&
+    (Boolean(design?.boq?.is_tender_blank_rates || design?.boq?.tender_blank_rates) ||
+      (form.tenderBlankRates && (design?.boq?.grand_total_eur ?? 0) === 0))
 
   const tabIdAttr = (id: WorkbenchTabId): string => {
     switch (id) {
@@ -742,7 +745,7 @@ export function ResultsWorkspace({
             >
               <span className="telem-lbl">{dict.kpiBoq}</span>
               <strong className="mono" id="kpiBoq">
-                {design
+                {design?.boq
                   ? isUnpricedTender
                     ? dict.unpricedTender
                     : `€${design.boq.grand_total_eur.toLocaleString('en-US', {
@@ -2269,15 +2272,15 @@ export function ResultsWorkspace({
                         {isEl ? 'Υποσύνολο (χωρίς ΦΠΑ)' : 'Subtotal (excl. VAT)'}
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
-                        €{design.boq.subtotal_eur.toFixed(2)}
+                        €{(design.boq?.subtotal_eur ?? 0).toFixed(2)}
                       </td>
                     </tr>
                     <tr className="boq-total-row">
                       <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        {isEl ? 'ΦΠΑ' : 'VAT'} ({Math.round(design.boq.vat_rate * 100)}%)
+                        {isEl ? 'ΦΠΑ' : 'VAT'} ({Math.round((design.boq?.vat_rate ?? 0.19) * 100)}%)
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
-                        €{design.boq.vat_eur.toFixed(2)}
+                        €{(design.boq?.vat_eur ?? 0).toFixed(2)}
                       </td>
                     </tr>
                     <tr className="boq-total-row">
@@ -2285,7 +2288,7 @@ export function ResultsWorkspace({
                         {isEl ? 'Γενικό Σύνολο' : 'Grand Total'}
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
-                        €{design.boq.grand_total_eur.toFixed(2)}
+                        €{(design.boq?.grand_total_eur ?? 0).toFixed(2)}
                       </td>
                     </tr>
                   </tbody>
@@ -2541,8 +2544,8 @@ export function ResultsWorkspace({
       {activeTab === 'guide' && (
         <div className="surface-card">
           <div
-            // Trusted server-rendered ETEK guide snippet
-            dangerouslySetInnerHTML={{ __html: guideTabHtml }}
+            // Defense-in-depth DOMPurify-sanitized ETEK guide HTML
+            dangerouslySetInnerHTML={{ __html: safeGuideHtml }}
           />
         </div>
       )}

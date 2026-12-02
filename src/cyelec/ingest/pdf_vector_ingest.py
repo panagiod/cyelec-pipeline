@@ -1260,15 +1260,29 @@ def _ocr_outlined_vector_words(
 ) -> list[dict[str, Any]]:
     """Rescue CAD SHX-outlined Greek/English room labels & scale via isolated Tesseract TSV."""
     from cyelec.ingest.ocr_blueprint import _run_tesseract_pil, is_ocr_available
+    from cyelec.ingest.pdf_pdfium_extract import bounded_pdfium_scale
 
     if not is_ocr_available() or w_pt <= 1.0 or h_pt <= 1.0:
         return []
-    render_scale = min(2.4, 1800.0 / max(w_pt, h_pt, 1.0))
+    render_scale = bounded_pdfium_scale(
+        w_pt,
+        h_pt,
+        target_max_dim_px=1800.0,
+        max_scale=2.4,
+        min_scale=0.1,
+    )
     try:
-        pil_img = pg.render(scale=render_scale).to_pil()
+        bmp = pg.render(scale=render_scale)
+        try:
+            pil_img = bmp.to_pil()
+        finally:
+            bmp.close()
     except Exception:
         return []
-    tsv = _run_tesseract_pil(pil_img, psm="11", tsv=True)
+    try:
+        tsv = _run_tesseract_pil(pil_img, psm="11", tsv=True)
+    finally:
+        pil_img.close()
     if not tsv:
         return []
     inv = 1.0 / render_scale

@@ -245,7 +245,8 @@ jobs:
             -var="stripe_price_pilot=${{ vars.CYELEC_STRIPE_PRICE_PILOT || '' }}" \
             -var="stripe_price_pro=${{ vars.CYELEC_STRIPE_PRICE_PRO || '' }}" \
             -var="stripe_price_enterprise=${{ vars.CYELEC_STRIPE_PRICE_ENTERPRISE || '' }}" \
-            -var="jwt_secret_id=${{ vars.CYELEC_JWT_SECRET_ID || '' }}"
+            -var="jwt_secret_id=${{ vars.CYELEC_JWT_SECRET_ID || '' }}" \
+            -var="pilot_invite_secret_id=${{ vars.PILOT_INVITE_SECRET_ID || '' }}"
           SERVICE_URL="$(terraform output -raw service_url)"
           echo "service_url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
 

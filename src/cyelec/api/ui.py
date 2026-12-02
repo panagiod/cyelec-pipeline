@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -87,7 +88,5 @@ def render_etek_workbench_html(
         "__LOGO_URL__": logo_url,
         "__CYELEC_CONFIG_JSON__": _safe_inline_json(bootstrap_cfg),
     }
-    out = template
-    for token, value in replacements.items():
-        out = out.replace(token, value)
-    return out
+    pattern = re.compile("|".join(re.escape(token) for token in replacements))
+    return pattern.sub(lambda match: replacements[match.group(0)], template)

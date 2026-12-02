@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ApiError,
+  authMeApi,
   buildOverridesPayload,
   combineFilesToPdfApi,
   downloadBundleApi,
@@ -38,6 +40,7 @@ import {
   type SavedBlueprintReviewSnapshot,
 } from './state/inputPipeline'
 import { EMPTY_CAD_OVERRIDES, useCadOverrides } from './state/useCadOverrides'
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
 import type {
   AnchorTarget,
   AuthSession,
@@ -59,9 +62,22 @@ import type {
   WorkbenchTabId,
 } from './types/cyelec'
 
+function readBootstrapConfigFromDom(): CyElecBootstrapConfig | null {
+  try {
+    const el = document.getElementById('cyelec-config')
+    const raw = el?.textContent?.trim() ?? ''
+    if (raw && raw.startsWith('{')) {
+      return JSON.parse(raw) as CyElecBootstrapConfig
+    }
+  } catch {
+    // Ignore malformed or placeholder config tag in Vite dev mode
+  }
+  return window.__CYELEC_CONFIG__ ?? null
+}
+
 function defaultConfig(): CyElecBootstrapConfig {
-  const fromWindow = window.__CYELEC_CONFIG__
-  if (fromWindow) return fromWindow
+  const fromDom = readBootstrapConfigFromDom()
+  if (fromDom) return fromDom
   const isEl = window.location.pathname.startsWith('/el') || window.location.search.includes('lang=el')
   return {
     uiLang: isEl ? 'el' : 'en',
@@ -206,7 +222,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     svg: null,
   })
   const [session, setSession] = useState<AuthSession>(() => ({
-    token: window.localStorage.getItem('cyelec_jwt'),
+    token: safeStorageGet('cyelec_jwt'),
     apiKey: '',
     tenantId: 'anonymous',
     user: null,
@@ -219,6 +235,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const uploadSeqRef = useRef<number>(0)
   const customDevCounterRef = useRef<number>(1)
   const autoEnabledPoolRef = useRef<boolean>(false)
+  const initialSolveStartedRef = useRef<boolean>(false)
 
   const acceptExts = ['.dxf']
   if (config.dwgAvailable) acceptExts.push('.dwg')
@@ -323,9 +340,54 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     [form, cad.overrides, session, dict, syncFloorSelectionForEnvelope],
   )
 
-  // Initial auto-solve of default benchmark on first mount
+  // Hydrate persisted JWT session profile on page reload (and purge expired tokens on 401)
   useEffect(() => {
+    const token = session.token
+    if (!token || session.user) return
+    const ac = new AbortController()
+    authMeApi({ token, apiKey: '', tenantId: '', user: null }, ac.signal)
+      .then((res) => {
+        if (ac.signal.aborted) return
+        const resolvedUser =
+          res.user ??
+          (res.principal.email
+            ? {
+                user_id: res.principal.user_id ?? '',
+                email: res.principal.email,
+                display_name: res.principal.email,
+                role: res.principal.role,
+                tenant_id: res.principal.tenant_id,
+              }
+            : null)
+        setSession((prev) => {
+          if (prev.token !== token) return prev
+          return {
+            ...prev,
+            tenantId: res.principal.tenant_id || prev.tenantId,
+            user: resolvedUser,
+          }
+        })
+      })
+      .catch((err) => {
+        if (ac.signal.aborted) return
+        if (err instanceof ApiError && err.status === 401) {
+          safeStorageRemove('cyelec_jwt')
+          setSession((prev) => ({
+            ...prev,
+            token: null,
+            tenantId: 'anonymous',
+            user: null,
+          }))
+        }
+      })
+    return () => ac.abort()
+  }, [session.token, session.user])
+
+  // Initial auto-solve of default benchmark on first mount (or immediately after auth-gated sign-in)
+  useEffect(() => {
+    if (initialSolveStartedRef.current) return
     if (config.authRequired && !session.token) return
+    initialSolveStartedRef.current = true
     const ac = new AbortController()
     initAbortRef.current = ac
     const payload = buildOverridesPayload(defaultForm(config.uiLang), EMPTY_CAD_OVERRIDES)
@@ -343,6 +405,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return
+        initialSolveStartedRef.current = false
         setStatus({
           msg: `${dict.solveFailed}: ${err instanceof Error ? err.message : String(err)}`,
           tone: 'err',
@@ -350,7 +413,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       })
     return () => ac.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [config.authRequired, session.token])
 
   // Keyboard shortcuts: Escape cancels active CAD mode / closes modals, Ctrl+Z/Y undo/redo, V/H/A/M/R tools
   useEffect(() => {
@@ -770,6 +833,15 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     })
     try {
       const floorsList = await extractVectorPdfFloorsApi(stage.file, specs, session)
+      if (floorsList.length === 0) {
+        setStatus({
+          msg: isEl
+            ? 'Δεν εξήχθησαν δωμάτια από τις επιλεγμένες σελίδες PDF. Χρησιμοποιήστε τη χειροκίνητη ιχνηλάτηση κάτοψης.'
+            : 'No floor-plan rooms could be extracted from the selected PDF pages. Use the Interactive Blueprint Tracer instead.',
+          tone: 'err',
+        })
+        return
+      }
       await loadExportedFloorsAndSolve(floorsList, stage.file.name, true)
     } catch (err) {
       setStatus({
@@ -781,6 +853,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               : 'Vector PDF floor extraction failed',
         tone: 'err',
       })
+    } finally {
       setIsSolving(false)
     }
   }, [stage, session, isEl, loadExportedFloorsAndSolve])
@@ -1254,8 +1327,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         onOpenHowToUse={() => setHowToUseOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
         onLogout={() => {
-          window.localStorage.removeItem('cyelec_jwt')
-          setSession((s) => ({ ...s, token: null, user: null }))
+          safeStorageRemove('cyelec_jwt')
+          setSession((s) => ({ ...s, token: null, tenantId: 'anonymous', user: null }))
         }}
       />
 
@@ -1572,8 +1645,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         inviteRequired={config.inviteCodeRequired}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(token, user) => {
-          window.localStorage.setItem('cyelec_jwt', token)
-          setSession((s) => ({ ...s, token, user }))
+          safeStorageSet('cyelec_jwt', token)
+          setSession((s) => ({
+            ...s,
+            token,
+            tenantId: user.tenant_id || s.tenantId,
+            user,
+          }))
         }}
       />
 

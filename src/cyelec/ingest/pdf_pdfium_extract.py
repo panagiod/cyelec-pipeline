@@ -408,6 +408,27 @@ def inspect_pdfium_page(page: pdfium.PdfPage) -> PdfiumPageStats:
     )
 
 
+MAX_PDFIUM_RENDER_PIXELS = 16_000_000
+
+
+def bounded_pdfium_scale(
+    w_pt: float,
+    h_pt: float,
+    *,
+    target_max_dim_px: float,
+    max_scale: float,
+    min_scale: float = 0.05,
+    max_pixels: int = MAX_PDFIUM_RENDER_PIXELS,
+) -> float:
+    """Compute a safe PDFium render scale that never exceeds ``max_pixels`` on huge MediaBoxes."""
+    safe_w = max(float(w_pt), 1.0)
+    safe_h = max(float(h_pt), 1.0)
+    max_dim = max(safe_w, safe_h, 72.0)
+    desired = max(min_scale, min(max_scale, float(target_max_dim_px) / max_dim))
+    pixel_cap_scale = math.sqrt(float(max_pixels) / (safe_w * safe_h))
+    return max(1e-4, min(desired, pixel_cap_scale))
+
+
 def render_pdfium_page_jpeg_data_url(
     page: pdfium.PdfPage,
     *,
@@ -415,23 +436,34 @@ def render_pdfium_page_jpeg_data_url(
     quality: int = 75,
 ) -> tuple[str, int, int]:
     """Render a PDFium page directly to a compact RGB JPEG data URL."""
-    w_pt, _h_pt = page.get_size()
+    w_pt, h_pt = page.get_size()
     min_scale = 0.15 if max_width_px <= 400 else 0.30
-    scale = max(min_scale, min(2.5, float(max_width_px) / max(float(w_pt), 72.0)))
-    is_thumb = max_width_px <= 400
-    img = (
-        page.render(
-            scale=scale,
-            no_smoothpath=is_thumb,
-            no_smoothtext=is_thumb,
-        )
-        .to_pil()
-        .convert("RGB")
+    scale = bounded_pdfium_scale(
+        w_pt,
+        h_pt,
+        target_max_dim_px=float(max_width_px),
+        max_scale=2.5,
+        min_scale=min_scale,
     )
-    if img.width > max_width_px:
-        new_h = max(1, round(img.height * (max_width_px / float(img.width))))
-        img = img.resize((max_width_px, new_h))
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=True)
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    return f"data:image/jpeg;base64,{b64}", int(img.width), int(img.height)
+    is_thumb = max_width_px <= 400
+    bmp = page.render(
+        scale=scale,
+        no_smoothpath=is_thumb,
+        no_smoothtext=is_thumb,
+    )
+    try:
+        img = bmp.to_pil().convert("RGB")
+    finally:
+        bmp.close()
+    try:
+        if img.width > max_width_px:
+            new_h = max(1, round(img.height * (max_width_px / float(img.width))))
+            resized = img.resize((max_width_px, new_h))
+            img.close()
+            img = resized
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}", int(img.width), int(img.height)
+    finally:
+        img.close()

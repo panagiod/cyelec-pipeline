@@ -224,6 +224,9 @@ def _role_matches(
     return _layer_matches(layer, tokens) if tokens else False
 
 
+MAX_RESOLVED_DXF_ENTITIES = 200_000
+
+
 def _iter_resolved_entities(
     entities: list[DXFGraphic],
     *,
@@ -231,9 +234,18 @@ def _iter_resolved_entities(
     block_hint: str | None = None,
     depth: int = 0,
     max_depth: int = 4,
+    max_entities: int = MAX_RESOLVED_DXF_ENTITIES,
+    _emitted: list[int] | None = None,
 ) -> Iterator[tuple[DXFGraphic, str, str | None]]:
     """Yield primitives, recursively exploding AutoCAD INSERT blocks with Layer-0 inheritance."""
+    counter = _emitted if _emitted is not None else [0]
     for ent in entities:
+        if counter[0] >= max_entities:
+            _logger.warning(
+                "DXF INSERT explosion capped at %d entities to guard against CAD DoS.",
+                max_entities,
+            )
+            return
         raw_layer = str(ent.dxf.layer)
         eff_layer = (
             parent_layer if (parent_layer is not None and raw_layer in ("0", "")) else raw_layer
@@ -251,8 +263,13 @@ def _iter_resolved_entities(
                 block_hint=bname,
                 depth=depth + 1,
                 max_depth=max_depth,
+                max_entities=max_entities,
+                _emitted=counter,
             )
+            if counter[0] >= max_entities:
+                return
         else:
+            counter[0] += 1
             yield ent, eff_layer, block_hint
 
 

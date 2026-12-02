@@ -34,6 +34,7 @@ from cyelec.api.workers import (
     render_preview_envelope_async,
     render_preview_envelope_sync,
     run_cad_sync,
+    sanitize_untrusted_building,
     solve_benchmark_bundle_sync,
     solve_dxf_bundle_sync,
     solve_dxf_bytes_sync,
@@ -59,7 +60,8 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
-        p2 = run_phase2_pipeline(payload.building, overrides=eff_overrides)
+        safe_building = sanitize_untrusted_building(payload.building)
+        p2 = run_phase2_pipeline(safe_building, overrides=eff_overrides)
         ctx.store.record_usage(
             tid,
             "solve_building",
@@ -78,8 +80,9 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
+        safe_building = sanitize_untrusted_building(payload.building)
         p2 = await run_cad_sync(
-            lambda: run_phase2_pipeline(payload.building, overrides=eff_overrides)
+            lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides)
         )
         ctx.store.record_usage(
             tid,
@@ -99,8 +102,9 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
+        safe_building = sanitize_untrusted_building(payload.building)
         p2 = await run_cad_sync(
-            lambda: run_phase2_pipeline(payload.building, overrides=eff_overrides)
+            lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides)
         )
         zip_bytes = await run_cad_sync(export_result_bundle_sync, p2)
         ctx.store.record_usage(

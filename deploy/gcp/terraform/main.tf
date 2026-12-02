@@ -138,6 +138,7 @@ locals {
     var.stripe_secret_id != "" ? { "STRIPE_SECRET_KEY" = var.stripe_secret_id } : {},
     var.stripe_webhook_secret_id != "" ? { "STRIPE_WEBHOOK_SECRET" = var.stripe_webhook_secret_id } : {},
     var.jwt_secret_id != "" ? { "CYELEC_JWT_SECRET" = var.jwt_secret_id } : {},
+    var.pilot_invite_secret_id != "" ? { "CYELEC_PILOT_INVITE_CODE" = var.pilot_invite_secret_id } : {},
   ) : {}
 
   optional_plain_envs = merge(
@@ -145,7 +146,7 @@ locals {
     var.stripe_price_pilot != "" ? { "STRIPE_PRICE_PILOT" = var.stripe_price_pilot } : {},
     var.stripe_price_pro != "" ? { "STRIPE_PRICE_PRO" = var.stripe_price_pro } : {},
     var.stripe_price_enterprise != "" ? { "STRIPE_PRICE_ENTERPRISE" = var.stripe_price_enterprise } : {},
-    local.is_prod && var.pilot_invite_code != "" ? { "CYELEC_PILOT_INVITE_CODE" = var.pilot_invite_code } : {},
+    local.is_prod && var.pilot_invite_secret_id == "" && var.pilot_invite_code != "" ? { "CYELEC_PILOT_INVITE_CODE" = var.pilot_invite_code } : {},
   )
 }
 
@@ -289,6 +290,7 @@ resource "google_cloud_run_v2_service" "api" {
   depends_on = [
     google_project_iam_member.firestore_user,
     google_storage_bucket_iam_member.blobs_admin,
+    google_service_account_iam_member.runtime_token_creator,
     google_secret_manager_secret_iam_member.prod_admin_key_accessor,
     google_secret_manager_secret_iam_member.optional_secret_accessor,
   ]

@@ -228,6 +228,8 @@ def _apply_circuit_override(
         updates["preferred_curve"] = override.breaker_curve
     if override.length_m is not None:
         updates["length_m"] = override.length_m
+        updates["electrical_path_length_m"] = None
+        updates["distributed_vd_factor"] = None
     if override.grouping_count is not None:
         updates["grouping_count"] = override.grouping_count
     if override.ambient_temp_c is not None:

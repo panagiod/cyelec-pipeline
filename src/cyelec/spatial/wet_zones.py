@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from shapely import make_valid
 from shapely.geometry import MultiPolygon, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
@@ -43,6 +44,19 @@ def _geom_to_point_rings(geom: BaseGeometry) -> list[list[Point2D]]:
     return rings
 
 
+def _valid_polygon(points: list[Point2D]) -> BaseGeometry:
+    """Build a topologically valid Polygon/MultiPolygon from raw CAD vertex coordinates."""
+    if len(points) < 3:
+        return Polygon()
+    poly = Polygon([(p.x_mm, p.y_mm) for p in points])
+    if poly.is_valid and not poly.is_empty:
+        return poly
+    fixed = make_valid(poly)
+    if fixed.is_empty:
+        return Polygon()
+    return fixed
+
+
 def _room_polygon(room: Room) -> Polygon:
     poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
     if poly.is_valid and not poly.is_empty:
@@ -69,9 +83,12 @@ def compute_room_wet_zones(
 
     room_poly = _room_polygon(room)
     fixture_polys = [
-        Polygon([(p.x_mm, p.y_mm) for p in f.polygon_mm]).intersection(room_poly)
+        _valid_polygon(f.polygon_mm).intersection(room_poly)
         for f in wet_fixtures
     ]
+    fixture_polys = [g for g in fixture_polys if not g.is_empty]
+    if not fixture_polys:
+        return None
     zone0_geom = unary_union(fixture_polys)
     # In 2D plan view, Zone 1 directly overlays bathtub / shower tray footprint
     zone1_geom = zone0_geom
@@ -117,7 +134,9 @@ def compute_building_wet_zones(
 def _rings_to_union(rings: list[list[Point2D]]) -> BaseGeometry:
     if not rings:
         return Polygon()
-    return unary_union([Polygon([(p.x_mm, p.y_mm) for p in ring]) for ring in rings])
+    valid = [_valid_polygon(ring) for ring in rings]
+    non_empty = [g for g in valid if not g.is_empty]
+    return unary_union(non_empty) if non_empty else Polygon()
 
 
 def classify_point_wet_zone(
@@ -138,6 +157,16 @@ def classify_point_wet_zone(
     if not excl.is_empty and (excl.contains(pt) or excl.touches(pt)):
         return "socket_exclusion"
     return "outside"
+
+
+def is_point_in_wet_zone_0_1(point: Point2D, wet_zone: RoomWetZones | None) -> bool:
+    """Return True if a point falls inside BS 7671 Section 701 Zone 0 or Zone 1."""
+    return classify_point_wet_zone(point, wet_zone) in ("zone_0", "zone_1")
+
+
+def is_point_in_wet_zone_0_1_2(point: Point2D, wet_zone: RoomWetZones | None) -> bool:
+    """Return True if a point falls inside BS 7671 Section 701 Zone 0, Zone 1, or Zone 2."""
+    return classify_point_wet_zone(point, wet_zone) in ("zone_0", "zone_1", "zone_2")
 
 
 def is_point_in_socket_exclusion(point: Point2D, wet_zone: RoomWetZones | None) -> bool:

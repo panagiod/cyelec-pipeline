@@ -61,7 +61,7 @@ if ! gcloud storage buckets describe "gs://${TF_STATE_BUCKET}" >/dev/null 2>&1; 
   gcloud storage buckets update "gs://${TF_STATE_BUCKET}" --versioning
 fi
 
-echo "==> 4/6 Provisioning prod CYELEC_ADMIN_KEY in GCP Secret Manager..."
+echo "==> 4/6 Provisioning prod secrets in GCP Secret Manager..."
 if ! gcloud secrets describe "${ADMIN_SECRET_ID}" >/dev/null 2>&1; then
   gcloud secrets create "${ADMIN_SECRET_ID}" \
     --replication-policy="user-managed" \
@@ -71,12 +71,25 @@ if ! gcloud secrets describe "${ADMIN_SECRET_ID}" >/dev/null 2>&1; then
   echo "    Generated new ${ADMIN_SECRET_ID} in Secret Manager (never stored in git)."
 fi
 
+PILOT_INVITE_SECRET_ID="${PILOT_INVITE_SECRET_ID:-cyelec-prod-pilot-invite}"
+if [[ -n "${CYELEC_PILOT_INVITE_CODE:-}" ]]; then
+  if ! gcloud secrets describe "${PILOT_INVITE_SECRET_ID}" >/dev/null 2>&1; then
+    gcloud secrets create "${PILOT_INVITE_SECRET_ID}" \
+      --replication-policy="user-managed" \
+      --locations="${REGION}"
+  fi
+  printf '%s' "${CYELEC_PILOT_INVITE_CODE}" | gcloud secrets versions add "${PILOT_INVITE_SECRET_ID}" --data-file=-
+  echo "    Stored CYELEC_PILOT_INVITE_CODE in Secret Manager (${PILOT_INVITE_SECRET_ID})."
+fi
+
 echo "==> 5/6 Creating deployer Service Account & least-privilege roles..."
 if ! gcloud iam service-accounts describe "${DEPLOYER_SA}" >/dev/null 2>&1; then
   gcloud iam service-accounts create "${DEPLOYER_SA_ID}" \
     --display-name="cyelec-pipeline GitHub Actions Keyless Deployer"
 fi
 
+# NOTE: For strict production separation, consider splitting cyelec-gh-staging-deployer and
+# cyelec-gh-prod-deployer and scoping WIF bindings via attribute.environment/staging|prod.
 for ROLE in \
   roles/run.admin \
   roles/datastore.owner \
@@ -95,12 +108,15 @@ for ROLE in \
     --quiet >/dev/null
 done
 
-echo "==> 6/6 Configuring Keyless Workload Identity Federation (OIDC) for ${GITHUB_REPO}..."
+echo "==> 6/6 Configuring Keyless Workload Identity Federation (OIDC) for ${GITHUB_REPO} (main only)..."
 if ! gcloud iam workload-identity-pools describe "${WIF_POOL}" --location="global" >/dev/null 2>&1; then
   gcloud iam workload-identity-pools create "${WIF_POOL}" \
     --location="global" \
     --display-name="GitHub Actions Pool"
 fi
+
+WIF_ATTR_MAPPING="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository,attribute.ref=assertion.ref,attribute.environment=assertion.environment"
+WIF_ATTR_COND="assertion.repository=='${GITHUB_REPO}' && assertion.ref=='refs/heads/main'"
 
 if ! gcloud iam workload-identity-pools providers describe "${WIF_PROVIDER}" \
     --location="global" --workload-identity-pool="${WIF_POOL}" >/dev/null 2>&1; then
@@ -108,9 +124,15 @@ if ! gcloud iam workload-identity-pools providers describe "${WIF_PROVIDER}" \
     --location="global" \
     --workload-identity-pool="${WIF_POOL}" \
     --display-name="GitHub Actions OIDC Provider" \
-    --attribute-mapping="google.subject=assertion.sub,attribute.actor=assertion.actor,attribute.repository=assertion.repository" \
-    --attribute-condition="assertion.repository=='${GITHUB_REPO}'" \
+    --attribute-mapping="${WIF_ATTR_MAPPING}" \
+    --attribute-condition="${WIF_ATTR_COND}" \
     --issuer-uri="https://token.actions.githubusercontent.com"
+else
+  gcloud iam workload-identity-pools providers update-oidc "${WIF_PROVIDER}" \
+    --location="global" \
+    --workload-identity-pool="${WIF_POOL}" \
+    --attribute-mapping="${WIF_ATTR_MAPPING}" \
+    --attribute-condition="${WIF_ATTR_COND}"
 fi
 
 WIF_PROVIDER_FULL="projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL}/providers/${WIF_PROVIDER}"
@@ -122,13 +144,13 @@ gcloud iam service-accounts add-iam-policy-binding "${DEPLOYER_SA}" \
 
 echo ""
 echo "========================================================================"
-echo "Bootstrap complete! Set these 3 non-secret GitHub Actions variables:"
+echo "Bootstrap complete! Set these non-secret GitHub Actions variables:"
 echo "========================================================================"
 echo "gh variable set GCP_PROJECT_ID   -R ${GITHUB_REPO} --body '${PROJECT_ID}'"
 echo "gh variable set GCP_WIF_PROVIDER -R ${GITHUB_REPO} --body '${WIF_PROVIDER_FULL}'"
 echo "gh variable set GCP_DEPLOYER_SA  -R ${GITHUB_REPO} --body '${DEPLOYER_SA}'"
+echo "# Optional (recommended instead of plaintext pilot_invite_code):"
+echo "gh variable set PILOT_INVITE_SECRET_ID -R ${GITHUB_REPO} --body '${PILOT_INVITE_SECRET_ID}'"
 echo ""
-echo "Then Antigravity can deploy staging or prod with zero secrets:"
-echo "  gh workflow run deploy-gcp.yml -R ${GITHUB_REPO} -f environment=staging"
-echo "  gh workflow run deploy-gcp.yml -R ${GITHUB_REPO} -f environment=prod"
+echo "WIF OIDC condition locked strictly to: ${WIF_ATTR_COND}"
 echo "========================================================================"

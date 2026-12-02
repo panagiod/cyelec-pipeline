@@ -28,6 +28,12 @@ export function AuthModal({
 
   if (!open) return null
 
+  const handleClose = () => {
+    setPassword('')
+    setErrMsg('')
+    onClose()
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true)
@@ -39,10 +45,10 @@ export function AuthModal({
           ? { email: email.trim(), password }
           : {
               firm_name: firmName.trim(),
-              full_name: fullName.trim(),
+              display_name: fullName.trim(),
               email: email.trim(),
               password,
-              invite_code: inviteCode.trim() || undefined,
+              invite_code: inviteCode.trim(),
             }
       const resp = await fetch(endpoint, {
         method: 'POST',
@@ -51,17 +57,31 @@ export function AuthModal({
       })
       if (!resp.ok) {
         const txt = await resp.text()
+        let detail = txt
         try {
-          const parsed = JSON.parse(txt) as { detail?: string }
-          throw new Error(parsed.detail || txt)
+          const parsed = JSON.parse(txt) as { detail?: unknown }
+          if (typeof parsed.detail === 'string' && parsed.detail) {
+            detail = parsed.detail
+          } else if (Array.isArray(parsed.detail)) {
+            detail = parsed.detail
+              .map((item) =>
+                typeof item === 'object' && item !== null && 'msg' in item
+                  ? String((item as { msg: unknown }).msg)
+                  : JSON.stringify(item),
+              )
+              .join('; ')
+          }
         } catch {
-          throw new Error(txt)
+          // Response body was plain text, keep raw txt
         }
+        throw new Error(detail || `HTTP ${resp.status}`)
       }
       const data = (await resp.json()) as {
         access_token: string
         user: NonNullable<AuthSession['user']>
       }
+      setPassword('')
+      setErrMsg('')
       onAuthenticated(data.access_token, data.user)
       onClose()
     } catch (err) {
@@ -81,15 +101,21 @@ export function AuthModal({
     <div
       id="authModal"
       className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="authModalTitle"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) handleClose()
       }}
     >
       <form className="modal-card" onSubmit={handleSubmit}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <img src="/logo.png" alt="CyElec" width={30} height={30} style={{ borderRadius: '6px' }} />
           <div>
-            <h2 style={{ margin: 0, fontSize: '15px', color: 'var(--navy-900)' }}>
+            <h2
+              id="authModalTitle"
+              style={{ margin: 0, fontSize: '15px', color: 'var(--navy-900)' }}
+            >
               {isEl ? 'CyElec — Πύλη Μηχανικών ΕΤΕΚ' : 'CyElec — ETEK Engineer Portal'}
             </h2>
             <div style={{ fontSize: '11px', color: 'var(--slate-500)' }}>
@@ -149,6 +175,7 @@ export function AuthModal({
                 <input
                   id="mInvite"
                   className="input"
+                  required={inviteRequired}
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
                 />
@@ -196,7 +223,7 @@ export function AuthModal({
                   ? 'Δημιουργία Λογαριασμού'
                   : 'Create Account'}
           </button>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={handleClose}>
             {isEl ? 'Κλείσιμο' : 'Close'}
           </button>
         </div>

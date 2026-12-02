@@ -88,7 +88,10 @@ def test_user_guide_and_know_how_pages(tmp_path: Path) -> None:
     assert "Reg 433.1.204" in guide.text
     assert "ΣΑΛΟΝΙ" in guide.text
     assert "Unpriced Tender BOQ" in guide.text
-    assert "filterGuide" in guide.text
+    assert '<script src="/guide.js" defer></script>' in guide.text
+    guide_js = client.get("/guide.js")
+    assert guide_js.status_code == 200
+    assert "guideSearch" in guide_js.text
 
     # 2. Main Workbench (GET /) embeds Guide tab HTML and links to /guide in React SPA bundle
     spa = fetch_spa_bundle(client, "/")

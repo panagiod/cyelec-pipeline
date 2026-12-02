@@ -10,6 +10,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from cyelec.models.electrical import BoqItem, ElectricalDesignResult
+from cyelec.render.schedule_xlsx import _safe_xlsx_text
 
 _NAVY_FILL = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
 _SEC_FILL = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
@@ -130,9 +131,11 @@ def _populate_boq_sheet(
         if blank_rates
         else "ENGINEER'S COST ESTIMATE (PRICED — CYPRUS 2026 INDICATIVE EUR)"
     )
-    ws["A1"] = f"CYPRUS 10-SECTION ELECTRICAL TENDER BOQ — {result.building.project_name}"
+    ws["A1"] = _safe_xlsx_text(
+        f"CYPRUS 10-SECTION ELECTRICAL TENDER BOQ — {result.building.project_name}"
+    )
     ws["A1"].font = _TITLE_FONT
-    ws["A2"] = (
+    ws["A2"] = _safe_xlsx_text(
         f"{mode_lbl} | Supply: {result.eac_compliance.recommended_supply_tier} | "
         f"Area: {result.building.total_floor_area_m2:.1f} m²"
     )
@@ -201,9 +204,13 @@ def _populate_boq_sheet(
         else:
             for idx, it in enumerate(sec_items, start=1):
                 ws.cell(row=cur_row, column=1, value=f"{sec_no}.{idx:02d}").font = _BODY_FONT
-                ws.cell(row=cur_row, column=2, value=it.description_en).font = _BODY_FONT
-                ws.cell(row=cur_row, column=3, value=it.description_el).font = _BODY_FONT
-                ws.cell(row=cur_row, column=4, value=it.unit).font = _BODY_FONT
+                ws.cell(row=cur_row, column=2, value=_safe_xlsx_text(it.description_en)).font = (
+                    _BODY_FONT
+                )
+                ws.cell(row=cur_row, column=3, value=_safe_xlsx_text(it.description_el)).font = (
+                    _BODY_FONT
+                )
+                ws.cell(row=cur_row, column=4, value=_safe_xlsx_text(it.unit)).font = _BODY_FONT
                 qty_c = ws.cell(row=cur_row, column=5, value=it.quantity)
                 qty_c.font = _BODY_FONT
                 qty_c.number_format = "#,##0.00"
@@ -313,9 +320,11 @@ def export_tender_boq_10section_xlsx(
     ws_sum.page_setup.fitToWidth = 1
     ws_sum.page_setup.fitToHeight = 0
 
-    ws_sum["A1"] = f"10-SECTION ELECTRICAL TENDER SUMMARY — {result.building.project_name}"
+    ws_sum["A1"] = _safe_xlsx_text(
+        f"10-SECTION ELECTRICAL TENDER SUMMARY — {result.building.project_name}"
+    )
     ws_sum["A1"].font = _TITLE_FONT
-    ws_sum["A2"] = (
+    ws_sum["A2"] = _safe_xlsx_text(
         f"EAC Tier: {result.eac_compliance.recommended_supply_tier} | "
         f"Area: {result.building.total_floor_area_m2:.1f} m² | "
         f"Circuits: {len(result.circuits)} | Currency: EUR"

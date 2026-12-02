@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  AuthUser,
   AutoDetectedBlueprintResponse,
   BenchmarkId,
   CadOverridesState,
@@ -217,10 +218,40 @@ interface StagedUploadInitResponse {
   expires_in_seconds: number
 }
 
-const stagedUploadCache = new WeakMap<File, { sessionKey: string; promise: Promise<string> }>()
+const STAGED_UPLOAD_CACHE_TTL_MS = 10 * 60 * 1000
+
+const stagedUploadCache = new WeakMap<
+  File,
+  { sessionKey: string; promise: Promise<string>; expiresAt: number }
+>()
 
 function sessionCacheKey(session: AuthSession): string {
-  return `${session.tenantId.trim()}|${session.token ? 'jwt' : session.apiKey.trim()}`
+  const credentialPart = session.token ? `jwt:${session.token}` : `key:${session.apiKey.trim()}`
+  const userPart = session.user?.user_id ?? ''
+  return `${session.tenantId.trim()}|${userPart}|${credentialPart}`
+}
+
+export interface AuthMePayload {
+  principal: {
+    tenant_id: string
+    user_id?: string | null
+    email?: string | null
+    role: string
+    auth_method: string
+  }
+  user?: AuthUser | null
+}
+
+export async function authMeApi(
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<AuthMePayload> {
+  const { data } = await requestJson<AuthMePayload>('/v1/auth/me', {
+    method: 'GET',
+    headers: buildAuthHeaders(session, false),
+    signal,
+  })
+  return data
 }
 
 async function performStagedUpload(
@@ -287,7 +318,7 @@ export async function ensureStagedUpload(
 ): Promise<string> {
   const key = sessionCacheKey(session)
   const cached = stagedUploadCache.get(file)
-  if (cached && cached.sessionKey === key) {
+  if (cached && cached.sessionKey === key && Date.now() < cached.expiresAt) {
     return cached.promise
   }
   const promise = performStagedUpload(file, session, signal).catch((err) => {
@@ -295,7 +326,11 @@ export async function ensureStagedUpload(
     if (cur?.promise === promise) stagedUploadCache.delete(file)
     throw err
   })
-  stagedUploadCache.set(file, { sessionKey: key, promise })
+  stagedUploadCache.set(file, {
+    sessionKey: key,
+    promise,
+    expiresAt: Date.now() + STAGED_UPLOAD_CACHE_TTL_MS,
+  })
   return promise
 }
 

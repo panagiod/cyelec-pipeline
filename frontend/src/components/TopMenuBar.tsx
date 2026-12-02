@@ -515,7 +515,7 @@ export function TopMenuBar({
             onClick={onLogout}
             title={session.user.email}
           >
-            {session.user.full_name} ({dict.signOut})
+            {session.user.display_name || session.user.email} ({dict.signOut})
           </button>
         ) : (
           <button id="hdrAccountBtn" type="button" className="acct-pill" onClick={onOpenAuth}>

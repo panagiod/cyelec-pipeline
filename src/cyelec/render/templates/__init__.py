@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import cache
 from importlib.resources import files
 
@@ -21,8 +22,9 @@ def load_indented_css(filename: str, spaces: int = 4) -> str:
 
 
 def render_template(filename: str, replacements: dict[str, str]) -> str:
-    """Load a packaged report template and substitute explicit ``__TOKEN__`` placeholders."""
+    """Load a packaged report template and substitute explicit ``__TOKEN__`` placeholders once."""
     rendered = load_template(filename)
-    for token, value in replacements.items():
-        rendered = rendered.replace(token, value)
-    return rendered
+    if not replacements:
+        return rendered
+    pattern = re.compile("|".join(re.escape(token) for token in replacements))
+    return pattern.sub(lambda match: replacements[match.group(0)], rendered)

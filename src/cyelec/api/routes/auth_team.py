@@ -165,27 +165,49 @@ def build_auth_team_router(ctx: AppContext) -> APIRouter:
         except (ValueError, OSError) as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
 
-        def _find_or_provision() -> tuple[TenantProfile, UserRecord, QuotaStatus]:
-            existing = ctx.store.get_user_by_email(claims["email"])
-            if existing is not None:
-                t = ctx.store.get_or_create_tenant(existing.tenant_id)
-                return t, existing, ctx.store.get_quota_status(existing.tenant_id)
-            firm = payload.firm_name.strip() or f"{claims['name']} Practice"
-            new_tid = slugify_tenant(firm)
-            ctx.store.get_or_create_tenant(new_tid)
-            t = ctx.store.update_tenant_profile(new_tid, display_name=firm)
-            t = ctx.store.update_tenant_billing(new_tid, plan="free", subscription_status="active")
-            u = ctx.store.create_user(
-                new_tid,
-                claims["email"],
-                claims["name"],
-                role=Role.OWNER,
-                password=None,
-                auth_provider="google",
+        existing = await anyio.to_thread.run_sync(ctx.store.get_user_by_email, claims["email"])
+        if existing is not None:
+            tenant = await anyio.to_thread.run_sync(
+                ctx.store.get_or_create_tenant, existing.tenant_id
             )
-            return t, u, ctx.store.get_quota_status(new_tid)
+            quota = await anyio.to_thread.run_sync(ctx.store.get_quota_status, existing.tenant_id)
+            user = existing
+        else:
+            if env_flag("CYELEC_DISABLE_SELF_REGISTER"):
+                raise HTTPException(
+                    status_code=403, detail="Self-serve registration is disabled."
+                )
 
-        tenant, user, quota = await anyio.to_thread.run_sync(_find_or_provision)
+            expected_invite = os.environ.get("CYELEC_PILOT_INVITE_CODE", "").strip()
+            initial_plan = "free"
+            if expected_invite:
+                if not hmac.compare_digest(payload.invite_code.strip(), expected_invite):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Closed pilot registration requires a valid pilot invite code.",
+                    )
+                initial_plan = "pilot"
+
+            def _provision() -> tuple[TenantProfile, UserRecord, QuotaStatus]:
+                firm = payload.firm_name.strip() or f"{claims['name']} Practice"
+                new_tid = slugify_tenant(firm)
+                ctx.store.get_or_create_tenant(new_tid)
+                t = ctx.store.update_tenant_profile(new_tid, display_name=firm)
+                t = ctx.store.update_tenant_billing(
+                    new_tid, plan=initial_plan, subscription_status="active"
+                )
+                u = ctx.store.create_user(
+                    new_tid,
+                    claims["email"],
+                    claims["name"],
+                    role=Role.OWNER,
+                    password=None,
+                    auth_provider="google",
+                )
+                return t, u, ctx.store.get_quota_status(new_tid)
+
+            tenant, user, quota = await anyio.to_thread.run_sync(_provision)
+
         token = create_access_token(
             user_id=user.user_id,
             tenant_id=tenant.tenant_id,
@@ -206,7 +228,8 @@ def build_auth_team_router(ctx: AppContext) -> APIRouter:
             principal = AuthPrincipal(tenant_id=tid, role=Role.OWNER, auth_method="demo")
         tenant = ctx.store.get_or_create_tenant(tid)
         quota = ctx.store.get_quota_status(tid)
-        return AuthMeResponse(principal=principal, tenant=tenant, quota=quota)
+        user = ctx.store.get_user_by_email(principal.email) if principal.email else None
+        return AuthMeResponse(principal=principal, tenant=tenant, quota=quota, user=user)
 
     @router.get("/v1/team/members", response_model=list[UserRecord])
     def list_team_members(

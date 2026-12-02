@@ -95,6 +95,24 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
             )
         )
 
+    @router.get("/guide.js", include_in_schema=False)
+    def user_guide_js() -> Response:
+        js = (
+            "document.addEventListener('DOMContentLoaded',function(){"
+            "var el=document.getElementById('guideSearch');if(!el)return;"
+            "el.addEventListener('input',function(){"
+            "var q=(el.value||'').trim().toLowerCase();"
+            "document.querySelectorAll('section.doc-card').forEach(function(sec){"
+            "var m=!q||(sec.textContent||'').toLowerCase().indexOf(q)!==-1;"
+            "sec.classList.toggle('hidden',!m);"
+            "});});});\n"
+        )
+        return Response(
+            content=js,
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
     @router.get("/favicon.ico", include_in_schema=False)
     def favicon_ico() -> Response:
         return _asset_response("favicon.ico")

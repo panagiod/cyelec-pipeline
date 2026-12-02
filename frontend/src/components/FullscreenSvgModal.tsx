@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import { sanitizeSvgMarkup } from '../utils/sanitize'
 
 interface FullscreenSvgModalProps {
   uiLang?: 'en' | 'el'
@@ -15,6 +16,10 @@ export function FullscreenSvgModal({
 }: FullscreenSvgModalProps) {
   const isEl = uiLang === 'el'
   const [zoomPct, setZoomPct] = useState<number>(100)
+  const safeSvgMarkup = useMemo(
+    () => (svgMarkup ? sanitizeSvgMarkup(svgMarkup) : ''),
+    [svgMarkup],
+  )
   if (!svgMarkup) return null
 
   const saveSvg = () => {
@@ -33,6 +38,9 @@ export function FullscreenSvgModal({
     <div
       id="fsModal"
       className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -76,7 +84,7 @@ export function FullscreenSvgModal({
         <div className="fs-body">
           <div
             style={{ width: `${zoomPct}%`, minWidth: '100%' }}
-            dangerouslySetInnerHTML={{ __html: svgMarkup }}
+            dangerouslySetInnerHTML={{ __html: safeSvgMarkup }}
           />
         </div>
       </div>

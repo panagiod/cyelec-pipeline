@@ -19,16 +19,14 @@ export type RoomType =
   | 'utility'
   | 'veranda'
   | 'storage'
-  | 'plant_room'
-  | 'lift_shaft'
-  | 'stairwell'
   | 'open_office'
-  | 'private_office'
   | 'meeting_room'
-  | 'reception'
   | 'server_room'
-  | 'retail_shop'
-  | 'workshop'
+  | 'retail_floor'
+  | 'warehouse'
+  | 'plant_room'
+  | 'stairwell'
+  | 'lift_shaft'
 
 export const ALL_ROOM_TYPES: RoomType[] = [
   'living_room',
@@ -47,12 +45,10 @@ export const ALL_ROOM_TYPES: RoomType[] = [
   'plant_room',
   'lift_shaft',
   'open_office',
-  'private_office',
   'meeting_room',
-  'reception',
   'server_room',
-  'retail_shop',
-  'workshop',
+  'retail_floor',
+  'warehouse',
 ]
 
 export interface CyElecBootstrapConfig {
@@ -408,7 +404,7 @@ export interface SolvePreviewEnvelope {
       } | null
       circuits: CircuitResult[]
       review_flags: ReviewFlag[]
-      boq: {
+      boq?: {
         items: BoqItem[]
         subtotal_eur: number
         vat_rate: number
@@ -416,7 +412,7 @@ export interface SolvePreviewEnvelope {
         grand_total_eur: number
         is_tender_blank_rates?: boolean
         tender_blank_rates?: boolean
-      }
+      } | null
       lightning_risk?: {
         lps_required: boolean
         recommended_lps_class: string
@@ -636,9 +632,9 @@ export interface EngineeringFormState {
 }
 
 export interface AuthUser {
-  id: string
+  user_id: string
   email: string
-  full_name: string
+  display_name: string
   role: string
   tenant_id: string
 }

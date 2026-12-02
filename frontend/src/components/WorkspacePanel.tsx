@@ -61,14 +61,18 @@ export function WorkspacePanel({
   const selectedProjectName =
     projects.find((p) => p.project_id === selectedPid)?.name ?? selectedPid
 
-  const loadProjects = async () => {
+  const loadProjects = async (preferredPid?: string) => {
     try {
       const resp = await fetch('/v1/projects', { headers: buildAuthHeaders(session, false) })
       if (!resp.ok) throw new Error(await resp.text())
       const body = (await resp.json()) as { projects?: ProjectRow[] } | ProjectRow[]
       const list = Array.isArray(body) ? body : (body.projects ?? [])
       setProjects(list)
-      if (list.length > 0 && !selectedPid) setSelectedPid(list[0].project_id)
+      setSelectedPid((prev) => {
+        if (preferredPid) return preferredPid
+        if (prev && list.some((p) => p.project_id === prev)) return prev
+        return list.length > 0 ? list[0].project_id : ''
+      })
       onStatus(
         isEl ? `Φορτώθηκαν ${list.length} έργα χώρου εργασίας.` : `Loaded ${list.length} workspace project(s).`,
         'ok',
@@ -102,7 +106,7 @@ export function WorkspacePanel({
       const created = (await resp.json()) as ProjectRow
       setNewProjName('')
       setSelectedPid(created.project_id)
-      await loadProjects()
+      await loadProjects(created.project_id)
       setRevisions([])
       setDiffSummary('')
     } catch (err) {
@@ -331,7 +335,11 @@ export function WorkspacePanel({
         <button type="button" className="btn btn-accent btn-xs" onClick={createProject}>
           {isEl ? 'Δημιουργία Έργου' : 'Create Project'}
         </button>
-        <button type="button" className="btn btn-secondary btn-xs" onClick={loadProjects}>
+        <button
+          type="button"
+          className="btn btn-secondary btn-xs"
+          onClick={() => void loadProjects()}
+        >
           {isEl ? 'Ανανέωση Έργων' : 'Refresh Projects'}
         </button>
         <button type="button" className="btn btn-secondary btn-xs" onClick={exportGdpr}>

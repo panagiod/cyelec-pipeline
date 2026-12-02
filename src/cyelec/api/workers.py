@@ -22,6 +22,7 @@ from cyelec.ingest import dwg_bridge
 from cyelec.ingest.dxf_ingest import ingest_multi_floor_dxf, inspect_dxf_layers
 from cyelec.models.building import (
     BenchmarkTemplate,
+    BuildingModel,
     BuildingType,
     DxfLayerInfo,
     DxfLayerMapping,
@@ -52,7 +53,7 @@ _TMP_PATH_RE = re.compile(r"(?:/tmp/|/var/folders/|C:\\\\?Users\\\\?)[^\s'\"]+")
 
 _HTML_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; "
     "font-src 'self' data:; "
@@ -66,6 +67,13 @@ _API_CSP = "default-src 'none'; frame-ancestors 'none'"
 _PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=()"
 
 SUPPORTED_CAD_SUFFIXES = (".dxf", ".dwg", ".ifc", ".pdf")
+
+
+def sanitize_untrusted_building(building: BuildingModel) -> BuildingModel:
+    """Strip server-filesystem underlay paths from API-submitted BuildingModel payloads."""
+    if building.source_file is None and not building.floor_underlays:
+        return building
+    return building.model_copy(update={"source_file": None, "floor_underlays": []})
 
 
 def env_flag(name: str, *, default: bool = False) -> bool:
@@ -96,6 +104,7 @@ _CAD_CLIENT_EXC_NAMES: frozenset[str] = frozenset(
         "TopologicalError",
         "PdfiumError",
         "UnidentifiedImageError",
+        "DecompressionBombError",
         "TimeoutExpired",
         "ValidationError",
     }
@@ -422,7 +431,10 @@ def solve_benchmark_bundle_sync(
                 building = generate_benchmark_dxf(template, out_dxf=tmp / f"{template.value}.dxf")
                 p2 = run_phase2_pipeline(building, overrides=overrides)
                 outputs = export_phase3_deliverables(
-                    p2, tmp / "pack", export_pdf=is_weasyprint_available()
+                    p2,
+                    tmp / "pack",
+                    export_pdf=is_weasyprint_available(),
+                    allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
                 return p2, zip_path.read_bytes()
@@ -437,7 +449,10 @@ def export_result_bundle_sync(p2: Phase2DesignResult) -> bytes:
             with tempfile.TemporaryDirectory(prefix="cyelec_resb_") as tmp_dir:
                 tmp = Path(tmp_dir)
                 outputs = export_phase3_deliverables(
-                    p2, tmp / "pack", export_pdf=is_weasyprint_available()
+                    p2,
+                    tmp / "pack",
+                    export_pdf=is_weasyprint_available(),
+                    allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
                 return zip_path.read_bytes()
@@ -483,6 +498,7 @@ def solve_dxf_bundle_sync(
                     tmp / "pack",
                     export_pdf=is_weasyprint_available(),
                     source_dxf_path=source_dxf,
+                    allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
                 return p2, zip_path.read_bytes()
@@ -566,7 +582,10 @@ def solve_multifloor_bundle_sync(
                     layer_mapping,
                 )
                 outputs = export_phase3_deliverables(
-                    p2, tmp / "pack", export_pdf=is_weasyprint_available()
+                    p2,
+                    tmp / "pack",
+                    export_pdf=is_weasyprint_available(),
+                    allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
                 return p2, zip_path.read_bytes()

@@ -13,6 +13,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 from cyelec.models.electrical import ElectricalDesignResult, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice, SpatialLayoutResult
 from cyelec.solver.eac_compliance import suggested_eac_tariff
+from cyelec.standards_loader import load_standards
 
 _NAVY_FILL = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
 _SUBHEADER_FILL = PatternFill(start_color="D9E2EC", end_color="D9E2EC", fill_type="solid")
@@ -27,6 +28,30 @@ _BODY_FONT = Font(name="Calibri", size=10)
 
 _THIN_SIDE = Side(border_style="thin", color="BFBFBF")
 _CELL_BORDER = Border(left=_THIN_SIDE, right=_THIN_SIDE, top=_THIN_SIDE, bottom=_THIN_SIDE)
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_xlsx_text(value: str) -> str:
+    """Neutralize user-controlled strings that Excel would otherwise execute as formulas."""
+    if value and value[0] in _FORMULA_PREFIXES:
+        return "'" + value
+    return value
+
+
+def _compute_circuit_r2_ohm(
+    r1_plus_r2_ohm: float,
+    cable_mm2: float,
+    cpc_mm2: float,
+) -> float:
+    """Derive CPC conductor resistance R2 (Ohm) matching bs7671.py Reg 411.5.3 exactly."""
+    cables_std = load_standards().cables
+    r1_20 = cables_std.get_r20_mohm_per_m(cable_mm2)
+    r2_20 = cables_std.get_r20_mohm_per_m(cpc_mm2)
+    denom = r1_20 + r2_20
+    if denom <= 0.0:
+        return 0.0
+    return round(r1_plus_r2_ohm * (r2_20 / denom), 4)
 
 
 SCHEDULE_HEADERS: list[str] = [
@@ -66,6 +91,10 @@ SCHEDULE_HEADERS: list[str] = [
     "CPC Min (mm²)",
     "CPC Check",
     "Overall",
+    "Elec. Length (m)",
+    "Dist. VD Factor",
+    "R2 (Ω)",
+    "Live Adiab.",
 ]
 
 
@@ -95,7 +124,7 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
 
     # Project Metadata Header (Rows 1-6; B4=Earthing, B5=Ze/Ra referenced by formulas)
-    ws["A1"] = f"CYELEC-PIPELINE LOAD SCHEDULE — {result.building.project_name}"
+    ws["A1"] = _safe_xlsx_text(f"CYELEC-PIPELINE LOAD SCHEDULE — {result.building.project_name}")
     ws["A1"].font = _TITLE_FONT
 
     meta_left: list[tuple[str, str | int | float]] = [
@@ -134,10 +163,17 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
     for idx, circ in enumerate(result.circuits):
         r = first_data_row + idx
         s = circ.spec
+        eff_len_m = (
+            s.electrical_path_length_m
+            if s.electrical_path_length_m is not None
+            else (s.length_m / 4.0 if s.topology.value == "ring_final" else s.length_m)
+        )
+        vd_dist = s.distributed_vd_factor if s.distributed_vd_factor is not None else 1.0
+        r2_ohm = _compute_circuit_r2_ohm(circ.r1_plus_r2_ohm, circ.cable_mm2, circ.cpc_mm2)
 
         row_values: list[str | int | float] = [
-            s.circuit_id,
-            s.description,
+            _safe_xlsx_text(s.circuit_id),
+            _safe_xlsx_text(s.description),
             s.category.value,
             s.topology.value,
             circ.phase.value,
@@ -146,7 +182,7 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
             f"=F{r}*G{r}",
             s.power_factor,
             f'=IF(E{r}="3P",H{r}/(SQRT(3)*400*I{r}),H{r}/(230*I{r}))',
-            circ.device_label,
+            _safe_xlsx_text(circ.device_label),
             circ.breaker_in_a,
             circ.breaker_curve.value,
             s.rcd_idn_ma if (s.rcd_protected and s.rcd_idn_ma is not None) else "None",
@@ -162,7 +198,10 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
             circ.required_iz_a,
             f'=IF(W{r}>=X{r},"PASS","FAIL")',
             circ.mv_per_a_per_m,
-            f'=IF(D{r}="ring_final",Z{r}*J{r}*(P{r}/4)/1000,Z{r}*J{r}*P{r}/1000)',
+            (
+                f'=IF(ISNUMBER(AK{r}),Z{r}*J{r}*AK{r}*AL{r}/1000,'
+                f'IF(D{r}="ring_final",Z{r}*J{r}*(P{r}/4)/1000,Z{r}*J{r}*P{r}/1000))'
+            ),
             f'=IF(E{r}="3P",AA{r}/400*100,AA{r}/230*100)',
             s.vd_limit_pct,
             f'=IF(AB{r}<=AC{r},"PASS","FAIL")',
@@ -170,25 +209,55 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
             circ.zs_max_ohm,
             (
                 f'=IF($B$4="TT",'
-                f'IF(AND(ISNUMBER(N{r}),N{r}>0,(AE{r}*N{r}/1000)<=50),"PASS","FAIL"),'
+                f'IF(AND(ISNUMBER(N{r}),N{r}>0,(($B$5+AM{r})*N{r}/1000)<=50),"PASS","FAIL"),'
                 f'IF(AE{r}<=AF{r},"PASS","FAIL"))'
             ),
             circ.cpc_min_mm2,
             f'=IF(R{r}>=AH{r},"PASS","FAIL")',
-            f'=IF(AND(Y{r}="PASS",AD{r}="PASS",AG{r}="PASS",AI{r}="PASS"),"PASS","FAIL")',
+            (
+                f'=IF(AND(Y{r}="PASS",AD{r}="PASS",AG{r}="PASS",'
+                f'AI{r}="PASS",AN{r}="PASS"),"PASS","FAIL")'
+            ),
+            round(eff_len_m, 2),
+            round(vd_dist, 4),
+            r2_ohm,
+            f'=IF(Q{r}>=AH{r},"PASS","FAIL")',
         ]
 
         for col_idx, value in enumerate(row_values, start=1):
             c = ws.cell(row=r, column=col_idx, value=value)
             c.font = _BODY_FONT
             c.border = _CELL_BORDER
-            if col_idx in (1, 3, 4, 5, 12, 13, 14, 15, 25, 30, 33, 35, 36):
+            if col_idx in (1, 3, 4, 5, 12, 13, 14, 15, 25, 30, 33, 35, 36, 40):
                 c.alignment = Alignment(horizontal="center")
 
         # Number formatting
         for col_idx in (6, 8):
             ws.cell(row=r, column=col_idx).number_format = "#,##0.0"
-        for col_idx in (7, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 29, 31, 32, 34):
+        for col_idx in (
+            7,
+            9,
+            10,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            26,
+            27,
+            28,
+            29,
+            31,
+            32,
+            34,
+            37,
+            38,
+            39,
+        ):
             ws.cell(row=r, column=col_idx).number_format = "0.00"
 
         # Status cell visual styling based on deterministic Python verification
@@ -198,6 +267,7 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
             (33, circ.earth_fault_pass),
             (35, circ.cpc_adiabatic_pass),
             (36, circ.overall_pass),
+            (40, circ.live_adiabatic_pass),
         ]
         for col_idx, passed in status_map:
             status_cell = ws.cell(row=r, column=col_idx)
@@ -1022,6 +1092,13 @@ def export_load_schedule_csv(result: ElectricalDesignResult, out_path: Path) -> 
         writer.writerow(SCHEDULE_HEADERS)
         for circ in result.circuits:
             s = circ.spec
+            eff_len_m = (
+                s.electrical_path_length_m
+                if s.electrical_path_length_m is not None
+                else (s.length_m / 4.0 if s.topology.value == "ring_final" else s.length_m)
+            )
+            vd_dist = s.distributed_vd_factor if s.distributed_vd_factor is not None else 1.0
+            r2_ohm = _compute_circuit_r2_ohm(circ.r1_plus_r2_ohm, circ.cable_mm2, circ.cpc_mm2)
             writer.writerow(
                 _safe_csv_row(
                     [
@@ -1065,6 +1142,10 @@ def export_load_schedule_csv(result: ElectricalDesignResult, out_path: Path) -> 
                         f"{circ.cpc_min_mm2:.3f}",
                         "PASS" if circ.cpc_adiabatic_pass else "FAIL",
                         "PASS" if circ.overall_pass else "FAIL",
+                        f"{eff_len_m:.2f}",
+                        f"{vd_dist:.4f}",
+                        f"{r2_ohm:.4f}",
+                        "PASS" if circ.live_adiabatic_pass else "FAIL",
                     ]
                 )
             )

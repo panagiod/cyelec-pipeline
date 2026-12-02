@@ -14,11 +14,21 @@ from ezdxf.filemanagement import new as new_dxf
 from ezdxf.filemanagement import readfile as read_dxf
 from ezdxf.lldxf.const import DXFError
 
-from cyelec.models.spatial import DeviceType, Phase2DesignResult
+from cyelec.models.spatial import (
+    ELV_DEVICE_TYPES,
+    LIGHTING_DEVICE_TYPES,
+    POWER_DEVICE_TYPES,
+    DeviceType,
+    Phase2DesignResult,
+)
 
 _logger = logging.getLogger(__name__)
 
 LayoutDiscipline = Literal["combined", "lighting", "power", "elv"]
+
+_LIGHTING_DEVICE_TYPES: frozenset[DeviceType] = LIGHTING_DEVICE_TYPES
+_POWER_DEVICE_TYPES: frozenset[DeviceType] = POWER_DEVICE_TYPES
+_ELV_DEVICE_TYPES: frozenset[DeviceType] = ELV_DEVICE_TYPES
 
 
 def _read_dxf_safe(path: str | Path) -> Drawing:
@@ -85,75 +95,6 @@ STAGE5_EXTRA_LAYERS: dict[str, int] = {
     "E-KNX": 82,  # Emerald: Optional KNX Bus & Scene Keypads
 }
 
-_LIGHTING_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
-    {
-        DeviceType.LUMINAIRE,
-        DeviceType.PENDANT_LIGHT,
-        DeviceType.WALL_SCONCE,
-        DeviceType.LINEAR_COVE,
-        DeviceType.OUTDOOR_PIR_LIGHT,
-        DeviceType.GARDEN_BOLLARD,
-        DeviceType.MIRROR_LIGHT,
-        DeviceType.EXHAUST_FAN,
-        DeviceType.SWITCH,
-        DeviceType.DIMMER_SWITCH,
-        DeviceType.FAN_ISOLATOR_3P,
-    }
-)
-
-_POWER_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
-    {
-        DeviceType.SOCKET_TWIN,
-        DeviceType.KITCHEN_FCU,
-        DeviceType.SPLIT_AC,
-        DeviceType.SHUTTER_SWITCH,
-        DeviceType.HEAT_PUMP_OUTDOOR,
-        DeviceType.HEAT_PUMP_HYDROBOX,
-        DeviceType.UFH_MANIFOLD,
-        DeviceType.ROOM_THERMOSTAT,
-        DeviceType.VRV_OUTDOOR,
-        DeviceType.VRV_INDOOR_ISOLATOR,
-        DeviceType.WATER_BOOSTER_PUMP,
-        DeviceType.GATE_MOTOR,
-        DeviceType.EV_WALLBOX,
-        DeviceType.POOL_SUB_DB,
-        DeviceType.COOKER_CONTROL_UNIT,
-        DeviceType.COOKER_OUTLET,
-        DeviceType.OVEN_OUTLET,
-        DeviceType.APPLIANCE_OUTLET,
-        DeviceType.WATER_HEATER_DP_SWITCH,
-        DeviceType.WATER_HEATER_ISOLATOR,
-        DeviceType.HEATER_DP_SWITCH,
-        DeviceType.BOILER_ISOLATOR,
-        DeviceType.TOWEL_RAIL_FCU,
-        DeviceType.EAC_METER_CABINET,
-        DeviceType.EARTH_PIT,
-    }
-)
-
-_ELV_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
-    {
-        DeviceType.TELECOM_CABINET,
-        DeviceType.DATA_RJ45,
-        DeviceType.TV_OUTLET,
-        DeviceType.TV_ANTENNA_RISER,
-        DeviceType.WIFI_AP,
-        DeviceType.INTERCOM_OUTDOOR,
-        DeviceType.INTERCOM_INDOOR,
-        DeviceType.ALARM_PANEL,
-        DeviceType.ALARM_PIR,
-        DeviceType.ALARM_KEYPAD,
-        DeviceType.ALARM_SIREN,
-        DeviceType.CCTV_CAMERA,
-        DeviceType.SMOKE_DETECTOR,
-        DeviceType.HEAT_DETECTOR,
-        DeviceType.FIRE_ALARM_PANEL,
-        DeviceType.FIRE_CALL_POINT,
-        DeviceType.FIRE_SOUNDER,
-        DeviceType.KNX_KEYPAD,
-    }
-)
-
 _BLOCK_NAMES: dict[DeviceType, str] = {
     DeviceType.LUMINAIRE: "CYELEC_LUMINAIRE",
     DeviceType.PENDANT_LIGHT: "CYELEC_PENDANT",
@@ -216,27 +157,55 @@ _BLOCK_NAMES: dict[DeviceType, str] = {
 }
 
 
+def _is_within_allowed_dir(candidate: Path, allowed_dir: Path | None) -> bool:
+    """Return True if candidate resolves inside allowed_dir (when confinement is requested)."""
+    if allowed_dir is None:
+        return True
+    try:
+        return candidate.resolve().is_relative_to(allowed_dir.resolve())
+    except OSError:
+        return False
+
+
 def _resolve_original_dxf_path(
     result: Phase2DesignResult,
     source_dxf_path: Path | None = None,
+    *,
+    allowed_underlay_dir: Path | None = None,
 ) -> Path | None:
     if source_dxf_path is not None and source_dxf_path.is_file():
-        return source_dxf_path if source_dxf_path.suffix.lower() == ".dxf" else None
+        if source_dxf_path.suffix.lower() != ".dxf":
+            return None
+        return (
+            source_dxf_path
+            if _is_within_allowed_dir(source_dxf_path, allowed_underlay_dir)
+            else None
+        )
     src = result.design.building.source_file
     if not src or "," in src:
         return None
     candidate = Path(src)
-    if candidate.is_file() and candidate.suffix.lower() == ".dxf":
+    if (
+        candidate.is_file()
+        and candidate.suffix.lower() == ".dxf"
+        and _is_within_allowed_dir(candidate, allowed_underlay_dir)
+    ):
         return candidate
     return None
 
 
-def _build_multifloor_underlay_doc(result: Phase2DesignResult) -> Drawing | None:
+def _build_multifloor_underlay_doc(
+    result: Phase2DesignResult,
+    *,
+    allowed_underlay_dir: Path | None = None,
+) -> Drawing | None:
     """Merge each floor's original architect DXF into mm modelspace at exact dx_mm."""
     refs = [
         ref
         for ref in result.design.building.floor_underlays
-        if Path(ref.source_file).is_file() and Path(ref.source_file).suffix.lower() == ".dxf"
+        if Path(ref.source_file).is_file()
+        and Path(ref.source_file).suffix.lower() == ".dxf"
+        and _is_within_allowed_dir(Path(ref.source_file), allowed_underlay_dir)
     ]
     if len(refs) < 2:
         return None

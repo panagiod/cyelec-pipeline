@@ -12,7 +12,10 @@ from fastapi.testclient import TestClient
 
 _JS_RE = re.compile(r'src="(/app-assets/[^"]+\.js)"')
 _CSS_RE = re.compile(r'href="(/app-assets/[^"]+\.css)"')
-_CFG_RE = re.compile(r"window\.__CYELEC_CONFIG__\s*=\s*(\{.*?\});", re.DOTALL)
+_CFG_RE = re.compile(
+    r'<script\s+id="cyelec-config"\s+type="application/json">\s*(\{.*?\})\s*</script>',
+    re.DOTALL,
+)
 
 
 @dataclass(frozen=True)
@@ -37,7 +40,7 @@ def fetch_spa_bundle(client: TestClient, path: str = "/", **kwargs: Any) -> SpaR
     cfg_match = _CFG_RE.search(html)
     assert js_match is not None, f"Missing Vite JS module script in {path}"
     assert css_match is not None, f"Missing Vite CSS link in {path}"
-    assert cfg_match is not None, f"Missing window.__CYELEC_CONFIG__ in {path}"
+    assert cfg_match is not None, f"Missing <script id='cyelec-config'> JSON in {path}"
 
     js_resp = client.get(js_match.group(1))
     css_resp = client.get(css_match.group(1))

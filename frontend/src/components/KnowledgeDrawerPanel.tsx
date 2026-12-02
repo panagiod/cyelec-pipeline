@@ -55,6 +55,8 @@ export function KnowledgeDrawerPanel({
 
   const trimmedQuery = query.trim()
   const results = searchState && searchState.query === trimmedQuery ? searchState.data : null
+  const isLoading = Boolean(trimmedQuery) && loading
+  const visibleError = trimmedQuery ? error : ''
 
   useEffect(() => {
     if (!trimmedQuery) return
@@ -110,14 +112,14 @@ export function KnowledgeDrawerPanel({
         ))}
       </div>
 
-      {loading && (
+      {isLoading && (
         <div className="kb-status">
           {isEl ? 'Αναζήτηση στη Βάση Κανονισμών...' : 'Searching Knowledge DB...'}
         </div>
       )}
-      {error && <div className="alert-card alert-err">{error}</div>}
+      {visibleError && <div className="alert-card alert-err">{visibleError}</div>}
 
-      {results && !loading && (
+      {results && !isLoading && (
         <div className="kb-hits" id="kbSearchResults">
           {results.hits.length === 0 ? (
             <div className="kb-status">

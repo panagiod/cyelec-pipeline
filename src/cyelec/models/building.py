@@ -205,7 +205,7 @@ class BuildingModel(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    project_name: str
+    project_name: str = Field(max_length=200)
     building_type: BuildingType
     units: Literal["mm"] = "mm"
     total_floor_area_m2: float = Field(gt=0.0)

@@ -3,34 +3,46 @@ import { pdfAutoDetectApi, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import { formatRoomType } from '../i18n/labels'
 import { countTracedRooms } from '../state/inputPipeline'
-import type {
-  AuthSession,
-  PdfPreflightResult,
-  RoomType,
-  TracedFloorState,
-  TracedRoomBox,
+import {
+  ALL_ROOM_TYPES,
+  type AuthSession,
+  type PdfPreflightResult,
+  type RoomType,
+  type TracedFloorState,
+  type TracedRoomBox,
 } from '../types/cyelec'
 
 type ToolMode = 'select' | 'calibrate' | 'room' | 'db'
 
-const ROOM_OPTIONS: Array<{ value: RoomType; labelEn: string; labelEl: string }> = [
-  { value: 'living_room', labelEn: 'Living / Family Room', labelEl: 'Σαλόνι / Καθιστικό' },
-  { value: 'kitchen', labelEn: 'Kitchen / Dining', labelEl: 'Κουζίνα / Τραπεζαρία' },
-  { value: 'kitchen_living', labelEn: 'Open Kitchen-Living', labelEl: 'Ενιαία Σαλονοκουζίνα' },
-  { value: 'master_bedroom', labelEn: 'Master Bedroom', labelEl: 'Κύριο Υπνοδωμάτιο' },
-  { value: 'bedroom', labelEn: 'Bedroom / Study', labelEl: 'Υπνοδωμάτιο / Γραφείο' },
-  { value: 'bathroom', labelEn: 'Bathroom', labelEl: 'Μπάνιο / Λουτρό' },
-  { value: 'ensuite', labelEn: 'En-Suite Bath', labelEl: 'Ιδιωτικό Μπάνιο (En-Suite)' },
-  { value: 'wc', labelEn: 'Guest WC', labelEl: 'WC Επισκεπτών' },
-  { value: 'corridor', labelEn: 'Corridor / Foyer', labelEl: 'Διάδρομος / Χολ' },
-  { value: 'utility', labelEn: 'Utility / Laundry', labelEl: 'Πλυσταριό / Βοηθητικός' },
-  { value: 'veranda', labelEn: 'Veranda / Terrace / BBQ', labelEl: 'Βεράντα / Αίθριο' },
-  { value: 'storage', labelEn: 'Storage / Cellar / Garage', labelEl: 'Αποθήκη / Γκαράζ' },
-  { value: 'plant_room', labelEn: 'Plant / Pool Mech Room', labelEl: 'Μηχανοστάσιο' },
-  { value: 'lift_shaft', labelEn: 'Lift Shaft', labelEl: 'Φρέαρ Ανελκυστήρα' },
-  { value: 'stairwell', labelEn: 'Stairwell', labelEl: 'Κλιμακοστάσιο' },
-  { value: 'open_office', labelEn: 'Commercial Office', labelEl: 'Χώρος Γραφείων' },
-]
+const ROOM_OPTION_LABELS: Record<RoomType, { en: string; el: string }> = {
+  living_room: { en: 'Living / Family Room', el: 'Σαλόνι / Καθιστικό' },
+  kitchen: { en: 'Kitchen / Dining', el: 'Κουζίνα / Τραπεζαρία' },
+  kitchen_living: { en: 'Open Kitchen-Living', el: 'Ενιαία Σαλονοκουζίνα' },
+  master_bedroom: { en: 'Master Bedroom', el: 'Κύριο Υπνοδωμάτιο' },
+  bedroom: { en: 'Bedroom / Study', el: 'Υπνοδωμάτιο / Γραφείο' },
+  bathroom: { en: 'Bathroom', el: 'Μπάνιο / Λουτρό' },
+  ensuite: { en: 'En-Suite Bath', el: 'Ιδιωτικό Μπάνιο (En-Suite)' },
+  wc: { en: 'Guest WC', el: 'WC Επισκεπτών' },
+  corridor: { en: 'Corridor / Foyer', el: 'Διάδρομος / Χολ' },
+  stairwell: { en: 'Stairwell', el: 'Κλιμακοστάσιο' },
+  utility: { en: 'Utility / Laundry', el: 'Πλυσταριό / Βοηθητικός' },
+  veranda: { en: 'Veranda / Terrace / BBQ', el: 'Βεράντα / Αίθριο' },
+  storage: { en: 'Storage / Cellar / Garage', el: 'Αποθήκη / Γκαράζ' },
+  plant_room: { en: 'Plant / Pool Mech Room', el: 'Μηχανοστάσιο' },
+  lift_shaft: { en: 'Lift Shaft', el: 'Φρέαρ Ανελκυστήρα' },
+  open_office: { en: 'Commercial Office', el: 'Χώρος Γραφείων' },
+  meeting_room: { en: 'Meeting / Board Room', el: 'Αίθουσα Συσκέψεων' },
+  server_room: { en: 'Server / IT Room', el: 'Χώρος Διακομιστών' },
+  retail_floor: { en: 'Retail / Shop Floor', el: 'Χώρος Καταστήματος' },
+  warehouse: { en: 'Warehouse / Logistics', el: 'Αποθήκη Εμπορευμάτων' },
+}
+
+const ROOM_OPTIONS: Array<{ value: RoomType; labelEn: string; labelEl: string }> =
+  ALL_ROOM_TYPES.map((value) => ({
+    value,
+    labelEn: ROOM_OPTION_LABELS[value].en,
+    labelEl: ROOM_OPTION_LABELS[value].el,
+  }))
 
 const SOURCE_STYLE: Record<
   TracedRoomBox['source'],

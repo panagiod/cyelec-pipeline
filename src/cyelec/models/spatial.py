@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from cyelec.models.building import Point2D
 from cyelec.models.electrical import ElectricalDesignResult, ReviewFlag
+
+DeviceDiscipline = Literal["lighting", "power", "elv"]
 
 
 class DeviceType(StrEnum):
@@ -72,6 +75,81 @@ class DeviceType(StrEnum):
     PIR_OCCUPANCY_SENSOR = "pir_occupancy_sensor"
     KNX_KEYPAD = "knx_keypad"
     GARDEN_BOLLARD = "garden_bollard"
+
+
+DEVICE_DISCIPLINE_MAP: dict[DeviceType, DeviceDiscipline] = {
+    # Lighting, switches, fans & emergency lighting (E-101)
+    DeviceType.LUMINAIRE: "lighting",
+    DeviceType.PENDANT_LIGHT: "lighting",
+    DeviceType.WALL_SCONCE: "lighting",
+    DeviceType.LINEAR_COVE: "lighting",
+    DeviceType.OUTDOOR_PIR_LIGHT: "lighting",
+    DeviceType.GARDEN_BOLLARD: "lighting",
+    DeviceType.MIRROR_LIGHT: "lighting",
+    DeviceType.EXHAUST_FAN: "lighting",
+    DeviceType.SWITCH: "lighting",
+    DeviceType.DIMMER_SWITCH: "lighting",
+    DeviceType.FAN_ISOLATOR_3P: "lighting",
+    DeviceType.EMERGENCY_LUMINAIRE: "lighting",
+    DeviceType.EXIT_SIGN: "lighting",
+    DeviceType.PIR_OCCUPANCY_SENSOR: "lighting",
+    # Small power, kitchen/wet-room FCUs, HVAC, EV & earthing (E-102)
+    DeviceType.SOCKET_TWIN: "power",
+    DeviceType.SHAVER_SOCKET: "power",
+    DeviceType.KITCHEN_FCU: "power",
+    DeviceType.SPLIT_AC: "power",
+    DeviceType.SHUTTER_SWITCH: "power",
+    DeviceType.HEAT_PUMP_OUTDOOR: "power",
+    DeviceType.HEAT_PUMP_HYDROBOX: "power",
+    DeviceType.UFH_MANIFOLD: "power",
+    DeviceType.ROOM_THERMOSTAT: "power",
+    DeviceType.VRV_OUTDOOR: "power",
+    DeviceType.VRV_INDOOR_ISOLATOR: "power",
+    DeviceType.WATER_BOOSTER_PUMP: "power",
+    DeviceType.GATE_MOTOR: "power",
+    DeviceType.EV_WALLBOX: "power",
+    DeviceType.POOL_SUB_DB: "power",
+    DeviceType.COOKER_CONTROL_UNIT: "power",
+    DeviceType.COOKER_OUTLET: "power",
+    DeviceType.OVEN_OUTLET: "power",
+    DeviceType.APPLIANCE_OUTLET: "power",
+    DeviceType.WATER_HEATER_DP_SWITCH: "power",
+    DeviceType.WATER_HEATER_ISOLATOR: "power",
+    DeviceType.HEATER_DP_SWITCH: "power",
+    DeviceType.BOILER_ISOLATOR: "power",
+    DeviceType.TOWEL_RAIL_FCU: "power",
+    DeviceType.EAC_METER_CABINET: "power",
+    DeviceType.EARTH_PIT: "power",
+    # ELV, telecom, fire alarm, security & KNX (E-103)
+    DeviceType.TELECOM_CABINET: "elv",
+    DeviceType.DATA_RJ45: "elv",
+    DeviceType.TV_OUTLET: "elv",
+    DeviceType.TV_ANTENNA_RISER: "elv",
+    DeviceType.WIFI_AP: "elv",
+    DeviceType.INTERCOM_OUTDOOR: "elv",
+    DeviceType.INTERCOM_INDOOR: "elv",
+    DeviceType.ALARM_PANEL: "elv",
+    DeviceType.ALARM_PIR: "elv",
+    DeviceType.ALARM_KEYPAD: "elv",
+    DeviceType.ALARM_SIREN: "elv",
+    DeviceType.CCTV_CAMERA: "elv",
+    DeviceType.SMOKE_DETECTOR: "elv",
+    DeviceType.HEAT_DETECTOR: "elv",
+    DeviceType.FIRE_ALARM_PANEL: "elv",
+    DeviceType.FIRE_CALL_POINT: "elv",
+    DeviceType.FIRE_SOUNDER: "elv",
+    DeviceType.KNX_KEYPAD: "elv",
+}
+
+LIGHTING_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
+    dt for dt, disc in DEVICE_DISCIPLINE_MAP.items() if disc == "lighting"
+)
+POWER_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
+    dt for dt, disc in DEVICE_DISCIPLINE_MAP.items() if disc == "power"
+)
+ELV_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
+    dt for dt, disc in DEVICE_DISCIPLINE_MAP.items() if disc == "elv"
+)
 
 
 class RoomWetZones(BaseModel):
