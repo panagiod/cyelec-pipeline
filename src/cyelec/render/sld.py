@@ -15,7 +15,15 @@ from cyelec.models.electrical import (
     PhaseAssignment,
     SolvedCircuit,
 )
-from cyelec.render.i18n import format_branding_line, greek_upper, localize_project_name, t, t_pair
+from cyelec.render.i18n import (
+    format_branding_line,
+    greek_upper,
+    localize_building_type,
+    localize_circuit_description,
+    localize_project_name,
+    t,
+    t_pair,
+)
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 from cyelec.render.text_fit import fit_text_lines, wrap_text_chars
@@ -193,7 +201,15 @@ def _render_sld_incomer(
         else t_pair("SPD TYPE 2 (40kA)", "SPD ΤΥΠΟΥ 2 (40kA)", lang)
     )
     spd_sub1 = "Iimp 10/350µs · Up≤1.5kV · Uc=275V" if lps_req else "In 20kA · Up≤1.5kV · Uc=275V"
-    spd_sub2 = "IEC 62305-2 + Η.Μ.Υ. 58.18-1" if lps_req else "BS 7671 Reg 443.4 + Η.Μ.Υ. 58.18-1"
+    spd_sub2 = (
+        "IEC 62305-2 + Η.Μ.Υ. 58.18-1"
+        if lps_req
+        else t_pair(
+            "BS 7671 Reg 443.4 + Η.Μ.Υ. 58.18-1",
+            "BS 7671 Καν. 443.4 + Η.Μ.Υ. 58.18-1",
+            lang,
+        )
+    )
     parts.extend(
         [
             (
@@ -402,6 +418,12 @@ def _render_sld_busbar_and_submains(
             f'  <text x="{bus_x0 - 24}" y="{by + 3}" class="xs" '
             f'style="fill:{color};">{blabel}</text>'
         )
+    lang = result.report_language
+    spare_lbl = t_pair(
+        f"+{spare_ways} SPARE WAYS (MIN 20%)",
+        f"+{spare_ways} ΕΦΕΔΡ. ΘΕΣΕΙΣ (≥20%)",
+        lang,
+    )
     parts.extend(
         [
             (
@@ -410,11 +432,10 @@ def _render_sld_busbar_and_submains(
             ),
             (
                 f'  <text x="{bus_x1 - 84}" y="{bus_y - 25}" text-anchor="middle" class="xs">'
-                f"+{spare_ways} SPARE WAYS (MIN 20%)</text>"
+                f"{_esc(spare_lbl)}</text>"
             ),
         ]
     )
-    lang = result.report_language
     is_rccb_mcb = result.residential_brief.final_circuit_protection == "rccb_mcb"
     if eac.supply_phases == 3 or is_rccb_mcb:
         if eac.supply_phases == 3:
@@ -434,7 +455,7 @@ def _render_sld_busbar_and_submains(
         else:
             ph_pill_txt = t_pair(
                 "GROUP RCCB: F-L1 (30mA Type-A) + 1P MCBs",
-                "ΟΜΑΔΙΚΟΣ ΔΔΕ: F-L1 (30mA Type A) + 1P MCB",
+                "ΟΜΑΔΙΚΟΣ ΔΔΕ: F-L1 (30mA Τύπου A) + 1P MCB",
                 lang,
             )
         ph_fill = "#fef3c7" if is_rccb_mcb else "#fef2f2"
@@ -542,6 +563,7 @@ def _render_sld_final_feeders(
 ) -> None:
     """Render SLD Section 3: final circuit columns, devices, cable specs, ΔV & PASS/FAIL pills."""
     eac = result.eac_compliance
+    lang = result.report_language
     n = max(1, len(circuits))
     # ------------------------------------------------------------------
     # 3. Final Circuit Feeders (MCB/RCBO, Cable Spec, Length, Ib, ΔV, PASS/FAIL)
@@ -572,18 +594,37 @@ def _render_sld_final_feeders(
             if eac.supply_phases == 1:
                 bus_tap_y = bus_y - 6
 
-        topo_tag = "RING" if s.topology == CircuitTopology.RING_FINAL else "RAD"
-        rcd_tag = f"{s.rcd_idn_ma}mA" if (s.rcd_protected and s.rcd_idn_ma) else "NO RCD"
+        topo_tag = (
+            t_pair("RING", "ΔΑΚΤ.", lang)
+            if s.topology == CircuitTopology.RING_FINAL
+            else t_pair("RAD", "ΑΚΤ.", lang)
+        )
+        rcd_tag = (
+            f"{s.rcd_idn_ma}mA"
+            if (s.rcd_protected and s.rcd_idn_ma)
+            else t_pair("NO RCD", "ΧΩΡΙΣ ΔΔΕ", lang)
+        )
         is_grp_mcb = "MCB" in circ.device_label and "RCBO" not in circ.device_label
         dev_sub_txt = (
             f"MCB (F-{circ.phase.value})"
             if is_grp_mcb
-            else (f"RCBO {rcd_tag}" if s.rcd_protected else "MCB (No RCD)")
+            else (
+                f"RCBO {rcd_tag}"
+                if s.rcd_protected
+                else t_pair("MCB (No RCD)", "MCB (Χωρίς ΔΔΕ)", lang)
+            )
         )
         dev_box_fill = "#eff6ff" if is_grp_mcb else "#f8fafc"
         dev_box_stroke = "#2563eb" if is_grp_mcb else "#1b365d"
         status_cls = "pass" if circ.overall_pass else "fail"
-        status_txt = "PASS" if circ.overall_pass else "FAIL"
+        status_txt = (
+            t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
+            if circ.overall_pass
+            else t_pair("FAIL", "ΕΛΕΓΧΟΣ", lang)
+        )
+        type_lbl = t_pair("Type", "Τύπου", lang)
+        meth_lbl = t_pair("Meth.", "Μέθ.", lang)
+        div_lbl = t_pair("div", "ταυτ.", lang)
         badge_bg = "#d4edda" if circ.overall_pass else "#f8d7da"
         desc_lines, desc_fs = desc_wrap[idx]
         kw_y = load_y - 2 + max_desc_lines * desc_lh + 1
@@ -620,7 +661,7 @@ def _render_sld_final_feeders(
                 ),
                 (
                     f'  <text x="{cx}" y="{dev_y - 9}" text-anchor="middle" class="lbl">'
-                    f"{circ.breaker_in_a}A Type {circ.breaker_curve.value}</text>"
+                    f"{circ.breaker_in_a}A {type_lbl} {circ.breaker_curve.value}</text>"
                 ),
                 (
                     f'  <text x="{cx}" y="{dev_y + 6}" text-anchor="middle" class="xs">'
@@ -628,7 +669,7 @@ def _render_sld_final_feeders(
                 ),
                 (
                     f'  <text x="{cx}" y="{dev_y + 21}" text-anchor="middle" class="xs">'
-                    f"{topo_tag} | Ib={s.design_current_ib_a:.1f}A</text>"
+                    f"{_esc(topo_tag)} | Ib={s.design_current_ib_a:.1f}A</text>"
                 ),
                 # Drop wire to cable spec + load box
                 (
@@ -659,7 +700,7 @@ def _render_sld_final_feeders(
                 ),
                 (
                     f'  <text x="{cx}" y="{cable_y + 6}" text-anchor="middle" class="xs">'
-                    f"PVC Meth.{s.installation_method} {s.ambient_temp_c}°C</text>"
+                    f"PVC {meth_lbl}{s.installation_method} {s.ambient_temp_c}°C</text>"
                 ),
                 (
                     f'  <text x="{cx}" y="{cable_y + 20}" text-anchor="middle" class="xs">'
@@ -681,15 +722,15 @@ def _render_sld_final_feeders(
                 ),
                 (
                     f'  <text x="{cx}" y="{kw_y:.1f}" text-anchor="middle" class="xs">'
-                    f"{s.diversified_load_w / 1000.0:.2f} kW (div)</text>"
+                    f"{s.diversified_load_w / 1000.0:.2f} kW ({div_lbl})</text>"
                 ),
                 (
-                    f'  <rect x="{cx - 24}" y="{badge_y:.1f}" width="48" height="16" '
+                    f'  <rect x="{cx - 28}" y="{badge_y:.1f}" width="56" height="16" '
                     f'rx="3" fill="{badge_bg}" />'
                 ),
                 (
                     f'  <text x="{cx}" y="{badge_y + 11:.1f}" text-anchor="middle" '
-                    f'class="{status_cls}">{status_txt}</text>'
+                    f'class="{status_cls}">{_esc(status_txt)}</text>'
                 ),
             ]
         )
@@ -763,7 +804,8 @@ def _render_sld_titleblock(
         (
             f"{t_pair('Project', 'Έργο', lang)}: "
             f"{localize_project_name(result.building.project_name, lang)} | "
-            f"{t_pair('Type', 'Τύπος', lang)}: {result.building.building_type.value} | "
+            f"{t_pair('Type', 'Τύπος', lang)}: "
+            f"{localize_building_type(result.building.building_type.value, lang)} | "
             f"{t_pair('Area', 'Εμβαδόν', lang)}: {result.building.total_floor_area_m2:.2f} m²",
             "sm",
             9.0,
@@ -939,7 +981,13 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
 
     # Full circuit descriptions wrapped inside the 96 px load boxes (no ellipsis)
     desc_wrap: list[tuple[list[str], float]] = [
-        fit_text_lines(c.spec.description, 88.0, 8.2, max_lines=3, min_font_px=7.2)
+        fit_text_lines(
+            localize_circuit_description(c.spec.description, lang),
+            88.0,
+            8.2,
+            max_lines=3,
+            min_font_px=7.0,
+        )
         for c in circuits
     ]
     max_desc_lines = max((len(dl) for dl, _ in desc_wrap), default=1)

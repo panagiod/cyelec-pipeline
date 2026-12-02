@@ -23,7 +23,13 @@ from cyelec.models.electrical import (
     ReportLanguage,
 )
 from cyelec.models.spatial import Phase2DesignResult
-from cyelec.render.i18n import localize_project_name, t, t_pair
+from cyelec.render.i18n import (
+    localize_circuit_description,
+    localize_device_spec,
+    localize_project_name,
+    t,
+    t_pair,
+)
 from cyelec.render.pdf_export import export_svg_sheet_to_pdf
 from cyelec.render.svg_utils import unwrap_design as _unwrap
 from cyelec.render.text_fit import (
@@ -72,10 +78,11 @@ def _slot_text(text: str, slot_px: float, font_px: float, *, bold: bool) -> tupl
     return text, fs
 
 
-def _slot_lines(sl: BoardModuleSlot) -> tuple[str, str]:
+def _slot_lines(sl: BoardModuleSlot, lang: ReportLanguage = ReportLanguage.EN) -> tuple[str, str]:
     """Module-face (top_code, bottom_rating) - full model strings, no abbreviation cuts."""
     if sl.kind == "spare":
-        return "SPARE", sl.label or f"{sl.width_m}M"
+        spare_txt = "ΕΦΕΔΡ." if lang == ReportLanguage.EL else "SPARE"
+        return spare_txt, sl.label or f"{sl.width_m}M"
     return sl.code, sl.label
 
 
@@ -163,8 +170,9 @@ def _compute_board_card_layout(
         bold=True,
         min_font_px=9.2,
     )
+    in_spec_txt = localize_device_spec(brd.incoming_supply_spec, lang)
     h2, h2_fs = _wrapped(
-        f"{parent_txt} · {t_pair('Supply', 'Παροχή', lang)}: {brd.incoming_supply_spec}",
+        f"{parent_txt} · {t_pair('Supply', 'Παροχή', lang)}: {in_spec_txt}",
         av2,
         8.5,
         min_font_px=7.4,
@@ -196,14 +204,31 @@ def _compute_board_card_layout(
     load_same_row = (
         text_width_px(thermal, 8.0, bold=True) + text_width_px(load_txt, 7.8) + 16.0 <= left_w
     )
+    bars_spec = brd.terminal_bars_spec
+    sel_spec = brd.selectivity_note
+    if lang == ReportLanguage.EL:
+        bars_spec = (
+            bars_spec.replace("Distribution Block", "Μπλοκ Διανομής")
+            .replace("Dedicated", "Ανεξ.")
+            .replace("Comb Busbars", "Μπάρες")
+            .replace("Phase Isolators", "Διακ. Φάσης")
+            .replace("Way Brass", "θέσεων ορειχ.")
+            .replace("Bars", "Μπάρες")
+        )
+        sel_spec = (
+            sel_spec.replace("Main ", "Κύριος ")
+            .replace("Type-S", "Τύπου S")
+            .replace("Per-Phase Isolators", "Διακ. Φάσης")
+            .replace("Max Final", "Μέγ. Τελικό")
+        )
     bars, bars_fs = _wrapped(
-        f"{t_pair('Bars', 'Μπάρες', lang)}: {brd.terminal_bars_spec}",
+        f"{t_pair('Bars', 'Μπάρες', lang)}: {bars_spec}",
         left_w,
         7.8,
         min_font_px=7.2,
     )
     sel, sel_fs = _wrapped(
-        f"{t_pair('Selectivity', 'Επιλεκτικότητα', lang)}: {brd.selectivity_note}",
+        f"{t_pair('Selectivity', 'Επιλεκτικότητα', lang)}: {sel_spec}",
         left_w,
         7.8,
         min_font_px=7.2,
@@ -219,9 +244,9 @@ def _compute_board_card_layout(
             f"R{lr.rail_no}.{lr.way_no}",
             id_txt,
             lr.phase,
-            lr.device_spec,
-            lr.cable_spec,
-            lr.description,
+            localize_device_spec(lr.device_spec, lang),
+            localize_device_spec(lr.cable_spec, lang),
+            localize_circuit_description(lr.description, lang),
         )
         cells = [
             fit_text_lines(v, cw, 7.4, max_lines=2, min_font_px=6.4)
@@ -376,7 +401,7 @@ def _render_board_elevation_svg(
                             f'  <circle cx="{sx + sw - 5.5:.1f}" cy="{ry + 23.8:.1f}" r="2.2" '
                             'fill="#2563eb" />'
                         )
-            top_t, bot_t = _slot_lines(sl)
+            top_t, bot_t = _slot_lines(sl, lang)
             cx_m = sx + sw / 2.0
             if top_t:
                 t_txt, t_fs = _slot_text(top_t, sw, 6.8, bold=True)

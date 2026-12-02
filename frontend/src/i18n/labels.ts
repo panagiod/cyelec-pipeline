@@ -303,3 +303,210 @@ export function formatReviewFlagMessage(code: string, message: string, isEl: boo
       return message
   }
 }
+
+const HAS_GREEK_RE = /[\u0370-\u03ff\u1f00-\u1fff]/
+
+export function formatRoomLabel(rawLabel: string, isEl: boolean): string {
+  if (!isEl || !rawLabel) return rawLabel
+  if (rawLabel.includes(' / ') && HAS_GREEK_RE.test(rawLabel)) {
+    const greekParts = rawLabel
+      .split(' / ')
+      .map((p) => p.trim())
+      .filter((p) => HAS_GREEK_RE.test(p))
+    if (greekParts.length > 0) return greekParts.join(' / ')
+  }
+  return rawLabel
+}
+
+function stripBilingualEnglish(text: string): string {
+  if (!text.includes(' / ') || !HAS_GREEK_RE.test(text)) return text
+  const parenMatch = /^([^(]*)\(([^)]+)\)(.*)$/.exec(text)
+  if (parenMatch && parenMatch[2].includes(' / ') && HAS_GREEK_RE.test(parenMatch[2])) {
+    const g = parenMatch[2]
+      .split(' / ')
+      .map((p) => p.trim())
+      .filter((p) => HAS_GREEK_RE.test(p))
+    if (g.length > 0) return `${parenMatch[1]}(${g.join(' / ')})${parenMatch[3]}`
+  }
+  for (const dash of [' — ', ' - ']) {
+    const idx = text.indexOf(dash)
+    if (idx !== -1) {
+      const tail = text.slice(idx + dash.length)
+      if (tail.includes(' / ') && HAS_GREEK_RE.test(tail)) {
+        const g = tail
+          .split(' / ')
+          .map((p) => p.trim())
+          .filter((p) => HAS_GREEK_RE.test(p))
+        if (g.length > 0) return `${text.slice(0, idx)}${dash}${g.join(' / ')}`
+      }
+    }
+  }
+  const g = text
+    .split(' / ')
+    .map((p) => p.trim())
+    .filter((p) => HAS_GREEK_RE.test(p))
+  return g.length > 0 ? g.join(' / ') : text
+}
+
+const FLOOR_PREFIX_EL: Array<[string, string]> = [
+  ['[GF] ', '[ΙΣ.] '],
+  ['[1F] ', '[1ος] '],
+  ['[2F] ', '[2ος] '],
+  ['[3F] ', '[3ος] '],
+  ['[4F] ', '[4ος] '],
+  ['[B1] ', '[ΥΠ.] '],
+  ['[B2] ', '[ΥΠ.2] '],
+  ['[RF] ', '[ΔΩΜΑ] '],
+]
+
+const CIRCUIT_DESC_EL: Array<[string, string]> = [
+  ['Lighting - Day / Living Zone', 'Φωτισμός — Ζώνη Ημέρας / Σαλονιού'],
+  ['Lighting - Night / Sleeping Zone', 'Φωτισμός — Ζώνη Ύπνου'],
+  ['Lighting - General / Task Zone', 'Φωτισμός — Γενικός / Εργασίας'],
+  ['Lighting - Circulation / Perimeter Zone', 'Φωτισμός — Κυκλοφορίας / Περιμέτρου'],
+  ['Socket Ring Final - Kitchen & Utility', 'Δακτύλιος Ρευματοδοτών — Κουζίνα & Πλυσταριό'],
+  ['Socket Ring Final - General', 'Δακτύλιος Ρευματοδοτών — Γενικός'],
+  ['Socket Radial - Kitchen & Utility', 'Ακτινικό Ρευματοδοτών — Κουζίνα & Πλυσταριό'],
+  ['Socket Radial - General', 'Ακτινικό Ρευματοδοτών — Γενικό'],
+  ['Outdoor / Veranda IP65 Socket Radial', 'Εξωτερικοί Ρευματοδότες Βεράντας IP65'],
+  ['Motorized Window Shutters / Blinds', 'Ηλεκτρικά Ρολά / Περσίδες'],
+  ['Space Heating Provision — 20A DP Heater Switches', 'Πρόνοια Θέρμανσης — Διακόπτες 20A DP'],
+  ['Bathroom Heated Towel Rails (13A SFCU, Outside Zone 2)', 'Πετσετοκρεμάστρες Λουτρού (SFCU 13A)'],
+  [
+    'Interlinked Smoke & Kitchen Heat Detectors (BS 5839-6 Grade D1)',
+    'Ανιχνευτές Καπνού & Θερμότητας (BS 5839-6)',
+  ],
+  [
+    'ELV Telecom Rack, PoE Switch, Intercom, Alarm & CCTV Spur',
+    'Ερμάριο Τηλεπικοινωνιών, PoE, Θυροτηλεόραση & CCTV',
+  ],
+  ['Water Pressure Booster & Hot-Water Recirculation Pumps', 'Πιεστικό Νερού & Κυκλοφορητής Ζεστού Νερού'],
+  ['Sliding Yard Gate / Garage Door Motor & Photocells', 'Μοτέρ Αυλόπορτας / Γκαραζόπορτας & Φωτοκύτταρα'],
+  ['External Garden & Perimeter Lighting (Photocell / Astro Timer)', 'Εξωτερικός Φωτισμός Κήπου & Περιμέτρου'],
+  [
+    'Swimming Pool Sub-DB Feeder (BS 7671 Sec. 702, Pump + SELV 12V)',
+    'Υποπαροχή Πισίνας DB-POOL (Τμ. 702, Αντλία + SELV 12V)',
+  ],
+  [
+    'KNX Bus Power Supply (640mA), Actuators & DALI Gateway',
+    'Αυτοματισμός KNX (Τροφοδοτικό 640mA, Ενεργοποιητές & DALI)',
+  ],
+  [
+    'Heat Pump Hydrobox, UFH Manifolds & Room Thermostats',
+    'Αντλία Θερμότητας (Hydrobox), Ενδοδαπέδια & Θερμοστάτες',
+  ],
+  ['VRV Concealed Indoor Fan-Coil Units & Controllers', 'Εσωτερικές Μονάδες VRV Fan-Coil & Χειριστήρια'],
+  [
+    'Central Heating Boiler, Circulation Pump & Room Thermostats (20A DP)',
+    'Λέβητας Κεντρικής Θέρμανσης, Κυκλοφορητής & Θερμοστάτες',
+  ],
+  ['Immersion / Solar Water Heater Booster (Roof Tank, 20A DP)', 'Αντίσταση Ηλιακού Θερμοσίφωνα (20A DP)'],
+  ['Emergency Lighting (BS 5266 / EN 1838)', 'Φωτισμός Ασφαλείας (BS 5266 / EN 1838)'],
+  [
+    'Fire Alarm Panel Dedicated Spur (BS 5839 — Dedicated RCBO)',
+    'Ανεξάρτητη Παροχή Πίνακα Πυρανίχνευσης (BS 5839)',
+  ],
+  ['Electric Cooker / Induction Hob', 'Ηλεκτρική Κουζίνα / Εστίες'],
+  ['Built-in Electric Oven', 'Εντοιχισμένος Φούρνος'],
+  ['Dishwasher', 'Πλυντήριο Πιάτων'],
+  ['Washing Machine', 'Πλυντήριο Ρούχων'],
+  ['Immersion / Solar Water Heater Booster', 'Αντίσταση Ηλιακού Θερμοσίφωνα'],
+  ['Server Rack UPS / Clean Power Feeder', 'Παροχή UPS / Καθαρού Ρεύματος Server Rack'],
+  ['3-Phase 32A CEE Industrial Socket Radial', 'Τριφασικός Βιομηχανικός Ρευματοδότης 32A CEE'],
+  ['3-Phase Central HVAC / Chiller Plant Feeder', 'Τριφασική Παροχή Κεντρικού Κλιματισμού / Ψύκτη'],
+  ['3-Phase Passenger Lift Motor Feeder (Type D)', 'Τριφασική Παροχή Ανελκυστήρα (Τύπου D)'],
+  ['Kitchenette Water Boiler / Coffee Radial', 'Παροχή Βραστήρα / Κουζινάκι Γραφείου'],
+  ['Split A/C Unit - ', 'Κλιματιστικό Split A/C — '],
+  ['EV Charger Mode 3', 'Φορτιστής EV Mode 3'],
+  ['Air-to-Water Heat Pump 3P Outdoor Unit', 'Αντλία Θερμότητας 3Φ Εξωτ. Μονάδα'],
+  ['VRV / VRF 3P Outdoor Condenser', 'Εξωτερική Μονάδα VRV / VRF 3Φ'],
+  ['3-Phase Commercial HVAC / VRF Feeder', 'Τριφασική Παροχή Εμπορικού HVAC / VRF'],
+  ['Stairwell Lighting', 'Φωτισμός Κλιμακοστασίου'],
+]
+
+export function formatCircuitDescription(desc: string, isEl: boolean): string {
+  if (!isEl || !desc) return desc
+  let out = desc
+  for (const [enPre, elPre] of FLOOR_PREFIX_EL) {
+    if (out.startsWith(enPre)) {
+      out = elPre + out.slice(enPre.length)
+      break
+    }
+  }
+  for (const [enPat, elPat] of CIRCUIT_DESC_EL) {
+    if (out.includes(enPat)) {
+      out = out.replace(enPat, elPat)
+    }
+  }
+  out = out
+    .replaceAll('(Split ', '(Τμήμα ')
+    .replaceAll('Cross-Floor 2-Way + Intermediate', 'Διαώροφος 2-Way + Ενδιάμεσος')
+    .replaceAll('Cross-Floor 2-Way', 'Διαώροφος 2-Way')
+    .replaceAll('Shared from ', 'Κοινό από ')
+    .replaceAll('Sub-DB Feeder to ', 'Υποπαροχή προς ')
+  return stripBilingualEnglish(out)
+}
+
+export function formatDeviceProtection(label: string, isEl: boolean): string {
+  if (!isEl || !label) return label
+  return label
+    .replaceAll('Type B', 'Τύπου B')
+    .replaceAll('Type C', 'Τύπου C')
+    .replaceAll('Type D', 'Τύπου D')
+    .replaceAll('Type A', 'Τύπου A')
+    .replaceAll('Type S', 'Τύπου S')
+    .replaceAll('Type-A', 'Τύπου A')
+    .replaceAll('Type-S', 'Τύπου S')
+}
+
+export function formatSpdRequirement(req: string, isEl: boolean): string {
+  if (!isEl || !req) return req
+  return req
+    .replace('Type 1+2 SPD', 'SPD Τύπου 1+2')
+    .replace('Type 2 SPD', 'SPD Τύπου 2')
+    .replace('at MDB', 'στον Κύριο Πίνακα')
+    .replace('at Origin', 'στην Αφετηρία')
+    .replace('BS 7671 Reg ', 'BS 7671 Καν. ')
+}
+
+const SPATIAL_LABEL_EL: Array<[RegExp, string]> = [
+  [/^Luminaire\b/, 'Φωτιστικό'],
+  [/^Pendant Light\b/, 'Κρεμαστό Φωτιστικό'],
+  [/^Wall Sconce\b/, 'Απλίκα Τοίχου'],
+  [/^Mirror Light\b/, 'Φωτιστικό Καθρέφτη'],
+  [/^Emergency Luminaire\b/, 'Φωτιστικό Ασφαλείας'],
+  [/^Exit Sign\b/, 'Πινακίδα Εξόδου'],
+  [/^Switch\b/, 'Διακόπτης'],
+  [/^Dimmer\b/, 'Ρυθμιστής Dimmer'],
+  [/^Twin Socket\b/, 'Διπλός Ρευματοδότης'],
+  [/^Socket\b/, 'Ρευματοδότης'],
+  [/^Shaver Socket\b/, 'Ρευματοδότης Ξυριστικής'],
+  [/^Kitchen FCU\b/, 'Ασφαλειοδιακόπτης SFCU'],
+  [/^Cooker Control Unit\b/, 'Διακόπτης Κουζίνας CCU'],
+  [/^Cooker Outlet\b/, 'Έξοδος Κουζίνας'],
+  [/^Oven Outlet\b/, 'Έξοδος Φούρνου'],
+  [/^Split A\/C\b/, 'Κλιματιστικό A/C'],
+  [/^Heater Switch\b/, 'Διακόπτης Θέρμανσης'],
+  [/^Water Heater\b/, 'Θερμοσίφωνας'],
+  [/^Towel Rail\b/, 'Πετσετοκρεμάστρα'],
+  [/^Shutter Switch\b/, 'Διακόπτης Ρολού'],
+  [/^Smoke Detector\b/, 'Ανιχνευτής Καπνού'],
+  [/^Heat Detector\b/, 'Ανιχνευτής Θερμότητας'],
+  [/^Data RJ45\b/, 'Έξοδος Δικτύου Cat6'],
+  [/^TV Outlet\b/, 'Έξοδος TV/SAT'],
+  [/^Wi-?Fi AP\b/, 'Σημείο Wi-Fi AP'],
+  [/^Exhaust Fan\b/, 'Εξαεριστήρας'],
+  [/^Fan Isolator\b/, 'Απομονωτής Εξαεριστήρα'],
+]
+
+export function formatSpatialDeviceLabel(label: string, isEl: boolean): string {
+  if (!isEl || !label) return label
+  let out = label
+  for (const [re, elHead] of SPATIAL_LABEL_EL) {
+    if (re.test(out)) {
+      out = out.replace(re, elHead)
+      break
+    }
+  }
+  return stripBilingualEnglish(out)
+}

@@ -3,10 +3,14 @@ import { pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import {
   formatBoqUnit,
+  formatCircuitDescription,
+  formatDeviceProtection,
   formatDeviceType,
   formatProjectTitle,
   formatReviewFlagMessage,
+  formatRoomLabel,
   formatSeverity,
+  formatSpdRequirement,
 } from '../i18n/labels'
 import type { InputStage } from '../state/inputPipeline'
 import type {
@@ -1740,7 +1744,7 @@ export function ResultsWorkspace({
                         : isEl
                           ? 'Χωρίς Εξωτ. Αντικεραυνική'
                           : 'No External LPS'}{' '}
-                      · {design.lightning_risk.spd_requirement}
+                      · {formatSpdRequirement(design.lightning_risk.spd_requirement, isEl)}
                     </span>
                   )}
                   {design.din_rail_boards && design.din_rail_boards.length > 0 && (
@@ -1790,7 +1794,7 @@ export function ResultsWorkspace({
                               }
                               onClick={() => onSelect({ kind: 'room', roomId: pc.room_id })}
                             >
-                              <td>{pc.room_label || pc.room_id}</td>
+                              <td>{formatRoomLabel(pc.room_label || pc.room_id, isEl)}</td>
                               <td className="mono">{pc.luminaire_count}</td>
                               <td className="mono">{pc.target_lux}</td>
                               <td className="mono">{pc.achieved_lux.toFixed(0)}</td>
@@ -1859,7 +1863,7 @@ export function ResultsWorkspace({
                             )}
                           </td>
                           <td>{c.spec.board_id ?? 'DB1'}</td>
-                          <td>{c.spec.description}</td>
+                          <td>{formatCircuitDescription(c.spec.description, isEl)}</td>
                           <td onClick={(e) => e.stopPropagation()}>
                             {is3p ? (
                               <span className="badge b-info">{isEl ? '3Φ' : '3P'}</span>
@@ -1907,7 +1911,7 @@ export function ResultsWorkspace({
                             />
                           </td>
                           <td className="mono">{c.spec.design_current_ib_a.toFixed(2)}</td>
-                          <td>{c.device_label}</td>
+                          <td>{formatDeviceProtection(c.device_label, isEl)}</td>
                           <td className="mono">
                             {c.cable_mm2}/{c.cpc_mm2}
                           </td>

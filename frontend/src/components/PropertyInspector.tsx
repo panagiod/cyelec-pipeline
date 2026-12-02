@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react'
 import { knowledgeRoomApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import {
+  formatCircuitDescription,
   formatDeviceType,
   formatFloorName,
   formatReviewFlagMessage,
+  formatRoomLabel,
   formatRoomType,
   formatSeverity,
+  formatSpatialDeviceLabel,
 } from '../i18n/labels'
 import {
   ALL_ROOM_TYPES,
@@ -187,7 +190,7 @@ export function PropertyInspector({
             <div className="insp-kicker">
               {isEl ? 'ΧΩΡΟΣ' : 'ROOM'} · {selectedRoom.id} · {formatFloorName(selectedRoom.floor, isEl)}
             </div>
-            <h3 className="insp-title">{selectedRoom.raw_label}</h3>
+            <h3 className="insp-title">{formatRoomLabel(selectedRoom.raw_label, isEl)}</h3>
           </div>
           <button
             type="button"
@@ -353,7 +356,7 @@ export function PropertyInspector({
                 onClick={() => onSelect({ kind: 'device', deviceId: d.device_id })}
               >
                 <span>
-                  <strong>{d.label}</strong>
+                  <strong>{formatSpatialDeviceLabel(d.label, isEl)}</strong>
                   <small>{formatDeviceType(d.device_type, isEl)}</small>
                 </span>
                 <span className="mono">{d.circuit_id ?? (isEl ? 'ΑΣΘ.' : 'ELV')}</span>
@@ -398,7 +401,7 @@ export function PropertyInspector({
               {isEl ? 'ΣΥΣΚΕΥΗ' : 'DEVICE'} · {devId}{' '}
               {custom ? (isEl ? '(ΠΡΟΣΘΗΚΗ)' : '(CUSTOM)') : ''}
             </div>
-            <h3 className="insp-title">{devLabel}</h3>
+            <h3 className="insp-title">{formatSpatialDeviceLabel(devLabel, isEl)}</h3>
           </div>
           <button
             type="button"
@@ -439,7 +442,8 @@ export function PropertyInspector({
             onClick={() => onSelect({ kind: 'room', roomId: roomObj.id })}
           >
             <span>
-              {isEl ? 'Χώρος:' : 'Room:'} <strong>{roomObj.raw_label}</strong> ({roomObj.floor})
+              {isEl ? 'Χώρος:' : 'Room:'} <strong>{formatRoomLabel(roomObj.raw_label, isEl)}</strong> (
+              {formatFloorName(roomObj.floor, isEl)})
             </span>
             <span>→</span>
           </button>
@@ -461,7 +465,7 @@ export function PropertyInspector({
             <option value="">{isEl ? 'Αυτόματη ανάθεση' : 'Auto-assign'}</option>
             {design.circuits.map((c) => (
               <option key={c.spec.circuit_id} value={c.spec.circuit_id}>
-                {c.spec.circuit_id} ({c.phase}) — {c.spec.description}
+                {c.spec.circuit_id} ({c.phase}) — {formatCircuitDescription(c.spec.description, isEl)}
               </option>
             ))}
           </select>
@@ -538,7 +542,7 @@ export function PropertyInspector({
               {circ.spec.board_id ?? 'DB1'} · {circ.board_way_ref || cid} · {topoLabel}
             </div>
             <h3 className="insp-title">
-              {cid} — {circ.spec.description}
+              {cid} — {formatCircuitDescription(circ.spec.description, isEl)}
             </h3>
           </div>
           <button
@@ -813,7 +817,7 @@ export function PropertyInspector({
                   className="insp-list-btn"
                   onClick={() => onSelect({ kind: 'device', deviceId: d.device_id })}
                 >
-                  <span>{d.label}</span>
+                  <span>{formatSpatialDeviceLabel(d.label, isEl)}</span>
                   <span className="mono">{d.room_id}</span>
                 </button>
               ))}
@@ -896,7 +900,7 @@ export function PropertyInspector({
                 onClick={() => onSelect({ kind: 'circuit', circuitId: c.spec.circuit_id })}
               >
                 <span>
-                  <strong>{c.spec.circuit_id}</strong> {c.spec.description}
+                  <strong>{c.spec.circuit_id}</strong> {formatCircuitDescription(c.spec.description, isEl)}
                 </span>
                 <span className="mono">{c.breaker_in_a}A</span>
               </button>

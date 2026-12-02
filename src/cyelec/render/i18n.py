@@ -268,6 +268,219 @@ _BENCHMARK_NAME_EL: tuple[tuple[str, str], ...] = (
 )
 
 
+_BUILDING_TYPE_EL: dict[str, str] = {
+    "apartment": "Διαμέρισμα",
+    "independent_house": "Μονοκατοικία",
+    "commercial": "Εμπορικό Κτίριο",
+}
+
+_FLOOR_PREFIX_EL: tuple[tuple[str, str], ...] = (
+    ("[GF] ", "[ΙΣ.] "),
+    ("[1F] ", "[1ος] "),
+    ("[2F] ", "[2ος] "),
+    ("[3F] ", "[3ος] "),
+    ("[4F] ", "[4ος] "),
+    ("[B1] ", "[ΥΠ.] "),
+    ("[B2] ", "[ΥΠ.2] "),
+    ("[RF] ", "[ΔΩΜΑ] "),
+)
+
+_CIRCUIT_DESC_EXACT_EL: tuple[tuple[str, str], ...] = (
+    ("Lighting - Day / Living Zone", "Φωτισμός — Ζώνη Ημέρας / Σαλονιού"),
+    ("Lighting - Night / Sleeping Zone", "Φωτισμός — Ζώνη Ύπνου"),
+    ("Lighting - General / Task Zone", "Φωτισμός — Γενικός / Εργασίας"),
+    ("Lighting - Circulation / Perimeter Zone", "Φωτισμός — Κυκλοφορίας / Περιμέτρου"),
+    ("Socket Ring Final - Kitchen & Utility", "Δακτύλιος Ρευματοδοτών — Κουζίνα & Πλυσταριό"),
+    ("Socket Ring Final - General", "Δακτύλιος Ρευματοδοτών — Γενικός"),
+    ("Socket Radial - Kitchen & Utility", "Ακτινικό Ρευματοδοτών — Κουζίνα & Πλυσταριό"),
+    ("Socket Radial - General", "Ακτινικό Ρευματοδοτών — Γενικό"),
+    ("Outdoor / Veranda IP65 Socket Radial", "Εξωτερικοί Ρευματοδότες Βεράντας IP65"),
+    ("Motorized Window Shutters / Blinds", "Ηλεκτρικά Ρολά / Περσίδες"),
+    (
+        "Space Heating Provision — 20A DP Heater Switches",
+        "Πρόνοια Θέρμανσης — Διακόπτες 20A DP",
+    ),
+    (
+        "Bathroom Heated Towel Rails (13A SFCU, Outside Zone 2)",
+        "Πετσετοκρεμάστρες Λουτρού (SFCU 13A)",
+    ),
+    (
+        "Interlinked Smoke & Kitchen Heat Detectors (BS 5839-6 Grade D1)",
+        "Ανιχνευτές Καπνού & Θερμότητας (BS 5839-6)",
+    ),
+    (
+        "ELV Telecom Rack, PoE Switch, Intercom, Alarm & CCTV Spur",
+        "Ερμάριο Τηλεπικοινωνιών, PoE, Θυροτηλεόραση & CCTV",
+    ),
+    (
+        "Water Pressure Booster & Hot-Water Recirculation Pumps",
+        "Πιεστικό Νερού & Κυκλοφορητής Ζεστού Νερού",
+    ),
+    (
+        "Sliding Yard Gate / Garage Door Motor & Photocells",
+        "Μοτέρ Αυλόπορτας / Γκαραζόπορτας & Φωτοκύτταρα",
+    ),
+    (
+        "External Garden & Perimeter Lighting (Photocell / Astro Timer)",
+        "Εξωτερικός Φωτισμός Κήπου & Περιμέτρου",
+    ),
+    (
+        "Swimming Pool Sub-DB Feeder (BS 7671 Sec. 702, Pump + SELV 12V)",
+        "Υποπαροχή Πισίνας DB-POOL (Τμ. 702, Αντλία + SELV 12V)",
+    ),
+    (
+        "KNX Bus Power Supply (640mA), Actuators & DALI Gateway",
+        "Αυτοματισμός KNX (Τροφοδοτικό 640mA, Ενεργοποιητές & DALI)",
+    ),
+    (
+        "Heat Pump Hydrobox, UFH Manifolds & Room Thermostats",
+        "Αντλία Θερμότητας (Hydrobox), Ενδοδαπέδια & Θερμοστάτες",
+    ),
+    (
+        "VRV Concealed Indoor Fan-Coil Units & Controllers",
+        "Εσωτερικές Μονάδες VRV Fan-Coil & Χειριστήρια",
+    ),
+    (
+        "Central Heating Boiler, Circulation Pump & Room Thermostats (20A DP)",
+        "Λέβητας Κεντρικής Θέρμανσης, Κυκλοφορητής & Θερμοστάτες",
+    ),
+    (
+        "Immersion / Solar Water Heater Booster (Roof Tank, 20A DP)",
+        "Αντίσταση Ηλιακού Θερμοσίφωνα (20A DP)",
+    ),
+    ("Emergency Lighting (BS 5266 / EN 1838)", "Φωτισμός Ασφαλείας (BS 5266 / EN 1838)"),
+    (
+        "Fire Alarm Panel Dedicated Spur (BS 5839 — Dedicated RCBO)",
+        "Ανεξάρτητη Παροχή Πίνακα Πυρανίχνευσης (BS 5839)",
+    ),
+    # E-204 board door incoming / protective rows
+    (
+        "Main Incoming Supply Isolator from EAC Meter Cabinet",
+        "Γενικός Διακόπτης Παροχής από Ερμάριο Μετρητή ΑΗΚ",
+    ),
+    (
+        "Upstream Time-Delayed Selective RCD (TT Earthing)",
+        "Κύριος Επιλεκτικός ΔΔΕ Χρονοκαθυστέρησης (Γείωση TT)",
+    ),
+    (
+        "Transient Overvoltage Surge Protection (Reg 443)",
+        "Προστασία Υπερτάσεων SPD (Καν. 443)",
+    ),
+    ("Phase L1 (Brown) Main Phase Isolator Switch", "Διακόπτης Φάσης L1 (Καφέ)"),
+    ("Phase L2 (Black) Main Phase Isolator Switch", "Διακόπτης Φάσης L2 (Μαύρο)"),
+    ("Phase L3 (Grey) Main Phase Isolator Switch", "Διακόπτης Φάσης L3 (Γκρι)"),
+    ("Phase L1 (Brown) Group 30mA Type-A RCCB", "Ομαδικός ΔΔΕ Φάσης L1 30mA Τύπου A"),
+    ("Phase L2 (Black) Group 30mA Type-A RCCB", "Ομαδικός ΔΔΕ Φάσης L2 30mA Τύπου A"),
+    ("Phase L3 (Grey) Group 30mA Type-A RCCB", "Ομαδικός ΔΔΕ Φάσης L3 30mA Τύπου A"),
+    # Dedicated appliances
+    ("Electric Cooker / Induction Hob", "Ηλεκτρική Κουζίνα / Εστίες"),
+    ("Built-in Electric Oven", "Εντοιχισμένος Φούρνος"),
+    ("Dishwasher", "Πλυντήριο Πιάτων"),
+    ("Washing Machine", "Πλυντήριο Ρούχων"),
+    ("Immersion / Solar Water Heater Booster", "Αντίσταση Ηλιακού Θερμοσίφωνα"),
+    ("Server Rack UPS / Clean Power Feeder", "Παροχή UPS / Καθαρού Ρεύματος Server Rack"),
+    ("3-Phase 32A CEE Industrial Socket Radial", "Τριφασικός Βιομηχανικός Ρευματοδότης 32A CEE"),
+    (
+        "3-Phase Central HVAC / Chiller Plant Feeder",
+        "Τριφασική Παροχή Κεντρικού Κλιματισμού / Ψύκτη",
+    ),
+    ("3-Phase Passenger Lift Motor Feeder (Type D)", "Τριφασική Παροχή Ανελκυστήρα (Τύπου D)"),
+    ("Kitchenette Water Boiler / Coffee Radial", "Παροχή Βραστήρα / Κουζινάκι Γραφείου"),
+    ("Split A/C Unit - ", "Κλιματιστικό Split A/C — "),
+    ("EV Charger Mode 3", "Φορτιστής EV Mode 3"),
+    ("Air-to-Water Heat Pump 3P Outdoor Unit", "Αντλία Θερμότητας 3Φ Εξωτ. Μονάδα"),
+    ("VRV / VRF 3P Outdoor Condenser", "Εξωτερική Μονάδα VRV / VRF 3Φ"),
+    ("3-Phase Commercial HVAC / VRF Feeder", "Τριφασική Παροχή Εμπορικού HVAC / VRF"),
+    ("Stairwell Lighting", "Φωτισμός Κλιμακοστασίου"),
+)
+
+
+def _has_greek(txt: str) -> bool:
+    return any("\u0370" <= ch <= "\u03ff" or "\u1f00" <= ch <= "\u1fff" for ch in txt)
+
+
+def strip_bilingual_english(text: str) -> str:
+    """In bilingual labels like 'ΣΑΛΟΝΙ / Living Room', keep only the Greek half."""
+    if " / " not in text or not _has_greek(text):
+        return text
+    # Handle parenthesized room labels: 'Foo (ΣΑΛΟΝΙ / Living Room)'
+    if "(" in text and ")" in text:
+        head, _, tail = text.partition("(")
+        inner, sep, rest = tail.rpartition(")")
+        if sep and " / " in inner and _has_greek(inner):
+            g_parts = [p.strip() for p in inner.split(" / ") if _has_greek(p)]
+            if g_parts:
+                return f"{head}({' / '.join(g_parts)}){rest}"
+    # Handle dash-suffixed room labels: 'Split A/C — ΣΑΛΟΝΙ / Living Room'
+    for dash in (" — ", " - "):
+        if dash in text:
+            head, _, tail = text.partition(dash)
+            if " / " in tail and _has_greek(tail):
+                g_parts = [p.strip() for p in tail.split(" / ") if _has_greek(p)]
+                if g_parts:
+                    return f"{head}{dash}{' / '.join(g_parts)}"
+    g_parts = [p.strip() for p in text.split(" / ") if _has_greek(p)]
+    return " / ".join(g_parts) if g_parts else text
+
+
+def localize_building_type(building_type_val: str, lang: ReportLanguage) -> str:
+    """Return Greek building type label in EL mode."""
+    if lang != ReportLanguage.EL:
+        return building_type_val
+    return _BUILDING_TYPE_EL.get(building_type_val, building_type_val)
+
+
+def localize_circuit_description(desc: str, lang: ReportLanguage) -> str:
+    """Translate deterministic solver circuit & board-door descriptions into Cyprus Greek."""
+    if lang != ReportLanguage.EL or not desc:
+        return desc
+    out = desc
+    for en_pre, el_pre in _FLOOR_PREFIX_EL:
+        if out.startswith(en_pre):
+            out = el_pre + out[len(en_pre) :]
+            break
+    for en_pat, el_pat in _CIRCUIT_DESC_EXACT_EL:
+        if en_pat in out:
+            out = out.replace(en_pat, el_pat)
+    out = out.replace("(Split ", "(Τμήμα ")
+    out = out.replace("Cross-Floor 2-Way + Intermediate", "Διαώροφος 2-Way + Ενδιάμεσος")
+    out = out.replace("Cross-Floor 2-Way", "Διαώροφος 2-Way")
+    out = out.replace("Shared from ", "Κοινό από ")
+    out = out.replace("Sub-DB Feeder to ", "Υποπαροχή προς ")
+    return strip_bilingual_english(out)
+
+
+def localize_device_spec(spec: str, lang: ReportLanguage) -> str:
+    """Translate protective device and cable specs on E-204 door schedules for EL mode."""
+    if lang != ReportLanguage.EL or not spec:
+        return spec
+    out = spec
+    replacements = (
+        ("Main Isolator", "Γεν. Διακόπτης"),
+        ("Phase L1 Switch-Disconnector", "Διακόπτης Φάσης L1"),
+        ("Phase L2 Switch-Disconnector", "Διακόπτης Φάσης L2"),
+        ("Phase L3 Switch-Disconnector", "Διακόπτης Φάσης L3"),
+        ("Internal L1 Busbar", "Εσωτ. Ζυγός L1"),
+        ("Internal L2 Busbar", "Εσωτ. Ζυγός L2"),
+        ("Internal L3 Busbar", "Εσωτ. Ζυγός L3"),
+        ("Internal Busbar", "Εσωτ. Ζυγός"),
+        ("Cu PVC Meter Tails", "Παροχικά Μετρητή Cu"),
+        ("in Conduit", "σε σωλήνα"),
+        ("Type-S RCCB", "ΔΔΕ Τύπου S"),
+        ("Type-A RCCB", "ΔΔΕ Τύπου A"),
+        ("SPD TYPE 1+2", "SPD ΤΥΠΟΥ 1+2"),
+        ("SPD TYPE 2", "SPD ΤΥΠΟΥ 2"),
+        ("Type B", "Τύπου B"),
+        ("Type C", "Τύπου C"),
+        ("Type D", "Τύπου D"),
+        ("Type A", "Τύπου A"),
+        ("Type S", "Τύπου S"),
+    )
+    for en_s, el_s in replacements:
+        out = out.replace(en_s, el_s)
+    return out
+
+
 def localize_project_name(project_name: str, lang: ReportLanguage) -> str:
     """Return natural Greek title for built-in synthetic benchmark names in EL mode."""
     if lang != ReportLanguage.EL:

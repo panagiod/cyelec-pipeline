@@ -248,6 +248,7 @@ def test_greek_el_drawing_localization_and_zero_overlaps(template: BenchmarkTemp
     assert "ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ" in sld_el
     assert "Αδειούχος Μηχανικός" in sld_el
     assert "ΥΠΟΓΡΑΦΗ &amp; ΣΦΡΑΓΙΔΑ ΗΛΕΚΤΡΟΛΟΓΟΥ ΜΗΧΑΝΙΚΟΥ ΕΤΕΚ" in sld_el
+    assert "Τύπου B" in sld_el and "ΕΓΚΡΙΤΟ" in sld_el and "Φωτισμός" in sld_el
     assert "ΕΡΜΑΡΙΟ ΑΗΚ" in site_el
     assert "foundation_ring" not in site_el and "copper_rod" not in site_el
     assert "ΚΑΤΑΚΟΡΥΦΟ ΔΙΑΓΡΑΜΜΑ" in riser_el
@@ -256,6 +257,8 @@ def test_greek_el_drawing_localization_and_zero_overlaps(template: BenchmarkTemp
     assert "ΕΠΙΛΕΚΤΙΚΟΤΗΤΑ" in sel_el
     assert "Κατάσταση" in sel_el
     assert "ΚΥΡΙΟΣ ΠΙΝΑΚΑΣ" in boards_el
+    assert "Γενικός Διακόπτης Παροχής" in boards_el and "ΕΦΕΔΡ." in boards_el
+    assert "Socket Ring Final" not in boards_el and "Lighting - Day" not in sld_el
     assert "ΓΕΝΙΚΕΣ ΗΛΕΚΤΡΟΛΟΓΙΚΕΣ ΣΗΜΕΙΩΣΕΙΣ" in details_el
     assert "ΖΩΝΗ 0 (IPX7)" in details_el
     assert "ΓΡΑΦΕΙΟ:" in details_el and "ΜΕΛΕΤΗΤΗΣ:" in details_el

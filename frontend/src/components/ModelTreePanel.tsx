@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react'
 import type { I18nDict } from '../i18n'
-import { formatFloorName, formatRoomType } from '../i18n/labels'
+import {
+  formatCircuitDescription,
+  formatFloorName,
+  formatRoomLabel,
+  formatRoomType,
+} from '../i18n/labels'
 import type {
   CadSelection,
   SolvePreviewEnvelope,
@@ -176,7 +181,7 @@ export function ModelTreePanel({
                         />
                         <span className="tree-row-main">
                           <span className="tree-row-title">
-                            {room.raw_label}
+                            {formatRoomLabel(room.raw_label, isEl)}
                             {isOverridden && (
                               <em className="tree-edited-tag">{isEl ? 'τροπ.' : 'edited'}</em>
                             )}
@@ -260,7 +265,8 @@ export function ModelTreePanel({
                         <span className="tree-row-main">
                           <span className="tree-row-title">
                             <strong>{cid}</strong>{' '}
-                            {c.board_way_ref ? `(${c.board_way_ref})` : ''} · {c.spec.description}
+                            {c.board_way_ref ? `(${c.board_way_ref})` : ''} ·{' '}
+                            {formatCircuitDescription(c.spec.description, isEl)}
                           </span>
                           <span className="tree-row-sub mono">
                             {c.breaker_in_a}A {c.breaker_curve} · {c.cable_mm2}mm² · ΔV{' '}
