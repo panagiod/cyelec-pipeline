@@ -618,3 +618,155 @@ def test_multipage_vector_pdf_skips_cover_sheet_and_image_combine_solves(
     )
     assert r_mf.status_code == 200, r_mf.text
     assert set(r_mf.json()["floors"]) == {"GF", "1F"}
+
+
+def test_realworld_dxf_no_rooms_recovery_matrix(tmp_path: Path, monkeypatch: Any) -> None:
+    """Real-world Cyprus CAD pitfalls never fail with 'No closed room polygons'."""
+    monkeypatch.setenv("CYELEC_ENFORCE_QUOTAS", "0")
+    client = TestClient(create_app(db_path=tmp_path / "dxf_recovery.db"))
+
+    def _solve_doc(doc: Any, fname: str) -> dict[str, Any]:
+        p = tmp_path / fname
+        doc.saveas(p)
+        resp = client.post(
+            "/v1/solve/dxf/preview",
+            files={"file": (fname, p.read_bytes(), "application/octet-stream")},
+        )
+        assert resp.status_code == 200, f"{fname} failed ({resp.status_code}): {resp.text[:350]}"
+        return dict(resp.json())
+
+    # Case 1: Entire floorplan inside a bound AutoCAD INSERT block on Layer 0 / custom layer
+    d1 = ezdxf.new("R2018")
+    d1.header["$INSUNITS"] = 4
+    blk = d1.blocks.new("BOUND_XREF_FLOORPLAN")
+    blk.add_lwpolyline([(0, 0), (8000, 0), (8000, 5000), (0, 5000)], close=True)
+    blk.add_line((4500, 0), (4500, 5000))
+    blk.add_text("ΣΑΛΟΝΙ", dxfattribs={"insert": (2000, 2500)})
+    blk.add_text("ΚΟΥΖΙΝΑ", dxfattribs={"insert": (6200, 2500)})
+    d1.modelspace().add_blockref("BOUND_XREF_FLOORPLAN", (0, 0), dxfattribs={"layer": "01_ARCH"})
+    b1 = _solve_doc(d1, "bound_xref_block.dxf")
+    assert len(b1["result"]["design"]["building"]["rooms"]) >= 2
+
+    # Case 2: Accented Greek wall layer ('Τοίχοι'), legacy 2D POLYLINE walls & LWPOLYLINE glazing
+    # on Cyprus aluminum layer ('ΑΛΟΥΜΙΝΙΑ') sealing a 3m patio opening!
+    d2 = ezdxf.new("R2018")
+    d2.header["$INSUNITS"] = 4
+    msp2 = d2.modelspace()
+    msp2.add_polyline2d(
+        [(0, 0), (5000, 0), (5000, 4000), (3000, 4000)],
+        dxfattribs={"layer": "Τοίχοι"},
+    )
+    msp2.add_polyline2d(
+        [(0, 4000), (0, 0)],
+        dxfattribs={"layer": "Τοίχοι"},
+    )
+    # 3m wide sliding patio door on 'ΑΛΟΥΜΙΝΙΑ' drawn as rectangular LWPOLYLINE
+    msp2.add_lwpolyline(
+        [(0, 3950), (3000, 3950), (3000, 4050), (0, 4050)],
+        close=True,
+        dxfattribs={"layer": "ΑΛΟΥΜΙΝΙΑ"},
+    )
+    msp2.add_polyline2d(
+        [(5000, 0), (9000, 0), (9000, 4000), (5000, 4000)],
+        dxfattribs={"layer": "Τοίχοι"},
+    )
+    msp2.add_text("ΣΑΛΟΝΙ", dxfattribs={"layer": "Κείμενο", "insert": (2500, 2000)})
+    msp2.add_text("ΥΠΝΟΔΩΜΑΤΙΟ", dxfattribs={"layer": "Κείμενο", "insert": (7000, 2000)})
+    b2 = _solve_doc(d2, "accented_greek_polyline_alum.dxf")
+    assert len(b2["result"]["design"]["building"]["rooms"]) >= 2
+
+    # Case 3: Stray WALL-HATCH / APARTMENT_NOTES + single Layer-0 border with real walls on
+    # custom unmapped layer '01_KATOPSI'
+    d3 = ezdxf.new("R2018")
+    d3.header["$INSUNITS"] = 4
+    msp3 = d3.modelspace()
+    msp3.add_line((-500, -500), (10000, -500), dxfattribs={"layer": "0"})
+    msp3.add_line((0, -200), (1000, -200), dxfattribs={"layer": "WALL-HATCH"})
+    msp3.add_line((0, -300), (1000, -300), dxfattribs={"layer": "APARTMENT_TITLE"})
+    msp3.add_lwpolyline(
+        [(0, 0), (5000, 0), (5000, 4000), (0, 4000)], close=True, dxfattribs={"layer": "01_KATOPSI"}
+    )
+    msp3.add_lwpolyline(
+        [(5000, 0), (9000, 0), (9000, 4000), (5000, 4000)],
+        close=True,
+        dxfattribs={"layer": "01_KATOPSI"},
+    )
+    msp3.add_text("LIVING", dxfattribs={"layer": "01_KATOPSI", "insert": (2500, 2000)})
+    msp3.add_text("KITCHEN", dxfattribs={"layer": "01_KATOPSI", "insert": (7000, 2000)})
+    b3 = _solve_doc(d3, "stray_layer0_custom_walls.dxf")
+    assert len(b3["result"]["design"]["building"]["rooms"]) >= 2
+
+    # Case 4: Solid-filled HATCH walls on A-WALL (common in ArchiCAD / Revit exports)
+    d4 = ezdxf.new("R2018")
+    d4.header["$INSUNITS"] = 4
+    msp4 = d4.modelspace()
+    for rect in (
+        [(0, 0), (9000, 0), (9000, 200), (0, 200)],
+        [(0, 4000), (9000, 4000), (9000, 4200), (0, 4200)],
+        [(0, 0), (200, 0), (200, 4200), (0, 4200)],
+        [(4500, 0), (4700, 0), (4700, 4200), (4500, 4200)],
+        [(8800, 0), (9000, 0), (9000, 4200), (8800, 4200)],
+    ):
+        h = msp4.add_hatch(dxfattribs={"layer": "A-WALL"})
+        h.paths.add_polyline_path(rect, is_closed=True)
+    msp4.add_text("LIVING", dxfattribs={"layer": "A-TEXT", "insert": (2200, 2100)})
+    msp4.add_text("BEDROOM", dxfattribs={"layer": "A-TEXT", "insert": (6800, 2100)})
+    b4 = _solve_doc(d4, "hatch_walls_revit.dxf")
+    assert len(b4["result"]["design"]["building"]["rooms"]) >= 2
+
+    # Case 5: Cyprus UTM metre drawing at (530000, 3880000) with stray origin point (0,0)
+    # and $INSUNITS=6 (metres) — outlier must NOT downscale metres to mm!
+    d5 = ezdxf.new("R2018")
+    d5.header["$INSUNITS"] = 6
+    msp5 = d5.modelspace()
+    ox, oy = 530000.0, 3880000.0
+    msp5.add_line((0.0, 0.0), (1.0, 0.0), dxfattribs={"layer": "A-WALL"})  # stray origin marker
+    for k in range(15):
+        msp5.add_line((ox + k * 0.1, oy), (ox + k * 0.1, oy + 0.05), dxfattribs={"layer": "A-WALL"})
+    msp5.add_lwpolyline(
+        [(ox, oy), (ox + 5.0, oy), (ox + 5.0, oy + 4.0), (ox, oy + 4.0)],
+        close=True,
+        dxfattribs={"layer": "A-WALL"},
+    )
+    msp5.add_lwpolyline(
+        [(ox + 5.0, oy), (ox + 9.0, oy), (ox + 9.0, oy + 4.0), (ox + 5.0, oy + 4.0)],
+        close=True,
+        dxfattribs={"layer": "A-WALL"},
+    )
+    msp5.add_arc(
+        (ox + 2.0, oy), radius=0.9, start_angle=0, end_angle=90, dxfattribs={"layer": "A-DOOR"}
+    )
+    msp5.add_text("ΣΑΛΟΝΙ", dxfattribs={"layer": "A-TEXT", "insert": (ox + 2.5, oy + 2.0)})
+    msp5.add_text("ΚΟΥΖΙΝΑ", dxfattribs={"layer": "A-TEXT", "insert": (ox + 7.0, oy + 2.0)})
+    b5 = _solve_doc(d5, "cyprus_utm_metres_outlier.dxf")
+    assert len(b5["result"]["design"]["building"]["rooms"]) >= 2
+
+    # Case 6: Model Space empty, floorplan drawn in Paper Space layout
+    d6 = ezdxf.new("R2018")
+    d6.header["$INSUNITS"] = 4
+    psp = d6.paperspace("Layout1")
+    psp.add_lwpolyline(
+        [(0, 0), (5000, 0), (5000, 4000), (0, 4000)], close=True, dxfattribs={"layer": "A-WALL"}
+    )
+    psp.add_lwpolyline(
+        [(5000, 0), (8500, 0), (8500, 4000), (5000, 4000)],
+        close=True,
+        dxfattribs={"layer": "A-WALL"},
+    )
+    psp.add_text("LIVING", dxfattribs={"layer": "A-TEXT", "insert": (2500, 2000)})
+    psp.add_text("KITCHEN", dxfattribs={"layer": "A-TEXT", "insert": (6500, 2000)})
+    b6 = _solve_doc(d6, "paperspace_only.dxf")
+    assert len(b6["result"]["design"]["building"]["rooms"]) >= 2
+
+    # Case 7: Unresolved external XREF with 0 embedded walls returns actionable XREF diagnostic
+    d7 = ezdxf.new("R2018")
+    d7.add_xref_def("arch_ground_floor.dwg", "ARCH_XREF")
+    d7.modelspace().add_blockref("ARCH_XREF", (0, 0))
+    p7 = tmp_path / "unresolved_xref_only.dxf"
+    d7.saveas(p7)
+    r7 = client.post(
+        "/v1/solve/dxf/preview",
+        files={"file": (p7.name, p7.read_bytes(), "application/octet-stream")},
+    )
+    assert r7.status_code == 422
+    assert "XREF" in r7.text and "Bind" in r7.text

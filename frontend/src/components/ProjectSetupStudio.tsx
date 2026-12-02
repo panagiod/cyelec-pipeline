@@ -536,7 +536,11 @@ export function ProjectSetupStudio({
             )}
 
           {stage.kind === 'cad_ready' && stage.layers.length > 0 && (
-            <details id="layerWizard" className="collapsible-box">
+            <details
+              id="layerWizard"
+              className="collapsible-box"
+              open={Boolean(solveError) || undefined}
+            >
               <summary>
                 {dict.layerWizardHdr} ({stage.layers.length}{' '}
                 {isEl ? 'επίπεδα — αυτόματη ανίχνευση' : 'layers — auto-detected, optional'})

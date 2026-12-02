@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,6 +20,16 @@ from cyelec.models.building import (
 from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
+
+
+def _normalize_layer_upper(layer: str) -> str:
+    """Uppercase and strip Greek/Latin accents ('Τοίχοι' -> 'ΤΟΙΧΟΙ', 'Πόρτες' -> 'ΠΟΡΤΕΣ')."""
+    if layer.isascii():
+        return layer.upper()
+    decomposed = unicodedata.normalize("NFD", layer)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return stripped.upper()
+
 
 _FurnitureKind = Literal[
     "bed",
@@ -51,7 +62,7 @@ _FRIDGE_CALLOUT_TOKENS: frozenset[str] = frozenset({"ψ", "ψυγ", "fr"})
 
 def _classify_furniture_hint(layer: str, block_hint: str | None) -> _FurnitureKind | None:
     """Detect architectural furniture/joinery blocks from block name or furniture layer."""
-    combined = f"{layer} {block_hint or ''}".upper()
+    combined = _normalize_layer_upper(f"{layer} {block_hint or ''}")
     if not combined.strip():
         return None
     for fkind, tokens in _FURNITURE_TOKENS:
@@ -74,21 +85,57 @@ _WALL_LAYER_TOKENS = (
     "WALL",
     "A-CORE",
     "CORE",
-    "PART",
-    "PARTITION",
+    "PARTIT",
+    "A-PART",
+    "PART-",
+    "PART_",
     "ΤΟΙΧ",
+    "TOIX",
+    "TOICH",
+    "ΔΟΜΗΣ",
+    "ΟΠΤΟΠΛ",
+    "ΜΠΕΤΟΝ",
+    "ΣΚΥΡΟΔ",
+    "ΚΟΛΩΝ",
+    "ΥΠΟΣΤΥΛ",
+    "MASONRY",
+    "BRICK",
+    "CONCRETE",
+    "BLOCKWORK",
+    "COLUMN",
     "MUR",
+    "MURO",
+    "PARED",
+    "TABIQUE",
     "CLOISON",
     "WAND",
     "PARETE",
     "DUVAR",
     "MUUR",
 )
+_WALL_EXCLUSION_TOKENS = (
+    "HATCH",
+    "TEXT",
+    "NOTE",
+    "ANNO",
+    "DIM",
+    "LABEL",
+    "FURN",
+    "SYMB",
+    "TAG",
+    "DECOR",
+    "APART",
+    "CARPORT",
+    "DEPAR",
+)
 _DOOR_LAYER_TOKENS = (
     "A-DOOR",
     "DOOR",
     "OPENING",
     "ΠΟΡΤ",
+    "PORTES",
+    "ΘΥΡ",
+    "THYR",
     "PORTE",
     "TUER",
     "PORTA",
@@ -113,10 +160,11 @@ def _is_door_block_hint(hint_up: str) -> bool:
     """Return True if an AutoCAD INSERT block name represents an architectural door."""
     if not hint_up:
         return False
+    norm_up = _normalize_layer_upper(hint_up)
     return (
-        any(tok in hint_up for tok in _DOOR_BLOCK_TOKENS)
-        or hint_up.startswith(("DR_", "DR-", "D0", "D1", "D2", "D3", "D4"))
-        or "_DR" in hint_up
+        any(tok in norm_up for tok in _DOOR_BLOCK_TOKENS)
+        or norm_up.startswith(("DR_", "DR-", "D0", "D1", "D2", "D3", "D4"))
+        or "_DR" in norm_up
     )
 
 
@@ -124,7 +172,16 @@ _WIND_LAYER_TOKENS = (
     "A-WIND",
     "WIND",
     "GLAZ",
+    "GLASS",
+    "ALUM",
+    "ΑΛΟΥΜ",
+    "ΚΟΥΦ",
+    "KOUF",
     "ΠΑΡΑΘ",
+    "PARATH",
+    "SLID",
+    "MULLION",
+    "CURTAIN",
     "FENETRE",
     "FENSTER",
     "FINESTRA",
@@ -132,7 +189,7 @@ _WIND_LAYER_TOKENS = (
     "PENCERE",
     "RAAM",
 )
-_FIXT_LAYER_TOKENS = ("A-FIXT", "FIXT", "SANIT", "PLUMB", "BATH", "ΕΙΔΗ")
+_FIXT_LAYER_TOKENS = ("A-FIXT", "FIXT", "SANIT", "PLUMB", "BATH", "ΕΙΔΗ", "ΥΓΙΕΙΝ")
 _TEXT_LAYER_TOKENS = (
     "A-TEXT",
     "TEXT",
@@ -144,6 +201,7 @@ _TEXT_LAYER_TOKENS = (
     "NAME",
     "IDEN",
     "BESCHR",
+    "ΚΕΙΜ",
 )
 _DB_LAYER_TOKENS = ("A-DB", "E-DB", "E-BOARD", "BOARD", "DB", "PANEL", "ΠΙΝΑΚ")
 _STAIR_LAYER_TOKENS = (
@@ -163,13 +221,21 @@ _LayerRole = Literal["rooms", "walls", "doors", "windows", "fixtures", "text", "
 
 
 def _layer_matches(layer: str, tokens: tuple[str, ...]) -> bool:
-    up = layer.upper()
+    up = _normalize_layer_upper(layer)
     return any(tok in up for tok in tokens)
+
+
+def _is_wall_layer(layer: str) -> bool:
+    """Match architectural wall/structural layers while excluding WALL-HATCH / WALL-TEXT / APART."""
+    up = _normalize_layer_upper(layer)
+    if any(excl in up for excl in _WALL_EXCLUSION_TOKENS):
+        return False
+    return any(tok in up for tok in _WALL_LAYER_TOKENS)
 
 
 def _is_text_layer(layer: str) -> bool:
     """Match architectural text/annotation layers while excluding TEXTURA/TEXTURE hatch layers."""
-    up = layer.upper()
+    up = _normalize_layer_upper(layer)
     if "TEXTUR" in up:
         return False
     return any(tok in up for tok in _TEXT_LAYER_TOKENS)
@@ -183,7 +249,7 @@ def _is_stair_layer(layer: str) -> bool:
 def _infer_layer_role(layer: str) -> _LayerRole:
     if _layer_matches(layer, _ROOM_LAYER_TOKENS):
         return "rooms"
-    if _layer_matches(layer, _WALL_LAYER_TOKENS):
+    if _is_wall_layer(layer):
         return "walls"
     if _layer_matches(layer, _DOOR_LAYER_TOKENS):
         return "doors"
@@ -212,10 +278,11 @@ def _role_matches(
 
     if role == "text":
         return _is_text_layer(layer)
+    if role == "walls":
+        return _is_wall_layer(layer)
 
     token_map: dict[str, tuple[str, ...]] = {
         "rooms": _ROOM_LAYER_TOKENS,
-        "walls": _WALL_LAYER_TOKENS,
         "doors": _DOOR_LAYER_TOKENS,
         "windows": _WIND_LAYER_TOKENS,
         "fixtures": _FIXT_LAYER_TOKENS,

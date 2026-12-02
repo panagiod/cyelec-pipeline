@@ -277,6 +277,14 @@ def _emit_streamed_entity(
 _SUPPORTED_STREAM_ENTITIES = frozenset(
     {"LINE", "LWPOLYLINE", "ARC", "CIRCLE", "TEXT", "MTEXT", "SPLINE"}
 )
+_GEOM_ENTITY_TYPES = frozenset(
+    {"LINE", "LWPOLYLINE", "POLYLINE", "SPLINE", "MLINE", "SOLID", "TRACE", "3DFACE", "INSERT"}
+)
+
+
+def _count_geometric_entities(doc: Drawing) -> int:
+    """Count drawable structural geometry / block entities in modelspace (ignoring bare TEXT)."""
+    return sum(1 for ent in doc.modelspace() if ent.dxftype() in _GEOM_ENTITY_TYPES)
 
 
 def extract_clean_dxf_from_entities_section(dxf_path: Path) -> Drawing:
@@ -319,6 +327,49 @@ def extract_clean_dxf_from_entities_section(dxf_path: Path) -> Drawing:
 
     cur_type: str | None = None
     cur_pairs: list[tuple[str, str]] = []
+    # State for legacy R12/R2000 POLYLINE -> VERTEX* -> SEQEND chains
+    poly_active = False
+    poly_layer = "0"
+    poly_closed = False
+    poly_paperspace = False
+    poly_pts: list[tuple[float, float]] = []
+
+    def _flush_entity() -> None:
+        nonlocal poly_active, poly_layer, poly_closed, poly_paperspace, poly_pts
+        if cur_type in _SUPPORTED_STREAM_ENTITIES:
+            _emit_streamed_entity(msp, cur_type, cur_pairs)
+        elif cur_type == "POLYLINE":
+            poly_active = True
+            poly_layer = "0"
+            poly_closed = False
+            poly_paperspace = False
+            poly_pts = []
+            for code, val in cur_pairs:
+                if code == "8" and val:
+                    poly_layer = clean_utf8_text(val)[:120]
+                elif code == "70":
+                    iv = _safe_int(val)
+                    if iv is not None:
+                        poly_closed = bool(iv & 1)
+                elif code == "67" and val == "1":
+                    poly_paperspace = True
+        elif cur_type == "VERTEX" and poly_active:
+            vx: float | None = None
+            vy: float | None = None
+            for code, val in cur_pairs:
+                if code == "10":
+                    vx = _safe_float(val)
+                elif code == "20":
+                    vy = _safe_float(val)
+            if vx is not None and vy is not None:
+                poly_pts.append((vx, vy))
+        elif cur_type == "SEQEND" and poly_active:
+            if not poly_paperspace and len(poly_pts) >= 2:
+                msp.add_lwpolyline(poly_pts, close=poly_closed, dxfattribs={"layer": poly_layer})
+            poly_active = False
+            poly_pts = []
+
+    _track_types = _SUPPORTED_STREAM_ENTITIES | {"POLYLINE", "VERTEX", "SEQEND"}
     i = ent_start
     n = len(lines)
     while i + 1 < n:
@@ -333,14 +384,16 @@ def extract_clean_dxf_from_entities_section(dxf_path: Path) -> Drawing:
         v = lines[i + 1].strip()
         i += 2
         if c == "0":
-            if cur_type in _SUPPORTED_STREAM_ENTITIES:
-                _emit_streamed_entity(msp, cur_type, cur_pairs)
+            _flush_entity()
             if v == "ENDSEC" or v == "EOF":
                 break
             cur_type = v
             cur_pairs = []
-        elif cur_type in _SUPPORTED_STREAM_ENTITIES:
+        elif cur_type in _track_types:
             cur_pairs.append((c, v))
+
+    if poly_active and not poly_paperspace and len(poly_pts) >= 2:
+        msp.add_lwpolyline(poly_pts, close=poly_closed, dxfattribs={"layer": poly_layer})
 
     return doc
 
@@ -414,10 +467,11 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
 
     Returns `(doc, was_recovered, recover_error_count)`.
     """
-    # Fast streaming bypass for massive (>14 MB) ASCII DXFs (avoids >60s OBJECTS/handle O(N^2))
+    # Fast streaming bypass for massive (>14 MB) ASCII DXFs (avoids >60s OBJECTS/handle O(N^2)),
+    # only accepted when the ENTITIES section holds real wall/polyline geometry (not bare INSERTs).
     if dxf_path.stat().st_size > _STREAM_BYPASS_SIZE_BYTES and has_dxf_entities_section(dxf_path):
         doc = extract_clean_dxf_from_entities_section(dxf_path)
-        if len(doc.modelspace()) > 0:
+        if _count_geometric_entities(doc) >= 8:
             return doc, True, 1
 
     is_binary = _is_binary_dxf(dxf_path)
@@ -457,11 +511,31 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
                     "Encoding-repaired ezdxf read failed on '%s': %s", dxf_path.name, enc_rec_exc
                 )
 
-        # Pass 2: Try ezdxf.recover directly (strict UTF-8 first)
+        # Pass 2: Try ezdxf.recover directly (preserves BLOCKS/INSERTs/POLYLINEs/MLINEs).
+        # If strict UTF-8 fails due to legacy bytes, repair encoding first or recover with
+        # surrogateescape (cleaned downstream via clean_utf8_text) BEFORE dropping BLOCKS in Pass 3!
         try:
             doc, auditor = ezdxf_recover.readfile(str(dxf_path), errors="strict")
             if len(doc.modelspace()) > 0:
                 return doc, True, len(auditor.errors)
+        except UnicodeDecodeError as rec_enc_exc:
+            _logger.debug(
+                "Strict ezdxf.recover hit legacy bytes on '%s': %s", dxf_path.name, rec_enc_exc
+            )
+            try:
+                repaired = _read_sanitized_copy(dxf_path)
+                if repaired is not None and len(repaired[0].modelspace()) > 0:
+                    return repaired
+            except Exception as san_exc:
+                _logger.debug("Sanitized copy retry failed on '%s': %s", dxf_path.name, san_exc)
+            try:
+                doc, auditor = ezdxf_recover.readfile(str(dxf_path), errors="surrogateescape")
+                if len(doc.modelspace()) > 0:
+                    return doc, True, len(auditor.errors)
+            except Exception as sur_exc:
+                _logger.debug(
+                    "Surrogateescape ezdxf.recover failed on '%s': %s", dxf_path.name, sur_exc
+                )
         except Exception as recover_exc:
             _logger.debug("Direct ezdxf.recover failed on '%s': %s", dxf_path.name, recover_exc)
 

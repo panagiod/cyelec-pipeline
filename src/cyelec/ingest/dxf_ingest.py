@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections import Counter
 from pathlib import Path
 
-from shapely.geometry import Point
+from ezdxf.document import Drawing
+from ezdxf.entities.dxfgfx import DXFGraphic
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from cyelec.ingest.dxf.geometry import _infer_building_type
@@ -19,7 +22,7 @@ from cyelec.ingest.dxf.rooms_and_openings import (
     _build_walls_openings_and_db,
     _enhance_dxf_rooms_architecturally,
 )
-from cyelec.ingest.dxf.scanner import _scan_dxf_entities
+from cyelec.ingest.dxf.scanner import _DxfScanResult, _scan_dxf_entities
 from cyelec.ingest.dxf_sanitize import read_dxf_resilient
 from cyelec.ingest.plan_splitter import split_side_by_side_plans
 from cyelec.ingest.room_classifier import (
@@ -45,6 +48,184 @@ from cyelec.standards_loader import StandardsBundle, load_standards
 from cyelec.text_clean import clean_utf8_text
 
 _logger = logging.getLogger(__name__)
+
+
+def _summarize_top_layers(
+    resolved_entities: list[tuple[DXFGraphic, str, str | None]],
+    *,
+    limit: int = 6,
+) -> str:
+    """Format top entity-bearing DXF layers for actionable diagnostic messages."""
+    counts: Counter[str] = Counter(layer for _ent, layer, _bh in resolved_entities if layer)
+    if not counts:
+        return ""
+    return ", ".join(f"{name} ({cnt})" for name, cnt in counts.most_common(limit))
+
+
+def _try_alternative_scales(
+    doc: Drawing,
+    resolved_entities: list[tuple[DXFGraphic, str, str | None]],
+    *,
+    tried_scale: float,
+    layer_mapping: DxfLayerMapping | None,
+    dxf_path: Path,
+    std: StandardsBundle,
+    tier2_fallback: RoomClassifierFallback | None,
+    flags: list[ReviewFlag],
+) -> (
+    tuple[
+        _DxfScanResult,
+        list[Room],
+        list[tuple[str, Polygon]],
+        dict[str, list[ReviewFlag]],
+        set[str],
+    ]
+    | None
+):
+    """Retry standard architectural unit scales when initial scale produced 0 valid rooms."""
+    if len(resolved_entities) < 4:
+        return None
+    for alt_scale, unit_name in (
+        (1000.0, "metres"),
+        (10.0, "centimetres"),
+        (25.4, "inches"),
+        (1.0, "millimetres"),
+    ):
+        if abs(alt_scale - tried_scale) < 1e-6:
+            continue
+        trial_flags: list[ReviewFlag] = []
+        alt_scan = _scan_dxf_entities(
+            doc, resolved_entities, layer_mapping, trial_flags, scale_override=alt_scale
+        )
+        try:
+            rooms, pairs, rflags, locked = _build_and_classify_rooms(
+                alt_scan, dxf_path, std, tier2_fallback, trial_flags
+            )
+        except ValueError:
+            continue
+        total_area = sum(r.area_m2 for r in rooms)
+        if rooms and 2.0 <= total_area <= 50_000.0:
+            flags.extend(trial_flags)
+            flags.append(
+                ReviewFlag(
+                    code="DXF_SCALE_AUTO_CORRECTED",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"Initial scale ({tried_scale:g} mm/unit) yielded 0 rooms; automatically "
+                        f"re-scaled drawing as {unit_name} ({alt_scale:g} mm/unit) to recover "
+                        f"{len(rooms)} room(s) ({total_area:.1f} m²). Verify drawing scale."
+                    ),
+                )
+            )
+            return alt_scan, rooms, pairs, rflags, locked
+    return None
+
+
+def _scan_and_build_with_recovery(
+    doc: Drawing,
+    dxf_path: Path,
+    std: StandardsBundle,
+    tier2_fallback: RoomClassifierFallback | None,
+    layer_mapping: DxfLayerMapping | None,
+    xref_names: list[str],
+    flags: list[ReviewFlag],
+) -> tuple[
+    _DxfScanResult,
+    list[Room],
+    list[tuple[str, Polygon]],
+    dict[str, list[ReviewFlag]],
+    set[str],
+]:
+    """Scan Model Space with automatic scale rescue and Paper Space layout fallback."""
+    msp = doc.modelspace()
+    resolved_entities = list(_iter_resolved_entities(list(msp)))
+    top_layers = _summarize_top_layers(resolved_entities)
+
+    primary_flags: list[ReviewFlag] = []
+    scan = _scan_dxf_entities(doc, resolved_entities, layer_mapping, primary_flags)
+    primary_err: ValueError | None = None
+    try:
+        rooms, room_poly_pairs, room_flags_by_id, locked_room_ids = _build_and_classify_rooms(
+            scan,
+            dxf_path,
+            std,
+            tier2_fallback,
+            primary_flags,
+            xref_names=xref_names,
+            top_layer_summary=top_layers,
+        )
+        flags.extend(primary_flags)
+        return scan, rooms, room_poly_pairs, room_flags_by_id, locked_room_ids
+    except ValueError as exc:
+        if "No closed room polygons" not in str(exc):
+            raise
+        primary_err = exc
+
+    # Pass B: Unit-scale rescue (e.g. metre/cm drawing mis-scaled by outlier or wrong $INSUNITS)
+    rescued = _try_alternative_scales(
+        doc,
+        resolved_entities,
+        tried_scale=scan.scale,
+        layer_mapping=layer_mapping,
+        dxf_path=dxf_path,
+        std=std,
+        tier2_fallback=tier2_fallback,
+        flags=flags,
+    )
+    if rescued is not None:
+        return rescued
+
+    # Pass C: Paper Space fallback when architect drew/exported floorplan inside a layout tab
+    ps_candidates: list[tuple[int, str, list[tuple[DXFGraphic, str, str | None]]]] = []
+    for layout in doc.layouts:
+        if layout.name.lower() == "model":
+            continue
+        ps_resolved = list(_iter_resolved_entities(list(layout)))
+        if len(ps_resolved) >= 4:
+            ps_candidates.append((len(ps_resolved), layout.name, ps_resolved))
+    ps_candidates.sort(key=lambda item: item[0], reverse=True)
+    for _cnt, layout_name, ps_resolved in ps_candidates[:3]:
+        ps_flags: list[ReviewFlag] = []
+        ps_scan = _scan_dxf_entities(doc, ps_resolved, layer_mapping, ps_flags)
+        try:
+            rooms, pairs, rflags, locked = _build_and_classify_rooms(
+                ps_scan, dxf_path, std, tier2_fallback, ps_flags
+            )
+        except ValueError:
+            ps_rescued = _try_alternative_scales(
+                doc,
+                ps_resolved,
+                tried_scale=ps_scan.scale,
+                layer_mapping=layer_mapping,
+                dxf_path=dxf_path,
+                std=std,
+                tier2_fallback=tier2_fallback,
+                flags=ps_flags,
+            )
+            if ps_rescued is None:
+                continue
+            ps_scan, rooms, pairs, rflags, locked = ps_rescued
+        flags.extend(ps_flags)
+        flags.append(
+            ReviewFlag(
+                code="DXF_PAPERSPACE_FALLBACK",
+                severity=ReviewSeverity.WARNING,
+                category="geometry",
+                message=(
+                    f"Model Space yielded 0 rooms; recovered {len(rooms)} room(s) from "
+                    f"Paper Space layout '{clean_utf8_text(layout_name)}'. Verify drawing scale."
+                ),
+            )
+        )
+        return ps_scan, rooms, pairs, rflags, locked
+
+    if primary_err is not None:
+        raise primary_err
+    raise ValueError(
+        f"No closed room polygons (>= 0.5 m²) or polygonizable wall loops found in "
+        f"DXF '{dxf_path}'."
+    )
 
 
 def ingest_dxf(
@@ -121,14 +302,16 @@ def ingest_dxf(
             )
         )
 
-    msp = doc.modelspace()
-    resolved_entities = list(_iter_resolved_entities(list(msp)))
-
-    scan = _scan_dxf_entities(doc, resolved_entities, layer_mapping, flags)
-    scale = scan.scale
-    rooms, room_poly_pairs, room_flags_by_id, locked_room_ids = _build_and_classify_rooms(
-        scan, dxf_path, std, tier2_fallback, flags
+    scan, rooms, room_poly_pairs, room_flags_by_id, locked_room_ids = _scan_and_build_with_recovery(
+        doc,
+        dxf_path,
+        std,
+        tier2_fallback,
+        layer_mapping,
+        xref_names,
+        flags,
     )
+    scale = scan.scale
     room_raw_polys = scan.room_raw_polys
     text_labels = scan.text_labels
     db_points = scan.db_points

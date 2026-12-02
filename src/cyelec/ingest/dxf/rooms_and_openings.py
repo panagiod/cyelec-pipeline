@@ -32,6 +32,7 @@ from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understandi
 from cyelec.ingest.dxf.geometry import (
     _classify_fixture_type,
     _dedup_dense_lines,
+    _extract_wall_cavities,
     _find_containing_room,
     _is_wall_cavity_sliver,
     _polygonize_rooms_from_walls,
@@ -887,8 +888,7 @@ def _classify_polygons_with_stairs(
         is_carved_landing = (not is_geom_stair) and any(
             poly.equals(lp)
             or (
-                poly.intersects(lp)
-                and poly.intersection(lp).area >= min(poly.area, lp.area) * 0.85
+                poly.intersects(lp) and poly.intersection(lp).area >= min(poly.area, lp.area) * 0.85
             )
             for lp in (landing_poly_refs or ())
         )
@@ -934,12 +934,131 @@ def _classify_polygons_with_stairs(
     return rooms, room_poly_pairs, room_flags_by_id, locked_room_ids
 
 
+def _recover_rooms_from_fallback_pools(
+    scan: _DxfScanResult,
+    primary_walls: list[tuple[Point2D, Point2D]],
+    door_arcs: list[tuple[Point2D, float, float, float]],
+    all_geom_lines: list[tuple[Point2D, Point2D]],
+    flags: list[ReviewFlag],
+) -> tuple[list[Polygon], list[tuple[Point2D, Point2D]]]:
+    """Multi-tier structural fallback when primary wall_lines yield 0 closed rooms.
+
+    Handles real-world CAD cases where:
+      1. A stray false-positive wall layer or single Layer-0 border blocked custom architect layers.
+      2. Exterior walls live on A-WALL while partitions/columns live on custom layers or Layer 0.
+      3. The entire floorplan lives inside an AutoCAD INSERT block / bound XREF.
+      4. Wide sliding patio doors / double archways (>1.16 m) leak all rooms on standard passes.
+    """
+    pools: list[tuple[str, list[tuple[Point2D, Point2D]]]] = []
+    if primary_walls and scan.unmatched_lines:
+        pools.append(("wall + custom architectural layers", primary_walls + scan.unmatched_lines))
+    if len(scan.unmatched_lines) >= 4:
+        pools.append(("custom architectural layers", list(scan.unmatched_lines)))
+    combined_nonblock = primary_walls + scan.unmatched_lines + scan.layer0_lines
+    if len(combined_nonblock) > len(primary_walls) and len(combined_nonblock) >= 4:
+        pools.append(("combined wall, custom & layer-0 lines", combined_nonblock))
+    if scan.block_structural_lines:
+        if combined_nonblock:
+            pools.append(
+                (
+                    "combined modelspace & INSERT block walls",
+                    combined_nonblock + scan.block_structural_lines,
+                )
+            )
+        pools.append(("INSERT block / bound XREF geometry", list(scan.block_structural_lines)))
+
+    for desc, raw_pool in pools:
+        clean_pool = strip_sheet_frame_and_titleblock_lines(raw_pool, scan.text_labels)
+        candidates_to_try: list[list[tuple[Point2D, Point2D]]] = []
+        if len(clean_pool) >= 80:
+            paired = extract_parallel_double_wall_lines(clean_pool)
+            if len(paired) >= 16:
+                candidates_to_try.append(paired)
+        candidates_to_try.append(clean_pool)
+
+        for cand_walls in candidates_to_try:
+            polys = _polygonize_rooms_from_walls(
+                cand_walls,
+                door_arcs,
+                scan.window_lines,
+                door_leaves=scan.door_leaves,
+                flags=flags,
+                all_lines=all_geom_lines + cand_walls,
+                opening_support_lines=scan.opening_support_lines,
+                text_labels=scan.text_labels,
+            )
+            if polys:
+                flags.append(
+                    ReviewFlag(
+                        code="ROOMS_RECOVERED_FROM_FALLBACK_LAYERS",
+                        severity=ReviewSeverity.WARNING,
+                        category="geometry",
+                        message=(
+                            f"Primary wall layer yielded 0 closed rooms; automatically recovered "
+                            f"{len(polys)} room polygon(s) from {desc}. Verify room boundaries "
+                            "or adjust Layer Mapping if needed."
+                        ),
+                    )
+                )
+                return polys, cand_walls
+
+    # Last-resort wide-opening morphological cavity recovery (<=1.56 m thresholds / archways)
+    mega_pool = (
+        primary_walls
+        + scan.unmatched_lines
+        + scan.layer0_lines
+        + scan.block_structural_lines
+        + scan.window_lines
+        + scan.door_leaves
+        + scan.opening_support_lines
+    )
+    if len(mega_pool) >= 8:
+        clean_mega = strip_sheet_frame_and_titleblock_lines(mega_pool, scan.text_labels)
+        seg_lines = [
+            LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
+            for p0, p1 in clean_mega
+            if math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm) >= 10.0
+        ]
+        if len(seg_lines) > 2400:
+            seg_lines = _dedup_dense_lines(seg_lines, max_lines=2400)
+        wide_cavs = [
+            p
+            for p in _extract_wall_cavities(seg_lines, buffer_mm=780.0, subtract_thin_mm=80.0)
+            if not _is_wall_cavity_sliver(p)
+        ]
+        if wide_cavs:
+            filtered = filter_non_room_polygons(
+                wide_cavs,
+                all_lines=all_geom_lines + clean_mega,
+                text_labels=scan.text_labels,
+            )
+            if filtered:
+                flags.append(
+                    ReviewFlag(
+                        code="ROOMS_RECOVERED_WIDE_OPENING_FALLBACK",
+                        severity=ReviewSeverity.WARNING,
+                        category="geometry",
+                        message=(
+                            f"Recovered {len(filtered)} enclosed room polygon(s) using wide-"
+                            "opening threshold bridging (<=1.56 m) across all structural layers. "
+                            "Verify room boundaries."
+                        ),
+                    )
+                )
+                return filtered, clean_mega
+
+    return [], primary_walls
+
+
 def _build_and_classify_rooms(
     scan: _DxfScanResult,
     dxf_path: Path,
     std: StandardsBundle,
     tier2_fallback: RoomClassifierFallback | None,
     flags: list[ReviewFlag],
+    *,
+    xref_names: list[str] | None = None,
+    top_layer_summary: str = "",
 ) -> tuple[list[Room], list[tuple[str, Polygon]], dict[str, list[ReviewFlag]], set[str]]:
     """Pass 2: polygonize walls if needed, filter outer shells/voids & classify room labels."""
     room_raw_polys = scan.room_raw_polys
@@ -955,7 +1074,16 @@ def _build_and_classify_rooms(
 
     unfiltered_fallback_lines: list[tuple[Point2D, Point2D]] = []
     if not room_raw_polys and not wall_lines and (layer0_lines or unmatched_lines):
-        src_lines = layer0_lines if layer0_lines else unmatched_lines
+        # Prefer custom architectural layers if layer '0' only contains a handful of border strokes
+        if unmatched_lines and len(layer0_lines) < 12 <= len(unmatched_lines):
+            src_lines = unmatched_lines
+            src_desc = "unmatched structural CAD layer(s)"
+        elif layer0_lines:
+            src_lines = layer0_lines
+            src_desc = "default layer '0'"
+        else:
+            src_lines = unmatched_lines
+            src_desc = "unmatched structural CAD layer(s)"
         if len(src_lines) >= 80:
             paired_walls = extract_parallel_double_wall_lines(src_lines)
             if len(paired_walls) >= 16:
@@ -965,7 +1093,6 @@ def _build_and_classify_rooms(
                 wall_lines = src_lines
         else:
             wall_lines = src_lines
-        src_desc = "default layer '0'" if layer0_lines else "unmatched structural CAD layer(s)"
         flags.append(
             ReviewFlag(
                 code="WALLS_INFERRED_FROM_LAYER_0",
@@ -1087,6 +1214,17 @@ def _build_and_classify_rooms(
                 )
             )
 
+    # Multi-tier fallback recovery when primary pass yielded 0 rooms (stray wall/layer-0 lines,
+    # INSERT block / bound XREF floorplans, or wide unglazed openings)
+    if not room_raw_polys:
+        derived_from_walls = True
+        room_raw_polys, wall_lines = _recover_rooms_from_fallback_pools(
+            scan, wall_lines, door_arcs, all_geom_lines, flags
+        )
+        if room_raw_polys:
+            scan.wall_lines = wall_lines
+            all_geom_lines = list(scan.symbol_lines) + list(wall_lines)
+
     if len(room_raw_polys) >= 3:
         room_raw_polys = filter_non_room_polygons(
             room_raw_polys,
@@ -1095,9 +1233,25 @@ def _build_and_classify_rooms(
         )
 
     if not room_raw_polys:
+        total_segs = (
+            len(wall_lines)
+            + len(unmatched_lines)
+            + len(layer0_lines)
+            + len(scan.block_structural_lines)
+        )
+        if xref_names and total_segs < 16:
+            raise ValueError(
+                f"No closed room polygons (>= 0.5 m²) or polygonizable wall loops found in "
+                f"DXF '{dxf_path}': drawing references external XREF(s) "
+                f"({', '.join(xref_names[:4])}) with only {total_segs} embedded line(s). "
+                "In AutoCAD run XREF -> Bind -> Insert, save as R2018 ASCII .dxf, and re-upload."
+            )
+        layer_hint = f"; top layers: {top_layer_summary}" if top_layer_summary else ""
         raise ValueError(
             f"No closed room polygons (>= 0.5 m²) or polygonizable wall loops found in "
-            f"DXF '{dxf_path}'. Use DxfLayerMapping to map custom architect layers."
+            f"DXF '{dxf_path}' (inspected {total_segs} segment(s), scale={scan.scale:g} mm/unit"
+            f"{layer_hint}). Open Layer Mapping above to assign your Wall & Window layers "
+            "(or use DxfLayerMapping)."
         )
 
     # Split merged multi-label polygons (e.g. open doorways joining BEDROOM + TOILET + DINING)

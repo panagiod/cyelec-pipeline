@@ -89,6 +89,7 @@ class _DxfScanResult:
     symbol_circles: list[tuple[Point2D, float]]
     stair_lines: list[tuple[Point2D, Point2D]] = field(default_factory=list)
     opening_support_lines: list[tuple[Point2D, Point2D]] = field(default_factory=list)
+    block_structural_lines: list[tuple[Point2D, Point2D]] = field(default_factory=list)
 
 
 _NON_STRUCTURAL_LAYER_TOKENS: tuple[str, ...] = (
@@ -143,6 +144,47 @@ _FURNITURE_BLOCK_EXCLUSION_TOKENS: tuple[str, ...] = (
     "PROC_",
 )
 
+_NON_STRUCTURAL_BLOCK_TOKENS: tuple[str, ...] = (
+    "TITLE",
+    "BORDER",
+    "STAMP",
+    "NORTH",
+    "ARROW",
+    "CALLOUT",
+    "DETAIL",
+    "KEYNOTE",
+    "SCALE",
+    "TREE",
+    "PLANT",
+    "CAR",
+    "AUTO",
+    "VEHIC",
+    "PEOPLE",
+    "PERSON",
+    "SYM",
+    "LEGEND",
+    "TABLE",
+    "CHAIR",
+    "DESK",
+    "SOFA",
+    "BED",
+    "TOILET",
+    "WC",
+    "BATH",
+    "SHOWER",
+    "SINK",
+    "BASIN",
+    "DOOR",
+    "WIND",
+)
+
+
+def _is_non_structural_block_hint(hint_up: str) -> bool:
+    """Return True when an INSERT block name represents furniture, symbols, or titleblocks."""
+    if not hint_up:
+        return False
+    return any(tok in hint_up for tok in _NON_STRUCTURAL_BLOCK_TOKENS)
+
 
 def _is_furniture_room_block(block_hint: str | None, poly_area_mm2: float) -> bool:
     """Skip furniture/equipment INSERT blocks accidentally placed on room-named layers."""
@@ -161,6 +203,24 @@ def _is_unmatched_structural_layer(layer_up: str) -> bool:
     if not layer_up or layer_up == "0":
         return False
     return not any(tok in layer_up for tok in _NON_STRUCTURAL_LAYER_TOKENS)
+
+
+def _robust_coordinate_span(xs: list[float], ys: list[float]) -> float:
+    """Compute extents span while resisting isolated survey/origin outliers (e.g. (0,0) + UTM)."""
+    if not xs or not ys:
+        return 0.0
+    raw_span = max(max(xs) - min(xs), max(ys) - min(ys))
+    if len(xs) >= 40 and len(ys) >= 40:
+        sxs = sorted(xs)
+        sys = sorted(ys)
+        lo_i = max(0, int(len(sxs) * 0.04))
+        hi_i = min(len(sxs) - 1, int(len(sxs) * 0.96))
+        lo_y = max(0, int(len(sys) * 0.04))
+        hi_y = min(len(sys) - 1, int(len(sys) * 0.96))
+        core_span = max(sxs[hi_i] - sxs[lo_i], sys[hi_y] - sys[lo_y])
+        if core_span > 1.0 and raw_span > core_span * 15.0:
+            return core_span
+    return raw_span
 
 
 def _compute_dxf_scale(
@@ -216,7 +276,7 @@ def _compute_dxf_scale(
             if _role_matches(layer_name, "doors", layer_mapping) or _is_door_block_hint(hint_up):
                 if r > 0.0:
                     raw_arc_radii.append(r)
-            elif r > 0.0 and block_hint is None:
+            elif r > 0.0:
                 sweep = (float(ent.dxf.end_angle) - float(ent.dxf.start_angle)) % 360.0
                 if 75.0 <= sweep <= 105.0:
                     fallback_arc_radii.append(r)
@@ -226,7 +286,7 @@ def _compute_dxf_scale(
                 sample_texts.append(txt[0])
     xs = top_xs if len(top_xs) >= 8 else all_xs
     ys = top_ys if len(top_ys) >= 8 else all_ys
-    span = max((max(xs) - min(xs)) if xs else 0.0, (max(ys) - min(ys)) if ys else 0.0)
+    span = _robust_coordinate_span(xs, ys)
     insunits = int(doc.header.get("$INSUNITS", 0))
     return _infer_unit_scale(
         insunits,
@@ -237,14 +297,75 @@ def _compute_dxf_scale(
     )
 
 
+def _polyline_points_wcs(ent: Polyline, scale: float) -> list[tuple[float, float]]:
+    """Extract scaled 2D WCS vertices from a legacy DXF 2D/3D POLYLINE entity."""
+    if getattr(ent, "is_3d_polyline", False):
+        return [
+            (float(v.dxf.location.x) * scale, float(v.dxf.location.y) * scale) for v in ent.vertices
+        ]
+    try:
+        ocs = ent.ocs()
+        out: list[tuple[float, float]] = []
+        for v in ent.vertices:
+            w = ocs.to_wcs(v.dxf.location)
+            out.append((float(w.x) * scale, float(w.y) * scale))
+        return out
+    except Exception:
+        return [
+            (float(v.dxf.location.x) * scale, float(v.dxf.location.y) * scale) for v in ent.vertices
+        ]
+
+
+def _append_hatch_boundary_segments(
+    ent: DXFGraphic,
+    scale: float,
+    dest: list[tuple[Point2D, Point2D]],
+    *,
+    max_dest_len: int = 4000,
+) -> None:
+    """Extract outer polyline/edge boundary segments from a solid-filled wall HATCH."""
+    if len(dest) >= max_dest_len:
+        return
+    paths = getattr(ent, "paths", None)
+    if paths is None:
+        return
+    for path in paths:
+        if len(dest) >= max_dest_len:
+            break
+        verts = getattr(path, "vertices", None)
+        if verts and len(verts) >= 3:
+            pts = [(float(v[0]) * scale, float(v[1]) * scale) for v in verts]
+            for a, b in itertools.pairwise(pts):
+                dest.append((Point2D(x_mm=a[0], y_mm=a[1]), Point2D(x_mm=b[0], y_mm=b[1])))
+            dest.append(
+                (Point2D(x_mm=pts[-1][0], y_mm=pts[-1][1]), Point2D(x_mm=pts[0][0], y_mm=pts[0][1]))
+            )
+            continue
+        edges = getattr(path, "edges", None)
+        if edges:
+            for edge in edges:
+                if len(dest) >= max_dest_len:
+                    break
+                if getattr(edge, "EDGE_TYPE", "") == "LineEdge":
+                    st = edge.start
+                    en = edge.end
+                    dest.append(
+                        (
+                            Point2D(x_mm=float(st[0]) * scale, y_mm=float(st[1]) * scale),
+                            Point2D(x_mm=float(en[0]) * scale, y_mm=float(en[1]) * scale),
+                        )
+                    )
+
+
 def _append_entity_segments(
     ent: DXFGraphic,
     scale: float,
     dest: list[tuple[Point2D, Point2D]],
     *,
     include_spline: bool = False,
+    include_solids: bool = False,
 ) -> None:
-    """Extract scaled WCS line segments from LINE, LWPolyline, and optionally Spline entities."""
+    """Extract scaled WCS line segments from LINE, LWPOLYLINE, POLYLINE, MLINE, SPLINE & SOLID."""
     dtype = ent.dxftype()
     if dtype == "LINE":
         dest.append(
@@ -261,6 +382,26 @@ def _append_entity_segments(
             dest.append(
                 (Point2D(x_mm=pts[-1][0], y_mm=pts[-1][1]), Point2D(x_mm=pts[0][0], y_mm=pts[0][1]))
             )
+    elif isinstance(ent, Polyline):
+        p_pts = _polyline_points_wcs(ent, scale=scale)
+        for a, b in itertools.pairwise(p_pts):
+            dest.append((Point2D(x_mm=a[0], y_mm=a[1]), Point2D(x_mm=b[0], y_mm=b[1])))
+        if ent.is_closed and len(p_pts) >= 3:
+            dest.append(
+                (
+                    Point2D(x_mm=p_pts[-1][0], y_mm=p_pts[-1][1]),
+                    Point2D(x_mm=p_pts[0][0], y_mm=p_pts[0][1]),
+                )
+            )
+    elif dtype == "MLINE":
+        ve_fn = getattr(ent, "virtual_entities", None)
+        if callable(ve_fn):
+            try:
+                for ve in ve_fn():
+                    if isinstance(ve, DXFGraphic) and ve.dxftype() == "LINE":
+                        _append_entity_segments(ve, scale, dest)
+            except Exception:
+                _logger.debug("Skipping non-explodable DXF MLINE entity.")
     elif include_spline and isinstance(ent, Spline):
         s_pts = _flatten_spline_xy(ent, scale)
         for a, b in itertools.pairwise(s_pts):
@@ -270,6 +411,31 @@ def _append_entity_segments(
                 (
                     Point2D(x_mm=s_pts[-1][0], y_mm=s_pts[-1][1]),
                     Point2D(x_mm=s_pts[0][0], y_mm=s_pts[0][1]),
+                )
+            )
+    elif include_solids and dtype in ("SOLID", "TRACE", "3DFACE"):
+        raw_corners = [ent.dxf.get(attr, None) for attr in ("vtx0", "vtx1", "vtx2", "vtx3")]
+        # AutoCAD SOLID/TRACE order vertices in bow-tie order (0, 1, 3, 2); 3DFACE is (0, 1, 2, 3)
+        if (
+            dtype in ("SOLID", "TRACE")
+            and raw_corners[2] is not None
+            and raw_corners[3] is not None
+        ):
+            raw_corners = [raw_corners[0], raw_corners[1], raw_corners[3], raw_corners[2]]
+        q_pts: list[tuple[float, float]] = []
+        for c in raw_corners:
+            if c is None:
+                continue
+            pt = (float(c.x) * scale, float(c.y) * scale)
+            if not q_pts or abs(pt[0] - q_pts[-1][0]) > 1e-3 or abs(pt[1] - q_pts[-1][1]) > 1e-3:
+                q_pts.append(pt)
+        if len(q_pts) >= 3:
+            for a, b in itertools.pairwise(q_pts):
+                dest.append((Point2D(x_mm=a[0], y_mm=a[1]), Point2D(x_mm=b[0], y_mm=b[1])))
+            dest.append(
+                (
+                    Point2D(x_mm=q_pts[-1][0], y_mm=q_pts[-1][1]),
+                    Point2D(x_mm=q_pts[0][0], y_mm=q_pts[0][1]),
                 )
             )
 
@@ -463,9 +629,15 @@ def _scan_dxf_entities(
     resolved_entities: list[tuple[DXFGraphic, str, str | None]],
     layer_mapping: DxfLayerMapping | None,
     flags: list[ReviewFlag],
+    *,
+    scale_override: float | None = None,
 ) -> _DxfScanResult:
     """Pass 1: infer metric scale and extract rooms, walls, openings, fixtures & annotations."""
-    scale = _compute_dxf_scale(doc, resolved_entities, layer_mapping, flags)
+    scale = (
+        scale_override
+        if scale_override is not None
+        else _compute_dxf_scale(doc, resolved_entities, layer_mapping, flags)
+    )
 
     room_raw_polys: list[Polygon] = []
     text_labels: list[tuple[str, Point, str]] = []
@@ -478,6 +650,7 @@ def _scan_dxf_entities(
     wall_lines: list[tuple[Point2D, Point2D]] = []
     layer0_lines: list[tuple[Point2D, Point2D]] = []
     unmatched_lines: list[tuple[Point2D, Point2D]] = []
+    block_structural_lines: list[tuple[Point2D, Point2D]] = []
     door_arcs: list[tuple[Point2D, float, float, float]] = []
     fallback_door_arcs: list[tuple[Point2D, float, float, float]] = []
     door_leaves: list[tuple[Point2D, Point2D]] = []
@@ -517,7 +690,7 @@ def _scan_dxf_entities(
             if len(symbol_arcs) < 2500 and 20.0 <= r_mm <= 650.0:
                 symbol_arcs.append(_arc_to_wcs_mm(ent, scale))
         elif (
-            dtype in ("LINE", "LWPOLYLINE")
+            dtype in ("LINE", "LWPOLYLINE", "POLYLINE")
             and len(symbol_lines) < 8000
             and not _role_matches(layer, "walls", layer_mapping)
             and not any(
@@ -538,6 +711,7 @@ def _scan_dxf_entities(
         if dtype in ("LINE", "LWPOLYLINE", "POLYLINE") and _is_stair_layer(layer):
             _append_entity_segments(ent, scale, stair_lines)
 
+        captured_room_poly = False
         if _role_matches(layer, "rooms", layer_mapping):
             coords = _extract_poly_coords(ent, scale)
             if coords is not None:
@@ -550,15 +724,24 @@ def _scan_dxf_entities(
                     and not _is_furniture_room_block(block_hint, float(poly.area))
                 ):
                     room_raw_polys.append(poly)
+                    captured_room_poly = True
+
+        if captured_room_poly:
+            pass
         elif _role_matches(layer, "walls", layer_mapping):
-            _append_entity_segments(ent, scale, wall_lines, include_spline=True)
+            if dtype == "HATCH":
+                _append_hatch_boundary_segments(ent, scale, wall_lines)
+            else:
+                _append_entity_segments(
+                    ent, scale, wall_lines, include_spline=True, include_solids=True
+                )
         elif _role_matches(layer, "doors", layer_mapping) or _is_door_block_hint(hint_up):
             if dtype == "ARC":
                 door_arcs.append(_arc_to_wcs_mm(ent, scale))
-            elif dtype == "LINE":
+            elif dtype in ("LINE", "LWPOLYLINE", "POLYLINE"):
                 _append_entity_segments(ent, scale, door_leaves)
         elif _role_matches(layer, "windows", layer_mapping):
-            if dtype == "LINE":
+            if dtype in ("LINE", "LWPOLYLINE", "POLYLINE"):
                 _append_entity_segments(ent, scale, window_lines)
             elif dtype == "ARC":
                 _maybe_record_fallback_door_arc(ent)
@@ -618,12 +801,28 @@ def _scan_dxf_entities(
             if dtype == "ARC":
                 _maybe_record_fallback_door_arc(ent)
             else:
-                _append_entity_segments(ent, scale, layer0_lines, include_spline=True)
+                _append_entity_segments(
+                    ent, scale, layer0_lines, include_spline=True, include_solids=True
+                )
         elif not block_hint and _is_unmatched_structural_layer(layer_up):
             if dtype == "ARC":
                 _maybe_record_fallback_door_arc(ent)
             else:
-                _append_entity_segments(ent, scale, unmatched_lines, include_spline=True)
+                _append_entity_segments(
+                    ent, scale, unmatched_lines, include_spline=True, include_solids=True
+                )
+        elif (
+            block_hint
+            and not _is_non_structural_block_hint(hint_up)
+            and (layer == "0" or _is_unmatched_structural_layer(layer_up))
+            and len(block_structural_lines) < 12_000
+        ):
+            if dtype == "ARC":
+                _maybe_record_fallback_door_arc(ent)
+            else:
+                _append_entity_segments(
+                    ent, scale, block_structural_lines, include_spline=True, include_solids=True
+                )
         elif dtype == "ARC":
             _maybe_record_fallback_door_arc(ent)
 
@@ -661,4 +860,5 @@ def _scan_dxf_entities(
         symbol_circles=symbol_circles,
         stair_lines=stair_lines,
         opening_support_lines=opening_support_lines,
+        block_structural_lines=block_structural_lines,
     )

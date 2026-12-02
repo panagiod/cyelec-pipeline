@@ -321,8 +321,13 @@ def _infer_unit_scale(
 
         # AutoCAD / ArchiCAD / FreeCAD / ezdxf templates frequently declare $INSUNITS=6 (metres)
         # while the floorplan is actually drafted in millimetres or centimetres (e.g. 2500-60000
-        # raw units -> 2.5-60 km if scaled by 1000!). Auto-correct when span > 600 m or arcs >= 40.
-        if insunits == 6 and (raw_extents_max > 600.0 or median_arc >= 40.0):
+        # raw units -> 2.5-60 km if scaled by 1000!). Auto-correct when span > 600 m or arcs >= 40,
+        # UNLESS metre door arcs (0.45-1.50 m) prove it is a multi-sheet/site drawing in metres.
+        if (
+            insunits == 6
+            and not (0.45 <= median_arc <= 1.50)
+            and (raw_extents_max > 600.0 or median_arc >= 40.0)
+        ):
             has_mm_text = any(_METRIC_MM_DIM_RE.search(t) for t in (sample_texts or ()))
             if median_arc >= 450.0 or raw_extents_max >= 2500.0 or has_mm_text:
                 corr_scale, corr_name = 1.0, "millimetres"
@@ -348,7 +353,9 @@ def _infer_unit_scale(
         # Sanity check: real architectural buildings span >= 3000 mm (3.0 m).
         # AutoCAD files often leave $INSUNITS=4 (mm) even when drawn in inches, cm, or metres.
         if declared_scale == 1.0 and 0.0 < raw_extents_max < 2500.0:
-            if raw_extents_max < 100.0:
+            if (0.45 <= median_arc <= 1.50 and raw_extents_max < 1200.0) or (
+                raw_extents_max < 100.0
+            ):
                 scale, guessed = 1000.0, "metres"
             elif 18.0 <= median_arc <= 42.0:
                 scale, guessed = 25.4, "inches"
@@ -371,7 +378,7 @@ def _infer_unit_scale(
 
     if raw_extents_max <= 0.0:
         return 1.0
-    if raw_extents_max < 100.0:
+    if (0.45 <= median_arc <= 1.50 and raw_extents_max < 1200.0) or raw_extents_max < 100.0:
         scale, guessed = 1000.0, "metres"
     elif 18.0 <= median_arc <= 42.0 and raw_extents_max < 2500.0:
         scale, guessed = 25.4, "inches"
