@@ -6,6 +6,7 @@ import io
 import zipfile
 from pathlib import Path
 
+from cyelec.export.pdf_renderer import is_weasyprint_available
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
@@ -164,24 +165,38 @@ def test_has_blockers_includes_selectivity_blockers(monkeypatch) -> None:
     assert res.design.has_blockers is True
 
 
-def test_lighting_heatmap_pdfs_exported_in_phase3_and_zip(tmp_path: Path) -> None:
+def test_lighting_heatmap_pdfs_exported_in_phase3_and_zip(
+    tmp_path: Path, monkeypatch
+) -> None:
     """E101_lighting_heatmap.pdf and per-floor heatmap PDFs must exist in Phase-3 exports."""
+    import cyelec.pipeline as pipeline_mod
+
     bldg = generate_benchmark_dxf("villa_2storey")
     res = run_phase2_pipeline(bldg)
     out_dir = tmp_path / "phase3_out"
+    real_weasy = is_weasyprint_available()
+
+    if not real_weasy:
+        def _fake_svg_to_pdf(src_svg: Path, pdf_path: Path, page_size: str = "A3 landscape"):
+            pdf_path.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            return pdf_path, None
+
+        monkeypatch.setattr(pipeline_mod, "export_svg_sheet_to_pdf", _fake_svg_to_pdf)
+
     outputs = export_phase3_deliverables(res, out_dir, export_pdf=True)
 
     pdf_names = {p.name for p in outputs.values() if p.suffix.lower() == ".pdf"}
     assert "E101_lighting_heatmap.pdf" in pdf_names
     assert "E101_lighting_heatmap_GF.pdf" in pdf_names
     assert "E101_lighting_heatmap_1F.pdf" in pdf_names
+    min_bytes = 1000 if real_weasy else 10
     for name in (
         "E101_lighting_heatmap.pdf",
         "E101_lighting_heatmap_GF.pdf",
         "E101_lighting_heatmap_1F.pdf",
     ):
         p = out_dir / name
-        assert p.exists() and p.stat().st_size > 1000
+        assert p.exists() and p.stat().st_size > min_bytes
 
 
 def test_cloud_workspace_and_building_solve_roundtrip(tmp_path: Path) -> None:
@@ -254,7 +269,9 @@ def test_cloud_workspace_and_building_solve_roundtrip(tmp_path: Path) -> None:
     assert rev_zip.status_code == 200, rev_zip.text
     with zipfile.ZipFile(io.BytesIO(rev_zip.content)) as zf:
         names = set(zf.namelist())
-        assert "E101_lighting_heatmap.pdf" in names
+        assert "E101_lighting_heatmap.svg" in names
+        if is_weasyprint_available():
+            assert "E101_lighting_heatmap.pdf" in names
         assert any(n.endswith(".dxf") for n in names)
         assert any(n.endswith(".xlsx") for n in names)
 
@@ -285,4 +302,7 @@ def test_cloud_workspace_and_building_solve_roundtrip(tmp_path: Path) -> None:
     )
     assert re_zip.status_code == 200, re_zip.text
     with zipfile.ZipFile(io.BytesIO(re_zip.content)) as zf:
-        assert "E101_lighting_heatmap.pdf" in set(zf.namelist())
+        re_names = set(zf.namelist())
+        assert "E101_lighting_heatmap.svg" in re_names
+        if is_weasyprint_available():
+            assert "E101_lighting_heatmap.pdf" in re_names
