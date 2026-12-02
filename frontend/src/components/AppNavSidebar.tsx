@@ -75,8 +75,8 @@ export function AppNavSidebar({
             'Ανεβάστε AutoCAD (.dwg/.dxf), Revit BIM (.ifc), διανυσματικό ή σαρωμένο PDF (OCR) ή επιλέξτε δείγμα έργου Κύπρου.',
           tipImpactEn: 'Starts the electrical design pipeline from your floor geometry.',
           tipImpactEl: 'Ξεκινά τη μελέτη από τη γεωμετρία της κάτοψης.',
-          tipBadge: 'STEP 1A',
-          badgeText: hasUploadedFile ? (isEl ? 'CAD' : 'FILE') : undefined,
+          tipBadge: isEl ? 'ΒΗΜΑ 1Α' : 'STEP 1A',
+          badgeText: hasUploadedFile ? 'CAD' : undefined,
           badgeTone: 'ok',
         },
         {
@@ -90,10 +90,10 @@ export function AppNavSidebar({
           tipDescEn:
             'Choose statutory Cyprus EAC 17th Ed. (3.0 m wet zone) or BS 7671 18th Ed., TT/TN-S earthing, Solar PV kVA, headroom, and ambient/Cg overrides.',
           tipDescEl:
-            'Επιλέξτε ΑΗΚ 17η Έκδ. (ζώνη 3.0m) ή BS 7671 18η Έκδ., γείωση TT/TN-S, Φ/Β kVA, περιθώριο και προχωρημένους συντελεστές.',
+            'Επιλέξτε ΑΗΚ 17η Έκδ. (ζώνη 3.0 m) ή BS 7671 18η Έκδ., γείωση TT/TN-S, Φ/Β kVA, περιθώριο εφεδρείας και προχωρημένους συντελεστές.',
           tipImpactEn: 'Governs cable sizing, touch voltage (≤50 V), SPD & bathroom clearances.',
           tipImpactEl: 'Καθορίζει διατομές, τάση επαφής (≤50 V), SPD & ζώνες λουτρού.',
-          tipBadge: 'STEP 1B',
+          tipBadge: isEl ? 'ΒΗΜΑ 1Β' : 'STEP 1B',
         },
         {
           id: 'nav_systems',
@@ -109,7 +109,7 @@ export function AppNavSidebar({
             'Επιλέξτε αρχιτεκτονική πίνακα (RCBO/MCB), κλιματισμό Split/VRV/Αντλία, EV, BESS, Πισίνα, KNX, Ρολά, Ασθενή & Πυρανίχνευση.',
           tipImpactEn: 'Automatically generates dedicated circuits, sub-boards & BOQ items.',
           tipImpactEl: 'Δημιουργεί αυτόματα κυκλώματα, υποπίνακες & γραμμές BOQ.',
-          tipBadge: 'STEP 1C',
+          tipBadge: isEl ? 'ΒΗΜΑ 1Γ' : 'STEP 1C',
         },
       ],
     },
@@ -130,10 +130,10 @@ export function AppNavSidebar({
           tipDescEn:
             'Full-bleed E-100 Combined, E-101 Lighting, E-101 2D Lux Heatmap, E-102 Power, E-103 ELV, E-104 Site & Split Plan+SLD view.',
           tipDescEl:
-            'Πλήρης προβολή E-100, E-101 Φωτισμός, 2D Θερμοχάρτης Lux, E-102 Ισχύς, E-103 Ασθενή, E-104 Χωροταξικό & Κάτοψη+SLD.',
+            'Πλήρης προβολή E-100, E-101 Φωτισμός, Χάρτης Φωτισμού 2D (Lux), E-102 Ισχύς, E-103 Ασθενή, E-104 Χωροταξικό & Κάτοψη+SLD.',
           tipImpactEn: 'Click any room or symbol to inspect, move, delete or measure clearances.',
           tipImpactEl: 'Κλικ σε χώρο ή σύμβολο για επιθεώρηση, μετακίνηση ή μέτρηση.',
-          tipBadge: 'STEP 2',
+          tipBadge: isEl ? 'ΒΗΜΑ 2' : 'STEP 2',
         },
         {
           id: 'railBtn_tree',
@@ -148,7 +148,7 @@ export function AppNavSidebar({
             'Opens the searchable Floor → Room & Board → Circuit browser beside the floorplan. Click any item to highlight it on the plan and inspect it.',
           tipDescEl:
             'Ανοίγει το δέντρο Ορόφων/Χώρων & Πινάκων/Κυκλωμάτων δίπλα στην κάτοψη με άμεση επισήμανση.',
-          tipBadge: 'CAD TREE',
+          tipBadge: isEl ? 'ΔΕΝΤΡΟ' : 'CAD TREE',
           badgeText: roomCount > 0 ? `${roomCount}` : undefined,
           badgeTone: 'info',
         },
@@ -165,7 +165,7 @@ export function AppNavSidebar({
             'Toggle 12 floorplan layers instantaneously (0 ms), place any of 14 IEC 60617 symbols onto the drawing, or relocate DB / Meter / Earth / Telecom.',
           tipDescEl:
             'Άμεση εναλλαγή 12 επιπέδων CAD, προσθήκη 14 συμβόλων IEC 60617 και μετακίνηση πίνακα/μετρητή/γείωσης.',
-          tipBadge: 'DRAFTING',
+          tipBadge: isEl ? 'ΣΧΕΔΙΑΣΗ' : 'DRAFTING',
         },
       ],
     },
@@ -188,7 +188,7 @@ export function AppNavSidebar({
             'Έλεγχος τριφασικής ισορροπίας, φωτοτεχνίας EN 12464-1 και όλων των διατομών, ασφαλειών & πτώσης τάσης.',
           tipImpactEn: 'Click any row to open the full BS 7671 Calculation Card & overrides.',
           tipImpactEl: 'Κλικ σε κύκλωμα για την πλήρη κάρτα υπολογισμού BS 7671.',
-          tipBadge: 'STEP 3A',
+          tipBadge: isEl ? 'ΒΗΜΑ 3Α' : 'STEP 3A',
           badgeText: circuitCount > 0 ? `${circuitCount}` : undefined,
           badgeTone: 'info',
         },
@@ -232,8 +232,8 @@ export function AppNavSidebar({
             'Lists every BS 7671, IEC 62305, and Cyprus EAC blocker, warning, and audit note with direct links to the affected circuit and Knowledge DB.',
           tipDescEl:
             'Εμφανίζει όλα τα σφάλματα, προειδοποιήσεις και σημειώσεις BS 7671 / ΑΗΚ με άμεση σύνδεση στη Βάση Γνώσης.',
-          tipBadge: 'AUDIT',
-          badgeText: `${blockers}B/${warnings}W`,
+          tipBadge: isEl ? 'ΕΛΕΓΧΟΣ' : 'AUDIT',
+          badgeText: isEl ? `${blockers}Κ/${warnings}Π` : `${blockers}B/${warnings}W`,
           badgeTone: blockers > 0 ? 'err' : warnings > 0 ? 'warn' : 'ok',
         },
       ],
@@ -255,7 +255,7 @@ export function AppNavSidebar({
             'Itemized electrical quantities and Cyprus EUR rates across 10 standard sections, with 19%/5%/0% VAT and Blank-Rates Tender mode.',
           tipDescEl:
             'Αναλυτική προμέτρηση σε 10 ενότητες με ΦΠΑ 19%/5%/0% ή λειτουργία κενών τιμών μονάδας για προσφορές.',
-          tipBadge: 'STEP 4A',
+          tipBadge: isEl ? 'ΒΗΜΑ 4Α' : 'STEP 4A',
         },
         {
           id: 'nav_eac_form',
@@ -271,7 +271,7 @@ export function AppNavSidebar({
             'Συμπληρώστε Επαρχία, Δήμο, Αρ. Υποστατικού, τύπο παροχής, μετρήσεις ελέγχου και στοιχεία μελετητή ΕΤΕΚ.',
           tipImpactEn: 'Automatically fills the EAC HMY 58.18-1 PDF and drawing title blocks.',
           tipImpactEl: 'Συμπληρώνει αυτόματα το έντυπο ΑΗΚ και τα πινακίδια σχεδίων.',
-          tipBadge: 'HMY 58.18-1',
+          tipBadge: isEl ? 'Η.Μ.Υ. 58.18-1' : 'HMY 58.18-1',
         },
         {
           id: 'nav_export',
@@ -285,12 +285,12 @@ export function AppNavSidebar({
             'Download the complete submission ZIP (12 A3 PDFs, editable AutoCAD .dxf, Excel BOQ, ETEK calc report & EAC Form) or save cloud revisions.',
           tipDescEl:
             'Λήψη πλήρους ZIP (12 PDF A3, .dxf, Excel BOQ, τεύχος υπολογισμών & έντυπο ΑΗΚ) και διαχείριση αναθεωρήσεων.',
-          tipBadge: 'FINAL ZIP',
+          tipBadge: isEl ? 'ΠΑΚΕΤΟ ZIP' : 'FINAL ZIP',
         },
       ],
     },
     {
-      step: 'REF',
+      step: isEl ? '05' : 'REF',
       titleEn: 'Reference',
       titleEl: 'Αναφορά',
       items: [

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from cyelec.assets import get_logo_svg_data_uri
 from cyelec.models.electrical import ElectricalDesignResult, ReviewSeverity
-from cyelec.render.i18n import format_branding_line, t
+from cyelec.render.i18n import format_branding_line, t, t_pair
 from cyelec.render.templates import load_indented_css, render_template
 
 
@@ -717,28 +717,40 @@ def _render_html_studies_and_boq(
                 "</tr>"
             )
         vat_pct = round(boq.vat_rate * 100)
+        th_item = _esc(t_pair("Item", "Κωδ.", lang))
+        th_cat = _esc(t_pair("Category", "Κατηγορία", lang))
+        th_desc = _esc(t_pair("Description", "Περιγραφή", lang))
+        th_unit = _esc(t_pair("Unit", "Μον.", lang))
+        th_qty = _esc(t_pair("Qty", "Ποσ.", lang))
+        th_rate = _esc(t_pair("Unit Rate", "Τιμή Μον.", lang))
+        th_tot = _esc(t_pair("Total (EUR)", "Σύνολο (EUR)", lang))
+        lbl_sub = _esc(t_pair("Subtotal (excl. VAT)", "Υποσύνολο (χωρίς ΦΠΑ)", lang))
+        lbl_vat = _esc(t_pair(f"Cyprus VAT ({vat_pct}%)", f"ΦΠΑ Κύπρου ({vat_pct}%)", lang))
+        lbl_grand = _esc(
+            t_pair("GRAND TOTAL (EUR incl. VAT)", "ΓΕΝΙΚΟ ΣΥΝΟΛΟ (EUR με ΦΠΑ)", lang)
+        )
         boq_section = f"""
   <section>
     <h2>5b. {_esc(t("boq_title", lang))}</h2>
     <table>
       <thead>
         <tr>
-          <th>Item</th><th>Category</th><th>Description</th><th class="c">Unit</th>
-          <th class="r">Qty</th><th class="r">Unit Rate</th><th class="r">Total (EUR)</th>
+          <th>{th_item}</th><th>{th_cat}</th><th>{th_desc}</th><th class="c">{th_unit}</th>
+          <th class="r">{th_qty}</th><th class="r">{th_rate}</th><th class="r">{th_tot}</th>
         </tr>
       </thead>
       <tbody>
         {"".join(b_rows)}
         <tr>
-          <td colspan="6" class="r"><strong>Subtotal (excl. VAT)</strong></td>
+          <td colspan="6" class="r"><strong>{lbl_sub}</strong></td>
           <td class="r"><strong>€{boq.subtotal_eur:,.2f}</strong></td>
         </tr>
         <tr>
-          <td colspan="6" class="r"><strong>Cyprus VAT ({vat_pct}%)</strong></td>
+          <td colspan="6" class="r"><strong>{lbl_vat}</strong></td>
           <td class="r"><strong>€{boq.vat_eur:,.2f}</strong></td>
         </tr>
         <tr>
-          <td colspan="6" class="r"><strong>GRAND TOTAL (EUR incl. VAT)</strong></td>
+          <td colspan="6" class="r"><strong>{lbl_grand}</strong></td>
           <td class="r"><strong>€{boq.grand_total_eur:,.2f}</strong></td>
         </tr>
       </tbody>

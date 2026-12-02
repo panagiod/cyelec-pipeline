@@ -118,7 +118,7 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
     def poly_line(pts: list[tuple[float, float]]) -> str:
         return " ".join(f"{map_x(i):.1f},{map_y(t):.1f}" for i, t in pts)
 
-    from cyelec.render.i18n import t, t_pair
+    from cyelec.render.i18n import localize_project_name, t, t_pair
 
     sel = result.selectivity_analysis
     eac = result.eac_compliance
@@ -136,7 +136,7 @@ def render_selectivity_curves_svg(result: ElectricalDesignResult) -> str:
 
     # Full-length (wrapped) title band - grows instead of running off the sheet edge.
     title_lines = wrap_text_to_width(
-        f"{t('sheet_e203', lang)} — {result.building.project_name}",
+        f"{t('sheet_e203', lang)} — {localize_project_name(result.building.project_name, lang)}",
         w - 52.0,
         15.0,
         bold=True,
@@ -459,19 +459,31 @@ def _render_selectivity_right_panel(
         (
             "t-ok",
             t_pair("Breaking Capacity (Icu ≥ Ik3): ", "Ικανότητα Διακοπής (Icu ≥ Ik3): ", lang)
-            + f"{'PASS' if (sel is None or sel.all_breaking_capacity_pass) else 'CHECK'}",
+            + (
+                t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
+                if (sel is None or sel.all_breaking_capacity_pass)
+                else t_pair("CHECK", "ΕΛΕΓΧΟΣ", lang)
+            ),
             18.0,
         ),
         (
             "t-ok",
             t_pair("Instantaneous Trip (Ik1 ≥ Imag): ", "Μαγνητική Απόζευξη (Ik1 ≥ Imag): ", lang)
-            + f"{'PASS' if (sel is None or sel.all_instantaneous_trip_pass) else 'CHECK'}",
+            + (
+                t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
+                if (sel is None or sel.all_instantaneous_trip_pass)
+                else t_pair("CHECK", "ΕΛΕΓΧΟΣ", lang)
+            ),
             18.0,
         ),
         (
             "t-ok",
             t_pair("Upstream-Downstream Selectivity: ", "Επιλεκτικότητα Ανάντη-Κατάντη: ", lang)
-            + f"{'PASS' if (sel is None or sel.all_selectivity_pass) else 'PARTIAL / CHECK'}",
+            + (
+                t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
+                if (sel is None or sel.all_selectivity_pass)
+                else t_pair("PARTIAL / CHECK", "ΜΕΡΙΚΗ / ΕΛΕΓΧΟΣ", lang)
+            ),
             18.0,
         ),
         ("t-xs", "Ref: IEC 60898-1 · IEC 60909 · BS 7671 Reg 536.4", 18.0),
@@ -502,6 +514,20 @@ def _render_selectivity_right_panel(
     return rcd_y + rcd_h
 
 
+def _format_selectivity_status(sel_type: str, lang: ReportLanguage) -> str:
+    """Format board selectivity status cleanly in EN or EL."""
+    from cyelec.render.i18n import t_pair
+
+    key = sel_type.lower()
+    if key == "total":
+        return t_pair("TOTAL", "ΠΛΗΡΗΣ", lang)
+    if key == "partial":
+        return t_pair("PARTIAL", "ΜΕΡΙΚΗ", lang)
+    if key == "check_required":
+        return t_pair("CHECK_REQUIRED", "ΕΛΕΓΧΟΣ", lang)
+    return sel_type.upper()
+
+
 def _render_selectivity_board_table(
     parts: list[str],
     *,
@@ -513,8 +539,11 @@ def _render_selectivity_board_table(
     """Append E-203 board-by-board IEC 60909 fault & discrimination schedule; return next row y."""
     from cyelec.render.i18n import t, t_pair
 
-    status_texts = ["Status"] + (
-        [b.selectivity_type.upper() for b in sel.boards] if sel is not None else []
+    status_hdr = t_pair("Status", "Κατάσταση", lang)
+    status_texts = [status_hdr] + (
+        [_format_selectivity_status(b.selectivity_type, lang) for b in sel.boards]
+        if sel is not None
+        else []
     )
     status_w = max(text_width_px(s, 8.5, bold=True) for s in status_texts)
     status_x = min(1028.0, w - 24.0 - 8.0 - status_w)
@@ -530,13 +559,14 @@ def _render_selectivity_board_table(
             f'  <text x="372" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
             "Ik3 / Ik1 (kA)</text>",
             f'  <text x="468" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
-            "Min Icu</text>",
+            f"{_esc(t_pair('Min Icu', 'Ελάχ. Icu', lang))}</text>",
             f'  <text x="536" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
-            "Limit Is</text>",
+            f"{_esc(t_pair('Limit Is', 'Όριο Is', lang))}</text>",
             f'  <text x="606" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
-            "Coordination &amp; Vendor Series</text>",
+            f"{_esc(t_pair('Coordination & Vendor Series', 'Συντονισμός & Σειρά Υλικού', lang))}"
+            "</text>",
             f'  <text x="{status_x:.1f}" y="{ty + 23:.1f}" class="t-xs" style="font-weight:700;">'
-            "Status</text>",
+            f"{_esc(status_hdr)}</text>",
         ]
     )
     row_y = ty + 44.0
@@ -544,7 +574,7 @@ def _render_selectivity_board_table(
         for b in sel.boards:
             is_ok = b.breaking_capacity_pass and b.selectivity_type != "check_required"
             st_cls = "t-ok" if is_ok else "t-warn"
-            st_txt = b.selectivity_type.upper()
+            st_txt = _format_selectivity_status(b.selectivity_type, lang)
             dev_lines = wrap_text_to_width(b.upstream_device_label, 262.0, 8.5)
             ref_lines = wrap_text_to_width(b.vendor_coordination_ref, ref_w, 8.5)
             n_ln = max(len(dev_lines), len(ref_lines))

@@ -9,24 +9,27 @@ import type {
 
 interface KnowledgeDrawerPanelProps {
   dict: I18nDict
+  uiLang?: 'en' | 'el'
   session: AuthSession
   initialQuery?: string
 }
 
-const QUICK_TOPICS = [
-  'bathroom shaver',
-  'stairwell emergency',
-  'smoke detector spacing',
-  'socket DIN 18015',
-  'commercial HVAC',
-  'mounting heights',
+const QUICK_TOPICS: Array<{ query: string; labelEn: string; labelEl: string }> = [
+  { query: 'bathroom shaver', labelEn: 'bathroom shaver', labelEl: 'λουτρό / ξυριστική (Τμ. 701)' },
+  { query: 'stairwell emergency', labelEn: 'stairwell emergency', labelEl: 'φωτισμός ασφαλείας κλιμακοστασίου' },
+  { query: 'smoke detector spacing', labelEn: 'smoke detector spacing', labelEl: 'αποστάσεις ανιχνευτών καπνού' },
+  { query: 'socket DIN 18015', labelEn: 'socket DIN 18015', labelEl: 'ρευματοδότες (DIN 18015)' },
+  { query: 'commercial HVAC', labelEn: 'commercial HVAC', labelEl: 'εμπορικός κλιματισμός HVAC' },
+  { query: 'mounting heights', labelEn: 'mounting heights', labelEl: 'ύψη τοποθέτησης εξαρτημάτων' },
 ]
 
 export function KnowledgeDrawerPanel({
   dict,
+  uiLang = 'en',
   session,
   initialQuery = '',
 }: KnowledgeDrawerPanelProps) {
+  const isEl = uiLang === 'el'
   const [query, setQuery] = useState(initialQuery || 'bathroom shaver')
   const [searchState, setSearchState] = useState<{
     query: string
@@ -66,7 +69,9 @@ export function KnowledgeDrawerPanel({
         })
         .catch((err) => {
           if (err instanceof DOMException && err.name === 'AbortError') return
-          setError(err instanceof Error ? err.message : 'Search failed')
+          setError(
+            err instanceof Error ? err.message : isEl ? 'Αποτυχία αναζήτησης' : 'Search failed',
+          )
           setLoading(false)
         })
     }, 180)
@@ -74,7 +79,7 @@ export function KnowledgeDrawerPanel({
       window.clearTimeout(timer)
       ac.abort()
     }
-  }, [trimmedQuery, session])
+  }, [trimmedQuery, session, isEl])
 
   return (
     <div className="cad-panel-stack" id="knowledgeDrawerPanel">
@@ -95,23 +100,29 @@ export function KnowledgeDrawerPanel({
       <div className="kb-topic-chips">
         {QUICK_TOPICS.map((topic) => (
           <button
-            key={topic}
+            key={topic.query}
             type="button"
-            className={`kb-chip ${query.toLowerCase() === topic ? 'active' : ''}`}
-            onClick={() => setQuery(topic)}
+            className={`kb-chip ${query.toLowerCase() === topic.query ? 'active' : ''}`}
+            onClick={() => setQuery(topic.query)}
           >
-            {topic}
+            {isEl ? topic.labelEl : topic.labelEn}
           </button>
         ))}
       </div>
 
-      {loading && <div className="kb-status">Searching Knowledge DB...</div>}
+      {loading && (
+        <div className="kb-status">
+          {isEl ? 'Αναζήτηση στη Βάση Κανονισμών...' : 'Searching Knowledge DB...'}
+        </div>
+      )}
       {error && <div className="alert-card alert-err">{error}</div>}
 
       {results && !loading && (
         <div className="kb-hits" id="kbSearchResults">
           {results.hits.length === 0 ? (
-            <div className="kb-status">No matching clauses found.</div>
+            <div className="kb-status">
+              {isEl ? 'Δεν βρέθηκαν σχετικές διατάξεις.' : 'No matching clauses found.'}
+            </div>
           ) : (
             results.hits.map((hit) => (
               <article key={hit.entry_id} className="kb-hit-card">

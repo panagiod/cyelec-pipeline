@@ -228,18 +228,61 @@ def test_greek_el_drawing_localization_and_zero_overlaps(template: BenchmarkTemp
         assert count_svg_text_bbox_overlaps(svg) == 0, f"Overlap in EL {template.value}/{disc}"
         assert "ΥΠΟΜΝΗΜΑ" in svg
         assert "ΥΨΗ ΤΟΠΟΘΕΤΗΣΗΣ" in svg
+    e100_el = render_floorplan_svg(p2, discipline="combined")
+    assert "ΠΕΡΙΒΑΛΛΩΝ)" not in e100_el
+    assert "ΕΞΩΤΕΡΙΚΑ)" in e100_el
+
     e102_el = render_floorplan_svg(p2, discipline="power")
     assert "Ρευματοδότης" in e102_el
     assert "Ερμάριο Μετρητή ΑΗΚ (EAC-MC)" in e102_el
     assert "Φρεάτιο Γείωσης (EP)" in e102_el
     assert "Σαλόνι" in e102_el or "Κουζίνα" in e102_el
 
-    assert "ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ" in render_sld_svg(p2.design)
-    assert "ΕΡΜΑΡΙΟ ΑΗΚ" in render_site_plan_svg(p2)
-    assert "ΚΑΤΑΚΟΡΥΦΟ ΔΙΑΓΡΑΜΜΑ" in render_riser_and_db_svg(p2)
-    assert "ΕΠΙΛΕΚΤΙΚΟΤΗΤΑ" in render_selectivity_curves_svg(p2.design)
-    assert "ΚΥΡΙΟΣ ΠΙΝΑΚΑΣ" in render_board_designs_svg(p2)
-    assert "ΓΕΝΙΚΕΣ ΗΛΕΚΤΡΟΛΟΓΙΚΕΣ ΣΗΜΕΙΩΣΕΙΣ" in render_details_notes_svg(p2)
+    sld_el = render_sld_svg(p2.design)
+    site_el = render_site_plan_svg(p2)
+    riser_el = render_riser_and_db_svg(p2)
+    sel_el = render_selectivity_curves_svg(p2.design)
+    boards_el = render_board_designs_svg(p2)
+    details_el = render_details_notes_svg(p2)
+
+    assert "ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ" in sld_el
+    assert "Αδειούχος Μηχανικός" in sld_el
+    assert "ΥΠΟΓΡΑΦΗ &amp; ΣΦΡΑΓΙΔΑ ΗΛΕΚΤΡΟΛΟΓΟΥ ΜΗΧΑΝΙΚΟΥ ΕΤΕΚ" in sld_el
+    assert "ΕΡΜΑΡΙΟ ΑΗΚ" in site_el
+    assert "foundation_ring" not in site_el and "copper_rod" not in site_el
+    assert "ΚΑΤΑΚΟΡΥΦΟ ΔΙΑΓΡΑΜΜΑ" in riser_el
+    assert "ΠΡΟΓΡΑΜΜΑ ΠΙΝΑΚΩΝ" not in riser_el
+    assert "ΠΙΝΑΚΑΣ ΡΑΓΩΝ DIN" in riser_el
+    assert "ΕΠΙΛΕΚΤΙΚΟΤΗΤΑ" in sel_el
+    assert "Κατάσταση" in sel_el
+    assert "ΚΥΡΙΟΣ ΠΙΝΑΚΑΣ" in boards_el
+    assert "ΓΕΝΙΚΕΣ ΗΛΕΚΤΡΟΛΟΓΙΚΕΣ ΣΗΜΕΙΩΣΕΙΣ" in details_el
+    assert "ΖΩΝΗ 0 (IPX7)" in details_el
+    assert "ΓΡΑΦΕΙΟ:" in details_el and "ΜΕΛΕΤΗΤΗΣ:" in details_el
+
+    from cyelec.render.label_layout import find_svg_text_bbox_overlaps
+
+    busbar_lbls = {"L1", "L2", "L3", "N", "PE"}
+    sld_non_bus_overlaps = [
+        hit
+        for hit in find_svg_text_bbox_overlaps(sld_el)
+        if not ({hit.text_a, hit.text_b} <= busbar_lbls)
+    ]
+    assert sld_non_bus_overlaps == [], f"Unexpected E-201 overlaps: {sld_non_bus_overlaps}"
+
+    for name, svg in (
+        ("E-104", site_el),
+        ("E-202", riser_el),
+        ("E-203", sel_el),
+        ("E-204", boards_el),
+        ("E-301", details_el),
+    ):
+        assert count_svg_text_bbox_overlaps(svg) == 0, f"Overlap in EL {template.value}/{name}"
+
+    # Verify zero mistranslations in Greek BOQ descriptions
+    boq_el_blob = "\n".join(it.description_el for it in p2.design.boq.items)
+    for bad in ("Καμπινέ", "Αφιερωμένης", "Αποζεύκτης", "Πιστοποιητικό ΗΜΥ 58"):
+        assert bad not in boq_el_blob, f"Greek BOQ mistranslation '{bad}' found in {template.value}"
 
 
 def test_workbench_en_and_el_default_to_statutory_17th_ed_and_hmy_scope() -> None:
@@ -257,4 +300,5 @@ def test_workbench_en_and_el_default_to_statutory_17th_ed_and_hmy_scope() -> Non
     assert el_spa.config["uiLang"] == "el"
     assert "Υποχρεωτικό ΑΗΚ" in el_spa.js
     assert "Η.Μ.Υ. 58.18-1" in el_spa.js
-    assert "Τάξης Α" not in el_spa.js
+    for banned in ("Τάξης Α", "Θερμοχάρτης", "αλέ-ρετούρ", "Καμπινέ", "Εσχάρες", "Αφιερωμένης"):
+        assert banned not in el_spa.js, f"Banned Greek term '{banned}' leaked into SPA bundle"

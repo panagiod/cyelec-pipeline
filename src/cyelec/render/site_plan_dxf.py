@@ -9,7 +9,7 @@ from typing import TypedDict
 from ezdxf.document import Drawing
 from ezdxf.filemanagement import new as new_dxf
 
-from cyelec.models.electrical import LightningRiskAssessment
+from cyelec.models.electrical import LightningRiskAssessment, ReportLanguage
 from cyelec.models.spatial import DeviceType, Phase2DesignResult
 from cyelec.render.text_fit import (
     dxf_char_budget,
@@ -359,9 +359,24 @@ def _wrap_svg_bullet(text: str, max_w: float, font_px: float, *, bold: bool = Fa
     return [head, *(f"  {ln}" for ln in rest)]
 
 
+def _format_earthing_type(eth_raw: str, lang: ReportLanguage) -> tuple[str, str, str]:
+    """Return (en_label, el_label, active_lang_label) for earthing electrode type."""
+    from cyelec.render.i18n import t_pair
+
+    eth_en = eth_raw.replace("_", " ").title()
+    eth_el = (
+        "Θεμελιακή Δακτυλιοειδής"
+        if eth_raw == "foundation_ring"
+        else "Ράβδος Χαλκού"
+        if eth_raw == "copper_rod"
+        else eth_en
+    )
+    return eth_en, eth_el, t_pair(eth_en, eth_el, lang)
+
+
 def render_site_plan_svg(result: Phase2DesignResult) -> str:
     """Render E-104 Site Works, Trenching, Earthing & IEC 62305-2 LPS sheet as vector SVG."""
-    from cyelec.render.i18n import t, t_pair
+    from cyelec.render.i18n import localize_project_name, t, t_pair
 
     d = result.design
     b = d.building
@@ -373,11 +388,15 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         if lps
         else t_pair("External LPS Not Required", "Δεν Απαιτείται Εξωτερική Αντικεραυνική", lang)
     )
-    lps_spd = lps.spd_requirement if lps else "Type 2 SPD (40kA) at MDB"
+    lps_spd = (
+        lps.spd_requirement
+        if lps
+        else t_pair("Type 2 SPD (40kA) at MDB", "SPD Τύπου 2 (40kA) στον Κύριο Πίνακα", lang)
+    )
     lps_r1 = f"{lps.risk_r1:.2e}" if lps else "N/A"
     lps_ad = f"{lps.collection_area_ad_m2:.0f} m²" if lps else "N/A"
     lps_color = "#c53030" if (lps and lps.lps_required) else "#2f855a"
-    eth_title = info["earthing_type"].replace("_", " ").title()
+    eth_en, eth_el, eth_title = _format_earthing_type(info["earthing_type"], lang)
     w_s = 'class="wlbl"'
     w_sm = 'class="wsm"'
 
@@ -389,15 +408,18 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
 
     # Full-length (wrapped) title band
     title_lines = wrap_text_to_width(
-        f"{t('sheet_e104', lang)} — {b.project_name}", 1064.0, 15.0, bold=True
+        f"{t('sheet_e104', lang)} — {localize_project_name(b.project_name, lang)}",
+        1064.0,
+        15.0,
+        bold=True,
     )
     sub_txt = t_pair(
         f"Plot: {info['plot_w']}m x {info['plot_l']}m (Setback {info['setback']}m) | "
         f"{d.eac_compliance.recommended_supply_tier} | "
-        f"Earthing: {d.earthing_system.value} ({info['earthing_type']})",
+        f"Earthing: {d.earthing_system.value} ({eth_en})",
         f"Οικόπεδο: {info['plot_w']}m × {info['plot_l']}m (Υποχώρηση {info['setback']}m) | "
         f"{d.eac_compliance.recommended_supply_tier} | "
-        f"Γείωση: {d.earthing_system.value} ({info['earthing_type']})",
+        f"Γείωση: {d.earthing_system.value} ({eth_el})",
         lang,
     )
     sub_lines = wrap_text_to_width(sub_txt, 1064.0, 10.5)
@@ -485,7 +507,10 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         '  <rect x="200" y="390" width="68" height="34" rx="3" fill="#c53030" />',
         f'  <text x="234" y="411" text-anchor="middle" {w_s}>{esc(b.db_anchor.id)}</text>',
         '  <rect x="330" y="390" width="84" height="34" rx="3" fill="#2b6cb0" />',
-        f'  <text x="372" y="411" text-anchor="middle" {w_s}>9U RACK</text>',
+        (
+            f'  <text x="372" y="411" text-anchor="middle" {w_s}>'
+            f"{esc(t_pair('9U RACK', 'ΕΡΜΑΡΙΟ 9U', lang))}</text>"
+        ),
         (
             '  <rect x="190" y="588" width="88" height="34" rx="3" '
             'fill="#c53030" stroke="#742a2a" stroke-width="1.5" />'
@@ -509,7 +534,10 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         ),
         '  <line x1="146" y1="589" x2="146" y2="464" stroke="#2f855a" stroke-width="2.5" />',
         '  <rect x="338" y="590" width="68" height="30" rx="3" fill="#2b6cb0" />',
-        f'  <text x="372" y="609" text-anchor="middle" {w_s}>CYTA PIT</text>',
+        (
+            f'  <text x="372" y="609" text-anchor="middle" {w_s}>'
+            f"{esc(t_pair('CYTA PIT', 'ΦΡ. CYTA', lang))}</text>"
+        ),
         (
             '  <line x1="372" y1="590" x2="372" y2="424" '
             'stroke="#2b6cb0" stroke-width="3" stroke-dasharray="6,4" />'

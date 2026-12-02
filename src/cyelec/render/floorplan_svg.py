@@ -24,7 +24,7 @@ from cyelec.render.floorplan.conduits import (
 from cyelec.render.floorplan.devices import _render_placed_devices_and_tags
 from cyelec.render.floorplan.legend import _render_legend_sidebar
 from cyelec.render.floorplan.symbols import _ELV_TYPES, _LIGHTING_TYPES, _POWER_TYPES, SvgDiscipline
-from cyelec.render.i18n import t, t_pair
+from cyelec.render.i18n import localize_project_name, t, t_pair
 from cyelec.render.label_layout import LabelLayoutEngine
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.text_fit import (
@@ -295,12 +295,17 @@ def render_floorplan_svg(
     # Full-length title band: wrap (never truncate) the title + project name and subtitle.
     title_max_w = svg_w - pad_left - 24.0
     title_lines, title_fs = fit_text_lines(
-        f"{sheet_title} — {building.project_name}",
+        f"{sheet_title} — {localize_project_name(building.project_name, lang)}",
         title_max_w,
         13.5,
         max_lines=2,
         min_font_px=11.0,
         bold=True,
+    )
+    profile_el = (
+        "BS 7671 18η Έκδ. A2"
+        if "18th" in eac.eac_profile.value
+        else "BS 7671 17η Έκδ. (Κ.Δ.Π. 168/2017)"
     )
     if active_floor is not None:
         flr_area_m2 = sum(r.area_m2 for r in visible_rooms)
@@ -316,7 +321,7 @@ def render_floorplan_svg(
             (
                 f"Εμβαδόν Ορόφου: {flr_area_m2:.1f} m² (Σύνολο: {tot_area_m2:.1f} m²) | "
                 f"Χώροι: {len(visible_rooms)} | "
-                f"Πρότυπο: {eac.eac_profile.value} "
+                f"Πρότυπο: {profile_el} "
                 f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
                 f"Σημεία Ορόφου: {len(active_devices)}"
             ),
@@ -333,7 +338,7 @@ def render_floorplan_svg(
             ),
             (
                 f"Εμβαδόν: {building.total_floor_area_m2:.1f} m² | "
-                f"Πρότυπο: {eac.eac_profile.value} "
+                f"Πρότυπο: {profile_el} "
                 f"(Αποκλ. λουτρού: {eac.bathroom_socket_exclusion_m:.1f} m) | "
                 f"Σημεία: {len(active_devices)} | "
                 f"Σωλήνωση: {spatial.total_conduit_m:.1f} m"

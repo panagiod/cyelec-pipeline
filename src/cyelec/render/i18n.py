@@ -39,7 +39,7 @@ _STRINGS: dict[str, tuple[str, str]] = {
     # Floorplan sheets (E-100 / E-101 / E-102 / E-103)
     "sheet_e100": (
         "E-100 COMBINED ELECTRICAL LAYOUT (LIGHTING, POWER, ELV & SITE)",
-        "E-100 ΣΥΝΔΥΑΣΜΕΝΗ ΗΛΕΚΤΡΟΛΟΓΙΚΗ ΚΑΤΟΨΗ (ΦΩΤΙΣΜΟΣ, ΙΣΧΥΣ, ΑΣΘΕΝΗ & ΠΕΡΙΒΑΛΛΩΝ)",
+        "E-100 ΣΥΝΔΥΑΣΜΕΝΗ ΗΛΕΚΤΡΟΛΟΓΙΚΗ ΚΑΤΟΨΗ (ΦΩΤΙΣΜΟΣ, ΙΣΧΥΣ, ΑΣΘΕΝΗ & ΕΞΩΤΕΡΙΚΑ)",
     ),
     "sheet_e101": (
         "E-101 LIGHTING, PHOTOMETRICS & SWITCHING LAYOUT",
@@ -79,7 +79,7 @@ _STRINGS: dict[str, tuple[str, str]] = {
     "sld_meter_bi": ("EAC BIDIRECTIONAL METER", "ΑΜΦΙΔΡΟΜΟΣ ΜΕΤΡΗΤΗΣ ΑΗΚ"),
     "sld_main_isolator": ("MAIN ISOLATOR", "ΓΕΝΙΚΟΣ ΔΙΑΚΟΠΤΗΣ"),
     "sld_main_mccb": ("MAIN MCCB", "ΓΕΝΙΚΟΣ MCCB"),
-    "sld_main_rcd_s": ("MAIN RCD 100mA TYPE-S", "ΚΥΡΙΟΣ ΔΔΕ 100mA TYPE-S"),
+    "sld_main_rcd_s": ("MAIN RCD 100mA TYPE-S", "ΚΥΡΙΟΣ ΔΔΕ 100mA ΤΥΠΟΥ S"),
     "sld_time_delayed": ("TIME-DELAYED (TT)", "ΧΡΟΝΟΚΑΘΥΣΤΕΡΗΣΗΣ (TT)"),
     "sld_main_bonding": (
         "10mm² Main Bonding (≤0.5Ω): Water/Gas/Steel",
@@ -100,7 +100,7 @@ _STRINGS: dict[str, tuple[str, str]] = {
     ),
     "e202_sec_b": (
         "B. 18mm DIN-RAIL DB SCHEDULE & IEC 61439 SUMMARY",
-        "Β. ΠΡΟΓΡΑΜΜΑ ΠΙΝΑΚΩΝ DIN 18mm & ΣΥΝΟΨΗ IEC 61439",
+        "Β. ΠΙΝΑΚΑΣ ΡΑΓΩΝ DIN 18mm & ΣΥΝΟΨΗ IEC 61439",
     ),
     "e202_site": ("SITE / STREET", "ΟΙΚΟΠΕΔΟ / ΟΔΟΣ"),
     "e202_roof": ("ROOF", "ΔΩΜΑ / ΣΤΕΓΗ"),
@@ -129,7 +129,7 @@ _STRINGS: dict[str, tuple[str, str]] = {
     "e204_role_func": ("SECONDARY FUNCTIONAL SDB", "ΛΕΙΤΟΥΡΓΙΚΟΣ ΥΠΟΠΙΝΑΚΑΣ SDB"),
     "e204_door_hdr": (
         "INSIDE-DOOR CIRCUIT DIRECTORY (BS 7671 REG 514.9.1 / HMY 58.18-1)",
-        "ΠΙΝΑΚΑΣ ΚΥΚΛΩΜΑΤΩΝ ΘΥΡΑΣ (BS 7671 REG 514.9.1 / Η.Μ.Υ. 58.18-1)",
+        "ΠΙΝΑΚΑΣ ΚΥΚΛΩΜΑΤΩΝ ΘΥΡΑΣ (BS 7671 ΚΑΝ. 514.9.1 / Η.Μ.Υ. 58.18-1)",
     ),
     "e204_col_way": ("Way", "Αρ."),
     "e204_col_id": ("Ref", "Κωδ."),
@@ -228,11 +228,27 @@ def t_pair(en_txt: str, el_txt: str, lang: ReportLanguage) -> str:
     return en_txt
 
 
+_GREEK_TONOS_MAP = str.maketrans("ΆΈΉΊΌΎΏΪΫ", "ΑΕΗΙΟΥΩΙΥ")
+
+
+def greek_upper(text: str) -> str:
+    """Uppercase text following Modern Greek typography (no tonos accents on ALL-CAPS)."""
+    return text.upper().translate(_GREEK_TONOS_MAP)
+
+
 def localize_room_label(raw_label: str, room_type: RoomType, lang: ReportLanguage) -> str:
-    """Return Greek room label when EL mode is active and source label is ASCII English."""
+    """Return Greek room label when EL mode is active (stripping redundant English half)."""
     if lang != ReportLanguage.EL:
         return raw_label
-    if any("\u0370" <= ch <= "\u03ff" or "\u1f00" <= ch <= "\u1fff" for ch in raw_label):
+
+    def _has_greek(txt: str) -> bool:
+        return any("\u0370" <= ch <= "\u03ff" or "\u1f00" <= ch <= "\u1fff" for ch in txt)
+
+    if _has_greek(raw_label):
+        if " / " in raw_label:
+            greek_parts = [p.strip() for p in raw_label.split(" / ") if _has_greek(p)]
+            if greek_parts:
+                return " / ".join(greek_parts)
         return raw_label
     base_el = _ROOM_TYPE_EL.get(room_type)
     if not base_el:
@@ -242,6 +258,24 @@ def localize_room_label(raw_label: str, room_type: RoomType, lang: ReportLanguag
     if parts and parts[-1].isdigit():
         return f"{base_el} {parts[-1]}"
     return base_el
+
+
+_BENCHMARK_NAME_EL: tuple[tuple[str, str], ...] = (
+    ("Cyprus 3-Bedroom Apartment", "Διαμέρισμα 3 Υπνοδωματίων Κύπρου (120 m²)"),
+    ("Cyprus 4-Bedroom Detached Villa", "Μονοκατοικία 4 Υπνοδωματίων + Φ/Β & EV (216 m²)"),
+    ("Cyprus 2-Storey Villa", "Διώροφη Κατοικία Κύπρου (228 m² — MDB → DB-GF & DB-1F)"),
+    ("Cyprus Commercial Office", "Εμπορικό Γραφείο Κύπρου (450 m² — Μετρητές CT)"),
+)
+
+
+def localize_project_name(project_name: str, lang: ReportLanguage) -> str:
+    """Return natural Greek title for built-in synthetic benchmark names in EL mode."""
+    if lang != ReportLanguage.EL:
+        return project_name
+    for prefix, el_name in _BENCHMARK_NAME_EL:
+        if prefix.lower() in project_name.lower():
+            return el_name
+    return project_name
 
 
 def format_branding_line(branding: TenantBranding | None) -> str:

@@ -22,6 +22,12 @@ import { ResultsWorkspace } from './components/ResultsWorkspace'
 import { TopMenuBar } from './components/TopMenuBar'
 import { getDict } from './i18n'
 import {
+  formatAnchorShort,
+  formatCadTool,
+  formatDeviceType,
+  formatProjectTitle,
+} from './i18n/labels'
+import {
   buildFloorsFromAutoDetect,
   buildTraceExportPayload,
   getCalibratedFloorsWithRooms,
@@ -130,6 +136,7 @@ function triggerFileDownload(blob: Blob, filename: string) {
 export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }) {
   const [config] = useState<CyElecBootstrapConfig>(() => initialConfig ?? defaultConfig())
   const dict = getDict(config.uiLang)
+  const isEl = config.uiLang === 'el'
 
   const [benchmark, setBenchmark] = useState<BenchmarkId>('apartment_3bed')
   const [stage, setStage] = useState<InputStage>({ kind: 'benchmark', template: 'apartment_3bed' })
@@ -484,12 +491,16 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         submainM: i === 0 ? 8 : 8 + i * 6,
       }))
       setStage({ kind: 'cad_ready', files, layers: [], layerChoices: {}, floorRows })
-      const label = files.length === 1 ? first.name : `${files.length} plan files`
+      const label =
+        files.length === 1
+          ? first.name
+          : isEl
+            ? `${files.length} αρχεία κατόψεων`
+            : `${files.length} plan files`
       setStatus({
-        msg:
-          config.uiLang === 'el'
-            ? `Φορτώθηκε '${label}' — ελέγξτε προαιρετικά τις ρυθμίσεις ή πατήστε Δημιουργία Ηλεκτρολογικών Σχεδίων.`
-            : `Loaded '${label}' — review optional settings below or click Generate Electrical Plans.`,
+        msg: isEl
+          ? `Φορτώθηκε '${label}' — ελέγξτε προαιρετικά τις ρυθμίσεις ή πατήστε Δημιουργία Ηλεκτρολογικών Σχεδίων.`
+          : `Loaded '${label}' — review optional settings below or click Generate Electrical Plans.`,
         tone: 'ok',
       })
 
@@ -504,7 +515,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
       }
     },
-    [clearOverrides, config.uiLang, inspectUploadedPdf, session],
+    [clearOverrides, inspectUploadedPdf, isEl, session],
   )
 
   const handleClearFiles = useCallback(() => {
@@ -535,7 +546,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         for (const fl of floorsList) {
           triggerFileDownload(new Blob([fl.dxf_text], { type: 'application/dxf' }), fl.filename)
         }
-        setStatus({ msg: `Downloaded ${floorsList.length} traced CAD .DXF file(s).`, tone: 'ok' })
+        setStatus({
+          msg: isEl
+            ? `Ολοκληρώθηκε η λήψη ${floorsList.length} ιχνηλατημένων αρχείων CAD .DXF.`
+            : `Downloaded ${floorsList.length} traced CAD .DXF file(s).`,
+          tone: 'ok',
+        })
         return
       }
       const files = floorsList.map((fl) => new File([fl.dxf_text], fl.filename, { type: 'application/dxf' }))
@@ -554,7 +570,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         { navigateToDrawingsOnSuccess: true },
       )
     },
-    [runSolveForTarget],
+    [isEl, runSolveForTarget],
   )
 
   const handleExportBlueprint = useCallback(
@@ -607,18 +623,28 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       .map((p) => ({ page_no: p.pageNo, floor: p.floor, submain_m: p.submainM }))
     if (specs.length === 0) return
     setIsSolving(true)
-    setStatus({ msg: 'Extracting vector PDF floor plans into layered CAD .DXF...', tone: '' })
+    setStatus({
+      msg: isEl
+        ? 'Εξαγωγή διανυσματικών κατόψεων PDF σε επίπεδα CAD .DXF...'
+        : 'Extracting vector PDF floor plans into layered CAD .DXF...',
+      tone: '',
+    })
     try {
       const floorsList = await extractVectorPdfFloorsApi(stage.file, specs, session)
       await loadExportedFloorsAndSolve(floorsList, stage.file.name, true)
     } catch (err) {
       setStatus({
-        msg: err instanceof Error ? err.message : 'Vector PDF floor extraction failed',
+        msg:
+          err instanceof Error
+            ? err.message
+            : isEl
+              ? 'Αποτυχία εξαγωγής διανυσματικού PDF'
+              : 'Vector PDF floor extraction failed',
         tone: 'err',
       })
       setIsSolving(false)
     }
-  }, [stage, session, loadExportedFloorsAndSolve])
+  }, [stage, session, isEl, loadExportedFloorsAndSolve])
 
   const primaryAction = resolvePrimaryAction(stage, isSolving, hasSolvedUpload)
 
@@ -717,10 +743,20 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               }
       const blob = await downloadBundleApi(target, payload, session)
       triggerFileDownload(blob, 'cyelec_eac_submission_pack.zip')
-      setStatus({ msg: 'Downloaded full EAC submission ZIP pack.', tone: 'ok' })
+      setStatus({
+        msg: isEl
+          ? 'Ολοκληρώθηκε η λήψη του πλήρους πακέτου υποβολής ΑΗΚ (ZIP).'
+          : 'Downloaded full EAC submission ZIP pack.',
+        tone: 'ok',
+      })
     } catch (err) {
       setStatus({
-        msg: err instanceof Error ? err.message : 'ZIP download failed',
+        msg:
+          err instanceof Error
+            ? err.message
+            : isEl
+              ? 'Αποτυχία λήψης πακέτου ZIP'
+              : 'ZIP download failed',
         tone: 'err',
       })
     } finally {
@@ -761,7 +797,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setActiveTool('select')
     setActiveTab('drawings')
     setStatus({
-      msg: `Click anywhere on the Floorplan to relocate ${anchor.toUpperCase()} anchor (Esc to cancel).`,
+      msg: isEl
+        ? `Κάντε κλικ στην κάτοψη για μετακίνηση: ${formatAnchorShort(anchor, true)} (Esc για ακύρωση).`
+        : `Click anywhere on the Floorplan to relocate ${anchor.toUpperCase()} anchor (Esc to cancel).`,
       tone: '',
     })
   }
@@ -779,20 +817,29 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setSelection({ kind: 'device', deviceId })
     setShowInspector(true)
     setStatus({
-      msg: `Placed ${placeDeviceType.replace(/_/g, ' ')} at (${xMm}, ${yMm} mm) — click Apply & Re-Solve to route & update BOQ.`,
+      msg: isEl
+        ? `Τοποθετήθηκε ${formatDeviceType(placeDeviceType, true)} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για δρομολόγηση & ενημέρωση BOQ.`
+        : `Placed ${placeDeviceType.replace(/_/g, ' ')} at (${xMm}, ${yMm} mm) — click Apply & Re-Solve to route & update BOQ.`,
       tone: 'ok',
     })
   }
 
   const handleMoveAt = (xMm: number, yMm: number) => {
     if (selection.kind !== 'device') {
-      setStatus({ msg: 'Select a device first, then click on the Floorplan to move it.', tone: '' })
+      setStatus({
+        msg: isEl
+          ? 'Επιλέξτε πρώτα μια συσκευή και κατόπιν κάντε κλικ στη νέα θέση στην κάτοψη.'
+          : 'Select a device first, then click on the Floorplan to move it.',
+        tone: '',
+      })
       return
     }
     cad.moveDevice(selection.deviceId, [xMm, yMm])
     setActiveTool('select')
     setStatus({
-      msg: `Moved ${selection.deviceId} to (${xMm}, ${yMm} mm) — click Apply & Re-Solve to re-route conduits.`,
+      msg: isEl
+        ? `Μετακινήθηκε το ${selection.deviceId} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για επαναδρομολόγηση σωληνώσεων.`
+        : `Moved ${selection.deviceId} to (${xMm}, ${yMm} mm) — click Apply & Re-Solve to re-route conduits.`,
       tone: 'ok',
     })
   }
@@ -911,7 +958,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       case 'benchmark':
         return ''
       case 'cad_ready':
-        return stage.files.length === 1 ? stage.files[0].name : `${stage.files.length} CAD files`
+        return stage.files.length === 1
+          ? stage.files[0].name
+          : `${stage.files.length} ${isEl ? 'αρχεία CAD' : 'CAD files'}`
       case 'traced_cad_ready':
         return stage.sourcePdfName
       default:
@@ -921,10 +970,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const activeProjectLabel = hasUploadedFile
     ? design
-      ? `${config.uiLang === 'el' ? 'ΕΡΓΟ' : 'YOUR PLAN'} · ${design.building.project_name} · ${design.building.total_floor_area_m2.toFixed(0)} m²`
-      : `${config.uiLang === 'el' ? 'ΕΡΓΟ' : 'YOUR PLAN'} · ${uploadedShortName}`
+      ? `${isEl ? 'ΕΡΓΟ' : 'YOUR PLAN'} · ${formatProjectTitle(design.building.project_name, isEl)} · ${design.building.total_floor_area_m2.toFixed(0)} m²`
+      : `${isEl ? 'ΕΡΓΟ' : 'YOUR PLAN'} · ${uploadedShortName}`
     : design
-      ? `${config.uiLang === 'el' ? 'ΔΕΙΓΜΑ' : 'DEMO'} · ${design.building.project_name} · ${design.building.total_floor_area_m2.toFixed(0)} m²`
+      ? `${isEl ? 'ΔΕΙΓΜΑ' : 'DEMO'} · ${formatProjectTitle(design.building.project_name, isEl)} · ${design.building.total_floor_area_m2.toFixed(0)} m²`
       : ''
 
   const downloadDisabled =
@@ -1203,14 +1252,18 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 setSelection({ kind: 'device', deviceId: devId })
                 setActiveTool('move')
                 setStatus({
-                  msg: `Click anywhere on the Floorplan to relocate device ${devId} (Esc to cancel).`,
+                  msg: isEl
+                    ? `Κάντε κλικ στην κάτοψη για μετακίνηση της συσκευής ${devId} (Esc για ακύρωση).`
+                    : `Click anywhere on the Floorplan to relocate device ${devId} (Esc to cancel).`,
                   tone: '',
                 })
               }}
               onDeleteDevice={(devId) => {
                 cad.deleteDevice(devId)
                 setStatus({
-                  msg: `Marked ${devId} for deletion — click Apply & Recalculate (or Undo).`,
+                  msg: isEl
+                    ? `Επισημάνθηκε το ${devId} προς διαγραφή — πατήστε «${dict.applyOverrides}» (ή Αναίρεση).`
+                    : `Marked ${devId} for deletion — click Apply & Recalculate (or Undo).`,
                   tone: 'ok',
                 })
               }}
@@ -1251,12 +1304,21 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             </span>
           )}
           <span className="sb-pill">
-            Tool: {relocateMode ? `RELOCATE ${anchorTarget.toUpperCase()}` : activeTool.toUpperCase()}
+            {isEl ? 'Εργαλείο:' : 'Tool:'}{' '}
+            {relocateMode
+              ? isEl
+                ? `ΜΕΤΑΚΙΝΗΣΗ (${formatAnchorShort(anchorTarget, true)})`
+                : `RELOCATE ${anchorTarget.toUpperCase()}`
+              : formatCadTool(activeTool, isEl)}
           </span>
           {unappliedPendingCount > 0 ? (
-            <span className="sb-pill sb-warn">{unappliedPendingCount} pending</span>
+            <span className="sb-pill sb-warn">
+              {unappliedPendingCount} {isEl ? 'εκκρ.' : 'pending'}
+            </span>
           ) : cad.pendingCount > 0 ? (
-            <span className="sb-pill">✓ {cad.pendingCount} applied</span>
+            <span className="sb-pill">
+              ✓ {cad.pendingCount} {isEl ? 'εφαρμ.' : 'applied'}
+            </span>
           ) : null}
           <span className="sb-meta mono">
             v{config.version} · {dict.metaStandard}
@@ -1268,6 +1330,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         <BlueprintReviewModal
           open={blueprintModalOpen}
           dict={dict}
+          uiLang={config.uiLang}
           file={stage.file}
           preflight={stage.preflight}
           floors={stage.floors}
@@ -1306,6 +1369,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
       <AuthModal
         open={authModalOpen}
+        uiLang={config.uiLang}
         inviteRequired={config.inviteCodeRequired}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(token, user) => {
@@ -1317,6 +1381,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       <FullscreenSvgModal
         title={fsModal.title}
         svgMarkup={fsModal.svg}
+        uiLang={config.uiLang}
         onClose={() => setFsModal({ title: '', svg: null })}
       />
     </div>

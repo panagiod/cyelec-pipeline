@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatDeviceType } from '../i18n/labels'
 import { measureDistanceMm } from '../state/useCadOverrides'
 import type {
   CadLayerKey,
@@ -31,6 +32,7 @@ const SYMBOL_SHORT_CODE: Record<string, string> = {
 
 interface SvgSheetViewerProps {
   id: string
+  uiLang?: 'en' | 'el'
   title: string
   exportTitle?: string
   svgMarkup: string
@@ -67,6 +69,7 @@ function escapeCssAttr(val: string): string {
 
 export function SvgSheetViewer({
   id,
+  uiLang = 'en',
   title,
   exportTitle,
   svgMarkup,
@@ -89,6 +92,7 @@ export function SvgSheetViewer({
   onCursorMm,
   onOpenFullscreen,
 }: SvgSheetViewerProps) {
+  const isEl = uiLang === 'el'
   const [zoomPct, setZoomPct] = useState<number>(100)
   const [fitToViewport, setFitToViewport] = useState<boolean>(isFloorplan)
   const [rulerStart, setRulerStart] = useState<RulerPoint | null>(null)
@@ -432,13 +436,23 @@ export function SvgSheetViewer({
                   </span>
                   <span
                     className={`badge ${rulerMeasurement.passesEac3m ? 'b-pass' : 'b-warn'}`}
-                    title="Cyprus EAC 17th Ed. 3.0m bathroom socket clearance"
+                    title={
+                      isEl
+                        ? 'Απόσταση αποκλεισμού ρευματοδοτών λουτρού 3.0 m (ΑΗΚ 17η Έκδ.)'
+                        : 'Cyprus EAC 17th Ed. 3.0m bathroom socket clearance'
+                    }
                   >
-                    {rulerMeasurement.passesEac3m ? '≥3.0m EAC OK' : '<3.0m Bath Excl'}
+                    {rulerMeasurement.passesEac3m
+                      ? isEl
+                        ? '≥3.0m ΑΗΚ ΟΚ'
+                        : '≥3.0m EAC OK'
+                      : isEl
+                        ? '<3.0m Αποκλ. Λουτρού'
+                        : '<3.0m Bath Excl'}
                   </span>
                 </>
               ) : (
-                <span>Click 2nd point...</span>
+                <span>{isEl ? 'Κλικ στο 2ο σημείο...' : 'Click 2nd point...'}</span>
               )}
               <button
                 type="button"
@@ -456,7 +470,7 @@ export function SvgSheetViewer({
             type="button"
             className="btn btn-secondary btn-xs"
             data-zoom="out"
-            title="Zoom Out"
+            title={isEl ? 'Σμίκρυνση' : 'Zoom Out'}
             onClick={() => {
               setFitToViewport(false)
               setZoomPct((z) => Math.max(50, z - 25))
@@ -475,7 +489,7 @@ export function SvgSheetViewer({
             type="button"
             className="btn btn-secondary btn-xs"
             data-zoom="in"
-            title="Zoom In"
+            title={isEl ? 'Μεγέθυνση' : 'Zoom In'}
             onClick={() => {
               setFitToViewport(false)
               setZoomPct((z) => Math.min(350, z + 25))
@@ -487,23 +501,23 @@ export function SvgSheetViewer({
             type="button"
             className={`btn btn-xs ${fitToViewport ? 'btn-accent' : 'btn-secondary'}`}
             data-zoom="fit"
-            title="Fit drawing to viewport"
+            title={isEl ? 'Προσαρμογή σχεδίου στην οθόνη' : 'Fit drawing to viewport'}
             onClick={() => {
               setZoomPct(100)
               setFitToViewport(true)
             }}
           >
-            Fit
+            {isEl ? 'Προσαρμογή' : 'Fit'}
           </button>
           <button
             type="button"
             className="btn btn-secondary btn-xs"
             onClick={() => onOpenFullscreen(resolvedTitle, svgMarkup)}
           >
-            Fullscreen
+            {isEl ? 'Πλήρης Οθόνη' : 'Fullscreen'}
           </button>
           <button type="button" className="btn btn-secondary btn-xs" onClick={handleDownloadSvg}>
-            Save SVG
+            {isEl ? 'Αποθήκευση SVG' : 'Save SVG'}
           </button>
         </div>
       </div>
@@ -571,7 +585,7 @@ export function SvgSheetViewer({
                     key={d.device_id}
                     className="cad-ghost-pin"
                     style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                    title={`Pending: ${d.device_type} (${Math.round(d.x_mm)}, ${Math.round(d.y_mm)} mm)`}
+                    title={`${isEl ? 'Εκκρεμής προσθήκη' : 'Pending'}: ${formatDeviceType(d.device_type, isEl)} (${Math.round(d.x_mm)}, ${Math.round(d.y_mm)} mm)`}
                   >
                     {code}
                   </span>

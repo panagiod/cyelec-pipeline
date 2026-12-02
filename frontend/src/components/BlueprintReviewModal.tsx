@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { pdfAutoDetectApi, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
+import { formatRoomType } from '../i18n/labels'
 import { countTracedRooms } from '../state/inputPipeline'
 import type {
   AuthSession,
@@ -12,23 +13,23 @@ import type {
 
 type ToolMode = 'select' | 'calibrate' | 'room' | 'db'
 
-const ROOM_OPTIONS: Array<{ value: RoomType; label: string }> = [
-  { value: 'living_room', label: 'Living / Family Room (Σαλόνι)' },
-  { value: 'kitchen', label: 'Kitchen / Dining (Κουζίνα)' },
-  { value: 'kitchen_living', label: 'Open Kitchen-Living (Ενιαίος)' },
-  { value: 'master_bedroom', label: 'Master Bedroom (Κύριο Υπν.)' },
-  { value: 'bedroom', label: 'Bedroom / Study (Υπνοδωμάτιο)' },
-  { value: 'bathroom', label: 'Bathroom (Μπάνιο)' },
-  { value: 'ensuite', label: 'En-Suite Bath (Μπάνιο En-Suite)' },
-  { value: 'wc', label: 'Guest WC' },
-  { value: 'corridor', label: 'Corridor / Foyer (Διάδρομος)' },
-  { value: 'utility', label: 'Utility / Laundry (Πλυσταριό)' },
-  { value: 'veranda', label: 'Veranda / Terrace / BBQ (Βεράντα)' },
-  { value: 'storage', label: 'Storage / Cellar / Garage (Αποθήκη)' },
-  { value: 'plant_room', label: 'Plant / Pool Mech Room (Μηχανοστάσιο)' },
-  { value: 'lift_shaft', label: 'Lift Shaft (Ανελκυστήρας)' },
-  { value: 'stairwell', label: 'Stairwell (Κλιμακοστάσιο)' },
-  { value: 'open_office', label: 'Commercial Office (Γραφείο)' },
+const ROOM_OPTIONS: Array<{ value: RoomType; labelEn: string; labelEl: string }> = [
+  { value: 'living_room', labelEn: 'Living / Family Room', labelEl: 'Σαλόνι / Καθιστικό' },
+  { value: 'kitchen', labelEn: 'Kitchen / Dining', labelEl: 'Κουζίνα / Τραπεζαρία' },
+  { value: 'kitchen_living', labelEn: 'Open Kitchen-Living', labelEl: 'Ενιαία Σαλονοκουζίνα' },
+  { value: 'master_bedroom', labelEn: 'Master Bedroom', labelEl: 'Κύριο Υπνοδωμάτιο' },
+  { value: 'bedroom', labelEn: 'Bedroom / Study', labelEl: 'Υπνοδωμάτιο / Γραφείο' },
+  { value: 'bathroom', labelEn: 'Bathroom', labelEl: 'Μπάνιο / Λουτρό' },
+  { value: 'ensuite', labelEn: 'En-Suite Bath', labelEl: 'Ιδιωτικό Μπάνιο (En-Suite)' },
+  { value: 'wc', labelEn: 'Guest WC', labelEl: 'WC Επισκεπτών' },
+  { value: 'corridor', labelEn: 'Corridor / Foyer', labelEl: 'Διάδρομος / Χολ' },
+  { value: 'utility', labelEn: 'Utility / Laundry', labelEl: 'Πλυσταριό / Βοηθητικός' },
+  { value: 'veranda', labelEn: 'Veranda / Terrace / BBQ', labelEl: 'Βεράντα / Αίθριο' },
+  { value: 'storage', labelEn: 'Storage / Cellar / Garage', labelEl: 'Αποθήκη / Γκαράζ' },
+  { value: 'plant_room', labelEn: 'Plant / Pool Mech Room', labelEl: 'Μηχανοστάσιο' },
+  { value: 'lift_shaft', labelEn: 'Lift Shaft', labelEl: 'Φρέαρ Ανελκυστήρα' },
+  { value: 'stairwell', labelEn: 'Stairwell', labelEl: 'Κλιμακοστάσιο' },
+  { value: 'open_office', labelEn: 'Commercial Office', labelEl: 'Χώρος Γραφείων' },
 ]
 
 const SOURCE_STYLE: Record<
@@ -105,6 +106,7 @@ function computeRoomAreaM2(r: TracedRoomBox, mmPerPx: number | null): number | n
 interface BlueprintReviewModalProps {
   open: boolean
   dict: I18nDict
+  uiLang?: 'en' | 'el'
   file: File
   preflight: PdfPreflightResult
   floors: Record<number, TracedFloorState>
@@ -123,6 +125,7 @@ interface BlueprintReviewModalProps {
 export function BlueprintReviewModal({
   open,
   dict,
+  uiLang = 'en',
   file,
   preflight,
   floors,
@@ -137,6 +140,7 @@ export function BlueprintReviewModal({
   onUpdateFloor,
   onExportAndSolve,
 }: BlueprintReviewModalProps) {
+  const isEl = uiLang === 'el'
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
@@ -210,7 +214,7 @@ export function BlueprintReviewModal({
       }
     }
 
-    setStatusMsg(`Loading Page ${activePageNo}...`)
+    setStatusMsg(isEl ? `Φόρτωση Σελίδας ${activePageNo}...` : `Loading Page ${activePageNo}...`)
     pdfPageImageApi(file, activePageNo, session, ac.signal)
       .then((res) => {
         if (cancelled) return
@@ -223,7 +227,13 @@ export function BlueprintReviewModal({
       })
       .catch((err: unknown) => {
         if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
-          setStatusMsg(err instanceof Error ? err.message : 'Failed to load page image')
+          setStatusMsg(
+            err instanceof Error
+              ? err.message
+              : isEl
+                ? 'Αποτυχία φόρτωσης εικόνας σελίδας'
+                : 'Failed to load page image',
+          )
         }
       })
 
@@ -231,7 +241,7 @@ export function BlueprintReviewModal({
       cancelled = true
       ac.abort()
     }
-  }, [open, activePageNo, file, session])
+  }, [open, activePageNo, file, session, isEl])
 
   const canvasW = imgDims.w > 0 ? Math.max(300, Math.round(imgDims.w * zoom)) : 0
   const canvasH = imgDims.h > 0 ? Math.max(200, Math.round(imgDims.h * zoom)) : 0
@@ -295,7 +305,7 @@ export function BlueprintReviewModal({
       ctx.setLineDash([])
       ctx.fillStyle = '#475569'
       ctx.font = 'bold 10px Inter, sans-serif'
-      ctx.fillText('VOID (EXCLUDED)', vx - 42, vy)
+      ctx.fillText(isEl ? 'ΚΕΝΟ (ΕΞΑΙΡΕΙΤΑΙ)' : 'VOID (EXCLUDED)', vx - 46, vy)
       ctx.restore()
     }
 
@@ -374,7 +384,7 @@ export function BlueprintReviewModal({
       ctx.font = 'bold 10px Inter, sans-serif'
       ctx.fillText('DB', dx - 7, dy + 3)
     }
-  }, [open, imgDims, canvasW, canvasH, activeFloor, selectedRoomId, calPt1, dragStart, dragCur])
+  }, [open, imgDims, canvasW, canvasH, activeFloor, selectedRoomId, calPt1, dragStart, dragCur, isEl])
 
   if (!open) return null
 
@@ -394,7 +404,11 @@ export function BlueprintReviewModal({
     const mmPerPx = Number(((paperWidthMm * ratio) / wPx).toFixed(3))
     onUpdateFloor(activePageNo, (fl) => ({ ...fl, mmPerPx, calLine: null }))
     setMode('room')
-    setStatusMsg(`Applied 1:${ratio} scale (${mmPerPx.toFixed(1)} mm/px).`)
+    setStatusMsg(
+      isEl
+        ? `Εφαρμόστηκε κλίμακα 1:${ratio} (${mmPerPx.toFixed(1)} mm/px).`
+        : `Applied 1:${ratio} scale (${mmPerPx.toFixed(1)} mm/px).`,
+    )
   }
 
   const handleCanvasDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -422,7 +436,11 @@ export function BlueprintReviewModal({
     if (mode === 'calibrate') {
       if (!calPt1) {
         setCalPt1(pt)
-        setStatusMsg('Click second endpoint of known dimension line.')
+        setStatusMsg(
+          isEl
+            ? 'Κάντε κλικ στο 2ο άκρο της γνωστής διάστασης.'
+            : 'Click second endpoint of known dimension line.',
+        )
       } else {
         const pxDist = Math.hypot(pt.x - calPt1.x, pt.y - calPt1.y)
         const meters = Number.parseFloat(knownMeters) || 10
@@ -434,7 +452,11 @@ export function BlueprintReviewModal({
             calLine: { x1: calPt1.x, y1: calPt1.y, x2: pt.x, y2: pt.y, meters },
           }))
           setMode('room')
-          setStatusMsg(`Calibrated: ${meters} m = ${Math.round(pxDist)} px (${mmPerPx} mm/px).`)
+          setStatusMsg(
+            isEl
+              ? `Βαθμονομήθηκε: ${meters} m = ${Math.round(pxDist)} px (${mmPerPx} mm/px).`
+              : `Calibrated: ${meters} m = ${Math.round(pxDist)} px (${mmPerPx} mm/px).`,
+          )
         }
         setCalPt1(null)
       }
@@ -442,7 +464,11 @@ export function BlueprintReviewModal({
     }
     if (mode === 'db') {
       onUpdateFloor(activePageNo, (fl) => ({ ...fl, dbPx: pt }))
-      setStatusMsg(`Placed ${activeFloor.floor} DB anchor.`)
+      setStatusMsg(
+        isEl
+          ? `Τοποθετήθηκε ο πίνακας DB του ορόφου ${activeFloor.floor}.`
+          : `Placed ${activeFloor.floor} DB anchor.`,
+      )
       return
     }
     // Room drawing mode (auto-apply 1:100 if user draws before calibrating)
@@ -464,7 +490,8 @@ export function BlueprintReviewModal({
     const rh = Math.abs(dragCur.y - dragStart.y)
     if (rw >= 14 && rh >= 14) {
       const opt = ROOM_OPTIONS.find((o) => o.value === roomType)
-      const label = roomLabel.trim() || (opt ? opt.label.split(' (')[0] : roomType)
+      const label =
+        roomLabel.trim() || (opt ? (isEl ? opt.labelEl : opt.labelEn) : formatRoomType(roomType, isEl))
       const newRoom: TracedRoomBox = {
         id: `man_${Date.now()}_${Math.round(dragStart.x)}`,
         label,
@@ -485,7 +512,11 @@ export function BlueprintReviewModal({
 
   const handleRerunPageOcr = async () => {
     setIsDetectingPage(true)
-    setStatusMsg(`Running wall segmentation & EN+EL OCR on Page ${activePageNo}...`)
+    setStatusMsg(
+      isEl
+        ? `Εκτέλεση τμηματοποίησης τοίχων & OCR (ΕΛ+EN) στη Σελίδα ${activePageNo}...`
+        : `Running wall segmentation & EN+EL OCR on Page ${activePageNo}...`,
+    )
     try {
       const res = await pdfAutoDetectApi(file, session, [activePageNo])
       const det = res.detected_floors.find((f) => f.page_no === activePageNo)
@@ -513,13 +544,23 @@ export function BlueprintReviewModal({
             confidence: r.confidence,
           })),
         }))
-        const cov = det.cross_check ? ` (${det.cross_check.footprint_coverage_pct.toFixed(0)}% coverage)` : ''
-        setStatusMsg(`Detected ${det.rooms.length} wall-aligned room(s) on Page ${activePageNo}${cov}.`)
+        const cov = det.cross_check
+          ? ` (${det.cross_check.footprint_coverage_pct.toFixed(0)}% ${isEl ? 'κάλυψη' : 'coverage'})`
+          : ''
+        setStatusMsg(
+          isEl
+            ? `Εντοπίστηκαν ${det.rooms.length} χώροι στη Σελίδα ${activePageNo}${cov}.`
+            : `Detected ${det.rooms.length} wall-aligned room(s) on Page ${activePageNo}${cov}.`,
+        )
       } else {
-        setStatusMsg('No text labels matched on this page — trace rooms manually.')
+        setStatusMsg(
+          isEl
+            ? 'Δεν εντοπίστηκαν ετικέτες χώρων στη σελίδα — σχεδιάστε τους χώρους χειροκίνητα.'
+            : 'No text labels matched on this page — trace rooms manually.',
+        )
       }
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'OCR failed')
+      setStatusMsg(err instanceof Error ? err.message : isEl ? 'Αποτυχία OCR' : 'OCR failed')
     } finally {
       setIsDetectingPage(false)
     }
@@ -534,7 +575,7 @@ export function BlueprintReviewModal({
     try {
       await onExportAndSolve(autoSolve)
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Export failed')
+      setStatusMsg(err instanceof Error ? err.message : isEl ? 'Αποτυχία εξαγωγής' : 'Export failed')
     } finally {
       setIsExporting(false)
     }
@@ -695,7 +736,8 @@ export function BlueprintReviewModal({
 
           <div className="bp-side">
             <strong style={{ fontSize: '12px', color: 'var(--navy-800)' }}>
-              {dict.bpActiveFloor} — P{activePageNo} ({activeFloor.floor})
+              {dict.bpActiveFloor} — {isEl ? 'Σελ.' : 'P'}
+              {activePageNo} ({activeFloor.floor})
             </strong>
 
             {cc && (
@@ -718,8 +760,8 @@ export function BlueprintReviewModal({
                 </div>
                 <div style={{ color: 'var(--slate-700)' }}>
                   {cc.extracted_rooms_m2.toFixed(0)} m² / {cc.source_footprint_m2.toFixed(0)} m² ·{' '}
-                  {cc.ocr_confirmed_count} OCR + {cc.wall_inferred_count} Wall ·{' '}
-                  {cc.doors_detected_count} {dict.ccDoorsDetected}
+                  {cc.ocr_confirmed_count} OCR + {cc.wall_inferred_count}{' '}
+                  {isEl ? 'Τοίχοι' : 'Wall'} · {cc.doors_detected_count} {dict.ccDoorsDetected}
                   {cc.voids_excluded_count > 0
                     ? ` · ${cc.voids_excluded_count} ${dict.ccVoidsExcluded} (${cc.voids_excluded_m2.toFixed(0)} m²)`
                     : ''}
@@ -736,19 +778,19 @@ export function BlueprintReviewModal({
                 <div className="cc-legend">
                   <span>
                     <span className="cc-dot" style={{ background: '#059669' }} />
-                    OCR Wall
+                    {isEl ? 'Τοίχος OCR' : 'OCR Wall'}
                   </span>
                   <span>
                     <span className="cc-dot" style={{ background: '#1d4ed8' }} />
-                    Open-Plan
+                    {isEl ? 'Ενιαίος Χώρος' : 'Open-Plan'}
                   </span>
                   <span>
                     <span className="cc-dot" style={{ background: '#d97706' }} />
-                    Wall-Inferred
+                    {isEl ? 'Από Τοίχους' : 'Wall-Inferred'}
                   </span>
                   <span>
                     <span className="cc-dot" style={{ background: '#7c3aed' }} />
-                    Semi-Open
+                    {isEl ? 'Ημιυπαίθριος' : 'Semi-Open'}
                   </span>
                 </div>
               </div>
@@ -776,7 +818,7 @@ export function BlueprintReviewModal({
                 min={1}
                 max={150}
                 value={activeFloor.submainM}
-                title="Sub-main length (m)"
+                title={isEl ? 'Μήκος παροχής υποπίνακα (m)' : 'Sub-main length (m)'}
                 onChange={(e) =>
                   onUpdateFloor(activePageNo, (fl) => ({
                     ...fl,
@@ -844,7 +886,7 @@ export function BlueprintReviewModal({
             >
               {ROOM_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>
-                  {o.label}
+                  {isEl ? o.labelEl : o.labelEn}
                 </option>
               ))}
             </select>
@@ -855,7 +897,7 @@ export function BlueprintReviewModal({
             <input
               id="tracerRoomLabel"
               className="input"
-              placeholder="e.g., ΣΑΛΟΝΙ / Living Room"
+              placeholder={isEl ? 'π.χ. ΣΑΛΟΝΙ / ΚΟΥΖΙΝΑ' : 'e.g., Living Room / Kitchen'}
               value={roomLabel}
               onChange={(e) => {
                 const nextLabel = e.target.value
@@ -889,8 +931,9 @@ export function BlueprintReviewModal({
             )}
 
             <strong style={{ fontSize: '11.5px', color: 'var(--navy-800)' }}>
-              Rooms on P{activePageNo}: {activeFloor.rooms.length} (All floors:{' '}
-              {totalRoomsAllFloors})
+              {isEl
+                ? `Χώροι στη Σελ.${activePageNo}: ${activeFloor.rooms.length} (Σύνολο: ${totalRoomsAllFloors})`
+                : `Rooms on P${activePageNo}: ${activeFloor.rooms.length} (All floors: ${totalRoomsAllFloors})`}
             </strong>
             <div className="bp-room-list">
               {activeFloor.rooms.map((r) => {
@@ -908,7 +951,7 @@ export function BlueprintReviewModal({
                     }}
                   >
                     <span>
-                      <strong>{r.label}</strong> · {r.roomType} {area}
+                      <strong>{r.label}</strong> · {formatRoomType(r.roomType, isEl)} {area}
                       <span className={`badge ${st.badgeCls}`} style={{ marginLeft: '4px' }}>
                         {st.badge}
                       </span>
@@ -916,7 +959,7 @@ export function BlueprintReviewModal({
                     <button
                       type="button"
                       className="btn btn-secondary btn-xs"
-                      aria-label={`Remove ${r.label}`}
+                      aria-label={isEl ? `Αφαίρεση ${r.label}` : `Remove ${r.label}`}
                       onClick={(e) => {
                         e.stopPropagation()
                         onUpdateFloor(activePageNo, (fl) => ({

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { I18nDict } from '../i18n'
+import { formatFloorName, formatRoomType } from '../i18n/labels'
 import type {
   CadSelection,
   SolvePreviewEnvelope,
@@ -7,6 +8,7 @@ import type {
 
 interface ModelTreePanelProps {
   dict: I18nDict
+  uiLang?: 'en' | 'el'
   data: SolvePreviewEnvelope | null
   selection: CadSelection
   roomTypeOverrides: Record<string, string>
@@ -24,6 +26,7 @@ const PHASE_DOT_COLOR: Record<string, string> = {
 
 export function ModelTreePanel({
   dict,
+  uiLang = 'en',
   data,
   selection,
   roomTypeOverrides,
@@ -31,6 +34,7 @@ export function ModelTreePanel({
   onJumpToDrawings,
   onJumpToSld,
 }: ModelTreePanelProps) {
+  const isEl = uiLang === 'el'
   const [query, setQuery] = useState('')
   const [collapsedFloors, setCollapsedFloors] = useState<Record<string, boolean>>({})
   const [collapsedBoards, setCollapsedBoards] = useState<Record<string, boolean>>({})
@@ -43,11 +47,13 @@ export function ModelTreePanel({
     const map = new Map<string, NonNullable<typeof design>['building']['rooms']>()
     for (const r of design?.building.rooms ?? []) {
       const effType = roomTypeOverrides[r.id] ?? r.normalized_type
+      const effTypeEl = formatRoomType(effType, true).toLowerCase()
       if (
         q &&
         !r.raw_label.toLowerCase().includes(q) &&
         !r.id.toLowerCase().includes(q) &&
         !effType.toLowerCase().includes(q) &&
+        !effTypeEl.includes(q) &&
         !r.floor.toLowerCase().includes(q)
       ) {
         continue
@@ -138,9 +144,9 @@ export function ModelTreePanel({
                 }
               >
                 <span className="tree-caret">{isCollapsed ? '▸' : '▾'}</span>
-                <strong>{floor}</strong>
+                <strong>{formatFloorName(floor, isEl)}</strong>
                 <span className="tree-meta">
-                  {rooms.length} rm · {floorArea.toFixed(0)} m²
+                  {rooms.length} {isEl ? 'χώρ.' : 'rm'} · {floorArea.toFixed(0)} m²
                 </span>
               </button>
               {!isCollapsed && (
@@ -171,13 +177,18 @@ export function ModelTreePanel({
                         <span className="tree-row-main">
                           <span className="tree-row-title">
                             {room.raw_label}
-                            {isOverridden && <em className="tree-edited-tag">edited</em>}
+                            {isOverridden && (
+                              <em className="tree-edited-tag">{isEl ? 'τροπ.' : 'edited'}</em>
+                            )}
                           </span>
                           <span className="tree-row-sub">
-                            {effType.replace(/_/g, ' ')} · {room.area_m2.toFixed(1)} m²
+                            {formatRoomType(effType, isEl)} · {room.area_m2.toFixed(1)} m²
                           </span>
                         </span>
-                        <span className="tree-pill">{devCount}pt</span>
+                        <span className="tree-pill">
+                          {devCount}
+                          {isEl ? ' σημ.' : 'pt'}
+                        </span>
                       </button>
                     )
                   })}
@@ -209,12 +220,14 @@ export function ModelTreePanel({
                 >
                   <span className="tree-caret">{isCollapsed ? '▸' : '▾'}</span>
                   <strong>{boardId}</strong>
-                  <span className="tree-meta">{circuits.length} ccts</span>
+                  <span className="tree-meta">
+                    {circuits.length} {isEl ? 'κυκλ.' : 'ccts'}
+                  </span>
                 </button>
                 <button
                   type="button"
                   className="tree-inspect-mini"
-                  title={`Inspect ${boardId}`}
+                  title={isEl ? `Επιθεώρηση ${boardId}` : `Inspect ${boardId}`}
                   onClick={() => onSelect({ kind: 'board', boardId })}
                 >
                   ⚙
@@ -255,7 +268,7 @@ export function ModelTreePanel({
                           </span>
                         </span>
                         <span className={`badge ${c.overall_pass ? 'b-pass' : 'b-fail'}`}>
-                          {c.overall_pass ? 'OK' : 'FAIL'}
+                          {c.overall_pass ? 'OK' : isEl ? 'ΕΛΕΓΧΟΣ' : 'FAIL'}
                         </span>
                       </button>
                     )

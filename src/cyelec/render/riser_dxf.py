@@ -388,7 +388,7 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
     b = design.building
     eac = design.eac_compliance
     lang = design.report_language
-    from cyelec.render.i18n import t, t_pair
+    from cyelec.render.i18n import localize_project_name, t, t_pair
 
     boards = design.din_rail_boards
     has_multi_boards = len(boards) > 1
@@ -409,7 +409,7 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
     svg_w = 1190
     # Header (wrapped, never clipped by the sheet edge)
     title_lines = wrap_text_to_width(
-        f"{t('sheet_e202', lang)} — {b.project_name}",
+        f"{t('sheet_e202', lang)} — {localize_project_name(b.project_name, lang)}",
         svg_w - 52.0,
         15.0,
         bold=True,

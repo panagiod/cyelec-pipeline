@@ -210,9 +210,9 @@ export function SupplyStandardsPage({
                   onChange('reportLanguage', e.target.value as EngineeringFormState['reportLanguage'])
                 }
               >
-                <option value="en">English (EN)</option>
-                <option value="el">Ελληνικά (EL)</option>
-                <option value="bilingual">Bilingual (EN+EL)</option>
+                <option value="en">{isEl ? 'Αγγλικά (EN)' : 'English (EN)'}</option>
+                <option value="el">{isEl ? 'Ελληνικά (ΕΛ)' : 'Ελληνικά (EL)'}</option>
+                <option value="bilingual">{isEl ? 'Δίγλωσσα (EN + ΕΛ)' : 'Bilingual (EN+EL)'}</option>
               </select>
             </div>
           </div>
@@ -221,8 +221,8 @@ export function SupplyStandardsPage({
             <label className="field-label field-label-info" htmlFor="supplyHeadroomSel">
               <span>{dict.headroomLabel}</span>
               <InfoBadge
-                title={isEl ? 'Εφεδρικό Περιθώριο Παροχής' : 'EAC Supply Headroom Reserve'}
-                badge="Sizing"
+                title={isEl ? 'Περιθώριο Εφεδρείας Παροχής' : 'EAC Supply Headroom Reserve'}
+                badge={isEl ? 'Διαστασιολ.' : 'Sizing'}
                 description={
                   isEl
                     ? 'Προσθέτει επιθυμητό περιθώριο μελλοντικής επέκτασης (π.χ. μελλοντικός φορτιστής EV ή αντλία θερμότητας) πριν επιλεγεί η βαθμίδα παροχής ΑΗΚ (3×40A / 3×60A / 3×80A / 3×100A).'
@@ -241,9 +241,13 @@ export function SupplyStandardsPage({
               value={form.supplyHeadroomPct}
               onChange={(e) => onChange('supplyHeadroomPct', e.target.value)}
             >
-              <option value="0">Standard (0% reserve)</option>
-              <option value="15">Recommended (+15% expansion)</option>
-              <option value="25">Luxury / Future EV+PV (+25%)</option>
+              <option value="0">{isEl ? 'Τυπική (0% εφεδρεία)' : 'Standard (0% reserve)'}</option>
+              <option value="15">
+                {isEl ? 'Συνιστώμενη (+15% επέκταση)' : 'Recommended (+15% expansion)'}
+              </option>
+              <option value="25">
+                {isEl ? 'Υψηλή / Μελλοντικό EV+Φ/Β (+25%)' : 'Luxury / Future EV+PV (+25%)'}
+              </option>
             </select>
           </div>
         </section>
@@ -252,7 +256,9 @@ export function SupplyStandardsPage({
         <section className="settings-card settings-card-full">
           <div className="settings-card-hdr">
             <h3>{dict.advOverridesHdr}</h3>
-            <span className="settings-card-tag mono">Table 4B1 · 4C1 · Reg 536</span>
+            <span className="settings-card-tag mono">
+              {isEl ? 'Πίν. 4B1 · 4C1 · Καν. 536' : 'Table 4B1 · 4C1 · Reg 536'}
+            </span>
           </div>
 
           <div className="row2">
@@ -283,10 +289,10 @@ export function SupplyStandardsPage({
                 <span>{dict.ambLabel}</span>
                 <InfoBadge
                   title={isEl ? 'Θερμοκρασία Περιβάλλοντος (Ca)' : 'Ambient Temperature Derating (Ca)'}
-                  badge="Table 4B1"
+                  badge={isEl ? 'Πίν. 4B1' : 'Table 4B1'}
                   description={
                     isEl
-                      ? 'Προεπιλογή Κύπρου: 40°C εσωτερικά (Ca = 0.87 PVC) και 45°C ταράτσα/εξωτερικά. Υπερκαλύψτε για ειδικούς μηχανολογικούς χώρους.'
+                      ? 'Προεπιλογή Κύπρου: 40°C εσωτερικά (Ca = 0.87 PVC) και 45°C δώμα/εξωτερικά. Προσαρμόστε για ειδικούς μηχανολογικούς χώρους.'
                       : 'Cyprus default uses 40°C indoor (Ca = 0.87 for 70°C PVC) and 45°C roof/outdoor. Override for plant rooms or extreme temperatures.'
                   }
                 />
@@ -307,7 +313,7 @@ export function SupplyStandardsPage({
               badge="Cg = 0.57"
               description={
                 isEl
-                  ? 'Ενεργοποιήστε το αν τα καλώδια τρέχουν σε κοινή σχάρα ή κανάλι διαδρόμου. Για ξεχωριστές χωνευτές σωληνώσεις PVC στην τοιχοποιία (απόσταση ≥ 2×D), το Cg παραμένει 1.00.'
+                  ? 'Ενεργοποιήστε το αν τα καλώδια οδεύουν σε κοινή σχάρα ή κανάλι διαδρόμου. Για ξεχωριστές χωνευτές σωληνώσεις PVC στην τοιχοποιία (απόσταση ≥ 2×D), το Cg παραμένει 1.00.'
                   : 'Enable when circuits share a single corridor cable tray or trunking (applies Table 4C1 Cg = 0.57 derating). Keep off for separate chased Cyprus masonry PVC conduits.'
               }
               impact={
@@ -335,11 +341,11 @@ export function SupplyStandardsPage({
             </RichTooltip>
 
             <RichTooltip
-              title={isEl ? 'Γενικός Επιλεκτικός ΔΔΕ 100mA Τύπου S' : '100 mA Type S Time-Delayed Main TT RCD'}
-              badge="Reg 536.4"
+              title={isEl ? 'Γενικός Επιλεκτικός ΔΔΕ 100 mA Τύπου S' : '100 mA Type S Time-Delayed Main TT RCD'}
+              badge={isEl ? 'Καν. 536.4' : 'Reg 536.4'}
               description={
                 isEl
-                  ? 'Παρέχει επιλεκτική (χρονοκαθυστερημένη) προστασία διαρροής στην είσοδο πινάκων TT, αποτρέποντας την ταυτόχρονη πτώση με τους τελικούς ΔΔΕ/RCBO 30 mA.'
+                  ? 'Παρέχει επιλεκτική (χρονοκαθυστερημένη) προστασία διαρροής στην είσοδο πινάκων TT, αποτρέποντας την ταυτόχρονη απόζευξη με τους τελικούς ΔΔΕ/RCBO 30 mA.'
                   : 'Provides upstream selective (time-delayed) earth-fault protection on TT installations so downstream 30 mA final RCBOs trip first.'
               }
             >
@@ -413,7 +419,8 @@ export function BuildingSystemsPage({
     titleEl: string
     descEn: string
     descEl: string
-    std: string
+    stdEn: string
+    stdEl: string
     impactEn: string
     impactEl: string
   }> = [
@@ -423,10 +430,11 @@ export function BuildingSystemsPage({
       titleEn: 'EPS Emergency Backup DB',
       titleEl: 'Υποπίνακας Εφεδρείας EPS',
       descEn: 'Dedicated backup rail for fridge, Wi-Fi & essential lighting during grid outages.',
-      descEl: 'Ξεχωριστή γραμμή εφεδρείας από μπαταρία BESS σε διακοπή ρεύματος ΑΗΚ.',
-      std: 'BS 7671 Sec 551',
+      descEl: 'Ξεχωριστή γραμμή εφεδρείας από συσσωρευτή BESS σε διακοπή ρεύματος ΑΗΚ.',
+      stdEn: 'BS 7671 Sec 551',
+      stdEl: 'BS 7671 Τμ. 551',
       impactEn: 'Adds changeover contactor + protected essential loads sub-circuit.',
-      impactEl: 'Προσθέτει μεταγωγέα και κυκλώματα κρίσιμων φορτίων.',
+      impactEl: 'Προσθέτει αυτόματο μεταγωγέα και κυκλώματα κρίσιμων φορτίων.',
     },
     {
       id: 'briefPool',
@@ -434,8 +442,9 @@ export function BuildingSystemsPage({
       titleEn: 'Swimming Pool Plant (DB-POOL IP65)',
       titleEl: 'Πισίνα & Υποπίνακας DB-POOL IP65',
       descEn: 'Dedicated IP65 sub-board for filtration pump, underwater SELV lighting & bonding.',
-      descEl: 'Ανεξάρτητος υποπίνακας IP65 για αντλία φίλτρανσης & φωτισμό 12V SELV.',
-      std: 'BS 7671 Sec 702',
+      descEl: 'Ανεξάρτητος υποπίνακας IP65 για αντλία φιλτραρίσματος & υποβρύχιο φωτισμό 12V SELV.',
+      stdEn: 'BS 7671 Sec 702',
+      stdEl: 'BS 7671 Τμ. 702',
       impactEn: 'Creates DB-POOL sub-board on E-201/E-204, SWA feeder & BOQ items.',
       impactEl: 'Δημιουργεί υποπίνακα DB-POOL στο SLD/E-204 και καλώδιο SWA.',
     },
@@ -445,8 +454,9 @@ export function BuildingSystemsPage({
       titleEn: 'KNX Smart Home Automation',
       titleEl: 'Έξυπνο Σπίτι / Αυτοματισμός KNX',
       descEn: 'DIN-rail KNX power supply, dimming/shutter actuators & green bus loop.',
-      descEl: 'Τροφοδοτικό KNX ράγας DIN, ενεργοποιητές φωτισμού/ρολών & bus.',
-      std: 'EN 50090 / KNX',
+      descEl: 'Τροφοδοτικό KNX ράγας DIN, ενεργοποιητές φωτισμού/ρολών & γραμμή bus.',
+      stdEn: 'EN 50090 / KNX',
+      stdEl: 'EN 50090 / KNX',
       impactEn: 'Adds KNX bus hardware in DIN-rail board & SEC 09 BOQ section.',
       impactEl: 'Προσθέτει εξοπλισμό KNX στον πίνακα & Ενότητα 09 στο BOQ.',
     },
@@ -457,7 +467,8 @@ export function BuildingSystemsPage({
       titleEl: 'Ηλεκτρικά Ρολά / Περσίδες',
       descEn: 'Dedicated 10 A shutter circuit & dual-interlocked switch symbols at windows.',
       descEl: 'Ανεξάρτητο κύκλωμα 10 A και διακόπτες ρολών στα ανοίγματα.',
-      std: 'Cyprus Std',
+      stdEn: 'Cyprus Std',
+      stdEl: 'Πρότυπο Κύπρου',
       impactEn: 'Places shutter switches on E-100/E-102 + dedicated 10A RCBO circuit.',
       impactEl: 'Τοποθετεί διακόπτες ρολών στην κάτοψη + κύκλωμα 10A.',
     },
@@ -467,8 +478,9 @@ export function BuildingSystemsPage({
       titleEn: 'ELV / Structured Data / CCTV',
       titleEl: 'Ασθενή Ρεύματα / Δίκτυο Cat6 / CCTV',
       descEn: '9U rack, twin Cat6 RJ45 outlets, ceiling PoE Wi-Fi APs, TV & intercom.',
-      descEl: '9U rack, έξοδοι δικτύου Cat6 RJ45, Wi-Fi APs, TV & θυροτηλεόραση.',
-      std: 'ISO/IEC 11801',
+      descEl: 'Ερμάριο 9U, διπλές έξοδοι δικτύου Cat6 RJ45, Wi-Fi APs, TV & θυροτηλεόραση.',
+      stdEn: 'ISO/IEC 11801',
+      stdEl: 'ISO/IEC 11801',
       impactEn: 'Populates full E-103 ELV drawing sheet & SEC 06 BOQ.',
       impactEl: 'Δημιουργεί πλήρες σχέδιο E-103 Ασθενών & Ενότητα 06 BOQ.',
     },
@@ -478,8 +490,9 @@ export function BuildingSystemsPage({
       titleEn: 'Roof TV/SAT Antenna Mast & Coax Riser',
       titleEl: 'Κεραία TV/SAT Δώματος & Άνοδος 2×Ø25mm',
       descEn: 'UHF+Satellite roof mast, 2×Ø25 mm riser to 9U rack multiswitch & 10 mm² bonding.',
-      descEl: 'Ιστός κεραίας UHF+δορυφορικής δώματος, άνοδος 2×Ø25mm στο rack & γείωση 10mm².',
-      std: 'E-103 / E-202',
+      descEl: 'Ιστός κεραίας UHF+δορυφορικής δώματος, άνοδος 2×Ø25mm στο ερμάριο 9U & γείωση 10mm².',
+      stdEn: 'E-103 / E-202',
+      stdEl: 'E-103 / E-202',
       impactEn: 'Adds Roof TV/SAT Mast on E-202 Riser, ANT↑ on E-103 & SEC 06 BOQ item.',
       impactEl: 'Προσθέτει κεραία δώματος στο E-202 Κατακόρυφο, ANT↑ στο E-103 & BOQ.',
     },
@@ -489,8 +502,9 @@ export function BuildingSystemsPage({
       titleEn: 'Bathroom Heated Towel Rails (13A SFCU)',
       titleEl: 'Θερμαινόμενες Πετσετοκρεμάστρες Λουτρού (13A)',
       descEn: 'IP44 switched 13 A FCU outlet placed strictly outside BS 7671 Sec. 701 Zone 2.',
-      descEl: 'Ασφαλειοδιακόπτης 13 A SFCU (IP44) εκτός Ζώνης 2 λουτρού (BS 7671 Sec. 701).',
-      std: 'BS 7671 Sec 701',
+      descEl: 'Ασφαλειοδιακόπτης 13 A SFCU (IP44) εκτός Ζώνης 2 λουτρού (BS 7671 Τμ. 701).',
+      stdEn: 'BS 7671 Sec 701',
+      stdEl: 'BS 7671 Τμ. 701',
       impactEn: 'Adds TR badges on E-102, dedicated 16A RCBO heating circuit & BOQ line.',
       impactEl: 'Προσθέτει σύμβολα TR στο E-102, κύκλωμα RCBO 16A & γραμμή BOQ.',
     },
@@ -501,7 +515,8 @@ export function BuildingSystemsPage({
       titleEl: 'Ανίχνευση Καπνού & Θερμότητας (Grade D1)',
       descEn: 'Interlinked mains + battery optical smoke alarms & kitchen heat detector.',
       descEl: 'Διασυνδεδεμένοι ανιχνευτές καπνού & ανιχνευτής θερμότητας κουζίνας.',
-      std: 'BS 5839-6',
+      stdEn: 'BS 5839-6',
+      stdEl: 'BS 5839-6',
       impactEn: 'Adds SD/HD symbols on E-103 + dedicated 6A life-safety circuit.',
       impactEl: 'Προσθέτει ανιχνευτές SD/HD στο E-103 + κύκλωμα 6A.',
     },
@@ -511,8 +526,9 @@ export function BuildingSystemsPage({
       titleEn: 'Kitchen Fixed Appliances (FCUs & Cooker)',
       titleEl: 'Σταθερές Συσκευές Κουζίνας (Φούρνος/Εστία)',
       descEn: '32 A cooker control unit, dishwasher, fridge & extractor 13 A switched FCUs.',
-      descEl: 'Κύκλωμα κουζίνας 32 A και διακόπτες συσκευών 13 A με ασφάλεια.',
-      std: 'BS 7671',
+      descEl: 'Κύκλωμα κουζίνας 32 A και ασφαλειοδιακόπτες συσκευών 13 A (SFCU).',
+      stdEn: 'BS 7671',
+      stdEl: 'BS 7671',
       impactEn: 'Adds dedicated 32A cooker radial & kitchen appliance symbols on E-102.',
       impactEl: 'Προσθέτει κύκλωμα 32A κουζίνας & σύμβολα συσκευών στο E-102.',
     },
@@ -522,8 +538,9 @@ export function BuildingSystemsPage({
       titleEn: 'Domestic Water Pressure & Solar Pumps',
       titleEl: 'Πιεστικό Νερού & Κυκλοφορητής Ηλιακού',
       descEn: 'Dedicated IP55/DP spur for Cyprus roof water booster pump & immersion heater.',
-      descEl: 'Παροχή πιεστικού νερού και διακόπτη θερμοσίφωνα 20 A.',
-      std: 'Cyprus EAC',
+      descEl: 'Παροχή πιεστικού νερού και διπολικός διακόπτης θερμοσίφωνα 20 A.',
+      stdEn: 'Cyprus EAC',
+      stdEl: 'ΑΗΚ Κύπρου',
       impactEn: 'Adds water heater 20A DP switch + pressure pump FCU circuit.',
       impactEl: 'Προσθέτει κύκλωμα θερμοσίφωνα 20A & πιεστικού.',
     },
@@ -531,10 +548,11 @@ export function BuildingSystemsPage({
       id: 'briefGate',
       key: 'includeGateMotor',
       titleEn: 'Electric Driveway Gate Motor',
-      titleEl: 'Μοτέρ Ηλεκτρικής Πύλης Εισόδου',
+      titleEl: 'Μοτέρ Ηλεκτρικής Αυλόπορτας',
       descEn: 'Underground SWA feeder to driveway gate actuator & photocell safety loop.',
-      descEl: 'Υπόγειο καλώδιο SWA προς μηχανισμό αυλόπορτας & φωτοκύτταρα.',
-      std: 'E-104 Site',
+      descEl: 'Υπόγειο καλώδιο SWA προς μηχανισμό αυλόπορτας & φωτοκύτταρα ασφαλείας.',
+      stdEn: 'E-104 Site',
+      stdEl: 'E-104 Χωροταξικό',
       impactEn: 'Adds external armored feeder on E-104 Site Plan & BOQ.',
       impactEl: 'Προσθέτει υπόγεια παροχή στο E-104 Χωροταξικό & BOQ.',
     },
@@ -544,8 +562,9 @@ export function BuildingSystemsPage({
       titleEn: 'Architectural Wall Sconces',
       titleEl: 'Απλίκες Τοίχου (Αρχιτεκτονικός Φωτισμός)',
       descEn: 'Adds decorative wall-mounted luminaire points in living & master bedrooms.',
-      descEl: 'Προσθέτει σημεία επιτοίχιου φωτισμού σε σαλόνι & κυρίως υπνοδωμάτιο.',
-      std: 'E-101 Light',
+      descEl: 'Προσθέτει σημεία επιτοίχιου φωτισμού σε σαλόνι & κύριο υπνοδωμάτιο.',
+      stdEn: 'E-101 Light',
+      stdEl: 'E-101 Φωτισμός',
       impactEn: 'Places wall sconce symbols on E-101 Lighting & BOQ.',
       impactEl: 'Τοποθετεί απλίκες στο E-101 Φωτισμού & στο BOQ.',
     },
@@ -606,7 +625,7 @@ export function BuildingSystemsPage({
                 badge="E-201 / E-204"
                 description={
                   isEl
-                    ? 'Ατομικοί RCBO 30mA: Μια διαρροή ρίχνει μόνο 1 κύκλωμα (μέγιστη διαθεσιμότητα). ΔΔΕ ανά φάση (F-L1/L2/L3) + MCB: Οικονομικότερη λύση με 3 διακόπτες διαρροής ανά φάση.'
+                    ? 'Ατομικοί RCBO 30 mA: Ένα σφάλμα διαρροής απομονώνει μόνο 1 κύκλωμα (μέγιστη διαθεσιμότητα). ΔΔΕ ανά φάση (F-L1/L2/L3) + MCB: Οικονομικότερη λύση με 3 διακόπτες διαρροής ανά φάση.'
                     : 'Individual 30 mA RCBOs isolate faults to a single circuit (zero nuisance tripping across rooms). Grouped per-phase RCCBs (F-L1/L2/L3) + 1P MCBs reduce switchgear cost.'
                 }
                 impact={
@@ -642,7 +661,9 @@ export function BuildingSystemsPage({
         <section className="settings-card">
           <div className="settings-card-hdr">
             <h3>{isEl ? '2. Κλιματισμός, Θέρμανση, EV & Ύψος' : '2. HVAC, Space Heating, EV & Height'}</h3>
-            <span className="settings-card-tag mono">Sec 722 · IEC 62305</span>
+            <span className="settings-card-tag mono">
+              {isEl ? 'Τμ. 722 · IEC 62305' : 'Sec 722 · IEC 62305'}
+            </span>
           </div>
 
           <div className="setting-field">
@@ -650,10 +671,10 @@ export function BuildingSystemsPage({
               <span>{dict.hvacModeLabel}</span>
               <InfoBadge
                 title={isEl ? 'Σύστημα Κλιματισμού / Θέρμανσης' : 'HVAC / Heating & Cooling Topology'}
-                badge="Load Sizing"
+                badge={isEl ? 'Φορτία' : 'Load Sizing'}
                 description={
                   isEl
-                    ? 'Split A/C: Ανεξάρτητος απομονωτής 20A σε κάθε κύριο χώρο. VRV / Αντλία Θερμότητας: Τριφασική κεντρική παροχή + κυκλώματα FCU/ενδοδαπέδιας.'
+                    ? 'Split A/C: Ανεξάρτητος απομονωτής 20 A σε κάθε κύριο χώρο. VRV / Αντλία Θερμότητας: Τριφασική κεντρική παροχή + κυκλώματα FCU/ενδοδαπέδιας.'
                     : 'Split A/C places a dedicated 16A/20A circuit per room. VRV or Air-to-Water Heat Pump creates a 3-phase central outdoor feeder plus indoor FCU/UFH supplies.'
                 }
               />
@@ -666,21 +687,27 @@ export function BuildingSystemsPage({
                 onChange('hvacMode', e.target.value as EngineeringFormState['hvacMode'])
               }
             >
-              <option value="split_ac">Split A/C Units per Room</option>
-              <option value="vrv">VRV / VRF 3-Phase Central System</option>
-              <option value="heat_pump_ufh">Air-to-Water Heat Pump</option>
+              <option value="split_ac">
+                {isEl ? 'Μονάδες Split A/C ανά Χώρο' : 'Split A/C Units per Room'}
+              </option>
+              <option value="vrv">
+                {isEl ? 'Κεντρικό Τριφασικό Σύστημα VRV / VRF' : 'VRV / VRF 3-Phase Central System'}
+              </option>
+              <option value="heat_pump_ufh">
+                {isEl ? 'Αντλία Θερμότητας Αέρα-Νερού (Ενδοδαπέδια)' : 'Air-to-Water Heat Pump'}
+              </option>
             </select>
           </div>
 
           <div className="setting-field">
             <label className="field-label field-label-info" htmlFor="heatingProvSel">
-              <span>{isEl ? 'Πρόνοια Θέρμανσης Χώρων (Θέρμανση)' : 'Space Heating Provision (Thermasis)'}</span>
+              <span>{isEl ? 'Πρόνοια Θέρμανσης Χώρων' : 'Space Heating Provision (Thermasis)'}</span>
               <InfoBadge
                 title={isEl ? 'Διακόπτες Θέρμανσης 20A DP / Λέβητας' : 'Cyprus Space Heating Provision'}
                 badge="HTR / BLR"
                 description={
                   isEl
-                    ? 'Ηλεκτρικά Σώματα (20A DP): Τοποθετεί διπολικούς διακόπτες θέρμανσης 20A (HTR, H=+450mm) σε σαλόνι & υπνοδωμάτια σε ανεξάρτητα κυκλώματα RCBO 2.5mm². Κεντρικός Λέβητας: Αποζεύκτης λέβητα 20A (BLR) + θερμοστάτες χώρου (T).'
+                    ? 'Ηλεκτρικά Σώματα (20A DP): Τοποθετεί διπολικούς διακόπτες θέρμανσης 20A (HTR, H=+450 mm) σε σαλόνι & υπνοδωμάτια σε ανεξάρτητα κυκλώματα RCBO 2.5 mm². Κεντρικός Λέβητας: Απομονωτής λέβητα 20A (BLR) + θερμοστάτες χώρου (T).'
                     : 'Electric Heaters (20A DP): Places 20A DP heater switches with neon (HTR, H=+450mm) in living & bedrooms on dedicated 2.5mm² RCBO circuits. Central Boiler: 20A DP Boiler Isolator (BLR) + Room Thermostats (T).'
                 }
               />
@@ -708,7 +735,7 @@ export function BuildingSystemsPage({
               </option>
               <option value="none">
                 {isEl
-                  ? 'Καμία (Μόνο A/C ή Αντλία Θερμότητας UFH)'
+                  ? 'Καμία (Μόνο A/C ή Αντλία Θερμότητας)'
                   : 'None (Split A/C or Heat Pump UFH Only)'}
               </option>
             </select>
@@ -734,7 +761,7 @@ export function BuildingSystemsPage({
                 <span>{dict.evKwLabel}</span>
                 <InfoBadge
                   title={isEl ? 'Φορτιστής EV (kW)' : 'EV Charger Wallbox (kW)'}
-                  badge="BS 7671 Sec 722"
+                  badge={isEl ? 'BS 7671 Τμ. 722' : 'BS 7671 Sec 722'}
                   description={
                     isEl
                       ? '7.4 kW (Μονοφασικός 32A) ή 11/22 kW (Τριφασικός 16A/32A). Προσθέτει αυτόματα προστασία Τύπου A + 6 mA DC RDC-DD.'
@@ -800,7 +827,7 @@ export function BuildingSystemsPage({
           <div className="settings-card-hdr">
             <h3>{isEl ? '3. Πρόσθετα Συστήματα & Εγκαταστάσεις' : '3. Additional Systems & Sub-Installations'}</h3>
             <span className="settings-card-tag mono">
-              {isEl ? 'Κλικ για ενεργοποίηση / αφαίρεση' : 'Hover any option for standard details'}
+              {isEl ? 'Κλικ για ενεργοποίηση / απενεργοποίηση' : 'Hover any option for standard details'}
             </span>
           </div>
 
@@ -809,7 +836,7 @@ export function BuildingSystemsPage({
               <RichTooltip
                 key={t.id}
                 title={isEl ? t.titleEl : t.titleEn}
-                badge={t.std}
+                badge={isEl ? t.stdEl : t.stdEn}
                 description={isEl ? t.descEl : t.descEn}
                 impact={isEl ? t.impactEl : t.impactEn}
               >
@@ -903,7 +930,7 @@ export function EacFormBrandingPage({
         <section className="settings-card">
           <div className="settings-card-hdr">
             <h3>{isEl ? '1. Στοιχεία Υποστατικού & Παροχής ΑΗΚ' : '1. Premises & EAC Service Connection'}</h3>
-            <span className="settings-card-tag mono">HMY 58.18-1</span>
+            <span className="settings-card-tag mono">{isEl ? 'Η.Μ.Υ. 58.18-1' : 'HMY 58.18-1'}</span>
           </div>
 
           <div className="row2">
@@ -914,7 +941,7 @@ export function EacFormBrandingPage({
               <input
                 id="eacDistrict"
                 className="input"
-                placeholder="Paphos / Limassol / Nicosia"
+                placeholder={isEl ? 'Πάφος / Λεμεσός / Λευκωσία' : 'Paphos / Limassol / Nicosia'}
                 value={form.eacDistrict}
                 onChange={(e) => onChange('eacDistrict', e.target.value)}
               />
@@ -926,7 +953,7 @@ export function EacFormBrandingPage({
               <input
                 id="eacMunicipality"
                 className="input"
-                placeholder="Peyia / Strovolos"
+                placeholder={isEl ? 'Πέγεια / Στρόβολος' : 'Peyia / Strovolos'}
                 value={form.eacMunicipality}
                 onChange={(e) => onChange('eacMunicipality', e.target.value)}
               />
@@ -953,7 +980,7 @@ export function EacFormBrandingPage({
                   badge="IEC 62305 · SPD"
                   description={
                     isEl
-                      ? 'Η εναέρια παροχή (Overhead) ενεργοποιεί αυτόματα υποχρεωτικό απαγωγέα υπερτάσεων SPD Τύπου 1+2 στον κεντρικό πίνακα (E-201 / E-204 / BOQ).'
+                      ? 'Η εναέρια παροχή ενεργοποιεί αυτόματα υποχρεωτική συσκευή προστασίας από υπέρταση SPD Τύπου 1+2 στον κεντρικό πίνακα (E-201 / E-204 / BOQ).'
                       : 'Selecting Overhead Service automatically upgrades incoming surge protection to combined Type 1+2 SPD across SLD, Board Designs & BOQ.'
                   }
                 />
@@ -966,8 +993,10 @@ export function EacFormBrandingPage({
                   onChange('eacSupplyConn', e.target.value as EngineeringFormState['eacSupplyConn'])
                 }
               >
-                <option value="underground">Underground Cable</option>
-                <option value="overhead">Overhead Service (Type 1+2 SPD)</option>
+                <option value="underground">{isEl ? 'Υπόγειο Καλώδιο' : 'Underground Cable'}</option>
+                <option value="overhead">
+                  {isEl ? 'Εναέρια Παροχή (SPD Τύπου 1+2)' : 'Overhead Service (Type 1+2 SPD)'}
+                </option>
               </select>
             </div>
           </div>
@@ -977,7 +1006,9 @@ export function EacFormBrandingPage({
         <section className="settings-card">
           <div className="settings-card-hdr">
             <h3>{isEl ? '2. Μελετητής ΕΤΕΚ & Μετρήσεις Ελέγχου' : '2. ETEK Firm Stamp & Part 6 Tests'}</h3>
-            <span className="settings-card-tag mono">BS 7671 Part 6</span>
+            <span className="settings-card-tag mono">
+              {isEl ? 'BS 7671 Μέρος 6' : 'BS 7671 Part 6'}
+            </span>
           </div>
 
           <div className="setting-field">
@@ -987,7 +1018,11 @@ export function EacFormBrandingPage({
             <input
               id="firmNameInput"
               className="input"
-              placeholder="e.g. Cyprus Electrical Consultants Ltd"
+              placeholder={
+                isEl
+                  ? 'π.χ. Ηλεκτρολογικές Μελέτες Κύπρου Λτδ'
+                  : 'e.g. Cyprus Electrical Consultants Ltd'
+              }
               value={form.firmName}
               onChange={(e) => onChange('firmName', e.target.value)}
             />

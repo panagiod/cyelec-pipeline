@@ -2,6 +2,13 @@ import { useEffect, useState } from 'react'
 import { knowledgeRoomApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import {
+  formatDeviceType,
+  formatFloorName,
+  formatReviewFlagMessage,
+  formatRoomType,
+  formatSeverity,
+} from '../i18n/labels'
+import {
   ALL_ROOM_TYPES,
   type AuthSession,
   type CadOverridesState,
@@ -129,11 +136,11 @@ export function PropertyInspector({
             </li>
             <li>
               <strong>{isEl ? '3. Έλεγχος Κατόψεων CAD' : '3. Inspect & Edit Floorplans'}</strong>
-              <span>E-100..E-104 & 2D Lux Heatmap</span>
+              <span>{isEl ? 'E-100..E-104 & Χάρτης Φωτισμού 2D' : 'E-100..E-104 & 2D Lux Heatmap'}</span>
             </li>
             <li>
               <strong>{isEl ? '4. Πίνακες, BOQ & ZIP' : '4. Verify & Export EAC ZIP'}</strong>
-              <span>E-201..E-301, BOQ & HMY 58.18-1</span>
+              <span>{isEl ? 'E-201..E-301, BOQ & Η.Μ.Υ. 58.18-1' : 'E-201..E-301, BOQ & HMY 58.18-1'}</span>
             </li>
           </ol>
           <button
@@ -150,7 +157,7 @@ export function PropertyInspector({
               className="btn btn-secondary btn-xs"
               onClick={onNavigateToSetup}
             >
-              {isEl ? 'Διαχείριση Αρχείων & Layers' : 'Manage Files & Layers'}
+              {isEl ? 'Διαχείριση Αρχείων & Επιπέδων CAD' : 'Manage Files & Layers'}
             </button>
           )}
         </div>
@@ -178,7 +185,7 @@ export function PropertyInspector({
         <div className="insp-top-row">
           <div>
             <div className="insp-kicker">
-              ROOM · {selectedRoom.id} · {selectedRoom.floor}
+              {isEl ? 'ΧΩΡΟΣ' : 'ROOM'} · {selectedRoom.id} · {formatFloorName(selectedRoom.floor, isEl)}
             </div>
             <h3 className="insp-title">{selectedRoom.raw_label}</h3>
           </div>
@@ -193,21 +200,29 @@ export function PropertyInspector({
 
         <div className="insp-kv-grid">
           <div className="insp-kv">
-            <span>Area</span>
+            <span>{isEl ? 'Εμβαδόν' : 'Area'}</span>
             <strong className="mono">{selectedRoom.area_m2.toFixed(1)} m²</strong>
           </div>
           <div className="insp-kv">
-            <span>Devices</span>
-            <strong className="mono">{roomDevices.length} pts</strong>
+            <span>{isEl ? 'Σημεία' : 'Devices'}</span>
+            <strong className="mono">
+              {roomDevices.length} {isEl ? 'σημ.' : 'pts'}
+            </strong>
           </div>
           <div className="insp-kv">
-            <span>Zone</span>
+            <span>{isEl ? 'Ζώνη' : 'Zone'}</span>
             <strong>
               {selectedRoom.is_wet_room
-                ? 'Wet (Sec 701)'
+                ? isEl
+                  ? 'Υγρός (Τμ. 701)'
+                  : 'Wet (Sec 701)'
                 : selectedRoom.is_outdoor
-                  ? 'Outdoor (IP65)'
-                  : 'Dry Indoor'}
+                  ? isEl
+                    ? 'Εξωτερικός (IP65)'
+                    : 'Outdoor (IP65)'
+                  : isEl
+                    ? 'Ξηρός Εσωτερικός'
+                    : 'Dry Indoor'}
             </strong>
           </div>
         </div>
@@ -230,7 +245,7 @@ export function PropertyInspector({
           >
             {ALL_ROOM_TYPES.map((rt) => (
               <option key={rt} value={rt}>
-                {rt.replace(/_/g, ' ')}
+                {formatRoomType(rt, isEl)}
               </option>
             ))}
           </select>
@@ -261,9 +276,9 @@ export function PropertyInspector({
         {lumen && (
           <div className="insp-card">
             <div className="insp-card-hdr">
-              <span>EN 12464-1 Photometrics</span>
+              <span>{isEl ? 'Φωτοτεχνία EN 12464-1' : 'EN 12464-1 Photometrics'}</span>
               <span className={`badge ${lumen.compliant ? 'b-pass' : 'b-warn'}`}>
-                {lumen.compliant ? 'PASS' : 'CHECK'}
+                {lumen.compliant ? (isEl ? 'ΕΓΚΡΙΤΟ' : 'PASS') : isEl ? 'ΕΛΕΓΧΟΣ' : 'CHECK'}
               </span>
             </div>
             <div className="insp-kv-grid">
@@ -272,7 +287,7 @@ export function PropertyInspector({
                 <strong className="mono">{Math.round(lumen.achieved_lux)} lx</strong>
               </div>
               <div className="insp-kv">
-                <span>Target</span>
+                <span>{isEl ? 'Στόχος' : 'Target'}</span>
                 <strong className="mono">{lumen.target_lux} lx</strong>
               </div>
               <div className="insp-kv">
@@ -293,14 +308,24 @@ export function PropertyInspector({
               <span>{dict.kbRoomProvisions}</span>
             </div>
             <div className="insp-kb-metrics">
-              <span>Target: {roomKb.provision.target_lux} lx (CRI ≥ {roomKb.provision.cri_min})</span>
               <span>
-                Res Sockets: {roomKb.provision.socket_res_min}–{roomKb.provision.socket_res_max}
+                {isEl ? 'Στόχος' : 'Target'}: {roomKb.provision.target_lux} lx (CRI ≥{' '}
+                {roomKb.provision.cri_min})
               </span>
-              <span>Fire: {roomKb.provision.fire_detector_type}</span>
-              <span>Emergency: {roomKb.provision.emergency_luminaire_mode}</span>
+              <span>
+                {isEl ? 'Ρευματοδότες' : 'Res Sockets'}: {roomKb.provision.socket_res_min}–
+                {roomKb.provision.socket_res_max}
+              </span>
+              <span>
+                {isEl ? 'Πυρανίχνευση' : 'Fire'}: {roomKb.provision.fire_detector_type}
+              </span>
+              <span>
+                {isEl ? 'Ασφαλείας' : 'Emergency'}: {roomKb.provision.emergency_luminaire_mode}
+              </span>
               {roomKb.provision.shaver_socket_required && (
-                <span className="badge b-info">Shaver SHV Required</span>
+                <span className="badge b-info">
+                  {isEl ? 'Απαιτείται Ξυριστική SHV' : 'Shaver SHV Required'}
+                </span>
               )}
             </div>
             <div className="kb-ref-tags" style={{ marginTop: '6px' }}>
@@ -329,9 +354,9 @@ export function PropertyInspector({
               >
                 <span>
                   <strong>{d.label}</strong>
-                  <small>{d.device_type.replace(/_/g, ' ')}</small>
+                  <small>{formatDeviceType(d.device_type, isEl)}</small>
                 </span>
-                <span className="mono">{d.circuit_id ?? 'ELV'}</span>
+                <span className="mono">{d.circuit_id ?? (isEl ? 'ΑΣΘ.' : 'ELV')}</span>
               </button>
             ))}
           </div>
@@ -348,7 +373,9 @@ export function PropertyInspector({
       return (
         <div className="inspector-body" id="propertyInspector">
           <div className="insp-hdr">{dict.inspectorTitle}</div>
-          <p className="insp-muted">Device was removed or refreshed.</p>
+          <p className="insp-muted">
+            {isEl ? 'Η συσκευή αφαιρέθηκε ή ανανεώθηκε.' : 'Device was removed or refreshed.'}
+          </p>
         </div>
       )
     }
@@ -368,7 +395,8 @@ export function PropertyInspector({
         <div className="insp-top-row">
           <div>
             <div className="insp-kicker">
-              DEVICE · {devId} {custom ? '(CUSTOM)' : ''}
+              {isEl ? 'ΣΥΣΚΕΥΗ' : 'DEVICE'} · {devId}{' '}
+              {custom ? (isEl ? '(ΠΡΟΣΘΗΚΗ)' : '(CUSTOM)') : ''}
             </div>
             <h3 className="insp-title">{devLabel}</h3>
           </div>
@@ -383,11 +411,11 @@ export function PropertyInspector({
 
         <div className="insp-kv-grid">
           <div className="insp-kv">
-            <span>Type</span>
-            <strong>{devType.replace(/_/g, ' ')}</strong>
+            <span>{isEl ? 'Τύπος' : 'Type'}</span>
+            <strong>{formatDeviceType(devType, isEl)}</strong>
           </div>
           <div className="insp-kv">
-            <span>AFFL</span>
+            <span>{isEl ? 'Ύψος (ΔΑΠ.)' : 'AFFL'}</span>
             <strong className="mono">
               +{(placed?.mounting_height_mm ?? custom?.mounting_height_mm ?? 1200).toFixed(0)} mm
             </strong>
@@ -397,7 +425,7 @@ export function PropertyInspector({
             <strong className="mono">{placed?.ip_rating ?? 'IP20'}</strong>
           </div>
           <div className="insp-kv">
-            <span>Coords (mm)</span>
+            <span>{isEl ? 'Συντεταγμένες (mm)' : 'Coords (mm)'}</span>
             <strong className="mono">
               {Math.round(xMm)}, {Math.round(yMm)}
             </strong>
@@ -411,7 +439,7 @@ export function PropertyInspector({
             onClick={() => onSelect({ kind: 'room', roomId: roomObj.id })}
           >
             <span>
-              Room: <strong>{roomObj.raw_label}</strong> ({roomObj.floor})
+              {isEl ? 'Χώρος:' : 'Room:'} <strong>{roomObj.raw_label}</strong> ({roomObj.floor})
             </span>
             <span>→</span>
           </button>
@@ -430,7 +458,7 @@ export function PropertyInspector({
               onReassignDeviceCircuit(devId, val || null)
             }}
           >
-            <option value="">Auto-assign</option>
+            <option value="">{isEl ? 'Αυτόματη ανάθεση' : 'Auto-assign'}</option>
             {design.circuits.map((c) => (
               <option key={c.spec.circuit_id} value={c.spec.circuit_id}>
                 {c.spec.circuit_id} ({c.phase}) — {c.spec.description}
@@ -471,7 +499,7 @@ export function PropertyInspector({
             className="btn btn-secondary btn-xs"
             onClick={() => onSelect({ kind: 'circuit', circuitId: effCircuit })}
           >
-            Inspect Circuit {effCircuit} →
+            {isEl ? `Έλεγχος Κυκλώματος ${effCircuit} →` : `Inspect Circuit ${effCircuit} →`}
           </button>
         )}
       </div>
@@ -485,21 +513,29 @@ export function PropertyInspector({
       return (
         <div className="inspector-body" id="propertyInspector">
           <div className="insp-hdr">{dict.inspectorTitle}</div>
-          <p className="insp-muted">Circuit not found in latest solve.</p>
+          <p className="insp-muted">
+            {isEl
+              ? 'Το κύκλωμα δεν βρέθηκε στον τελευταίο υπολογισμό.'
+              : 'Circuit not found in latest solve.'}
+          </p>
         </div>
       )
     }
     const cid = circ.spec.circuit_id
     const draft = overrides.circuitOverrides[cid] ?? {}
     const boundDevices = spatial.devices.filter((d) => d.circuit_id === cid)
+    const topoLabel = isEl
+      ? circ.spec.topology === 'ring_final'
+        ? 'ΔΑΚΤΥΛΙΟΣ'
+        : 'ΑΚΤΙΝΙΚΟ'
+      : (circ.spec.topology ?? 'radial').toUpperCase()
 
     return (
       <div className="inspector-body" id="propertyInspector" data-inspector-kind="circuit">
         <div className="insp-top-row">
           <div>
             <div className="insp-kicker">
-              {circ.spec.board_id ?? 'DB1'} · {circ.board_way_ref || cid} ·{' '}
-              {(circ.spec.topology ?? 'radial').toUpperCase()}
+              {circ.spec.board_id ?? 'DB1'} · {circ.board_way_ref || cid} · {topoLabel}
             </div>
             <h3 className="insp-title">
               {cid} — {circ.spec.description}
@@ -518,55 +554,71 @@ export function PropertyInspector({
           <div className="insp-card-hdr">
             <span>{dict.circuitCalcHdr}</span>
             <span className={`badge ${circ.overall_pass ? 'b-pass' : 'b-fail'}`}>
-              {circ.overall_pass ? 'COMPLIANT' : 'NON-COMPLIANT'}
+              {circ.overall_pass
+                ? isEl
+                  ? 'ΣΥΜΜΟΡΦΩΝΕΤΑΙ'
+                  : 'COMPLIANT'
+                : isEl
+                  ? 'ΑΠΑΙΤΕΙ ΕΛΕΓΧΟ'
+                  : 'NON-COMPLIANT'}
             </span>
           </div>
 
           <div className="calc-row">
-            <span>Design Ib / Breaker In</span>
+            <span>{isEl ? 'Ρεύμα Ib / Ασφάλεια In' : 'Design Ib / Breaker In'}</span>
             <strong className="mono">
-              {circ.spec.design_current_ib_a.toFixed(2)} A / {circ.breaker_in_a} A Type{' '}
-              {circ.breaker_curve}
+              {circ.spec.design_current_ib_a.toFixed(2)} A / {circ.breaker_in_a} A{' '}
+              {isEl ? 'Τύπου' : 'Type'} {circ.breaker_curve}
             </strong>
           </div>
           <div className="calc-row">
-            <span>Cable / CPC / Conduit</span>
+            <span>{isEl ? 'Καλώδιο / CPC / Σωλήνα' : 'Cable / CPC / Conduit'}</span>
             <strong className="mono">
               {circ.cable_mm2}/{circ.cpc_mm2} mm² · {circ.recommended_containment ?? '20mm PVC'}
             </strong>
           </div>
           <div className="calc-row">
-            <span>Derating (Ca·Cg·Ci)</span>
+            <span>{isEl ? 'Συντελεστές (Ca·Cg·Ci)' : 'Derating (Ca·Cg·Ci)'}</span>
             <strong className="mono">
               {(circ.ca ?? 1).toFixed(2)} · {(circ.cg ?? 1).toFixed(2)} ·{' '}
               {(circ.ci ?? 1).toFixed(2)}
             </strong>
           </div>
           <div className="calc-row">
-            <span>Iz_derated ≥ Iz_req</span>
+            <span>{isEl ? 'Αντοχή Iz_eff ≥ Iz_req' : 'Iz_derated ≥ Iz_req'}</span>
             <strong className={`mono ${circ.thermal_pass === false ? 'txt-err' : 'txt-ok'}`}>
               {circ.iz_derated_a.toFixed(1)} A ≥ {circ.required_iz_a.toFixed(1)} A
             </strong>
           </div>
           <div className="calc-row">
-            <span>Voltage Drop (L={circ.spec.length_m.toFixed(1)}m)</span>
+            <span>
+              {isEl ? 'Πτώση Τάσης' : 'Voltage Drop'} (L={circ.spec.length_m.toFixed(1)}m)
+            </span>
             <strong className={`mono ${circ.voltage_drop_pass === false ? 'txt-err' : 'txt-ok'}`}>
               {circ.voltage_drop_pct.toFixed(2)}% (≤ {circ.spec.vd_limit_pct ?? 5}%)
             </strong>
           </div>
           <div className="calc-row">
             <span>
-              {circ.earth_fault_method === 'TT_RCD' ? 'TT Touch Voltage' : 'Earth Loop Zs'}
+              {circ.earth_fault_method === 'TT_RCD'
+                ? isEl
+                  ? 'Τάση Επαφής TT'
+                  : 'TT Touch Voltage'
+                : isEl
+                  ? 'Βρόχος Σφάλματος Zs'
+                  : 'Earth Loop Zs'}
             </span>
             <strong className={`mono ${circ.earth_fault_pass === false ? 'txt-err' : 'txt-ok'}`}>
-              {circ.earth_fault_method === 'TT_RCD' && circ.tt_touch_voltage_v !== undefined && circ.tt_touch_voltage_v !== null
+              {circ.earth_fault_method === 'TT_RCD' &&
+              circ.tt_touch_voltage_v !== undefined &&
+              circ.tt_touch_voltage_v !== null
                 ? `${circ.tt_touch_voltage_v.toFixed(1)} V ≤ 50 V`
                 : `${(circ.zs_ohm ?? 0).toFixed(2)} Ω ≤ ${(circ.zs_max_ohm ?? 0).toFixed(2)} Ω`}
             </strong>
           </div>
           {circ.cpc_min_mm2 !== undefined && (
             <div className="calc-row">
-              <span>Adiabatic CPC S_min</span>
+              <span>{isEl ? 'Αδιαβατικό CPC S_min' : 'Adiabatic CPC S_min'}</span>
               <strong className="mono">
                 {circ.cpc_min_mm2.toFixed(2)} mm² ≤ {circ.cpc_mm2} mm²
               </strong>
@@ -582,7 +634,7 @@ export function PropertyInspector({
           <div className="row2">
             <div>
               <label className="field-label" htmlFor="inspCircPhase">
-                Phase
+                {isEl ? 'Φάση' : 'Phase'}
               </label>
               <select
                 id="inspCircPhase"
@@ -611,7 +663,7 @@ export function PropertyInspector({
             </div>
             <div>
               <label className="field-label" htmlFor="inspCircCg">
-                Grouping Cg
+                {isEl ? 'Ομαδοποίηση Cg' : 'Grouping Cg'}
               </label>
               <input
                 id="inspCircCg"
@@ -635,7 +687,7 @@ export function PropertyInspector({
           <div className="row2">
             <div>
               <label className="field-label" htmlFor="inspCircBreaker">
-                Breaker In (A)
+                {isEl ? 'Ασφάλεια In (A)' : 'Breaker In (A)'}
               </label>
               <select
                 id="inspCircBreaker"
@@ -647,7 +699,9 @@ export function PropertyInspector({
                   })
                 }
               >
-                <option value="">Auto ({circ.breaker_in_a}A)</option>
+                <option value="">
+                  {isEl ? `Αυτόματο (${circ.breaker_in_a}A)` : `Auto (${circ.breaker_in_a}A)`}
+                </option>
                 {STANDARD_BREAKERS.map((a) => (
                   <option key={a} value={a}>
                     {a} A
@@ -657,7 +711,7 @@ export function PropertyInspector({
             </div>
             <div>
               <label className="field-label" htmlFor="inspCircCurve">
-                Curve
+                {isEl ? 'Καμπύλη' : 'Curve'}
               </label>
               <select
                 id="inspCircCurve"
@@ -669,10 +723,12 @@ export function PropertyInspector({
                   })
                 }
               >
-                <option value="">Auto ({circ.breaker_curve})</option>
-                <option value="B">Type B</option>
-                <option value="C">Type C</option>
-                <option value="D">Type D</option>
+                <option value="">
+                  {isEl ? `Αυτόματο (${circ.breaker_curve})` : `Auto (${circ.breaker_curve})`}
+                </option>
+                <option value="B">{isEl ? 'Τύπος B' : 'Type B'}</option>
+                <option value="C">{isEl ? 'Τύπος C' : 'Type C'}</option>
+                <option value="D">{isEl ? 'Τύπος D' : 'Type D'}</option>
               </select>
             </div>
           </div>
@@ -680,7 +736,7 @@ export function PropertyInspector({
           <div className="row2">
             <div>
               <label className="field-label" htmlFor="inspCircCable">
-                Cable (mm²)
+                {isEl ? 'Καλώδιο (mm²)' : 'Cable (mm²)'}
               </label>
               <select
                 id="inspCircCable"
@@ -692,7 +748,9 @@ export function PropertyInspector({
                   })
                 }
               >
-                <option value="">Auto ({circ.cable_mm2}mm²)</option>
+                <option value="">
+                  {isEl ? `Αυτόματο (${circ.cable_mm2}mm²)` : `Auto (${circ.cable_mm2}mm²)`}
+                </option>
                 {STANDARD_CABLES.map((mm2) => (
                   <option key={mm2} value={mm2}>
                     {mm2} mm²
@@ -702,7 +760,7 @@ export function PropertyInspector({
             </div>
             <div>
               <label className="field-label" htmlFor="inspCircLen">
-                Length (m)
+                {isEl ? 'Μήκος (m)' : 'Length (m)'}
               </label>
               <input
                 id="inspCircLen"
@@ -743,7 +801,9 @@ export function PropertyInspector({
         {boundDevices.length > 0 && (
           <div className="insp-card">
             <div className="insp-card-hdr">
-              <span>Connected Devices ({boundDevices.length})</span>
+              <span>
+                {isEl ? 'Συνδεδεμένες Συσκευές' : 'Connected Devices'} ({boundDevices.length})
+              </span>
             </div>
             <div className="insp-device-list">
               {boundDevices.slice(0, 12).map((d) => (
@@ -774,7 +834,10 @@ export function PropertyInspector({
       <div className="inspector-body" id="propertyInspector" data-inspector-kind="board">
         <div className="insp-top-row">
           <div>
-            <div className="insp-kicker">DISTRIBUTION BOARD · {board?.floor ?? 'GF'}</div>
+            <div className="insp-kicker">
+              {isEl ? 'ΠΙΝΑΚΑΣ ΔΙΑΝΟΜΗΣ' : 'DISTRIBUTION BOARD'} ·{' '}
+              {formatFloorName(board?.floor ?? 'GF', isEl)}
+            </div>
             <h3 className="insp-title">{selection.boardId}</h3>
           </div>
           <button
@@ -789,25 +852,25 @@ export function PropertyInspector({
           <div className="insp-card">
             <div className="insp-kv-grid">
               <div className="insp-kv">
-                <span>DIN Modules</span>
+                <span>{isEl ? 'Θέσεις DIN' : 'DIN Modules'}</span>
                 <strong className="mono">
                   {board.total_modules_used}/{board.total_modules_capacity}M
                 </strong>
               </div>
               <div className="insp-kv">
-                <span>Spare</span>
+                <span>{isEl ? 'Εφεδρεία' : 'Spare'}</span>
                 <strong className="mono">{board.spare_pct.toFixed(0)}%</strong>
               </div>
               <div className="insp-kv">
-                <span>Thermal</span>
+                <span>{isEl ? 'Θερμικός Έλεγχος' : 'Thermal'}</span>
                 <span className={`badge ${board.thermal_pass ? 'b-pass' : 'b-fail'}`}>
-                  {board.thermal_pass ? 'PASS' : 'CHECK'}
+                  {board.thermal_pass ? (isEl ? 'ΕΓΚΡΙΤΟ' : 'PASS') : isEl ? 'ΕΛΕΓΧΟΣ' : 'CHECK'}
                 </span>
               </div>
               <div className="insp-kv">
-                <span>Selectivity</span>
+                <span>{isEl ? 'Επιλεκτικότητα' : 'Selectivity'}</span>
                 <span className={`badge ${board.selectivity_pass ? 'b-pass' : 'b-warn'}`}>
-                  {board.selectivity_pass ? 'PASS' : 'CHECK'}
+                  {board.selectivity_pass ? (isEl ? 'ΕΓΚΡΙΤΟ' : 'PASS') : isEl ? 'ΕΛΕΓΧΟΣ' : 'CHECK'}
                 </span>
               </div>
             </div>
@@ -820,7 +883,9 @@ export function PropertyInspector({
         )}
         <div className="insp-card">
           <div className="insp-card-hdr">
-            <span>Outgoing Circuits ({boardCircuits.length})</span>
+            <span>
+              {isEl ? 'Κυκλώματα Πίνακα' : 'Outgoing Circuits'} ({boardCircuits.length})
+            </span>
           </div>
           <div className="insp-device-list">
             {boardCircuits.map((c) => (
@@ -867,19 +932,19 @@ export function PropertyInspector({
 
       <div className="insp-kv-grid">
         <div className="insp-kv">
-          <span>Rooms</span>
+          <span>{isEl ? 'Χώροι' : 'Rooms'}</span>
           <strong className="mono">{design.building.rooms.length}</strong>
         </div>
         <div className="insp-kv">
-          <span>Devices</span>
+          <span>{isEl ? 'Σημεία' : 'Devices'}</span>
           <strong className="mono">{spatial.devices.length}</strong>
         </div>
         <div className="insp-kv">
-          <span>Circuits</span>
+          <span>{isEl ? 'Κυκλώματα' : 'Circuits'}</span>
           <strong className="mono">{design.circuits.length}</strong>
         </div>
         <div className="insp-kv">
-          <span>Lux Pass</span>
+          <span>{isEl ? 'Φωτισμός (Lux)' : 'Lux Pass'}</span>
           <strong className="mono">
             {luxOk}/{luxTot}
           </strong>
@@ -928,7 +993,8 @@ export function PropertyInspector({
                   <div className="insp-board-top">
                     <strong>{b.board_id}</strong>
                     <span className="mono">
-                      {b.total_modules_used}/{b.total_modules_capacity}M ({b.spare_pct.toFixed(0)}% spare)
+                      {b.total_modules_used}/{b.total_modules_capacity}M ({b.spare_pct.toFixed(0)}%{' '}
+                      {isEl ? 'εφεδρ.' : 'spare'})
                     </span>
                   </div>
                   <div className="phase-track">
@@ -951,7 +1017,9 @@ export function PropertyInspector({
         <div className="insp-card">
           <div className="insp-card-hdr">
             <span>
-              Active Review Flags ({blockers.length}B / {warnings.length}W)
+              {isEl
+                ? `Ενεργές Επισημάνσεις (${blockers.length}Κ / ${warnings.length}Π)`
+                : `Active Review Flags (${blockers.length}B / ${warnings.length}W)`}
             </span>
           </div>
           <div className="insp-flag-list">
@@ -959,11 +1027,11 @@ export function PropertyInspector({
               <div key={`${fl.code}-${i}`} className="insp-flag-item">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                   <span className={`badge ${fl.severity === 'blocker' ? 'b-fail' : 'b-warn'}`}>
-                    {fl.severity}
+                    {formatSeverity(fl.severity, isEl)}
                   </span>
                   <strong style={{ fontSize: '11px' }}>{fl.code}</strong>
                 </div>
-                <p>{fl.message}</p>
+                <p>{formatReviewFlagMessage(fl.code, fl.message, isEl)}</p>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   {fl.circuit_id && (
                     <button
@@ -973,7 +1041,7 @@ export function PropertyInspector({
                         onSelect({ kind: 'circuit', circuitId: fl.circuit_id as string })
                       }
                     >
-                      Inspect {fl.circuit_id}
+                      {isEl ? `Έλεγχος ${fl.circuit_id}` : `Inspect ${fl.circuit_id}`}
                     </button>
                   )}
                   <button
@@ -985,7 +1053,7 @@ export function PropertyInspector({
                       )
                     }
                   >
-                    KB Lookup
+                    {isEl ? 'Κανονισμοί' : 'KB Lookup'}
                   </button>
                 </div>
               </div>

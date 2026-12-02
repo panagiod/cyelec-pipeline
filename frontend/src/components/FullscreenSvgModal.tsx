@@ -1,12 +1,19 @@
 import { useState } from 'react'
 
 interface FullscreenSvgModalProps {
+  uiLang?: 'en' | 'el'
   title: string
   svgMarkup: string | null
   onClose: () => void
 }
 
-export function FullscreenSvgModal({ title, svgMarkup, onClose }: FullscreenSvgModalProps) {
+export function FullscreenSvgModal({
+  uiLang = 'en',
+  title,
+  svgMarkup,
+  onClose,
+}: FullscreenSvgModalProps) {
+  const isEl = uiLang === 'el'
   const [zoomPct, setZoomPct] = useState<number>(100)
   if (!svgMarkup) return null
 
@@ -37,6 +44,7 @@ export function FullscreenSvgModal({ title, svgMarkup, onClose }: FullscreenSvgM
             <button
               type="button"
               className="btn btn-secondary btn-xs"
+              title={isEl ? 'Σμίκρυνση' : 'Zoom Out'}
               onClick={() => setZoomPct((z) => Math.max(50, z - 25))}
             >
               −
@@ -45,6 +53,7 @@ export function FullscreenSvgModal({ title, svgMarkup, onClose }: FullscreenSvgM
             <button
               type="button"
               className="btn btn-secondary btn-xs"
+              title={isEl ? 'Μεγέθυνση' : 'Zoom In'}
               onClick={() => setZoomPct((z) => Math.min(350, z + 25))}
             >
               +
@@ -54,13 +63,13 @@ export function FullscreenSvgModal({ title, svgMarkup, onClose }: FullscreenSvgM
               className="btn btn-secondary btn-xs"
               onClick={() => setZoomPct(100)}
             >
-              Fit
+              {isEl ? 'Προσαρμογή' : 'Fit'}
             </button>
             <button type="button" className="btn btn-secondary btn-xs" onClick={saveSvg}>
-              Save SVG
+              {isEl ? 'Αποθήκευση SVG' : 'Save SVG'}
             </button>
             <button type="button" className="btn btn-active btn-xs" onClick={onClose}>
-              Close (Esc)
+              {isEl ? 'Κλείσιμο (Esc)' : 'Close (Esc)'}
             </button>
           </div>
         </div>

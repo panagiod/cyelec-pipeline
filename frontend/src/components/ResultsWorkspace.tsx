@@ -1,6 +1,13 @@
 import { Fragment, useEffect, useState } from 'react'
 import { pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
+import {
+  formatBoqUnit,
+  formatDeviceType,
+  formatProjectTitle,
+  formatReviewFlagMessage,
+  formatSeverity,
+} from '../i18n/labels'
 import type { InputStage } from '../state/inputPipeline'
 import type {
   AnchorTarget,
@@ -259,9 +266,9 @@ export function ResultsWorkspace({
       case 'cad_ready':
         return stage.files.length === 1
           ? stage.files[0].name
-          : `${stage.files.length} files: ${stage.files.map((f) => f.name).join(', ')}`
+          : `${stage.files.length} ${isEl ? 'αρχεία' : 'files'}: ${stage.files.map((f) => f.name).join(', ')}`
       case 'traced_cad_ready':
-        return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} rooms)`
+        return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} ${isEl ? 'χώροι' : 'rooms'})`
       default:
         return stage.file.name
     }
@@ -446,7 +453,7 @@ export function ResultsWorkspace({
         : `Click anywhere on the floorplan to place ${anchorLabelMap[anchorTarget]}`
     }
     if (activeTool === 'place') {
-      const symLabel = placeDeviceType.replace(/_/g, ' ')
+      const symLabel = formatDeviceType(placeDeviceType, isEl)
       return isEl
         ? `Προσθήκη [${symLabel}] — κάντε κλικ στην κάτοψη για τοποθέτηση`
         : `Placing [${symLabel}] — click anywhere on the floorplan`
@@ -497,31 +504,31 @@ export function ResultsWorkspace({
     [
       'combined',
       'btnSheetCombined',
-      `E-100${flrCodeSfx} Combined`,
+      isEl ? `E-100${flrCodeSfx} Συνδυασμένη` : `E-100${flrCodeSfx} Combined`,
       isEl ? 'Όλα τα συστήματα σε 1 κάτοψη: φωτισμός, ισχύς, A/C, ασθενή & ζώνες λουτρού.' : 'All electrical disciplines together: lighting, power, HVAC, ELV & wet zones.',
     ],
     [
       'lighting',
       'btnSheetLighting',
-      `E-101${flrCodeSfx} Lighting`,
+      isEl ? `E-101${flrCodeSfx} Φωτισμός` : `E-101${flrCodeSfx} Lighting`,
       isEl ? 'Φωτιστικά LED, φωτιστικά ασφαλείας, διακόπτες & τόξα ελέγχου.' : 'LED luminaires, emergency lighting, wall switches & curved switch-drop arcs.',
     ],
     [
       'heatmap',
       'btnSheetHeatmap',
-      `E-101${flrCodeSfx} Lux Heatmap`,
+      isEl ? `E-101${flrCodeSfx} Χάρτης Lux` : `E-101${flrCodeSfx} Lux Heatmap`,
       isEl ? 'Χάρτης φωτεινότητας επιπέδου εργασίας (50–500+ lx) με κλίμακα EN 12464-1.' : '2D working-plane illuminance grid (50–500+ lx) verified against EN 12464-1.',
     ],
     [
       'power',
       'btnSheetPower',
-      `E-102${flrCodeSfx} Power`,
+      isEl ? `E-102${flrCodeSfx} Ισχύς` : `E-102${flrCodeSfx} Power`,
       isEl ? 'Ρευματοδότες 13A, συσκευές κουζίνας, απομονωτές A/C & ζώνες 3.0m.' : '13A sockets, kitchen FCUs, A/C isolators, EV wallbox & Sec 701 wet zones.',
     ],
     [
       'elv',
       'btnSheetElv',
-      `E-103${flrCodeSfx} ELV`,
+      isEl ? `E-103${flrCodeSfx} Ασθενή` : `E-103${flrCodeSfx} ELV`,
       isEl ? 'Δίκτυο Cat6 RJ45, Wi-Fi AP, TV, θυροτηλεόραση & πυρανίχνευση.' : 'Cat6 RJ45 outlets, PoE Wi-Fi APs, TV, intercom & BS 5839 fire detection.',
     ],
   ]
@@ -554,7 +561,7 @@ export function ResultsWorkspace({
     ],
     [
       'flags',
-      `${dict.tabFlags} (${blockers}B/${warnings}W)`,
+      `${dict.tabFlags} (${isEl ? `${blockers}Κ/${warnings}Π` : `${blockers}B/${warnings}W`})`,
       isEl ? 'Αυτόματος έλεγχος συμμόρφωσης BS 7671, IEC 62305 & κανονισμών ΑΗΚ.' : 'Automated BS 7671, IEC 62305 & Cyprus EAC compliance blockers and warnings.',
     ],
     [
@@ -627,7 +634,7 @@ export function ResultsWorkspace({
         <div className="telemetry-strip" id="telemetryStrip">
           <RichTooltip
             title={isEl ? 'Προτεινόμενη Παροχή ΑΗΚ & Φόρτιση' : 'Recommended Cyprus EAC Supply & Utilization'}
-            badge="EAC TARIFF"
+            badge={isEl ? 'ΤΙΜΟΛΟΓΙΟ ΑΗΚ' : 'EAC TARIFF'}
             description={
               isEl
                 ? 'Επιλεγμένη βαθμίδα παροχής ΑΗΚ (π.χ. 3×60A, 3×80A, 3×200A CT) και ποσοστό χρήσης με βάση τη μέγιστη ταυτόχρονη ζήτηση.'
@@ -671,7 +678,7 @@ export function ResultsWorkspace({
 
           <RichTooltip
             title={isEl ? 'Ασυμμετρία Φάσεων & Συνολικό Μήκος Σωληνώσεων' : '3-Phase Imbalance & Routed Cable Length'}
-            badge="≤ 10% TARGET"
+            badge={isEl ? 'ΣΤΟΧΟΣ ≤ 10%' : '≤ 10% TARGET'}
             description={
               isEl
                 ? 'Ποσοστό ασυμμετρίας μεταξύ L1/L2/L3 (στόχος ΑΗΚ ≤ 10%) και συνολικό δρομολογημένο μήκος καλωδίων/σωληνώσεων.'
@@ -691,7 +698,7 @@ export function ResultsWorkspace({
 
           <RichTooltip
             title={isEl ? 'Προμέτρηση BOQ (Κλικ για Άνοιγμα)' : 'Estimated Cyprus BOQ Total (Click to Open)'}
-            badge="EUR + VAT"
+            badge={isEl ? 'EUR + ΦΠΑ' : 'EUR + VAT'}
             description={
               isEl
                 ? 'Συνολικό ενδεικτικό κόστος υλικών & εργασίας σε EUR (ή λειτουργία Κενών Τιμών Προσφοράς). Κάντε κλικ για την αναλυτική προμέτρηση.'
@@ -720,10 +727,10 @@ export function ResultsWorkspace({
 
           <RichTooltip
             title={isEl ? 'Πύλη Συμμόρφωσης ΕΤΕΚ (Κλικ για Λεπτομέρειες)' : 'ETEK Regulatory Compliance Gate (Click to Inspect)'}
-            badge="B / W / I"
+            badge={isEl ? 'Κρ. / Πρ. / Πλ.' : 'B / W / I'}
             description={
               isEl
-                ? 'B = Κρίσιμα σφάλματα (πρέπει να είναι 0), W = Προειδοποιήσεις μηχανικού, I = Ενημερωτικές σημειώσεις BS 7671 / ΑΗΚ.'
+                ? 'Κ = Κρίσιμα σφάλματα (πρέπει να είναι 0 για υποβολή), Π = Προειδοποιήσεις μηχανικού, Πλ = Ενημερωτικές σημειώσεις BS 7671 / ΑΗΚ.'
                 : 'B = Compliance Blockers (must be 0 for sign-off), W = Engineering Warnings, I = Informative BS 7671 / EAC audit notes.'
             }
             side="bottom"
@@ -735,7 +742,11 @@ export function ResultsWorkspace({
             >
               <span className="telem-lbl">{dict.kpiGate}</span>
               <strong className="mono" id="kpiGate">
-                {design ? `${blockers}B · ${warnings}W · ${infos}I` : '—'}
+                {design
+                  ? isEl
+                    ? `${blockers}Κ · ${warnings}Π · ${infos}Πλ`
+                    : `${blockers}B · ${warnings}W · ${infos}I`
+                  : '—'}
               </strong>
             </button>
           </RichTooltip>
@@ -802,7 +813,7 @@ export function ResultsWorkspace({
               className="btn btn-secondary btn-xs"
               onClick={() => onActiveTabChange('setup')}
             >
-              {isEl ? 'Αρχείο & Layers' : 'Files & Layers'}
+              {isEl ? 'Αρχείο & Επίπεδα' : 'Files & Layers'}
             </button>
             <button
               id="btnClearFiles"
@@ -822,7 +833,8 @@ export function ResultsWorkspace({
           <div className="demo-strip-left">
             <span className="demo-dot" />
             <span>
-              {dict.demoStripPrefix} <strong>{design.building.project_name}</strong>
+              {dict.demoStripPrefix}{' '}
+              <strong>{formatProjectTitle(design.building.project_name, isEl)}</strong>
               {' · '}
               <span style={{ opacity: 0.85 }}>
                 {isEl
@@ -844,7 +856,7 @@ export function ResultsWorkspace({
               className="btn btn-secondary btn-xs"
               onClick={() => onActiveTabChange('setup')}
             >
-              {isEl ? 'Επιλογή Δείγματος / Setup' : 'Setup & Demos'}
+              {isEl ? 'Αλλαγή Δείγματος / Αρχεία' : 'Setup & Demos'}
             </button>
             <button
               type="button"
@@ -856,7 +868,7 @@ export function ResultsWorkspace({
             <button
               type="button"
               className="demo-dismiss-btn"
-              aria-label="Dismiss demo notice"
+              aria-label={isEl ? 'Απόκρυψη ειδοποίησης δείγματος' : 'Dismiss demo notice'}
               onClick={() => setDemoBannerDismissed(true)}
             >
               ✕
@@ -1027,7 +1039,7 @@ export function ResultsWorkspace({
                 className="btn btn-secondary btn-sm"
                 onClick={() => onActiveTabChange('setup')}
               >
-                ← {isEl ? 'Επιστροφή στα Αρχεία & Layers' : 'Back to Files & Layers'}
+                ← {isEl ? 'Επιστροφή στα Αρχεία & Επίπεδα' : 'Back to Files & Layers'}
               </button>
             </div>
           </div>
@@ -1063,7 +1075,8 @@ export function ResultsWorkspace({
                       <span>{formatFloorPillName(flr)}</span>
                       {st && (
                         <span className="floor-pill-meta mono">
-                          {st.rooms}r · {st.areaM2.toFixed(0)} m²
+                          {st.rooms}
+                          {isEl ? ' χώρ.' : 'r'} · {st.areaM2.toFixed(0)} m²
                         </span>
                       )}
                     </button>
@@ -1087,10 +1100,16 @@ export function ResultsWorkspace({
                       ? 'Κοινό Κύκλωμα Κλιμακοστασίου (BS 7671 Καν. 314.1)'
                       : 'Shared Cross-Floor Stairwell Circuit (BS 7671 Reg. 314.1)'
                   }
-                  badge={stairFloors.length >= 3 ? '1G2W + 1G-INT' : '1G2W αλέ-ρετούρ'}
+                  badge={
+                    stairFloors.length >= 3
+                      ? '1G2W + 1G-INT'
+                      : isEl
+                        ? '1G2W Δύο Κατευθ.'
+                        : '1G2W 2-Way'
+                  }
                   description={
                     isEl
-                      ? `Το κλιμακοστάσιο (${stairFloors.join('–')}) τροφοδοτείται από ΕΝΑ κύριο πίνακα με διακόπτες αλέ-ρετούρ/μεσαίους, φωτιστικό ασφαλείας BS 5266 (EM), ανιχνευτή καπνού BS 5839 (SD) και 0 πρίζες στα σκαλοπάτια.`
+                      ? `Το κλιμακοστάσιο (${stairFloors.join('–')}) τροφοδοτείται από ΕΝΑ κύριο πίνακα με διακόπτες δύο κατευθύνσεων (2-Way) / ενδιάμεσους (Intermediate), φωτιστικό ασφαλείας BS 5266 (EM), ανιχνευτή καπνού BS 5839 (SD) και χωρίς ρευματοδότες στα σκαλοπάτια.`
                       : `Stairwell across ${stairFloors.join('–')} is fed from ONE distribution board with cross-floor 2-way/intermediate switching, BS 5266 emergency lighting (EM), BS 5839 smoke detection (SD), and 0 tread sockets.`
                   }
                   side="bottom"
@@ -1106,7 +1125,11 @@ export function ResultsWorkspace({
             </div>
           )}
 
-          <div className="sub-bar" role="tablist" aria-label="Electrical Plan Sheets">
+          <div
+            className="sub-bar"
+            role="tablist"
+            aria-label={isEl ? 'Φύλλα Ηλεκτρολογικών Κατόψεων' : 'Electrical Plan Sheets'}
+          >
             <div className="sub-bar-group">
               {planSheetDefs.map(([sh, btnId, lbl, tipDesc]) => (
                 <RichTooltip key={sh} title={lbl} description={tipDesc} side="bottom">
@@ -1153,7 +1176,7 @@ export function ResultsWorkspace({
                 <>
                   <RichTooltip
                     title={isEl ? 'Δέντρο Χώρων & Κυκλωμάτων' : 'Toggle Model Tree Drawer'}
-                    badge="TREE"
+                    badge={isEl ? 'ΔΕΝΤΡΟ' : 'TREE'}
                     description={
                       isEl
                         ? 'Ανοίγει το δέντρο ορόφων, χώρων, πινάκων και κυκλωμάτων δίπλα στην κάτοψη.'
@@ -1173,7 +1196,7 @@ export function ResultsWorkspace({
 
                   <RichTooltip
                     title={isEl ? 'Επίπεδα CAD & Παλέτα Συμβόλων IEC' : 'Toggle CAD Layers & 14 IEC Symbols Drawer'}
-                    badge="LAYERS + IEC"
+                    badge={isEl ? 'ΕΠΙΠΕΔΑ + IEC' : 'LAYERS + IEC'}
                     description={
                       isEl
                         ? 'Εναλλαγή 12 επιπέδων CAD (0 ms), επιλογή συμβόλου IEC 60617 για τοποθέτηση & μετακίνηση κύριων σημείων.'
@@ -1231,7 +1254,9 @@ export function ResultsWorkspace({
           {activeTab === 'site' && (
             <SvgSheetViewer
               id="siteSvg"
-              title="E-104 Site & Earthing Plan"
+              title={isEl ? 'E-104 Χωροταξικό & Γείωση' : 'E-104 Site & Earthing Plan'}
+              exportTitle="E-104 Site & Earthing Plan"
+              uiLang={uiLang}
               svgMarkup={data.site_svg}
               onOpenFullscreen={onOpenFullscreen}
             />
@@ -1252,7 +1277,12 @@ export function ResultsWorkspace({
               )
 
               const cadDraftingToolbar = (
-                <div className="cad-tool-group" id="cadToolStrip" role="group" aria-label="CAD Tools">
+                <div
+                  className="cad-tool-group"
+                  id="cadToolStrip"
+                  role="group"
+                  aria-label={isEl ? 'Εργαλεία CAD' : 'CAD Tools'}
+                >
                   <RichTooltip
                     title={dict.toolSelect}
                     badge="V"
@@ -1376,7 +1406,7 @@ export function ResultsWorkspace({
                     className="select"
                     style={{ width: 'auto', padding: '3px 6px', fontSize: '11px' }}
                     value={anchorTarget}
-                    aria-label="Relocate anchor target"
+                    aria-label={isEl ? 'Επιλογή σημείου μετακίνησης' : 'Relocate anchor target'}
                     onChange={(e) => onAnchorTargetChange(e.target.value as AnchorTarget)}
                   >
                     <option value="db">{dict.anchorDb}</option>
@@ -1387,7 +1417,7 @@ export function ResultsWorkspace({
 
                   <RichTooltip
                     title={isEl ? 'Μετακίνηση Κύριου Σημείου Εγκατάστασης' : 'Relocate Key Building Anchor'}
-                    badge="AUTO-ROUTE"
+                    badge={isEl ? 'ΑΥΤΟΜ. ΟΔΕΥΣΗ' : 'AUTO-ROUTE'}
                     description={
                       isEl
                         ? 'Ενεργοποιήστε το και κάντε κλικ στη νέα θέση στην κάτοψη. Όλα τα καλώδια και η πτώση τάσης επανυπολογίζονται αυτόματα.'
@@ -1408,7 +1438,9 @@ export function ResultsWorkspace({
                         ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
                         : anchorTarget === 'db'
                           ? dict.relocateDbBtn
-                          : `${dict.relocateCancel.split(' ')[0]} ${anchorLabelMap[anchorTarget]}`}
+                          : isEl
+                            ? `Μετακίνηση: ${anchorLabelMap[anchorTarget]}`
+                            : `Relocate ${anchorLabelMap[anchorTarget]}`}
                     </button>
                   </RichTooltip>
                 </div>
@@ -1430,6 +1462,7 @@ export function ResultsWorkspace({
                   id="floorplanSvg"
                   title=""
                   exportTitle={floorplanExportTitle}
+                  uiLang={uiLang}
                   svgMarkup={activeDrawingSvg}
                   isFloorplan
                   activeTool={activeTool}
@@ -1490,7 +1523,8 @@ export function ResultsWorkspace({
                               setCompareSource(true)
                             }}
                           >
-                            {fl.floor} (P{fl.pageNo}): {fl.roomCount} rooms
+                            {fl.floor} ({isEl ? 'Σελ.' : 'P'}
+                            {fl.pageNo}): {fl.roomCount} {isEl ? 'χώροι' : 'rooms'}
                             {fl.crossCheck
                               ? ` · ${fl.crossCheck.footprint_coverage_pct.toFixed(0)}%`
                               : ''}
@@ -1513,7 +1547,9 @@ export function ResultsWorkspace({
                       <div className="cc-source-pane">
                         <div className="cc-source-hdr">
                           <strong>
-                            {dict.ccSourcePlanHdr}: {activeSrcFloor.floor} (P{activeSrcFloor.pageNo})
+                            {dict.ccSourcePlanHdr}: {activeSrcFloor.floor} (
+                            {isEl ? 'Σελ.' : 'P'}
+                            {activeSrcFloor.pageNo})
                           </strong>
                           <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                             {blueprintCrossCheck.floors.map((fl, idx) => (
@@ -1523,7 +1559,8 @@ export function ResultsWorkspace({
                                 className={`btn btn-xs ${idx === compareFloorIdx ? 'btn-accent' : 'btn-secondary'}`}
                                 onClick={() => setCompareFloorIdx(idx)}
                               >
-                                {fl.floor} (P{fl.pageNo})
+                                {fl.floor} ({isEl ? 'Σελ.' : 'P'}
+                                {fl.pageNo})
                               </button>
                             ))}
                           </div>
@@ -1536,7 +1573,7 @@ export function ResultsWorkspace({
                             />
                           ) : (
                             <div style={{ padding: '24px', color: 'var(--slate-500)' }}>
-                              Loading source plan...
+                              {isEl ? 'Φόρτωση αρχικής κάτοψης...' : 'Loading source plan...'}
                             </div>
                           )}
                         </div>
@@ -1549,7 +1586,9 @@ export function ResultsWorkspace({
                       <div>
                         <SvgSheetViewer
                           id="splitSldSvg"
-                          title="E-201 SLD (Linked)"
+                          title={isEl ? 'E-201 Μονογραμμικό (Συνδεδεμένο)' : 'E-201 SLD (Linked)'}
+                          exportTitle="E-201 Single-Line Diagram"
+                          uiLang={uiLang}
                           svgMarkup={data.sld_svg}
                           selection={selection}
                           onSelectEntity={onSelect}
@@ -1583,7 +1622,7 @@ export function ResultsWorkspace({
                       <button
                         type="button"
                         className="cad-drawer-close"
-                        aria-label="Close CAD Drawer"
+                        aria-label={isEl ? 'Κλείσιμο Πάνελ CAD' : 'Close CAD Drawer'}
                         onClick={() => onCadDrawerChange('none')}
                       >
                         ✕
@@ -1593,6 +1632,7 @@ export function ResultsWorkspace({
                       {cadDrawer === 'tree' ? (
                         <ModelTreePanel
                           dict={dict}
+                          uiLang={uiLang}
                           data={data}
                           selection={selection}
                           roomTypeOverrides={overrides.roomTypeOverrides}
@@ -1694,8 +1734,12 @@ export function ResultsWorkspace({
                     >
                       IEC 62305-2:{' '}
                       {design.lightning_risk.lps_required
-                        ? `External LPS ${design.lightning_risk.recommended_lps_class || 'IV'}`
-                        : 'No External LPS'}{' '}
+                        ? isEl
+                          ? `Εξωτ. Αντικεραυνική ${design.lightning_risk.recommended_lps_class || 'IV'}`
+                          : `External LPS ${design.lightning_risk.recommended_lps_class || 'IV'}`
+                        : isEl
+                          ? 'Χωρίς Εξωτ. Αντικεραυνική'
+                          : 'No External LPS'}{' '}
                       · {design.lightning_risk.spd_requirement}
                     </span>
                   )}
@@ -1727,12 +1771,12 @@ export function ResultsWorkspace({
                       <table className="data-table">
                         <thead>
                           <tr>
-                            <th>Room</th>
-                            <th>Luminaires</th>
-                            <th>Target (lx)</th>
-                            <th>Achieved (lx)</th>
+                            <th>{isEl ? 'Χώρος' : 'Room'}</th>
+                            <th>{isEl ? 'Φωτιστικά' : 'Luminaires'}</th>
+                            <th>{isEl ? 'Στόχος (lx)' : 'Target (lx)'}</th>
+                            <th>{isEl ? 'Επιτευχθέν (lx)' : 'Achieved (lx)'}</th>
                             <th>U0</th>
-                            <th>Status</th>
+                            <th>{isEl ? 'Κατάσταση' : 'Status'}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1757,7 +1801,13 @@ export function ResultsWorkspace({
                               </td>
                               <td>
                                 <span className={`badge ${pc.compliant ? 'b-pass' : 'b-warn'}`}>
-                                  {pc.compliant ? 'PASS' : 'CHECK'}
+                                  {pc.compliant
+                                    ? isEl
+                                      ? 'ΕΓΚΡΙΤΟ'
+                                      : 'PASS'
+                                    : isEl
+                                      ? 'ΕΛΕΓΧΟΣ'
+                                      : 'CHECK'}
                                 </span>
                               </td>
                             </tr>
@@ -1773,18 +1823,18 @@ export function ResultsWorkspace({
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>ID</th>
-                      <th>Board</th>
-                      <th>Description</th>
-                      <th>Phase</th>
-                      <th>Grp</th>
+                      <th>{isEl ? 'Κωδ.' : 'ID'}</th>
+                      <th>{isEl ? 'Πίνακας' : 'Board'}</th>
+                      <th>{isEl ? 'Περιγραφή' : 'Description'}</th>
+                      <th>{isEl ? 'Φάση' : 'Phase'}</th>
+                      <th>{isEl ? 'Ομαδ.' : 'Grp'}</th>
                       <th>Ib (A)</th>
-                      <th>Device</th>
-                      <th>Cable/CPC</th>
+                      <th>{isEl ? 'Προστασία' : 'Device'}</th>
+                      <th>{isEl ? 'Καλώδιο/CPC' : 'Cable/CPC'}</th>
                       <th>L (m)</th>
-                      <th>Iz/Req</th>
+                      <th>{isEl ? 'Iz/Απαιτ.' : 'Iz/Req'}</th>
                       <th>ΔV (%)</th>
-                      <th>Status</th>
+                      <th>{isEl ? 'Κατάσταση' : 'Status'}</th>
                     </tr>
                   </thead>
                   <tbody id="circuitsBody">
@@ -1812,7 +1862,7 @@ export function ResultsWorkspace({
                           <td>{c.spec.description}</td>
                           <td onClick={(e) => e.stopPropagation()}>
                             {is3p ? (
-                              <span className="badge b-info">3P</span>
+                              <span className="badge b-info">{isEl ? '3Φ' : '3P'}</span>
                             ) : (
                               <select
                                 className="select"
@@ -1828,7 +1878,9 @@ export function ResultsWorkspace({
                                   })
                                 }
                               >
-                                <option value="">Auto ({c.phase})</option>
+                                <option value="">
+                                  {isEl ? `Αυτόματο (${c.phase})` : `Auto (${c.phase})`}
+                                </option>
                                 <option value="L1">L1</option>
                                 <option value="L2">L2</option>
                                 <option value="L3">L3</option>
@@ -1866,7 +1918,13 @@ export function ResultsWorkspace({
                           <td className="mono">{c.voltage_drop_pct.toFixed(2)}%</td>
                           <td>
                             <span className={`badge ${c.overall_pass ? 'b-pass' : 'b-fail'}`}>
-                              {c.overall_pass ? 'PASS' : 'FAIL'}
+                              {c.overall_pass
+                                ? isEl
+                                  ? 'ΕΓΚΡΙΤΟ'
+                                  : 'PASS'
+                                : isEl
+                                  ? 'ΑΠΟΡΡ.'
+                                  : 'FAIL'}
                             </span>
                           </td>
                         </tr>
@@ -1881,7 +1939,9 @@ export function ResultsWorkspace({
           {activeTab === 'sld' && data && (
             <SvgSheetViewer
               id="sldSvg"
-              title="E-201 Single-Line Diagram"
+              title={isEl ? 'E-201 Μονογραμμικό Διάγραμμα' : 'E-201 Single-Line Diagram'}
+              exportTitle="E-201 Single-Line Diagram"
+              uiLang={uiLang}
               svgMarkup={data.sld_svg}
               selection={selection}
               onSelectEntity={onSelect}
@@ -1892,7 +1952,13 @@ export function ResultsWorkspace({
           {activeTab === 'riser' && data && (
             <SvgSheetViewer
               id="riserSvg"
-              title="E-202 Riser & DIN-Rail DB Schedule"
+              title={
+                isEl
+                  ? 'E-202 Κατακόρυφη Στήλη & Πίνακες DIN'
+                  : 'E-202 Riser & DIN-Rail DB Schedule'
+              }
+              exportTitle="E-202 Riser & DIN-Rail DB Schedule"
+              uiLang={uiLang}
               svgMarkup={data.riser_svg}
               onOpenFullscreen={onOpenFullscreen}
             />
@@ -1901,7 +1967,9 @@ export function ResultsWorkspace({
           {activeTab === 'selectivity' && data && (
             <SvgSheetViewer
               id="selectivitySvg"
-              title="E-203 I-t Selectivity Curves"
+              title={isEl ? 'E-203 Καμπύλες Επιλεκτικότητας I-t' : 'E-203 I-t Selectivity Curves'}
+              exportTitle="E-203 I-t Selectivity Curves"
+              uiLang={uiLang}
               svgMarkup={data.selectivity_svg}
               onOpenFullscreen={onOpenFullscreen}
             />
@@ -1910,7 +1978,13 @@ export function ResultsWorkspace({
           {activeTab === 'boards' && data && (
             <SvgSheetViewer
               id="boardsSvg"
-              title="E-204 Main & Secondary Board Designs"
+              title={
+                isEl
+                  ? 'E-204 Όψεις Κύριου & Δευτερευόντων Πινάκων'
+                  : 'E-204 Main & Secondary Board Designs'
+              }
+              exportTitle="E-204 Main & Secondary Board Designs"
+              uiLang={uiLang}
               svgMarkup={data.boards_svg}
               onOpenFullscreen={onOpenFullscreen}
             />
@@ -1919,7 +1993,13 @@ export function ResultsWorkspace({
           {activeTab === 'details' && data && (
             <SvgSheetViewer
               id="detailsSvg"
-              title="E-301 Construction Details & Notes"
+              title={
+                isEl
+                  ? 'E-301 Λεπτομέρειες Κατασκευής & Σημειώσεις'
+                  : 'E-301 Construction Details & Notes'
+              }
+              exportTitle="E-301 Construction Details & Notes"
+              uiLang={uiLang}
               svgMarkup={data.details_svg}
               onOpenFullscreen={onOpenFullscreen}
             />
@@ -1958,7 +2038,7 @@ export function ResultsWorkspace({
                         }`}
                         style={{ marginRight: '6px' }}
                       >
-                        {fl.severity.toUpperCase()}
+                        {formatSeverity(fl.severity, isEl)}
                       </span>
                       <strong>{fl.code}</strong>
                       {(fl.regulation_ref || fl.standard_ref) && (
@@ -1974,7 +2054,7 @@ export function ResultsWorkspace({
                           className="btn btn-secondary btn-xs"
                           onClick={() => onSelect({ kind: 'circuit', circuitId: fl.circuit_id as string })}
                         >
-                          Inspect {fl.circuit_id}
+                          {isEl ? `Έλεγχος ${fl.circuit_id}` : `Inspect ${fl.circuit_id}`}
                         </button>
                       )}
                       <button
@@ -1984,11 +2064,11 @@ export function ResultsWorkspace({
                           onSearchKnowledge(fl.regulation_ref || fl.standard_ref || fl.code.replace(/_/g, ' '))
                         }
                       >
-                        KB Lookup
+                        {isEl ? 'Κανονισμοί' : 'KB Lookup'}
                       </button>
                     </div>
                   </div>
-                  <span>{fl.message}</span>
+                  <span>{formatReviewFlagMessage(fl.code, fl.message, isEl)}</span>
                 </div>
               ))}
             </div>
@@ -2032,7 +2112,7 @@ export function ResultsWorkspace({
               >
                 <RichTooltip
                   title={isEl ? 'Κενές Τιμές Μονάδας (Για Προσφορές)' : 'Blank-Rate Contractor Tender Mode'}
-                  badge="TENDER"
+                  badge={isEl ? 'ΠΡΟΣΦΟΡΑ' : 'TENDER'}
                   description={
                     isEl
                       ? 'Αφαιρεί τις εκτιμώμενες τιμές EUR ώστε οι ηλεκτρολόγοι εργολάβοι να συμπληρώσουν τις δικές τους προσφορές στο Excel BOQ.'
@@ -2060,9 +2140,13 @@ export function ResultsWorkspace({
                     value={String(form.vatRate)}
                     onChange={(e) => onFormChange('vatRate', Number.parseFloat(e.target.value))}
                   >
-                    <option value="0.19">19% (Standard Cyprus VAT)</option>
-                    <option value="0.05">5% (Reduced Primary Residence)</option>
-                    <option value="0">0% (Excl. VAT)</option>
+                    <option value="0.19">
+                      {isEl ? '19% (Κανονικός ΦΠΑ Κύπρου)' : '19% (Standard Cyprus VAT)'}
+                    </option>
+                    <option value="0.05">
+                      {isEl ? '5% (Μειωμένος — Κύρια Κατοικία)' : '5% (Reduced Primary Residence)'}
+                    </option>
+                    <option value="0">{isEl ? '0% (Χωρίς ΦΠΑ)' : '0% (Excl. VAT)'}</option>
                   </select>
                 </div>
               </div>
@@ -2071,18 +2155,22 @@ export function ResultsWorkspace({
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Code</th>
-                      <th>Description</th>
-                      <th>Unit</th>
-                      <th>Qty</th>
-                      <th>Rate (€)</th>
-                      <th>Total (€)</th>
+                      <th>{isEl ? 'Κωδ.' : 'Code'}</th>
+                      <th>{isEl ? 'Περιγραφή' : 'Description'}</th>
+                      <th>{isEl ? 'Μον.' : 'Unit'}</th>
+                      <th>{isEl ? 'Ποσ.' : 'Qty'}</th>
+                      <th>{isEl ? 'Τιμή (€)' : 'Rate (€)'}</th>
+                      <th>{isEl ? 'Σύνολο (€)' : 'Total (€)'}</th>
                     </tr>
                   </thead>
                   <tbody id="boqBody">
                     {boqGrouped.map(([sec, items]) => {
                       const secTitleKey = BOQ_SEC_KEYS[sec]
-                      const secTitle = secTitleKey ? dict[secTitleKey] : `SEC ${sec}`
+                      const secTitle = secTitleKey
+                        ? dict[secTitleKey]
+                        : isEl
+                          ? `ΕΝΟΤΗΤΑ ${sec}`
+                          : `SEC ${sec}`
                       return (
                         <Fragment key={sec}>
                           <tr className="boq-sec-row">
@@ -2092,11 +2180,11 @@ export function ResultsWorkspace({
                             <tr key={`${sec}-${it.item_no}`}>
                               <td className="mono">{it.item_no}</td>
                               <td>
-                                {form.reportLanguage === 'el' && it.description_el
+                                {(isEl || form.reportLanguage === 'el') && it.description_el
                                   ? it.description_el
                                   : it.description_en}
                               </td>
-                              <td>{it.unit}</td>
+                              <td>{formatBoqUnit(it.unit, isEl)}</td>
                               <td className="mono">{it.quantity}</td>
                               <td className="mono">{it.unit_rate_eur.toFixed(2)}</td>
                               <td className="mono">{it.total_eur.toFixed(2)}</td>
@@ -2107,7 +2195,7 @@ export function ResultsWorkspace({
                     })}
                     <tr className="boq-total-row">
                       <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        Subtotal (excl. VAT)
+                        {isEl ? 'Υποσύνολο (χωρίς ΦΠΑ)' : 'Subtotal (excl. VAT)'}
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
                         €{design.boq.subtotal_eur.toFixed(2)}
@@ -2115,7 +2203,7 @@ export function ResultsWorkspace({
                     </tr>
                     <tr className="boq-total-row">
                       <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        VAT ({Math.round(design.boq.vat_rate * 100)}%)
+                        {isEl ? 'ΦΠΑ' : 'VAT'} ({Math.round(design.boq.vat_rate * 100)}%)
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
                         €{design.boq.vat_eur.toFixed(2)}
@@ -2123,7 +2211,7 @@ export function ResultsWorkspace({
                     </tr>
                     <tr className="boq-total-row">
                       <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        Grand Total
+                        {isEl ? 'Γενικό Σύνολο' : 'Grand Total'}
                       </td>
                       <td className="mono" style={{ fontWeight: 700 }}>
                         €{design.boq.grand_total_eur.toFixed(2)}
@@ -2171,7 +2259,7 @@ export function ResultsWorkspace({
                   <strong>{isEl ? 'Πλήρες Σετ Σχεδίων E-100..E-301' : 'Complete E-100..E-301 Drawing Set'}</strong>
                   <p>
                     {isEl
-                      ? 'Συνδυασμένη κάτοψη, Φωτισμός, 2D Θερμοχάρτης Lux, Ισχύς, Ασθενή, Χωροταξικό, Μονογραμμικό, Στήλη, Επιλεκτικότητα I-t, Όψεις Πινάκων & Λεπτομέρειες.'
+                      ? 'Συνδυασμένη κάτοψη, Φωτισμός, Χάρτης Φωτισμού 2D (Lux), Ισχύς, Ασθενή, Χωροταξικό, Μονογραμμικό, Στήλη, Επιλεκτικότητα I-t, Όψεις Πινάκων & Λεπτομέρειες.'
                       : 'Combined, Lighting, 2D Lux Heatmap, Power, ELV/Fire, Site/Earthing, SLD, Riser, I-t Selectivity, DIN-Rail Board Elevations & Construction Details.'}
                   </p>
                 </div>
@@ -2180,13 +2268,17 @@ export function ResultsWorkspace({
                   <strong>{isEl ? 'Επεξεργάσιμο Ηλεκτρολογικό CAD' : 'Editable Layered Electrical DXF'}</strong>
                   <p>
                     {isEl
-                      ? 'Έτοιμο για AutoCAD / BricsCAD με ξεχωριστά layers φωτισμού, ρευματοδοτών, σωληνώσεων, συμβόλων IEC και ετικετών.'
+                      ? 'Έτοιμο για AutoCAD / BricsCAD με ξεχωριστά επίπεδα CAD φωτισμού, ρευματοδοτών, σωληνώσεων, συμβόλων IEC και ετικετών.'
                       : 'Ready for AutoCAD / BricsCAD with separate electrical layers for lighting, sockets, conduits, IEC symbols, and annotations.'}
                   </p>
                 </div>
                 <div className="deliverable-tile">
                   <span className="deliv-code mono">Excel .XLSX</span>
-                  <strong>{isEl ? 'Αναλυτική Προμέτρηση BOQ (SEC 01–10)' : 'Cyprus BOQ & Schedule (SEC 01–10)'}</strong>
+                  <strong>
+                    {isEl
+                      ? 'Αναλυτική Προμέτρηση BOQ (Ενότητες 01–10)'
+                      : 'Cyprus BOQ & Schedule (SEC 01–10)'}
+                  </strong>
                   <p>
                     {isEl
                       ? 'Δίγλωσση προμέτρηση σε EUR με ΦΠΑ Κύπρου ή κενές τιμές μονάδας για διαγωνισμούς εργολάβων.'
@@ -2194,7 +2286,9 @@ export function ResultsWorkspace({
                   </p>
                 </div>
                 <div className="deliverable-tile">
-                  <span className="deliv-code mono">EAC HMY 58.18-1</span>
+                  <span className="deliv-code mono">
+                    {isEl ? 'ΑΗΚ Η.Μ.Υ. 58.18-1' : 'EAC HMY 58.18-1'}
+                  </span>
                   <strong>{isEl ? 'Έντυπο ΑΗΚ & Τεύχος Υπολογισμών ΕΤΕΚ' : 'EAC Form HMY 58.18-1 & ETEK Report'}</strong>
                   <p>
                     {isEl
@@ -2209,6 +2303,7 @@ export function ResultsWorkspace({
           {activeTab === 'workspace' && (
             <WorkspacePanel
               dict={dict}
+              uiLang={uiLang}
               session={session}
               currentResultPresent={Boolean(data)}
               onApiKeyChange={onApiKeyChange}
@@ -2244,6 +2339,7 @@ export function ResultsWorkspace({
           <KnowledgeDrawerPanel
             key={kbQuery || 'default'}
             dict={dict}
+            uiLang={uiLang}
             session={session}
             initialQuery={kbQuery}
           />

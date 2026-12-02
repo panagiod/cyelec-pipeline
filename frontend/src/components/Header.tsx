@@ -61,7 +61,7 @@ export function Header({
     {
       num: 1,
       label: dict.stage1,
-      badge: 'STEP 1',
+      badge: isEl ? 'ΒΗΜΑ 1' : 'STEP 1',
       tipTitle: isEl ? 'Βήμα 1 · Έργο, Παροχή & Συστήματα' : 'Step 1 · Project Files, Supply & Systems',
       tipDesc: isEl
         ? 'Ανεβάστε αρχιτεκτονικά σχέδια (.dwg/.dxf/.ifc/.pdf), ορίστε παροχή ΑΗΚ, γείωση TT/TN-S, κλιματισμό, Φ/Β & EV.'
@@ -70,16 +70,16 @@ export function Header({
     {
       num: 2,
       label: dict.stage2,
-      badge: 'STEP 2',
+      badge: isEl ? 'ΒΗΜΑ 2' : 'STEP 2',
       tipTitle: isEl ? 'Βήμα 2 · Διαδραστική Κάτοψη CAD' : 'Step 2 · Interactive Floorplan CAD Studio',
       tipDesc: isEl
-        ? 'Επιθεωρήστε E-100..E-104, θερμοχάρτη 2D Lux, τοποθετήστε σύμβολα IEC, μετακινήστε συσκευές ή ελέγξτε τη ζώνη 3.0m.'
+        ? 'Επιθεωρήστε E-100..E-104, τον Χάρτη Φωτισμού 2D (Lux), τοποθετήστε σύμβολα IEC, μετακινήστε συσκευές ή ελέγξτε τη ζώνη 3.0 m.'
         : 'Work on E-100..E-104 drawings and 2D Lux Heatmap, place IEC 60617 symbols, relocate boards, and measure 3.0 m clearances.',
     },
     {
       num: 3,
       label: dict.stage3,
-      badge: 'STEP 3',
+      badge: isEl ? 'ΒΗΜΑ 3' : 'STEP 3',
       tipTitle: isEl ? 'Βήμα 3 · Υπολογισμοί BS 7671 & Πίνακες' : 'Step 3 · BS 7671 Calculations & Boards',
       tipDesc: isEl
         ? 'Ελέγξτε κυκλώματα, τριφασική ισορροπία, μονογραμμικό E-201, όψεις DIN E-204, επιλεκτικότητα E-203 & έλεγχο ΕΤΕΚ.'
@@ -88,7 +88,7 @@ export function Header({
     {
       num: 4,
       label: dict.stage4,
-      badge: 'STEP 4',
+      badge: isEl ? 'ΒΗΜΑ 4' : 'STEP 4',
       tipTitle: isEl ? 'Βήμα 4 · Προμέτρηση BOQ & Υποβολή ΑΗΚ' : 'Step 4 · BOQ, EAC Form & Submission ZIP',
       tipDesc: isEl
         ? 'Δείτε την προμέτρηση σε EUR (ΦΠΑ ή κενές τιμές), συμπληρώστε το έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1 και κατεβάστε το πακέτο ZIP.'
@@ -99,7 +99,7 @@ export function Header({
   return (
     <header className="wb-header">
       <div className="wb-hdr-left">
-        <nav className="wb-stepper" aria-label="Workflow Steps">
+        <nav className="wb-stepper" aria-label={isEl ? 'Βήματα Μελέτης' : 'Workflow Steps'}>
           {stageSteps.map((st, idx) => (
             <div key={st.num} className="step-crumb-wrap">
               <RichTooltip
@@ -128,7 +128,7 @@ export function Header({
       </div>
 
       <div className="wb-hdr-right">
-        <div className="hdr-undo-group" role="group" aria-label="History">
+        <div className="hdr-undo-group" role="group" aria-label={isEl ? 'Ιστορικό' : 'History'}>
           <RichTooltip
             title={dict.undoBtn}
             badge="Ctrl+Z"
@@ -177,7 +177,7 @@ export function Header({
           title={
             needsFirstSolve
               ? isEl
-                ? 'Δημιουργία Ηλεκτρολογικών Σχεδίων για το Μεταφορτωμένο Αρχείο'
+                ? 'Δημιουργία Ηλεκτρολογικών Σχεδίων για το Αρχείο σας'
                 : 'Generate Electrical Plans for Your Uploaded Plan'
               : isEl
                 ? 'Επανυπολογισμός Ηλεκτρολογικής Μελέτης'
@@ -230,7 +230,7 @@ export function Header({
 
         <RichTooltip
           title={isEl ? 'Οδηγός Γρήγορης Εκκίνησης & Συντομεύσεων' : '4-Step Quick Start & Keyboard Shortcuts'}
-          badge="GUIDE"
+          badge={isEl ? 'ΟΔΗΓΟΣ' : 'GUIDE'}
           description={
             isEl
               ? 'Ανοίγει έναν συνοπτικό οδηγό με τα 4 βήματα μελέτης και όλα τα πλήκτρα CAD (V, H, A, M, R, Space).'
@@ -250,7 +250,7 @@ export function Header({
 
         <RichTooltip
           title={isEl ? 'Πάνελ Ιδιοτήτων (Δεξιά)' : 'Toggle Right Properties Inspector'}
-          badge="INSPECTOR"
+          badge={isEl ? 'ΙΔΙΟΤΗΤΕΣ' : 'INSPECTOR'}
           description={
             isEl
               ? 'Εμφανίζει ή αποκρύπτει το δεξί πάνελ ιδιοτήτων για επιλεγμένους χώρους, συσκευές, κυκλώματα και κάρτες BS 7671.'

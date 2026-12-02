@@ -102,7 +102,7 @@ def _add_boq_cables_and_containment(
         base_rate = rates.get_cable_rate(size_mm2)
         unit_rate = round(base_rate * rates.three_phase_cable_multiplier, 2) if is_3p else base_rate
         cores = "5-core (3P+N+PE)" if is_3p else "3-core (L+N+PE)"
-        cores_el = "5-κλωνο (3Φ+N+PE)" if is_3p else "3-κλωνο (L+N+PE)"
+        cores_el = "5-αγωγο (3Φ+N+PE)" if is_3p else "3-αγωγο (L+N+PE)"
         insul_en = "Cu XLPE/SWA Cable" if is_swa else "Cu PVC Cable (H07V-U)"
         insul_el = "Καλώδιο Χαλκού XLPE/SWA" if is_swa else "Καλώδιο Χαλκού PVC (H07V-U)"
         _add(
@@ -198,7 +198,7 @@ def _add_boq_boards_and_switchgear(
             "Switchgear",
             f"Combined Surge Protection Device (SPD Type 1+2, 12.5 kA 10/350µs, "
             f"{'3P+N' if is_3p_supply else '1P+N'}) per IEC 62305 & BS 7671 Sec. 443",
-            f"Συνδυασμένη Συσκευή Προστασίας από Υπέρταση (SPD Type 1+2, 12.5 kA, "
+            f"Συνδυασμένη Συσκευή Προστασίας από Υπέρταση (SPD Τύπου 1+2, 12.5 kA, "
             f"{'3P+N' if is_3p_supply else '1P+N'})",
             "no.",
             1,
@@ -209,7 +209,7 @@ def _add_boq_boards_and_switchgear(
             "Switchgear",
             f"Surge Protection Device (SPD Type 2, {'3P+N' if is_3p_supply else '1P+N'}) "
             "per BS 7671 Section 443",
-            f"Συσκευή Προστασίας από Υπέρταση (SPD Type 2, {'3P+N' if is_3p_supply else '1P+N'})",
+            f"Συσκευή Προστασίας από Υπέρταση (SPD Τύπου 2, {'3P+N' if is_3p_supply else '1P+N'})",
             "no.",
             1,
             sw["spd_type2_3p"] if is_3p_supply else sw["spd_type2_1p"],
@@ -253,7 +253,7 @@ def _add_boq_boards_and_switchgear(
         _add(
             "Switchgear",
             "Per-Phase Group RCCB 2P 30 mA Type A (F-L1/L2/L3, IEC 61008-1)",
-            "Διπολικός ΔΔΕ Φάσης 2P 30 mA Type A (F-L1/L2/L3, IEC 61008-1)",
+            "Διπολικός ΔΔΕ Φάσης 2P 30 mA Τύπου A (F-L1/L2/L3, IEC 61008-1)",
             "no.",
             phase_rccb_qty,
             sw.get("rccb_30ma_2p", 58.0),
@@ -302,7 +302,7 @@ def _add_boq_boards_and_switchgear(
     _add(
         "Switchgear",
         "RCBO 1P+N 30 mA Type A (BS EN 61009, 6 kA) final circuit breaker",
-        "Αυτόματος Διακόπτης Διαρροής RCBO 1P+N 30 mA Type A (6 kA)",
+        "Αυτόματος Διακόπτης Διαρροής RCBO 1P+N 30 mA Τύπου A (6 kA)",
         "no.",
         rcbo_1p,
         sw["rcbo_30ma_1p"],
@@ -310,7 +310,7 @@ def _add_boq_boards_and_switchgear(
     _add(
         "Switchgear",
         "RCBO 3P+N 30 mA Type A (BS EN 61009, 10 kA) 3-phase breaker",
-        "Τριφασικός RCBO 3P+N 30 mA Type A (10 kA)",
+        "Τριφασικός RCBO 3P+N 30 mA Τύπου A (10 kA)",
         "no.",
         rcbo_3p,
         sw["rcbo_30ma_3p"],
@@ -318,7 +318,7 @@ def _add_boq_boards_and_switchgear(
     _add(
         "Switchgear",
         "EV Charger RCBO Type A + 6 mA DC RDC-DD (BS 7671 Section 722)",
-        "Διακόπτης Φορτιστή EV RCBO Type A + 6 mA DC (Section 722)",
+        "Διακόπτης Φορτιστή EV RCBO Τύπου A + 6 mA DC (Τμήμα 722)",
         "no.",
         rcbo_ev,
         sw["rcbo_ev_type_a_dc"],
@@ -380,7 +380,7 @@ def _add_boq_boards_and_switchgear(
     _add(
         "Switchgear",
         "Time-Delayed Selective RCD 4P 100 mA Type S (BS 7671 Reg 536.4.1.4)",
-        "Επιλεκτικός ΔΔΕ Χρονοκαθυστέρησης 4P 100 mA Type S",
+        "Επιλεκτικός ΔΔΕ Χρονοκαθυστέρησης 4P 100 mA Τύπου S",
         "no.",
         type_s_4p,
         sw["rcd_type_s_100ma_4p"],
@@ -388,7 +388,7 @@ def _add_boq_boards_and_switchgear(
     _add(
         "Switchgear",
         "Time-Delayed Selective RCD 2P 100 mA Type S (BS 7671 Reg 536.4.1.4)",
-        "Επιλεκτικός ΔΔΕ Χρονοκαθυστέρησης 2P 100 mA Type S",
+        "Επιλεκτικός ΔΔΕ Χρονοκαθυστέρησης 2P 100 mA Τύπου S",
         "no.",
         type_s_2p,
         sw["rcd_type_s_100ma_2p"],
@@ -512,7 +512,7 @@ def _add_boq_accessories_and_points(
     _add(
         "Accessories",
         "Dedicated Fixed Appliance / Cooker Connection Outlet (20–45 A)",
-        "Σημείο Σύνδεσης Αφιερωμένης Συσκευής / Κουζίνας (20–45 A)",
+        "Σημείο Σύνδεσης Ανεξάρτητης Συσκευής / Κουζίνας (20–45 A)",
         "no.",
         n_appl,
         acc["appliance_outlet_45a"],
@@ -577,7 +577,7 @@ def _add_boq_earthing_pv_ev(
                 "(EAC 2026 RES Own Consumption)"
             ),
             (
-                "Περιστροφικός Αποζεύκτης AC Φ/Β, Ερμάριο Μετρητή Παραγωγής & Σήμανση "
+                "Περιστροφικός Απομονωτής AC Φ/Β, Ερμάριο Μετρητή Παραγωγής & Σήμανση "
                 "(ΑΗΚ 2026 — ΑΠΕ για Ιδία Κατανάλωση)"
             ),
             "set",
@@ -724,7 +724,7 @@ def _add_boq_stage5_and_commissioning(
             _add(
                 "Mechanical & Plant",
                 "20 A DP Central Heating Boiler Isolator, Circulation Pump & Timeclock Kit",
-                "Αποζεύκτης Λέβητα Κεντρικής Θέρμανσης 20 A DP, Κυκλοφορητής & Χρονοδιακόπτης",
+                "Απομονωτής Λέβητα Κεντρικής Θέρμανσης 20 A DP, Κυκλοφορητής & Χρονοδιακόπτης",
                 "set",
                 dev_counts[DeviceType.BOILER_ISOLATOR],
                 acc.get("boiler_isolator_20a_kit", 95.0),
@@ -733,7 +733,7 @@ def _add_boq_stage5_and_commissioning(
             _add(
                 "Mechanical & Plant",
                 "3-Phase IP65 Rotary Isolator & Hydrobox/UFH Manifold Power Connection Kit",
-                "Τριφασικός Αποζεύκτης IP65 Αντλίας Θερμότητας & Σύνδεση Ενδοδαπέδιας",
+                "Τριφασικός Απομονωτής IP65 Αντλίας Θερμότητας & Σύνδεση Ενδοδαπέδιας",
                 "set",
                 1,
                 acc.get("heat_pump_3p_isolator_kit", 185.0),
@@ -742,7 +742,7 @@ def _add_boq_stage5_and_commissioning(
             _add(
                 "Mechanical & Plant",
                 "3-Phase IP65 VRV/VRF Outdoor Isolator & Indoor FCU Isolation Kit",
-                "Τριφασικός Αποζεύκτης IP65 Εξωτερικής Μονάδας VRV & Εσωτερικών Μονάδων FCU",
+                "Τριφασικός Απομονωτής IP65 Εξωτερικής Μονάδας VRV & Εσωτερικών Μονάδων FCU",
                 "set",
                 1,
                 acc.get("vrv_3p_isolator_kit", 195.0),
@@ -751,7 +751,7 @@ def _add_boq_stage5_and_commissioning(
             _add(
                 "Mechanical & Plant",
                 "Water Pressure Booster & Hot-Water Recirculation Pump IP55 Isolator Kit",
-                "Αποζεύκτης IP55 Πιεστικού Νερού & Κυκλοφορητή Ζεστού Νερού",
+                "Απομονωτής IP55 Πιεστικού Νερού & Κυκλοφορητή Ζεστού Νερού",
                 "set",
                 1,
                 acc.get("water_pump_isolator_kit", 72.0),
@@ -769,7 +769,7 @@ def _add_boq_stage5_and_commissioning(
             _add(
                 "Mechanical & Plant",
                 "Swimming Pool IP65 Sub-DB, 30mA RCBOs & SELV 12V Transformer (BS 7671 Sec. 702)",
-                "Υποπίνακας Πισίνας IP65, 30mA RCBO & Μετασχηματιστής SELV 12V (Sec. 702)",
+                "Υποπίνακας Πισίνας IP65, 30mA RCBO & Μετασχηματιστής SELV 12V (Τμ. 702)",
                 "set",
                 1,
                 acc.get("pool_sub_db_sec702_kit", 680.0),
@@ -780,7 +780,7 @@ def _add_boq_stage5_and_commissioning(
                 "ELV & Security",
                 "9U Wall-Mounted Telecom Rack, 24-Port Cat6 Patch Panel & Cyta Fiber ONT Provision",
                 (
-                    "Επιτοίχιο Καμπινέ Τηλεπικοινωνιών 9U, Patch Panel 24-Port Cat6 "
+                    "Επιτοίχιο Ερμάριο Τηλεπικοινωνιών 9U, Patch Panel 24-Port Cat6 "
                     "& Πρόνοια Οπτικής Ίνας"
                 ),
                 "set",
@@ -805,7 +805,7 @@ def _add_boq_stage5_and_commissioning(
         _add(
             "ELV & Security",
             "Dual Cat6 UTP RJ45 Data Outlet incl. Cable Run to Telecom Rack (H=+450 mm)",
-            "Διπλός Ρευματοδότης Δεδομένων Cat6 RJ45 με Καλωδίωση στο Καμπινέ",
+            "Διπλός Ρευματοδότης Δεδομένων Cat6 RJ45 με Καλωδίωση στο Ερμάριο Τηλεπικοινωνιών",
             "no.",
             dev_counts[DeviceType.DATA_RJ45],
             acc.get("cat6_dual_rj45_point", 68.0),
@@ -1025,7 +1025,7 @@ def _add_boq_stage5_and_commissioning(
             "BS 7671 Initial Verification, Form HMY 58 Certification, "
             "EAC Inspection & As-Built Drawings"
         ),
-        "Αρχικός Έλεγχος BS 7671, Πιστοποιητικό ΗΜΥ 58, Επιθεώρηση ΑΗΚ & Σχέδια As-Built",
+        "Αρχικός Έλεγχος BS 7671, Πιστοποιητικό Η.Μ.Υ. 58, Επιθεώρηση ΑΗΚ & Σχέδια As-Built",
         "item",
         1,
         acc.get("testing_commissioning_hmy58_asbuilt", 450.0),

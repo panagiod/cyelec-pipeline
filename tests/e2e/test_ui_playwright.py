@@ -456,7 +456,29 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         )
         assert "Επιτυχής επίλυση" in (page.locator("#statusLine").text_content() or "")
         assert page.locator("#floorplanSvg svg").is_visible()
+
+        # Verify zero English leaks across floorplan sheet pills, SVG toolbar, inspector & footer
+        assert "Συνδυασμένη" in (page.locator("#btnSheetCombined").text_content() or "")
+        assert "Χάρτης Lux" in (page.locator("#btnSheetHeatmap").text_content() or "")
+        assert "Ισχύς" in (page.locator("#btnSheetPower").text_content() or "")
+        svg_tb = page.locator("#floorplanSvg").locator("..").inner_text()
+        assert "Προσαρμογή" in svg_tb and "Πλήρης Οθόνη" in svg_tb and "Αποθήκευση SVG" in svg_tb
+        assert "Fullscreen" not in svg_tb and "Save SVG" not in svg_tb
+        insp_txt = page.locator(".wb-right-inspector").inner_text()
+        assert "ΣΥΝΟΨΗ ΜΕΛΕΤΗΣ" in insp_txt
+        assert "ΧΩΡΟΙ" in insp_txt and "ΚΥΚΛΩΜΑΤΑ" in insp_txt
+        assert "ACTIVE REVIEW FLAGS" not in insp_txt and "KB Lookup" not in insp_txt
+        footer_txt = page.locator(".wb-statusbar").inner_text()
+        assert "Εργαλείο:" in footer_txt and "Tool:" not in footer_txt
         page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
+
+        # Verify top Drawings dropdown is cleanly localized in Greek
+        page.click("#topMenu_drawings")
+        page.wait_for_selector(".menu-dropdown", timeout=10000)
+        dd_el = page.locator(".menu-dropdown").inner_text()
+        assert "Χάρτης Φωτισμού 2D (Lux)" in dd_el and "Θερμοχάρτης" not in dd_el
+        assert "Όψεις Πινάκων DIN" in dd_el
+        page.keyboard.press("Escape")
 
         page.click("#nav_supply")
         assert page.locator("#reportLangSel").input_value() == "el"
@@ -466,12 +488,17 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert "Ηλεκτρικοί Πίνακες" in s5_txt
         assert "Συμμόρφωση" in s5_txt
 
-        # 2. Greek BOQ sections (ΕΝΟΤΗΤΑ 01..10)
+        # 2. Greek BOQ sections (ΕΝΟΤΗΤΑ 01..10), localized table headers & zero mistranslations
         page.click("#stageBtn_4")
         sec_headers = page.locator("#boqBody tr.boq-sec-row").all_inner_texts()
         assert len(sec_headers) >= 7
         assert sec_headers[0].startswith("ΕΝΟΤΗΤΑ 01"), f"Greek BOQ headers: {sec_headers[:3]}"
         assert sec_headers[-1].startswith("ΕΝΟΤΗΤΑ 10"), f"Greek BOQ headers: {sec_headers[-3:]}"
+        boq_table_txt = page.locator("#boqBody").locator("..").inner_text()
+        assert "Υποσύνολο (χωρίς ΦΠΑ)" in boq_table_txt and "Γενικό Σύνολο" in boq_table_txt
+        assert "Subtotal" not in boq_table_txt and "Grand Total" not in boq_table_txt
+        for bad_el in ("Καμπινέ", "Αφιερωμένης", "Εσχάρες"):
+            assert bad_el not in boq_table_txt, f"Mistranslation '{bad_el}' shown in /el BOQ"
 
         # 3. Overhead EAC supply (EAC Form page) + Per-Phase RCCB/MCB (Systems page)
         page.click("#nav_eac_form")
@@ -502,10 +529,13 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert "Q-L1" in boards_html and "Q-L2" in boards_html and "Q-L3" in boards_html
         assert "F-L1" in boards_html and "F-L2" in boards_html and "F-L3" in boards_html
 
-        # 4. Anchor selector updates #btnDbMode even while relocate mode is active
+        # 4. Anchor selector updates #btnDbMode cleanly in Greek (no broken "Κλικ Ερμάριο")
         page.click("#stageBtn_2")
-        page.click("#btnDbMode")
         page.select_option("#anchorTargetSel", "meter")
+        btn_db_idle = page.locator("#btnDbMode").text_content() or ""
+        assert "Μετακίνηση:" in btn_db_idle and "Ερμάριο Μετρητή" in btn_db_idle
+        assert "Κλικ Ερμάριο" not in btn_db_idle
+        page.click("#btnDbMode")
         assert "Ερμάριο Μετρητή" in (page.locator("#btnDbMode").text_content() or "")
         page.click("#btnDbMode")
 

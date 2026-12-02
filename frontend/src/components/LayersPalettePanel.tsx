@@ -267,10 +267,10 @@ const CAD_LAYER_ITEMS: Array<{
   {
     key: 'heatmap',
     labelEn: '2D Lux Heatmap',
-    labelEl: 'Θερμοχάρτης Lux',
+    labelEl: 'Χάρτης Φωτισμού (Lux)',
     swatch: '#22c55e',
     descEn: 'Switches to E-101 Photometric 2D Lux Heatmap showing 50–500+ lx contours & scale.',
-    descEl: 'Εμφανίζει τον 2D φωτοτεχνικό θερμοχάρτη Lux (50–500+ lx) και την κλίμακα.',
+    descEl: 'Εμφανίζει τον φωτομετρικό χάρτη 2D Lux (50–500+ lx) και την κλίμακα φωτεινότητας.',
   },
   {
     key: 'conduits',
@@ -374,7 +374,7 @@ export function LayersPalettePanel({
     {
       target: 'earth',
       label: dict.anchorEarth,
-      badge: 'TT EARTH',
+      badge: isEl ? 'ΓΕΙΩΣΗ TT' : 'TT EARTH',
       descEn: 'Relocate the TT Earth Inspection Pit & electrode on the floorplan and E-104 Site Plan.',
       descEl: 'Ορίστε τη θέση του φρεατίου γείωσης TT στην κάτοψη και στο E-104.',
     },
@@ -412,7 +412,7 @@ export function LayersPalettePanel({
               <RichTooltip
                 key={item.key}
                 title={isEl ? item.labelEl : item.labelEn}
-                badge="0 ms LAYER"
+                badge={isEl ? 'ΕΠΙΠΕΔΟ CAD' : '0 ms LAYER'}
                 description={isEl ? item.descEl : item.descEn}
                 side="right"
               >

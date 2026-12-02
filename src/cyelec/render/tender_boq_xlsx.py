@@ -27,7 +27,7 @@ _BORDER = Border(left=_THIN, right=_THIN, top=_THIN, bottom=_THIN)
 
 _SECTIONS: tuple[tuple[str, str, str], ...] = (
     ("01", "Switchgear & Distribution Boards", "Πίνακες Διανομής & Υλικό Προστασίας"),
-    ("02", "Cables & Containment", "Καλώδια, Σωληνώσεις & Εσχάρες"),
+    ("02", "Cables & Containment", "Καλώδια, Σωληνώσεις & Σχάρες Καλωδίων"),
     ("03", "Lighting & Switching", "Φωτισμός & Διακόπτες"),
     ("04", "Power Outlets & Fixed Accessories", "Ρευματοδότες Ισχύος & Σταθερές Συσκευές"),
     ("05", "Mechanical, HVAC, Shutters & Plant", "Η/Μ Εγκαταστάσεις, Κλιματισμός, Ρολά & Αντλίες"),
@@ -42,7 +42,7 @@ _SECTIONS: tuple[tuple[str, str, str], ...] = (
     (
         "10",
         "Testing, Commissioning & As-Builts (HMY 58)",
-        "Δοκιμές, Πιστοποίηση Η.Μ.Υ. 58 & As-Built",
+        "Δοκιμές, Πιστοποίηση Η.Μ.Υ. 58 & Σχέδια As-Built",
     ),
 )
 

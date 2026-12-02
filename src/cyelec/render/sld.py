@@ -15,7 +15,7 @@ from cyelec.models.electrical import (
     PhaseAssignment,
     SolvedCircuit,
 )
-from cyelec.render.i18n import format_branding_line, t, t_pair
+from cyelec.render.i18n import format_branding_line, greek_upper, localize_project_name, t, t_pair
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 from cyelec.render.text_fit import fit_text_lines, wrap_text_chars
@@ -719,11 +719,18 @@ def _render_sld_titleblock(
         f"L1={result.phase_balance.phase_currents_a['L1']:.1f}A / "
         f"L2={result.phase_balance.phase_currents_a['L2']:.1f}A / "
         f"L3={result.phase_balance.phase_currents_a['L3']:.1f}A "
-        f"(Imbalance {result.phase_balance.imbalance_pct:.2f}%)"
+        f"({t_pair('Imbalance', 'Ασυμμετρία', lang)} {result.phase_balance.imbalance_pct:.2f}%)"
         if result.phase_balance is not None
-        else f"Single-Phase Peak: {eac.max_phase_demand_a:.1f}A"
+        else (
+            f"{t_pair('Single-Phase Peak', 'Μονοφασική Αιχμή', lang)}: "
+            f"{eac.max_phase_demand_a:.1f}A"
+        )
     )
-    blocker_txt = "BLOCKERS PRESENT" if result.has_blockers else "0 BLOCKERS"
+    blocker_txt = (
+        t_pair("BLOCKERS PRESENT", "ΚΡΙΣΙΜΑ ΣΦΑΛΜΑΤΑ", lang)
+        if result.has_blockers
+        else t_pair("0 BLOCKERS", "0 ΚΡΙΣΙΜΑ ΣΦΑΛΜΑΤΑ", lang)
+    )
     std_summary = ", ".join(f"{k}={v}" for k, v in sorted(prov.standards_versions.items()))
 
     eng_val = (
@@ -740,44 +747,75 @@ def _render_sld_titleblock(
     # pane width, and the block (and sheet) grow instead of clipping any statutory text.
     left_w = float(sign_x - 48 - 16)
     right_w = float(sign_w - 32)
+    prov_lbl = t_pair("Provenance", "Προέλευση", lang)
     left_rows: list[tuple[str, str, float, float, bool]] = [
-        ("CYPRUS EAC PLAN-APPROVAL SINGLE-LINE DIAGRAM — DESIGN SUMMARY", "hdr", 11.5, 24.0, True),
         (
-            f"Project: {result.building.project_name} | "
-            f"Type: {result.building.building_type.value} | "
-            f"Area: {result.building.total_floor_area_m2:.2f} m²",
+            t_pair(
+                "CYPRUS EAC PLAN-APPROVAL SINGLE-LINE DIAGRAM — DESIGN SUMMARY",
+                "ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ ΥΠΟΒΟΛΗΣ ΑΗΚ — ΣΥΝΟΨΗ ΜΕΛΕΤΗΣ",
+                lang,
+            ),
+            "hdr",
+            11.5,
+            24.0,
+            True,
+        ),
+        (
+            f"{t_pair('Project', 'Έργο', lang)}: "
+            f"{localize_project_name(result.building.project_name, lang)} | "
+            f"{t_pair('Type', 'Τύπος', lang)}: {result.building.building_type.value} | "
+            f"{t_pair('Area', 'Εμβαδόν', lang)}: {result.building.total_floor_area_m2:.2f} m²",
             "sm",
             9.0,
             22.0,
             False,
         ),
         (
-            f"EAC Supply Tier: {eac.recommended_supply_tier} | "
-            f"Connected: {eac.total_connected_kva:.2f} kVA | "
-            f"Diversified: {eac.total_diversified_kva:.2f} kVA | "
-            f"PV: {result.building.pv_capacity_kva:.2f} kVA",
+            f"{t_pair('EAC Supply Tier', 'Παροχή ΑΗΚ', lang)}: {eac.recommended_supply_tier} | "
+            f"{t_pair('Connected', 'Εγκατεστ.', lang)}: {eac.total_connected_kva:.2f} kVA | "
+            f"{t_pair('Diversified', 'Ταυτόχρ.', lang)}: {eac.total_diversified_kva:.2f} kVA | "
+            f"{t_pair('PV', 'Φ/Β', lang)}: {result.building.pv_capacity_kva:.2f} kVA",
             "sm",
             9.0,
             20.0,
             False,
         ),
-        (f"Load Balance: {imb_txt}", "sm", 9.0, 20.0, False),
+        (f"{t_pair('Load Balance', 'Ισορροπία Φάσεων', lang)}: {imb_txt}", "sm", 9.0, 20.0, False),
         (
-            f"Provenance: cyelec-pipeline v{prov.pipeline_version} | "
+            f"{prov_lbl}: cyelec-pipeline v{prov.pipeline_version} | "
             f"SHA-256: {prov.input_sha256[:16]} | "
-            f"UTC: {prov.timestamp_utc} | Status: {blocker_txt}",
+            f"UTC: {prov.timestamp_utc} | {t_pair('Status', 'Κατάσταση', lang)}: {blocker_txt}",
             "xs",
             8.2,
             22.0,
             False,
         ),
-        (f"Standards: {std_summary}", "xs", 8.2, 20.0, False),
+        (f"{t_pair('Standards', 'Πρότυπα', lang)}: {std_summary}", "xs", 8.2, 20.0, False),
     ]
     right_rows: list[tuple[str, str, float, float, bool]] = [
-        (t("etek_signoff", lang).upper(), "hdr", 11.5, 24.0, True),
-        (f"Licensed Engineer: {eng_val}", "sm", 9.0, 28.0, False),
-        (f"ETEK Reg. No.: {etek_val}  Date: ____________", "sm", 9.0, 28.0, False),
-        ("Signature & Official Stamp:", "sm", 9.0, 34.0, False),
+        (greek_upper(t("etek_signoff", lang)), "hdr", 11.5, 24.0, True),
+        (
+            f"{t_pair('Licensed Engineer', 'Αδειούχος Μηχανικός', lang)}: {eng_val}",
+            "sm",
+            9.0,
+            28.0,
+            False,
+        ),
+        (
+            f"{t_pair('ETEK Reg. No.', 'Αρ. Μητρώου ΕΤΕΚ', lang)}: {etek_val}  "
+            f"{t_pair('Date', 'Ημερ.', lang)}: ____________",
+            "sm",
+            9.0,
+            28.0,
+            False,
+        ),
+        (
+            t_pair("Signature & Official Stamp:", "Υπογραφή & Επίσημη Σφραγίδα:", lang),
+            "sm",
+            9.0,
+            34.0,
+            False,
+        ),
     ]
 
     def _stack(
@@ -849,17 +887,35 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
 
     # Loss-free header: full project title + subtitle, font-fitted then wrapped (never cut)
     hdr_w = float(width - 68)
-    title_txt = f"{t('sld_title', lang)} — {result.building.project_name}"
+    title_txt = (
+        f"{t('sld_title', lang)} — {localize_project_name(result.building.project_name, lang)}"
+    )
     title_lines, title_fs = fit_text_lines(
         title_txt, hdr_w, 16.0, max_lines=1, min_font_px=11.0, bold=True
     )
-    sub_txt = (
-        f"Standard: {eac.eac_profile.value} | "
-        f"Supply: {eac.recommended_supply_tier} | "
-        f"Earthing: {result.earthing_system.value} "
-        f"(Ze/Ra={result.ze_or_ra_ohm:.1f} Ω) | "
-        f"DB: {result.building.db_anchor.id}"
-        f"{' | ' + branding_line if branding_line else ''}"
+    profile_el = (
+        "BS 7671 18η Έκδ. A2"
+        if "18th" in eac.eac_profile.value
+        else "BS 7671 17η Έκδ. (Κ.Δ.Π. 168/2017)"
+    )
+    sub_txt = t_pair(
+        (
+            f"Standard: {eac.eac_profile.value} | "
+            f"Supply: {eac.recommended_supply_tier} | "
+            f"Earthing: {result.earthing_system.value} "
+            f"(Ze/Ra={result.ze_or_ra_ohm:.1f} Ω) | "
+            f"DB: {result.building.db_anchor.id}"
+            f"{' | ' + branding_line if branding_line else ''}"
+        ),
+        (
+            f"Πρότυπο: {profile_el} | "
+            f"Παροχή: {eac.recommended_supply_tier} | "
+            f"Γείωση: {result.earthing_system.value} "
+            f"(Ze/Ra={result.ze_or_ra_ohm:.1f} Ω) | "
+            f"Πίνακας: {result.building.db_anchor.id}"
+            f"{' | ' + branding_line if branding_line else ''}"
+        ),
+        lang,
     )
     sub_lines, sub_fs = fit_text_lines(sub_txt, hdr_w, 11.0, max_lines=1, min_font_px=9.0)
     title_lh = round(title_fs * 1.25, 1)

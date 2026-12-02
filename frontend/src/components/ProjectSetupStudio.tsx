@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { I18nDict } from '../i18n'
+import { formatLayerRole } from '../i18n/labels'
 import { countTracedRooms, type InputStage } from '../state/inputPipeline'
 import type {
   BenchmarkId,
@@ -44,7 +45,8 @@ interface ProjectSetupStudioProps {
 
 const DEMO_CARDS: Array<{
   id: BenchmarkId
-  badge: string
+  badgeEn: string
+  badgeEl: string
   area: string
   supply: string
   titleEn: string
@@ -56,7 +58,8 @@ const DEMO_CARDS: Array<{
 }> = [
   {
     id: 'apartment_3bed',
-    badge: 'RESIDENTIAL · 1F',
+    badgeEn: 'RESIDENTIAL · 1F',
+    badgeEl: 'ΚΑΤΟΙΚΙΑ · 1 ΟΡ.',
     area: '120 m²',
     supply: '3×60A TT',
     titleEn: '3-Bed Cyprus Apartment',
@@ -64,35 +67,38 @@ const DEMO_CARDS: Array<{
     descEn: '11 rooms, single DB1, Split A/C, electric shutters, EN 12464 lighting & ELV.',
     descEl: '11 χώροι, 1 πίνακας DB1, κλιματισμός Split, ρολά, φωτισμός EN 12464 & ασθενή.',
     tipEn: 'Best starter demo for exploring standard residential circuits, bathroom 3.0 m wet zones, and 10-section BOQ.',
-    tipEl: 'Ιδανικό αρχικό δείγμα για τυπικά κυκλώματα κατοικίας, ζώνες λουτρού 3.0m & BOQ.',
+    tipEl: 'Ιδανικό αρχικό δείγμα για τυπικά κυκλώματα κατοικίας, ζώνες λουτρού 3.0 m & BOQ.',
   },
   {
     id: 'villa_pv_ev',
-    badge: 'SOLAR PV + EV',
+    badgeEn: 'SOLAR PV + EV',
+    badgeEl: 'Φ/Β + EV',
     area: '216 m²',
     supply: '3×60A / 80A',
     titleEn: 'Detached Villa + PV & EV',
     titleEl: 'Μονοκατοικία + Φ/Β & EV',
     descEn: '7.5 kVA Solar PV net-metering, 7.4 kW EV wallbox (Type A + 6 mA DC) & SPD.',
-    descEl: 'Φ/Β 7.5 kVA, φορτιστής EV 7.4 kW (Τύπου A + 6 mA DC) & απαγωγέας υπερτάσεων.',
+    descEl: 'Φ/Β 7.5 kVA, φορτιστής EV 7.4 kW (Τύπου A + 6 mA DC) & προστασία υπερτάσεων SPD.',
     tipEn: 'Demonstrates BS 7671 Section 712 (Solar PV) and Section 722 (EV Charger RDC-DD protection).',
-    tipEl: 'Περιλαμβάνει προστασίες Φ/Β (Sec 712) και φορτιστή EV (Sec 722).',
+    tipEl: 'Περιλαμβάνει προστασίες Φ/Β (Τμ. 712) και φορτιστή EV (Τμ. 722).',
   },
   {
     id: 'villa_2storey',
-    badge: 'MULTI-FLOOR MDB',
+    badgeEn: 'MULTI-FLOOR MDB',
+    badgeEl: 'ΠΟΛΥΩΡΟΦΗ · MDB',
     area: '228 m²',
     supply: '3×80A TT',
     titleEn: '2-Storey Luxury Villa',
     titleEl: 'Διώροφη Κατοικία 228 m²',
     descEn: 'Multi-floor MDB feeding DB-GF & DB-1F sub-boards, full riser & selectivity.',
-    descEl: 'Κύριος πίνακας MDB με υποπίνακες DB-GF & DB-1F, στήλη & επιλεκτικότητα.',
+    descEl: 'Κύριος πίνακας MDB με υποπίνακες DB-GF & DB-1F, κατακόρυφη στήλη & επιλεκτικότητα.',
     tipEn: 'Showcases multi-storey vertical riser E-202, sub-main feeders, and multi-board DIN-rail layouts E-204.',
     tipEl: 'Παρουσιάζει κατακόρυφη στήλη E-202 και πολλαπλούς πίνακες DIN E-204.',
   },
   {
     id: 'commercial_office',
-    badge: 'COMMERCIAL · CT',
+    badgeEn: 'COMMERCIAL · CT',
+    badgeEl: 'ΕΜΠΟΡΙΚΟ · CT',
     area: '450 m²',
     supply: '3×200A CT',
     titleEn: 'Commercial Office Floor',
@@ -138,7 +144,10 @@ export function ProjectSetupStudio({
   const acceptExts = ['.DXF']
   if (config.dwgAvailable) acceptExts.push('.DWG')
   if (config.ifcAvailable) acceptExts.push('.IFC (BIM)')
-  acceptExts.push('.PDF Vector', '.PDF Scan + OCR')
+  acceptExts.push(
+    isEl ? '.PDF Διανυσματικό' : '.PDF Vector',
+    isEl ? '.PDF Σαρωμένο + OCR' : '.PDF Scan + OCR',
+  )
 
   const hasUploadedFile = stage.kind !== 'benchmark'
   const uploadedFileSummary = (() => {
@@ -148,9 +157,9 @@ export function ProjectSetupStudio({
       case 'cad_ready':
         return stage.files.length === 1
           ? stage.files[0].name
-          : `${stage.files.length} files: ${stage.files.map((f) => f.name).join(', ')}`
+          : `${stage.files.length} ${isEl ? 'αρχεία' : 'files'}: ${stage.files.map((f) => f.name).join(', ')}`
       case 'traced_cad_ready':
-        return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} rooms)`
+        return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} ${isEl ? 'χώροι' : 'rooms'})`
       default:
         return stage.file.name
     }
@@ -249,7 +258,9 @@ export function ProjectSetupStudio({
                 <span className="u-step-num">3</span>
                 <div className="u-step-copy">
                   <strong>{isEl ? '3. Ηλεκτρολογικές Κατόψεις' : '3. Electrical Floorplans'}</strong>
-                  <span>E-100..E-104 &amp; Lux Heatmap</span>
+                  <span>
+                    {isEl ? 'E-100..E-104 & Χάρτης Φωτισμού 2D' : 'E-100..E-104 & Lux Heatmap'}
+                  </span>
                 </div>
               </button>
             </li>
@@ -263,7 +274,9 @@ export function ProjectSetupStudio({
                 <span className="u-step-num">4</span>
                 <div className="u-step-copy">
                   <strong>{isEl ? '4. Έλεγχος, BOQ & ZIP' : '4. Verify, BOQ & Export ZIP'}</strong>
-                  <span>SLD, DIN Boards &amp; EAC Form</span>
+                  <span>
+                    {isEl ? 'Μονογραμμικό, Πίνακες DIN & ΑΗΚ' : 'SLD, DIN Boards & EAC Form'}
+                  </span>
                 </div>
               </button>
             </li>
@@ -289,7 +302,8 @@ export function ProjectSetupStudio({
           {stage.kind === 'pdf_vector_single' && (
             <div id="cadPreflightAlert" className="alert-card alert-ok">
               <strong>
-                {dict.pdfVectorSingleHdr} ({stage.preflight.page_count}p)
+                {dict.pdfVectorSingleHdr} ({stage.preflight.page_count}
+                {isEl ? ' σελ.' : 'p'})
               </strong>
               <span>{stage.preflight.recommended_action}</span>
             </div>
@@ -298,7 +312,8 @@ export function ProjectSetupStudio({
           {stage.kind === 'pdf_vector_multipage' && (
             <div id="cadPreflightAlert" className="alert-card alert-info">
               <strong>
-                {dict.pdfVectorMultiHdr} ({stage.preflight.page_count}p)
+                {dict.pdfVectorMultiHdr} ({stage.preflight.page_count}
+                {isEl ? ' σελ.' : 'p'})
               </strong>
               <span>{dict.pdfVectorMultiSub}</span>
               <div className="pdf-multi-grid">
@@ -316,7 +331,8 @@ export function ProjectSetupStudio({
                             onVectorPickChange(pg.page_no, { selected: e.target.checked })
                           }
                         />
-                        P{pg.page_no} ({pg.vector_segments}v)
+                        {isEl ? `Σελ. ${pg.page_no}` : `P${pg.page_no}`} ({pg.vector_segments}
+                        {isEl ? ' δ.' : 'v'})
                       </label>
                       <div className="row2">
                         <input
@@ -368,8 +384,9 @@ export function ProjectSetupStudio({
           {stage.kind === 'pdf_scanned_review' && (
             <div id="cadPreflightAlert" className="alert-card alert-warn">
               <strong>
-                {dict.pdfScannedHdr} ({stage.preflight.page_count}p · {countTracedRooms(stage.floors)}{' '}
-                rooms)
+                {dict.pdfScannedHdr} ({stage.preflight.page_count}
+                {isEl ? ' σελ.' : 'p'} · {countTracedRooms(stage.floors)}{' '}
+                {isEl ? 'χώροι' : 'rooms'})
               </strong>
               <span>{stage.summary || dict.pdfScannedNoRooms}</span>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -409,14 +426,15 @@ export function ProjectSetupStudio({
           {stage.kind === 'traced_cad_ready' && (
             <div id="cadPreflightAlert" className="alert-card alert-ok">
               <strong>
-                {dict.tracedReadyHdr} ({stage.files.length} floor(s) · {stage.roomCount} rooms)
+                {dict.tracedReadyHdr} ({stage.files.length} {isEl ? 'όροφ.' : 'floor(s)'} ·{' '}
+                {stage.roomCount} {isEl ? 'χώροι' : 'rooms'})
               </strong>
             </div>
           )}
 
           {stage.kind === 'pdf_error' && (
             <div id="cadPreflightAlert" className="alert-card alert-err">
-              <strong>PDF Error</strong>
+              <strong>{isEl ? 'Σφάλμα PDF' : 'PDF Error'}</strong>
               <span>{stage.message}</span>
             </div>
           )}
@@ -484,7 +502,7 @@ export function ProjectSetupStudio({
             <details id="layerWizard" className="collapsible-box">
               <summary>
                 {dict.layerWizardHdr} ({stage.layers.length}{' '}
-                {isEl ? 'layers — αυτόματη ανίχνευση' : 'layers — auto-detected, optional'})
+                {isEl ? 'επίπεδα — αυτόματη ανίχνευση' : 'layers — auto-detected, optional'})
               </summary>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
                 {stage.layers.map((layer) => (
@@ -512,7 +530,9 @@ export function ProjectSetupStudio({
                     >
                       {LAYER_ROLES.map((r) => (
                         <option key={r} value={r}>
-                          {r === 'auto' ? `auto (${layer.inferred_role})` : r}
+                          {r === 'auto'
+                            ? `${isEl ? 'Αυτόματο' : 'auto'} (${formatLayerRole(layer.inferred_role, isEl)})`
+                            : formatLayerRole(r, isEl)}
                         </option>
                       ))}
                     </select>
@@ -620,7 +640,7 @@ export function ProjectSetupStudio({
         <div className="page-flow-footer">
           <span style={{ fontSize: '12px', color: 'var(--slate-500)' }}>
             {isEl
-              ? 'Εργάζεστε αποκλειστικά στο δικό σας αρχείο. Για επιστροφή στα δείγματα Κύπρου, πατήστε «Καθαρισμός Αρχείου».'
+              ? 'Εργάζεστε αποκλειστικά στο δικό σας αρχείο. Για επιστροφή στα δείγματα Κύπρου, πατήστε «Εκκαθάριση».'
               : 'Working exclusively on your uploaded plan (sample demos hidden). Click Clear File above to browse sample demos.'}
           </span>
           <button type="button" className="btn btn-secondary btn-xs" onClick={onOpenHowToUse}>
@@ -709,7 +729,7 @@ export function ProjectSetupStudio({
             <h3>{dict.setupDemoHdr}</h3>
             <InfoBadge
               title={isEl ? 'Πρότυπα Έργα Κύπρου' : 'Cyprus Sample Benchmark Buildings'}
-              badge="DEMO"
+              badge={isEl ? 'ΔΕΙΓΜΑ' : 'DEMO'}
               description={
                 isEl
                   ? 'Κάθε δείγμα φορτώνει μια πλήρη αρχιτεκτονική κάτοψη και εκτελεί πραγματικό ντετερμινιστικό υπολογισμό BS 7671 & EN 12464-1. Εξαφανίζονται αυτόματα μόλις ανεβάσετε τη δική σας κάτοψη.'
@@ -750,7 +770,9 @@ export function ProjectSetupStudio({
                   onClick={() => onSelectDemo(card.id)}
                 >
                   <div className="demo-card-top">
-                    <span className="demo-badge mono">{card.badge}</span>
+                    <span className="demo-badge mono">
+                      {isEl ? card.badgeEl : card.badgeEn}
+                    </span>
                     <span className="demo-meta mono">
                       {card.area} · {card.supply}
                     </span>

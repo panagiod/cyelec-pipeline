@@ -10,7 +10,7 @@ from ezdxf.filemanagement import new as new_dxf
 
 from cyelec.models.electrical import EacProfile, ElectricalDesignResult, ReportLanguage
 from cyelec.models.spatial import Phase2DesignResult
-from cyelec.render.i18n import t, t_pair
+from cyelec.render.i18n import localize_project_name, t, t_pair
 from cyelec.render.text_fit import (
     dxf_char_budget,
     text_width_px,
@@ -70,7 +70,7 @@ GENERAL_NOTES_CYPRUS_EL: list[str] = [
         "PE/CPC=ΠΡΑΣΙΝΟ-ΚΙΤΡΙΝΟ (BS 7671 ΠΙΝ. 51)."
     ),
     (
-        "4. ΠΡΟΣΤΑΣΙΑ: ΑΤΟΜΙΚΟΣ RCBO 30mA TYPE A ΑΝΑ ΚΥΚΛΩΜΑ· ΣΥΣΚΕΥΗ ΠΡΟΣΤΑΣΙΑΣ ΑΠΟ ΥΠΕΡΤΑΣΗ "
+        "4. ΠΡΟΣΤΑΣΙΑ: ΑΤΟΜΙΚΟΣ RCBO 30mA ΤΥΠΟΥ A ΑΝΑ ΚΥΚΛΩΜΑ· ΣΥΣΚΕΥΗ ΠΡΟΣΤΑΣΙΑΣ ΑΠΟ ΥΠΕΡΤΑΣΗ "
         "SPD ΤΥΠΟΥ 2 (40kA) ΣΤΗΝ ΑΦΕΤΗΡΙΑ."
     ),
     (
@@ -86,7 +86,7 @@ GENERAL_NOTES_CYPRUS_EL: list[str] = [
         "ΦΩΤΙΣΤΙΚΑ & ΑΝΕΜΙΣΤΗΡΑΣ >= IP44."
     ),
     (
-        "8. ΠΙΝΑΚΑΣ ΔΙΑΝΟΜΗΣ: ΜΗ ΕΥΦΛΕΚΤΟ ΜΕΤΑΛΛΙΚΟ ΠΕΡΙΒΛΗΜΑ (REG 421.1.201) "
+        "8. ΠΙΝΑΚΑΣ ΔΙΑΝΟΜΗΣ: ΜΗ ΕΥΦΛΕΚΤΟ ΜΕΤΑΛΛΙΚΟ ΠΕΡΙΒΛΗΜΑ (ΚΑΝ. 421.1.201) "
         "ΜΕ >=20% ΕΦΕΔΡΙΚΕΣ ΘΕΣΕΙΣ."
     ),
     (
@@ -120,11 +120,11 @@ MOUNTING_HEIGHTS_CYPRUS_EL: list[tuple[str, str, str]] = [
     ("Διπλοί Ρευματοδότες 13A (Γενικοί)", "+450 mm ΔΑΠ.", "IP20 (IP65 Εξωτερικοί)"),
     ("Ρευματοδότες Πάγκου Κουζίνας & SFCU 13A", "+1,150 mm ΔΑΠ.", "Ελάχ. 300 mm από Νεροχύτη"),
     ("Διακόπτες Φωτισμού (1G1W / 2G1W / 2-Way)", "+1,200 mm ΔΑΠ.", "Εκτός Υγρών Χώρων"),
-    ("Διακόπτης 2-Way Κομοδίνου Υπνοδωματίου", "+750 mm ΔΑΠ.", "Διπλής Κατεύθυνσης με Είσοδο"),
+    ("Διακόπτης 2-Way Κομοδίνου Υπνοδωματίου", "+750 mm ΔΑΠ.", "Δύο Κατευθύνσεων με Είσοδο"),
     ("Πίνακας Διανομής (Άνω Άκρο DB / MDB)", "+1,600 mm ΔΑΠ.", "Ελεύθερη Πρόσβαση 1,000 mm"),
     ("Διπολικός Διακόπτης Κουζίνας 45A (Ενδ.)", "+1,150 mm ΔΑΠ.", "Έξοδος Σύνδεσης +450 mm"),
     ("Διπολικός Διακόπτης Θερμοσίφωνα 20A", "+1,200 mm ΔΑΠ.", "Έξοδος Καλωδίου +1,600 mm"),
-    ("Αποζεύκτης Κλιματιστικού 20A & 3P Ανεμ.", "+2,200 mm ΔΑΠ.", "3P Αποζεύκτης Εκτός Λουτρού"),
+    ("Απομονωτής Κλιματιστικού 20A & 3P Ανεμ.", "+2,200 mm ΔΑΠ.", "3P Απομονωτής Εκτός Λουτρού"),
     ("Φωτιστικό Καθρέφτη Λουτρού IP44", "+2,000 mm ΔΑΠ.", "Ζώνη 2 / Εκτός Ζώνης 1"),
     (
         "Ανεμιστήρας Λουτρού / Ερμάριο Μετρητή ΑΗΚ",
@@ -144,7 +144,7 @@ def _build_general_notes(design: ElectricalDesignResult, *, greek: bool) -> list
     notes = list(GENERAL_NOTES_CYPRUS_EL if greek else GENERAL_NOTES_CYPRUS)
     if is_18th:
         notes[0] = (
-            "1. ΟΛΕΣ ΟΙ ΕΡΓΑΣΙΕΣ ΝΑ ΣΥΜΜΟΡΦΩΝΟΝΤΑΙ ΜΕ BS 7671:2018+A2:2022 (18η ΕΚΔ. OPT-IN) & "
+            "1. ΟΛΕΣ ΟΙ ΕΡΓΑΣΙΕΣ ΝΑ ΣΥΜΜΟΡΦΩΝΟΝΤΑΙ ΜΕ BS 7671:2018+A2:2022 (18η ΕΚΔ. ΠΡΟΑΙΡ.) & "
             "ΚΑΝΟΝΙΣΜΟΥΣ ΑΗΚ (ΕΠΑΛΗΘΕΥΣΗ Κ.Δ.Π. 168/2017 ΖΩΝΗΣ 3.0m)."
             if greek
             else "1. ALL WORKS SHALL COMPLY WITH BS 7671:2018+A2:2022 (18TH ED. OPT-IN) & "
@@ -152,7 +152,7 @@ def _build_general_notes(design: ElectricalDesignResult, *, greek: bool) -> list
         )
     if is_spd_type12_required(design):
         notes[3] = (
-            "4. ΠΡΟΣΤΑΣΙΑ: ΑΤΟΜΙΚΟΣ RCBO 30mA TYPE A ΑΝΑ ΚΥΚΛΩΜΑ· ΣΥΣΚΕΥΗ ΠΡΟΣΤΑΣΙΑΣ ΑΠΟ ΥΠΕΡΤΑΣΗ "
+            "4. ΠΡΟΣΤΑΣΙΑ: ΑΤΟΜΙΚΟΣ RCBO 30mA ΤΥΠΟΥ A ΑΝΑ ΚΥΚΛΩΜΑ· ΣΥΣΚΕΥΗ ΠΡΟΣΤΑΣΙΑΣ ΑΠΟ ΥΠΕΡΤΑΣΗ "
             "SPD ΤΥΠΟΥ 1+2 (12.5kA 10/350µs) ΣΤΗΝ ΑΦΕΤΗΡΙΑ (IEC 62305-2)."
             if greek
             else "4. PROTECTION: INDIVIDUAL 30MA TYPE A RCBO PER FINAL CIRCUIT; "
@@ -556,8 +556,8 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
 
     title_txt = t("sheet_e301", lang)
     sub_txt = (
-        f"{design.building.project_name} · {eac.recommended_supply_tier} · "
-        f"{design.earthing_system.value}"
+        f"{localize_project_name(design.building.project_name, lang)} · "
+        f"{eac.recommended_supply_tier} · {design.earthing_system.value}"
     )
     side_w = 1286.0 - 34.0 - text_width_px(title_txt, 15.0, bold=True) - 28.0
     side_lines = wrap_text_to_width(sub_txt, side_w, 10.5) if side_w > 180.0 else ["", "", ""]
@@ -589,8 +589,10 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
         "ΑΠΑΙΤΕΙΤΑΙ ΕΛΕΓΧΟΣ & ΣΦΡΑΓΙΔΑ ΕΤΕΚ ΠΡΙΝ ΤΗΝ ΥΠΟΒΟΛΗ ΣΤΗΝ ΑΗΚ",
         lang,
     )
+    firm_lbl = "ΓΡΑΦΕΙΟ" if is_el else "FIRM"
+    eng_lbl = "ΜΕΛΕΤΗΤΗΣ" if is_el else "ENGINEER"
     tb_specs = (
-        ("tb-h", 12.5, True, 23, f"FIRM: {firm} \u00a0|\u00a0 ENGINEER: {eng} ({reg})"),
+        ("tb-h", 12.5, True, 23, f"{firm_lbl}: {firm} \u00a0|\u00a0 {eng_lbl}: {eng} ({reg})"),
         (
             "tb-s",
             11.0,
@@ -671,6 +673,12 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
     m_bond = f"16 mm² Cu → {design.building.db_anchor.id}"
     mc_title = t_pair("EAC-MC CABINET", "ΕΡΜΑΡΙΟ ΑΗΚ (EAC-MC)", lang)
     mc_sub = t_pair("Plot Boundary · H=+1.5m FGL", "Όριο Οικοπέδου · H=+1.5m", lang)
+    cutout_lbl = t_pair("EAC Cut-Out", "Ασφάλεια ΑΗΚ", lang)
+    db_indoor_lbl = t_pair("H=+1.6m FFL (Indoor)", "H=+1.6m ΔΑΠ. (Εσωτ.)", lang)
+    z0_lbl = t_pair("ZONE 0 (IPX7)", "ΖΩΝΗ 0 (IPX7)", lang)
+    z1_lbl = t_pair("ZONE 1 (2.25 m)", "ΖΩΝΗ 1 (2.25 m)", lang)
+    z1_sub = t_pair("Min IPX4 / SELV", "Ελάχ. IPX4 / SELV", lang)
+    z2_lbl = t_pair("ZONE 2", "ΖΩΝΗ 2", lang)
     duct_lbl = t_pair(
         "Ø100 mm Heavy-Duty PVC Duct (Min 600 mm cover + warning tape)",
         "Σωλήνα PVC Φ100 βαρέως τύπου (Ελάχ. κάλυψη 600 mm + ταινία)",
@@ -688,7 +696,7 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
     )
     no_sock_sub = t_pair(
         "Switches & 3P Fan Isolator Outside Wet Room",
-        "Διακόπτες & 3P Αποζεύκτης Εκτός Λουτρού",
+        "Διακόπτες & 3P Απομονωτής Εκτός Λουτρού",
         lang,
     )
     return f"""<svg xmlns="http://www.w3.org/2000/svg" class="cy-e301" viewBox="0 0 1320 {svg_h}"
@@ -766,7 +774,7 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
   <text x="768" y="392" text-anchor="middle" class="d2-h">{escape(mc_title)}</text>
   <text x="768" y="411" text-anchor="middle" class="dtxt">{escape(mc_sub)}</text>
   <text x="768" y="431" text-anchor="middle" class="dtxt">
-    EAC Cut-Out + {escape(eac.recommended_supply_tier.split("(")[0].strip())}
+    {escape(cutout_lbl)} + {escape(eac.recommended_supply_tier.split("(")[0].strip())}
   </text>
   <line x1="674" y1="472" x2="1274" y2="472" stroke="#64748b" stroke-width="1.8"/>
   <polyline points="742,454 742,506 1054,506" fill="none" stroke="#b45309" stroke-width="3.2"/>
@@ -778,7 +786,7 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
   <text x="1174" y="405" text-anchor="middle" class="sec">
     {escape(design.building.db_anchor.id)}
   </text>
-  <text x="1174" y="424" text-anchor="middle" class="dtxt">H=+1.6m FFL (Indoor)</text>
+  <text x="1174" y="424" text-anchor="middle" class="dtxt">{escape(db_indoor_lbl)}</text>
 
   <!-- Detail 3: BS 7671 Section 701 Wet Zones Elevation -->
   <rect x="658" y="556" width="632" height="226" fill="#fcfdfd"
@@ -786,14 +794,14 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
   <rect x="658" y="556" width="632" height="26" fill="#fef2f2"/>
   <text x="672" y="574" class="d3-h">{escape(d3_hdr)}</text>
   <rect x="680" y="714" width="136" height="44" fill="#fee2e2" stroke="#dc2626" stroke-width="1.8"/>
-  <text x="748" y="740" text-anchor="middle" class="d3-h">ZONE 0 (IPX7)</text>
+  <text x="748" y="740" text-anchor="middle" class="d3-h">{escape(z0_lbl)}</text>
   <rect x="680" y="604" width="136" height="110" fill="#ffedd5"
         stroke="#ea580c" stroke-width="1.6"/>
-  <text x="748" y="652" text-anchor="middle" class="dlbl">ZONE 1 (2.25 m)</text>
-  <text x="748" y="672" text-anchor="middle" class="dtxt">Min IPX4 / SELV</text>
+  <text x="748" y="652" text-anchor="middle" class="dlbl">{escape(z1_lbl)}</text>
+  <text x="748" y="672" text-anchor="middle" class="dtxt">{escape(z1_sub)}</text>
   <rect x="816" y="604" width="102" height="154" fill="#fef9c3"
         stroke="#ca8a04" stroke-width="1.6"/>
-  <text x="867" y="670" text-anchor="middle" class="dlbl">ZONE 2</text>
+  <text x="867" y="670" text-anchor="middle" class="dlbl">{escape(z2_lbl)}</text>
   <text x="867" y="688" text-anchor="middle" class="dtxt">0.60 m (IPX4)</text>
   <rect x="918" y="604" width="256" height="154" fill="#fae8ff" stroke="#a21caf" stroke-width="1.6"
         stroke-dasharray="6,4"/>

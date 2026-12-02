@@ -5,6 +5,7 @@ import type { AuthSession } from '../types/cyelec'
 
 interface WorkspacePanelProps {
   dict: I18nDict
+  uiLang?: 'en' | 'el'
   session: AuthSession
   currentResultPresent: boolean
   onApiKeyChange: (apiKey: string) => void
@@ -26,11 +27,13 @@ interface RevisionRow {
 
 export function WorkspacePanel({
   dict,
+  uiLang = 'en',
   session,
   currentResultPresent,
   onApiKeyChange,
   onStatus,
 }: WorkspacePanelProps) {
+  const isEl = uiLang === 'el'
   const [projects, setProjects] = useState<ProjectRow[]>([])
   const [selectedPid, setSelectedPid] = useState<string>('')
   const [newProjName, setNewProjName] = useState<string>('')
@@ -45,15 +48,26 @@ export function WorkspacePanel({
       const list = Array.isArray(body) ? body : (body.projects ?? [])
       setProjects(list)
       if (list.length > 0 && !selectedPid) setSelectedPid(list[0].project_id)
-      onStatus(`Loaded ${list.length} workspace project(s).`, 'ok')
+      onStatus(
+        isEl ? `Φορτώθηκαν ${list.length} έργα χώρου εργασίας.` : `Loaded ${list.length} workspace project(s).`,
+        'ok',
+      )
     } catch (err) {
-      onStatus(err instanceof Error ? err.message : 'Failed to load projects', 'err')
+      onStatus(
+        err instanceof Error ? err.message : isEl ? 'Αποτυχία φόρτωσης έργων' : 'Failed to load projects',
+        'err',
+      )
     }
   }
 
   const createProject = async () => {
     if (!newProjName.trim()) {
-      onStatus('Enter a project name first before clicking Create Project.', 'err')
+      onStatus(
+        isEl
+          ? 'Εισάγετε πρώτα ένα όνομα έργου πριν πατήσετε «Δημιουργία Έργου».'
+          : 'Enter a project name first before clicking Create Project.',
+        'err',
+      )
       document.getElementById('newProjectNameInput')?.focus()
       return
     }
@@ -67,7 +81,10 @@ export function WorkspacePanel({
       setNewProjName('')
       await loadProjects()
     } catch (err) {
-      onStatus(err instanceof Error ? err.message : 'Failed to create project', 'err')
+      onStatus(
+        err instanceof Error ? err.message : isEl ? 'Αποτυχία δημιουργίας έργου' : 'Failed to create project',
+        'err',
+      )
     }
   }
 
@@ -93,7 +110,14 @@ export function WorkspacePanel({
         }
       }
     } catch (err) {
-      onStatus(err instanceof Error ? err.message : 'Failed to load revisions', 'err')
+      onStatus(
+        err instanceof Error
+          ? err.message
+          : isEl
+            ? 'Αποτυχία φόρτωσης αναθεωρήσεων'
+            : 'Failed to load revisions',
+        'err',
+      )
     }
   }
 
@@ -112,9 +136,15 @@ export function WorkspacePanel({
       a.click()
       a.remove()
       URL.revokeObjectURL(url)
-      onStatus('Exported tenant GDPR Art. 20 archive.', 'ok')
+      onStatus(
+        isEl ? 'Εξήχθη το αρχείο δεδομένων GDPR (Άρθρο 20).' : 'Exported tenant GDPR Art. 20 archive.',
+        'ok',
+      )
     } catch (err) {
-      onStatus(err instanceof Error ? err.message : 'Export failed', 'err')
+      onStatus(
+        err instanceof Error ? err.message : isEl ? 'Αποτυχία εξαγωγής' : 'Export failed',
+        'err',
+      )
     }
   }
 
@@ -141,18 +171,18 @@ export function WorkspacePanel({
           id="newProjectNameInput"
           className="input"
           style={{ maxWidth: '280px' }}
-          placeholder="New Project Name (e.g., Villa Avyana)"
+          placeholder={isEl ? 'Όνομα Νέου Έργου (π.χ. Κατοικία Πέγειας)' : 'New Project Name (e.g., Villa Avyana)'}
           value={newProjName}
           onChange={(e) => setNewProjName(e.target.value)}
         />
         <button type="button" className="btn btn-accent btn-xs" onClick={createProject}>
-          Create Project
+          {isEl ? 'Δημιουργία Έργου' : 'Create Project'}
         </button>
         <button type="button" className="btn btn-secondary btn-xs" onClick={loadProjects}>
-          Refresh Projects
+          {isEl ? 'Ανανέωση Έργων' : 'Refresh Projects'}
         </button>
         <button type="button" className="btn btn-secondary btn-xs" onClick={exportGdpr}>
-          GDPR Export (JSON)
+          {isEl ? 'Εξαγωγή GDPR (JSON)' : 'GDPR Export (JSON)'}
         </button>
       </div>
 
@@ -183,12 +213,16 @@ export function WorkspacePanel({
           disabled={!selectedPid}
           onClick={() => void loadRevisions(selectedPid)}
         >
-          Load Revisions &amp; Diff
+          {isEl ? 'Φόρτωση Αναθεωρήσεων & Διαφορών' : 'Load Revisions & Diff'}
         </button>
       </div>
 
       {!currentResultPresent && (
-        <div className="alert-card alert-info">Run a solve first to inspect and archive revisions.</div>
+        <div className="alert-card alert-info">
+          {isEl
+            ? 'Εκτελέστε πρώτα έναν υπολογισμό μελέτης για αρχειοθέτηση και σύγκριση αναθεωρήσεων.'
+            : 'Run a solve first to inspect and archive revisions.'}
+        </div>
       )}
 
       {revisions.length > 0 && (
@@ -196,9 +230,9 @@ export function WorkspacePanel({
           <table className="data-table">
             <thead>
               <tr>
-                <th>Rev</th>
-                <th>Created</th>
-                <th>Input SHA-256</th>
+                <th>{isEl ? 'Έκδοση' : 'Rev'}</th>
+                <th>{isEl ? 'Ημερομηνία' : 'Created'}</th>
+                <th>{isEl ? 'Αποτύπωμα SHA-256' : 'Input SHA-256'}</th>
               </tr>
             </thead>
             <tbody>

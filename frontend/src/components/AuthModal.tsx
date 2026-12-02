@@ -3,12 +3,20 @@ import type { AuthSession } from '../types/cyelec'
 
 interface AuthModalProps {
   open: boolean
+  uiLang?: 'en' | 'el'
   inviteRequired: boolean
   onClose: () => void
   onAuthenticated: (token: string, user: NonNullable<AuthSession['user']>) => void
 }
 
-export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: AuthModalProps) {
+export function AuthModal({
+  open,
+  uiLang = 'en',
+  inviteRequired,
+  onClose,
+  onAuthenticated,
+}: AuthModalProps) {
+  const isEl = uiLang === 'el'
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [firmName, setFirmName] = useState('')
   const [fullName, setFullName] = useState('')
@@ -57,7 +65,13 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
       onAuthenticated(data.access_token, data.user)
       onClose()
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : 'Authentication failed')
+      setErrMsg(
+        err instanceof Error
+          ? err.message
+          : isEl
+            ? 'Αποτυχία ταυτοποίησης'
+            : 'Authentication failed',
+      )
     } finally {
       setBusy(false)
     }
@@ -76,10 +90,12 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
           <img src="/logo.png" alt="CyElec" width={30} height={30} style={{ borderRadius: '6px' }} />
           <div>
             <h2 style={{ margin: 0, fontSize: '15px', color: 'var(--navy-900)' }}>
-              CyElec — ETEK Engineer Portal
+              {isEl ? 'CyElec — Πύλη Μηχανικών ΕΤΕΚ' : 'CyElec — ETEK Engineer Portal'}
             </h2>
             <div style={{ fontSize: '11px', color: 'var(--slate-500)' }}>
-              Sign in or register your Cyprus electrical engineering firm
+              {isEl
+                ? 'Συνδεθείτε ή εγγράψτε το ηλεκτρολογικό μελετητικό σας γραφείο'
+                : 'Sign in or register your Cyprus electrical engineering firm'}
             </div>
           </div>
         </div>
@@ -91,7 +107,7 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
             style={{ flex: 1 }}
             onClick={() => setMode('login')}
           >
-            Sign In
+            {isEl ? 'Είσοδος' : 'Sign In'}
           </button>
           <button
             type="button"
@@ -99,14 +115,14 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
             style={{ flex: 1 }}
             onClick={() => setMode('register')}
           >
-            Create Firm Account
+            {isEl ? 'Εγγραφή Γραφείου' : 'Create Firm Account'}
           </button>
         </div>
 
         {mode === 'register' && (
           <>
             <label className="field-label" htmlFor="mFirm">
-              Consulting Firm Name
+              {isEl ? 'Επωνυμία Μελετητικού Γραφείου' : 'Consulting Firm Name'}
             </label>
             <input
               id="mFirm"
@@ -116,7 +132,7 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
               onChange={(e) => setFirmName(e.target.value)}
             />
             <label className="field-label" htmlFor="mName">
-              Lead Engineer Full Name
+              {isEl ? 'Ονοματεπώνυμο Υπεύθυνου Μηχανικού' : 'Lead Engineer Full Name'}
             </label>
             <input
               id="mName"
@@ -128,7 +144,7 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
             {inviteRequired && (
               <>
                 <label className="field-label" htmlFor="mInvite">
-                  Pilot Invite Code
+                  {isEl ? 'Κωδικός Πρόσκλησης Πιλοτικού' : 'Pilot Invite Code'}
                 </label>
                 <input
                   id="mInvite"
@@ -142,7 +158,7 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
         )}
 
         <label className="field-label" htmlFor="mEmail">
-          Work Email
+          {isEl ? 'Επαγγελματικό Email' : 'Work Email'}
         </label>
         <input
           id="mEmail"
@@ -154,7 +170,7 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
         />
 
         <label className="field-label" htmlFor="mPass">
-          Password
+          {isEl ? 'Κωδικός Πρόσβασης' : 'Password'}
         </label>
         <input
           id="mPass"
@@ -170,10 +186,18 @@ export function AuthModal({ open, inviteRequired, onClose, onAuthenticated }: Au
 
         <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
           <button type="submit" className="btn btn-primary" disabled={busy} style={{ flex: 1 }}>
-            {busy ? '...' : mode === 'login' ? 'Sign In' : 'Create Account'}
+            {busy
+              ? '...'
+              : mode === 'login'
+                ? isEl
+                  ? 'Είσοδος'
+                  : 'Sign In'
+                : isEl
+                  ? 'Δημιουργία Λογαριασμού'
+                  : 'Create Account'}
           </button>
           <button type="button" className="btn btn-secondary" onClick={onClose}>
-            Close
+            {isEl ? 'Κλείσιμο' : 'Close'}
           </button>
         </div>
       </form>

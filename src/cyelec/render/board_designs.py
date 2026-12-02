@@ -23,7 +23,7 @@ from cyelec.models.electrical import (
     ReportLanguage,
 )
 from cyelec.models.spatial import Phase2DesignResult
-from cyelec.render.i18n import t, t_pair
+from cyelec.render.i18n import localize_project_name, t, t_pair
 from cyelec.render.pdf_export import export_svg_sheet_to_pdf
 from cyelec.render.svg_utils import unwrap_design as _unwrap
 from cyelec.render.text_fit import (
@@ -500,7 +500,7 @@ def render_board_designs_svg(result: Phase2DesignResult | ElectricalDesignResult
     )
 
     title_lines, title_fs = fit_text_lines(
-        f"{t('sheet_e204', lang)} — {b.project_name}",
+        f"{t('sheet_e204', lang)} — {localize_project_name(b.project_name, lang)}",
         float(svg_w - 48),
         14.5,
         max_lines=1,
