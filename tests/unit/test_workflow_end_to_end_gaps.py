@@ -6,7 +6,6 @@ import io
 import zipfile
 from pathlib import Path
 
-from cyelec.export.pdf_renderer import is_weasyprint_available
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
@@ -19,6 +18,7 @@ from cyelec.models.electrical import (
     ReviewSeverity,
 )
 from cyelec.pipeline import export_phase3_deliverables, run_phase2_pipeline
+from cyelec.render.pdf_export import is_weasyprint_available
 from cyelec.synth.benchmarks import generate_benchmark_dxf
 
 
