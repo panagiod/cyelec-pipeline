@@ -114,7 +114,7 @@ def export_html_to_pdf(
         )
 
     try:
-        import weasyprint  # type: ignore[import-untyped]
+        import weasyprint
 
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
         weasyprint.HTML(filename=str(html_path)).write_pdf(str(pdf_path))

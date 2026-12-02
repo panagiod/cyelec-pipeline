@@ -916,7 +916,8 @@ def export_load_schedule_xlsx(
     _write_hmy58_test_sheet(wb, result)
     _write_luminaire_switching_sheet(wb, result, spatial)
     for sheet in wb.worksheets:
-        sheet.sheet_properties.pageSetUpPr.fitToPage = True
+        if sheet.sheet_properties.pageSetUpPr is not None:
+            sheet.sheet_properties.pageSetUpPr.fitToPage = True
         sheet.page_setup.fitToWidth = 1
         sheet.page_setup.fitToHeight = 0
     wb.save(str(out_path))

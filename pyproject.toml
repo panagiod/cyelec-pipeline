@@ -119,6 +119,7 @@ module = [
     "scipy.*",
     "pypdfium2.*",
     "ifcopenshell.*",
+    "weasyprint.*",
     "google.*",
 ]
 ignore_missing_imports = true
