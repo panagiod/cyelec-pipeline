@@ -94,12 +94,15 @@ table {
   width: 100%;
   border-collapse: collapse;
   margin-bottom: 6pt;
+  table-layout: fixed;
 }
 th, td {
   border: 0.6pt solid #94a3b8;
   padding: 3pt 4.5pt;
   vertical-align: middle;
   font-size: 7.8pt;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
 }
 th {
   background: #e2e8f0;
@@ -108,16 +111,21 @@ th {
   text-align: left;
 }
 td.lbl {
-  width: 28%;
+  width: 21%;
   background: #f8fafc;
   font-weight: 600;
   color: #1e293b;
 }
+table.grid4 td.lbl { width: 20%; }
+table.grid4 td:not(.lbl) { width: 30%; }
+table.grid6 td.lbl { width: 14%; }
+table.grid6 td:not(.lbl) { width: 19.3%; }
 input[type="text"], textarea, select {
   appearance: auto;
   width: 100%;
+  max-width: 100%;
   font-family: 'DejaVu Sans', 'Noto Sans', Arial, sans-serif;
-  font-size: 8pt;
+  font-size: 7.8pt;
   color: #0f172a;
   background: #ffffff;
   border: 0.6pt solid #64748b;
@@ -134,7 +142,8 @@ input[type="checkbox"] {
 .chk-inline {
   display: inline-block;
   margin-right: 10pt;
-  font-size: 8pt;
+  margin-bottom: 2pt;
+  font-size: 7.8pt;
 }
 .sig-grid {
   display: flex;
@@ -292,7 +301,7 @@ def render_eac_edd516_acroform_html(result: Phase2DesignResult | ElectricalDesig
   </div>
 
   <h2>Α. ΣΤΟΙΧΕΙΑ ΥΠΟΣΤΑΤΙΚΟΥ &amp; ΙΔΙΟΚΤΗΤΗ / PREMISES &amp; CADASTRAL DETAILS</h2>
-  <table>
+  <table class="grid4">
     <tr>
       <td class="lbl">Τίτλος Έργου / Project Title</td>
       <td>{_inp("project_name", b.project_name)}</td>
@@ -323,7 +332,7 @@ def render_eac_edd516_acroform_html(result: Phase2DesignResult | ElectricalDesig
   </table>
 
   <h2>Β. ΤΕΧΝΙΚΑ ΣΤΟΙΧΕΙΑ ΠΑΡΟΧΗΣ, ΜΕΤΡΗΣΗΣ &amp; ΓΕΙΩΣΗΣ / SUPPLY, METERING &amp; EARTHING</h2>
-  <table>
+  <table class="grid4">
     <tr>
       <td class="lbl">Ζητούμενη Παροχή / Supply Tier</td>
       <td>{_inp("supply_tier", f"{eac.recommended_supply_tier} ({incomer_a}A Incomer)")}</td>
@@ -376,11 +385,15 @@ def render_eac_edd516_acroform_html(result: Phase2DesignResult | ElectricalDesig
   </table>
 
   <h2>Γ. ΑΠΕ, ΗΛΕΚΤΡΟΚΙΝΗΣΗ &amp; ΕΙΔΙΚΕΣ ΕΓΚΑΤΑΣΤΑΣΕΙΣ / PV, BESS, EV &amp; SPECIAL LOADS</h2>
-  <table>
+  <table class="grid4">
     <tr>
       <td class="lbl">Συστήματα / Systems Present</td>
       <td colspan="3">
-        {_chk("has_pv", has_pv, f"PV Net-Metering/Billing ({b.pv_capacity_kva:g} kVA)")}
+        {_chk(
+            "has_pv",
+            has_pv,
+            f"PV RES Own Consumption ({b.pv_capacity_kva:g} kVA)",
+        )}
         {_chk("has_bess", has_bess, f"BESS ({design.residential_brief.battery_storage_kwh:g} kWh)")}
         {_chk("has_ev", has_ev, f"EV Charger ({b.ev_charger_kw:g} kW)")}
         {_chk("has_lift", has_lift, "Ανελκυστήρας / Lift")}
@@ -527,7 +540,7 @@ def render_hmy_58_18_1_acroform_html(result: Phase2DesignResult | ElectricalDesi
   </div>
 
   <h2>1. ΣΤΟΙΧΕΙΑ ΕΓΚΑΤΑΣΤΑΣΗΣ &amp; ΟΡΓΑΝΟΥ ΜΕΤΡΗΣΕΩΝ / INSTALLATION &amp; INSTRUMENT DATA</h2>
-  <table>
+  <table class="grid6">
     <tr>
       <td class="lbl">Έργο / Premises</td>
       <td>{_inp("hmy_project", b.project_name)}</td>
@@ -567,10 +580,10 @@ def render_hmy_58_18_1_acroform_html(result: Phase2DesignResult | ElectricalDesi
       <td>
         {_chk("chk_polarity", False, "Ορθή Πολικότητα / Polarity Verified")}
         {_chk("chk_sec701", False, "Ζώνες Λουτρού Τμ. 701 (3.0m) / Wet Zones OK")}
-        {_chk("chk_bonding", False, "Γείωση &amp; Ισοδυναμικές / Earthing &amp; Bonding OK")}
+        {_chk("chk_bonding", False, "Γείωση & Ισοδυναμικές / Earthing & Bonding OK")}
         {_chk("chk_rcd_sel", False, "Επιλεκτικότητα RCD / RCD Selectivity OK")}
-        {_chk("chk_labels", False, "Σήμανση &amp; Υπόμνημα Πινάκων / Door Legends OK")}
-        {_chk("chk_firestop", False, "Πυροφραγές &amp; Καλώδια CWZ / Fire Stopping OK")}
+        {_chk("chk_labels", False, "Σήμανση & Υπόμνημα Πινάκων / Door Legends OK")}
+        {_chk("chk_firestop", False, "Πυροφραγές & Καλώδια CWZ / Fire Stopping OK")}
       </td>
     </tr>
   </table>

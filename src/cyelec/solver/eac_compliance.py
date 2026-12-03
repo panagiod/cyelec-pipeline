@@ -552,7 +552,7 @@ def _build_apartment_meter_bank(
                 code="EAC_APT_PV_COMMUNAL_METER_TIE",
                 severity=ReviewSeverity.INFO,
                 category="eac",
-                regulation_ref="EAC 2026 RES Annex 1 (Communal Net-Metering / Own Consumption)",
+                regulation_ref="EAC 2026 RES Annex 1 (Communal RES Own Consumption)",
                 message=(
                     f"Apartment block PV ({pv_kva:.1f} kVA) is tied strictly to Communal Meter "
                     "M-COM / DB-COM (never to a shared landlord+flat busbar). Separate per-flat "

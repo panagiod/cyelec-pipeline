@@ -237,6 +237,20 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.screenshot(path=str(shot_dir / "02_boq_tender.png"), full_page=False)
         page.uncheck("#tenderBlankChk")
 
+        # 3b. Cyprus Per-Point (τιμή ανά σημείο) BOQ mode + Section 11 Builders' Work (Issue #8)
+        page.select_option("#boqPricingModeSel", "cyprus_per_point")
+        prev_st = page.locator("#statusLine").text_content() or ""
+        page.click("#btnRunSolve")
+        page.wait_for_function(
+            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
+            "return t !== prev && t.includes('Solved cleanly'); }",
+            arg=prev_st,
+            timeout=45000,
+        )
+        pp_headers = page.locator("#boqBody tr.boq-sec-row").all_inner_texts()
+        assert pp_headers[-1].startswith("SEC 11"), f"Expected SEC 11 BWIC, got: {pp_headers[-3:]}"
+        page.select_option("#boqPricingModeSel", "itemized")
+
         # 4. Floorplan CAD (Stage 2) + Click-to-Relocate DB1 + Zoom + Fullscreen ESC
         page.click("#stageBtn_2")
         page.click("#btnSheetElv")
@@ -835,6 +849,22 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         kb_hits = page.locator("#kbSearchResults .kb-hit-card").count()
         assert kb_hits >= 1
         page.screenshot(path=str(shot_dir / "11_v2_knowledge_db.png"), full_page=False)
+
+        # 7. Self-Serve Forgot Password Flow & SaaS Readiness Strip (Issue #10)
+        page.click("#topMenu_file")
+        page.locator("button:has-text('Saved Cloud Revisions')").click()
+        page.wait_for_selector("#saasReadinessStrip", timeout=10000)
+        readiness_txt = page.locator("#saasReadinessStrip").inner_text()
+        assert "Billing" in readiness_txt and "Email" in readiness_txt
+
+        page.click("#hdrAccountBtn")
+        page.wait_for_selector("#authModal", timeout=10000)
+        page.click("#forgotPasswordBtn")
+        page.fill("#mEmail", "etek-engineer@cyprus.cy")
+        page.click("#authModal button[type='submit']")
+        page.wait_for_selector("#authInfoMsg", timeout=10000)
+        assert "If an account exists" in (page.locator("#authInfoMsg").text_content() or "")
+        page.click("#authModal button:has-text('Close')")
 
         browser.close()
 
