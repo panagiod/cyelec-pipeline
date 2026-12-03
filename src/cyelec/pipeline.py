@@ -442,6 +442,11 @@ def run_phase1_pipeline(
 
         circuit_spec_for_solve = raw_spec
         board_ze_ra = ze_or_ra_ohm
+        board_ik3_ka = origin_ipf_ka if active_sub_boards else (
+            overrides.prospective_fault_current_ka
+            if (overrides is not None and overrides.prospective_fault_current_ka is not None)
+            else 6.0
+        )
         sub_m = prelim_sub_mains.get(raw_spec.board_id)
         if sub_m is not None:
             # Enforce BS 7671 cumulative ΔV: ΔV_submain + ΔV_final <= 3% (lighting) / 5% (power)
@@ -449,6 +454,8 @@ def run_phase1_pipeline(
             circuit_spec_for_solve = raw_spec.model_copy(update={"vd_limit_pct": remaining_vd})
             if earthing_system != EarthingSystem.TT:
                 board_ze_ra = round(ze_or_ra_ohm + sub_m.r1_plus_r2_ohm, 4)
+            if sub_m.downstream_ipf_ka is not None:
+                board_ik3_ka = sub_m.downstream_ipf_ka
 
         solved = solve_circuit(
             circuit_spec_for_solve,
@@ -457,6 +464,7 @@ def run_phase1_pipeline(
             ze_or_ra_ohm=board_ze_ra,
             phase=assigned_phase,
             override=ov,
+            origin_ik3_ka=board_ik3_ka,
         )
         solved_circuits.append(solved)
 
@@ -633,9 +641,18 @@ def run_phase1_pipeline(
         has_blockers=has_blockers,
         etek_signoff_required=True,
     )
+    from cyelec.solver.engineering.power_sources import compute_power_source_design
+
+    power_source_design, ps_flags = compute_power_source_design(
+        result,
+        mv_lv_transformer_kva=overrides.mv_lv_transformer_kva if overrides is not None else None,
+        standby_generator_kva=overrides.standby_generator_kva if overrides is not None else 0.0,
+    )
+    if power_source_design is not None:
+        result = result.model_copy(update={"power_source_design": power_source_design})
     din_rail_boards = compute_din_rail_layouts(result)
     selectivity_analysis, sel_flags = evaluate_fault_and_selectivity(result)
-    all_flags = [*result.review_flags, *sel_flags]
+    all_flags = [*result.review_flags, *ps_flags, *sel_flags]
     result = result.model_copy(
         update={
             "din_rail_boards": din_rail_boards,

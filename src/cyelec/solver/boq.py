@@ -274,6 +274,42 @@ def _add_boq_boards_and_switchgear(
             sw["ct_metering_enclosure"],
         )
 
+    ps = design.power_source_design
+    if ps is not None:
+        if ps.has_mv_lv_transformer and ps.transformer_kva is not None:
+            tx_rate = round(14500.0 + ps.transformer_kva * 28.0, 2)
+            _add(
+                "Switchgear",
+                f"EAC 11kV/0.415kV Dyn11 Substation Transformer ({ps.transformer_kva} kVA, "
+                f"uk={ps.transformer_uk_pct:.1f}%) + {ps.transformer_incomer_spec}",
+                f"Υποσταθμός Μετασχηματιστή ΑΗΚ 11kV/0.415kV ({ps.transformer_kva} kVA) "
+                f"+ {ps.transformer_incomer_spec}",
+                "no.",
+                1,
+                tx_rate,
+            )
+        if ps.has_standby_generator and ps.generator_kva is not None:
+            gen_rate = round(9500.0 + ps.generator_kva * 195.0, 2)
+            ats_rate = round(1400.0 + (ps.ats_rating_a or 100) * 9.5, 2)
+            _add(
+                "Switchgear",
+                f"Standby Sound-Attenuated Diesel Generator Set ({ps.generator_kva:g} kVA, "
+                f"400V 3P, Prime/ESP) incl. fuel bund & exhaust",
+                f"Εφεδρικό Ηλεκτροπαραγωγό Ζεύγος Diesel ({ps.generator_kva:g} kVA, "
+                f"400V 3Φ, ηχομονωμένο)",
+                "no.",
+                1,
+                gen_rate,
+            )
+            _add(
+                "Switchgear",
+                f"Automatic Transfer Switch ({ps.ats_spec})",
+                f"Αυτόματος Μεταγωγικός Διακόπτης 4P ({ps.ats_rating_a}A ATS, IEC 60947-6-1)",
+                "no.",
+                1,
+                ats_rate,
+            )
+
     # Per-phase switches (Q-L1/L2/L3) and per-phase 30mA Type-A RCCBs (F-L1/L2/L3)
     phase_sw_qty = sum(
         1

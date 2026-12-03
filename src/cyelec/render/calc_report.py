@@ -103,6 +103,18 @@ def _append_md_pv_balance_submains(lines: list[str], result: ElectricalDesignRes
             )
         lines.append("")
 
+    ps = result.power_source_design
+    if ps is not None and (ps.has_mv_lv_transformer or ps.has_standby_generator):
+        lines.extend(
+            [
+                "## 3c. MV/LV Substation Transformer & Standby Generator + 4P ATS",
+                "",
+            ]
+        )
+        for note in ps.notes:
+            lines.append(f"- {note}")
+        lines.append("")
+
 
 def _append_md_circuits_and_studies(lines: list[str], result: ElectricalDesignResult) -> None:
     """Append Markdown sections 4 (circuits), 4b (selectivity), 4d (boards) and 4c (lux)."""

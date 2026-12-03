@@ -1,18 +1,25 @@
-"""IEC 60909 short-circuit fault profile, vendor catalog mapping & I-t selectivity engine.
+"""IEC 60909 complex-impedance (R + jX) fault profile, vendor selectivity tables & catalog mapping.
 
 Computes:
 1. Per-circuit minimum far-end phase-neutral fault current (Ik1_min) and phase-earth
-   fault current (Ipe_min) at conductor operating temperature (70°C PVC / 90°C XLPE),
-   verifying instantaneous magnetic trip (Ik1_min >= 5*In Type B, 10*In Type C, 20*In Type D).
-2. Per-board maximum 3-phase fault current (Ik3_max) vs switchgear breaking capacity (Icu/Icn).
-3. Upstream-to-downstream time-current (I-t) selectivity & discrimination limits (Is in kA)
-   for EAC BS 88 gG Main Fuse -> Sub-Main MCCB/MCB -> Final RCBO + 100mA Type-S vs 30mA RCD.
+   fault current (Ipe_min) at conductor operating temperature (70°C PVC / 90°C XLPE)
+   using full complex phasor impedance Z = sqrt((R_src + R_c)^2 + (X_src + X_c)^2).
+2. Per-board maximum 3-phase fault current (Ik3_max), total impedance (Z_tot mΩ), and R/X ratio
+   propagated down every sub-main vs switchgear breaking capacity (Icu/Icn).
+3. Real published manufacturer time-current (I-t) selectivity limits (Is in kA) loaded from
+   standards/vendor_selectivity.yaml (BS 88-2 gG, Schneider ComPacT NSX / Acti9, Hager h3+ / MCN).
 4. Manufacturer-equivalent reference switchgear catalog codes (Hager / Schneider Acti9 / ABB).
 """
 
 from __future__ import annotations
 
+import math
+from functools import lru_cache
+from pathlib import Path
 from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 from cyelec.models.electrical import (
     BoardFaultAndSelectivity,
@@ -24,6 +31,89 @@ from cyelec.models.electrical import (
     SelectivityAnalysisResult,
     SolvedCircuit,
 )
+from cyelec.standards_loader import load_standards, resolve_standards_dir
+
+
+class VendorSelectivityTables(BaseModel):
+    """Validated manufacturer discrimination matrices (Is in kA)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str
+    standards_version: str
+    source_reference: str
+    bs88_gg_to_mcb_ka: dict[int, dict[int, float]] = Field(default_factory=dict)
+    mccb_to_mcb_ka: dict[int, dict[int, float]] = Field(default_factory=dict)
+    mcb_to_mcb_ka: dict[int, dict[int, float]] = Field(default_factory=dict)
+
+    @staticmethod
+    def _lookup_matrix(
+        matrix: dict[int, dict[int, float]],
+        upstream_a: int,
+        downstream_a: int,
+        fallback: float,
+    ) -> float:
+        if not matrix:
+            return fallback
+        up_keys = sorted(matrix)
+        # Conservative: select largest tabulated upstream <= requested (or smallest if below min)
+        chosen_up = up_keys[0]
+        for k in up_keys:
+            if k <= upstream_a:
+                chosen_up = k
+        row = matrix[chosen_up]
+        dn_keys = sorted(row)
+        # Conservative: select smallest tabulated downstream >= requested (or largest if above max)
+        for d in dn_keys:
+            if d >= downstream_a:
+                return row[d]
+        return row[dn_keys[-1]]
+
+    def lookup_bs88_to_mcb_ka(self, fuse_a: int, downstream_in_a: int) -> float:
+        """Published BS 88-2 gG HRC fuse vs IEC 60898 MCB/RCBO discrimination limit Is (kA)."""
+        return self._lookup_matrix(self.bs88_gg_to_mcb_ka, fuse_a, downstream_in_a, 1.2)
+
+    def lookup_mccb_to_mcb_ka(self, mccb_in_a: int, downstream_in_a: int) -> float:
+        """Published MCCB (ComPacT NSX / Hager h3+) vs MCB/RCBO discrimination limit Is (kA)."""
+        return self._lookup_matrix(self.mccb_to_mcb_ka, mccb_in_a, downstream_in_a, 0.8)
+
+    def lookup_mcb_to_mcb_ka(self, upstream_mcb_a: int, downstream_in_a: int) -> float:
+        """Published upstream MCB (<=63A) vs downstream MCB/RCBO energy selectivity Is (kA)."""
+        return self._lookup_matrix(self.mcb_to_mcb_ka, upstream_mcb_a, downstream_in_a, 0.3)
+
+
+@lru_cache(maxsize=4)
+def _load_vendor_selectivity_cached(root_str: str) -> VendorSelectivityTables:
+    path = Path(root_str) / "vendor_selectivity.yaml"
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    with path.open("r", encoding="utf-8") as fh:
+        raw = yaml.load(fh, Loader=loader)  # nosec B506
+    return VendorSelectivityTables.model_validate(raw)
+
+
+def load_vendor_selectivity(standards_dir: Path | None = None) -> VendorSelectivityTables:
+    """Load and cache published vendor overcurrent selectivity tables."""
+    root = resolve_standards_dir(standards_dir).resolve()
+    return _load_vendor_selectivity_cached(str(root))
+
+
+def iec60909_source_r_x_ratio(origin_ik3_ka: float) -> float:
+    """Typical IEC 60909 LV source R/X ratio by prospective fault level."""
+    if origin_ik3_ka >= 10.0:
+        return 0.30
+    if origin_ik3_ka >= 6.0:
+        return 0.50
+    return 0.80
+
+
+def split_source_impedance_rx(
+    z_ohm: float, origin_ik3_ka: float
+) -> tuple[float, float]:
+    """Decompose source magnitude impedance Z into (R_src, X_src) using IEC 60909 R/X."""
+    rx = iec60909_source_r_x_ratio(origin_ik3_ka)
+    x_src = z_ohm / math.sqrt(1.0 + rx * rx)
+    r_src = x_src * rx
+    return r_src, x_src
 
 
 def magnetic_trip_multiplier_max(curve: BreakerCurve) -> float:
@@ -93,17 +183,22 @@ def compute_circuit_fault_currents(
     breaker_in_a: int,
     curve: BreakerCurve,
     origin_ik3_ka: float = 6.0,
+    x1_mohm_m: float = 0.0,
 ) -> tuple[float, float, float, bool]:
-    """Compute IEC 60909 far-end Ik1_min (L-N), Ipe_min (L-PE), I_mag_max, and trip pass."""
-    # Source loop impedance (L-N) from origin Ik3_max (c_min = 0.95 per IEC 60909 Table 1)
+    """Compute IEC 60909 complex (R + jX) far-end Ik1_min (L-N), Ipe_min, I_mag_max, trip pass."""
+    # Source loop impedance (L-N) decomposed into R_src + j X_src (IEC 60909 Table 1)
     z_src_ln_ohm = (1.05 * u0_v) / max(origin_ik3_ka * 1000.0, 500.0)
-    # Phase + neutral resistance at operating temperature (equal cross-section L & N)
+    r_src_ln, x_src_ln = split_source_impedance_rx(z_src_ln_ohm, origin_ik3_ka)
+
+    # Phase + neutral resistance at operating temperature + 50 Hz AC reactance (L & N)
     r_ln_ohm = (2.0 * r1_mohm_m * effective_length_m / 1000.0) * temp_mult
-    z_ln_total = max(0.02, z_src_ln_ohm + r_ln_ohm)
+    x_ln_ohm = (2.0 * x1_mohm_m * effective_length_m) / 1000.0
+    z_ln_total = max(0.02, math.hypot(r_src_ln + r_ln_ohm, x_src_ln + x_ln_ohm))
     ik1_min_a = round((0.95 * u0_v) / z_ln_total, 1)
 
     r_lpe_ohm = ((r1_mohm_m + r2_mohm_m) * effective_length_m / 1000.0) * temp_mult
-    z_pe_total = max(0.02, ze_or_ra_ohm + r_lpe_ohm)
+    x_lpe_ohm = (2.0 * x1_mohm_m * effective_length_m) / 1000.0
+    z_pe_total = max(0.02, math.hypot(ze_or_ra_ohm + r_lpe_ohm, x_lpe_ohm))
     ipe_min_a = round((0.95 * u0_v) / z_pe_total, 1)
 
     i_mag_max_a = round(float(breaker_in_a) * magnetic_trip_multiplier_max(curve), 1)
@@ -117,42 +212,60 @@ def compute_circuit_fault_currents(
 
 
 def _estimate_fuse_mcb_discrimination_ka(fuse_a: int, downstream_in_a: int) -> float:
-    """BS 88 gG main fuse vs IEC 60898 MCB/RCBO discrimination limit Is (kA) per vendor tables."""
-    ratio = float(fuse_a) / max(float(downstream_in_a), 1.0)
-    if ratio >= 3.0:
-        return 10.0  # Total discrimination across residential fault range
-    if ratio >= 2.0:
-        return 6.0
-    if ratio >= 1.5:
-        return 3.0
-    return 1.2
+    """Published BS 88-2 gG fuse vs IEC 60898 MCB/RCBO discrimination limit Is (kA)."""
+    return load_vendor_selectivity().lookup_bs88_to_mcb_ka(fuse_a, downstream_in_a)
 
 
-def _estimate_mccb_mcb_discrimination_ka(upstream_in_a: int, downstream_in_a: int) -> float:
-    """Upstream MCCB/MCB vs downstream MCB/RCBO energy-based selectivity limit Is (kA)."""
-    ratio = float(upstream_in_a) / max(float(downstream_in_a), 1.0)
-    if upstream_in_a >= 100 and ratio >= 2.5:
-        return 10.0
-    if upstream_in_a >= 63 and ratio >= 2.0:
-        return 4.5
-    if ratio >= 1.6:
-        return 2.5
-    return 0.8
+def _estimate_mccb_mcb_discrimination_ka(
+    upstream_in_a: int,
+    downstream_in_a: int,
+    *,
+    upstream_curve: BreakerCurve = BreakerCurve.MCCB,
+) -> float:
+    """Published upstream MCCB or MCB vs downstream MCB/RCBO selectivity limit Is (kA)."""
+    tables = load_vendor_selectivity()
+    if upstream_curve == BreakerCurve.BS88:
+        return tables.lookup_bs88_to_mcb_ka(upstream_in_a, downstream_in_a)
+    if upstream_curve == BreakerCurve.MCCB or upstream_in_a > 63:
+        return tables.lookup_mccb_to_mcb_ka(upstream_in_a, downstream_in_a)
+    return tables.lookup_mcb_to_mcb_ka(upstream_in_a, downstream_in_a)
 
 
 def evaluate_fault_and_selectivity(
     design: ElectricalDesignResult,
 ) -> tuple[SelectivityAnalysisResult, list[ReviewFlag]]:
-    """Compute installation-wide IEC 60909 fault profile & upstream-downstream I-t selectivity."""
+    """Compute installation-wide IEC 60909 R+jX fault profile & vendor I-t selectivity."""
+    tables = load_vendor_selectivity()
+    cables_std = load_standards().cables
     eac = design.eac_compliance
+    u0_v = 230.0
+
+    # If a dedicated MV/LV transformer is sized, use its LV busbar Ik3_max when higher
     origin_ik3_ka = max(1.0, design.prospective_fault_current_ka)
+    if (
+        design.power_source_design is not None
+        and design.power_source_design.has_mv_lv_transformer
+        and design.power_source_design.transformer_ik3_ka is not None
+    ):
+        origin_ik3_ka = max(origin_ik3_ka, design.power_source_design.transformer_ik3_ka)
+
     # Single-phase minimum fault at origin (IEC 60909 c_min=0.95 / typical Z0/Z1 ratio)
     origin_ik1_ka = round(origin_ik3_ka * 0.72, 2)
+    z_origin_ohm = (1.05 * u0_v) / max(origin_ik3_ka * 1000.0, 500.0)
+    r_origin_ohm, x_origin_ohm = split_source_impedance_rx(z_origin_ohm, origin_ik3_ka)
+
     from cyelec.solver.eac_compliance import eac_cutout_fuse_rating_a
 
     eac_fuse_a = eac_cutout_fuse_rating_a(eac.recommended_main_breaker_a)
 
-    min_icu_ka = 10.0 if (origin_ik3_ka > 6.0 or eac.ct_metering_required) else 6.0
+    if origin_ik3_ka > 15.0:
+        min_icu_ka = 36.0
+    elif origin_ik3_ka > 10.0:
+        min_icu_ka = 15.0
+    elif origin_ik3_ka > 6.0 or eac.ct_metering_required:
+        min_icu_ka = 10.0
+    else:
+        min_icu_ka = 6.0
     by_board: dict[str, list[SolvedCircuit]] = {}
     for c in design.circuits:
         by_board.setdefault(c.spec.board_id, []).append(c)
@@ -168,7 +281,7 @@ def evaluate_fault_and_selectivity(
 
     rcd_sel_pass = True
     if design.earthing_system == EarthingSystem.TT and not design.include_tt_main_rcd_s:
-        rcd_sel_pass = True  # All-RCBO board without upstream instantaneous RCD still selective
+        rcd_sel_pass = True
 
     for bid in board_ids:
         b_ckts = by_board.get(bid, [])
@@ -180,21 +293,42 @@ def evaluate_fault_and_selectivity(
         if sm is None:
             ik3_ka = round(origin_ik3_ka, 2)
             ik1_ka = origin_ik1_ka
+            z_tot_mohm = round(z_origin_ohm * 1000.0, 2)
+            rx_val = round(r_origin_ohm / max(x_origin_ohm, 1e-6), 2)
             up_lbl = f"EAC Service Cut-Out {eac_fuse_a}A BS 88-2 gG Fuse"
             disc_is_ka = _estimate_fuse_mcb_discrimination_ka(eac_fuse_a, max_in)
             vendor_ref = (
-                f"BS 88 gG {eac_fuse_a}A -> Hager/Schneider Acti9 {max_in}A RCBO ({min_icu_ka:g}kA)"
+                f"BS 88-2 gG {eac_fuse_a}A -> Hager/Acti9 {max_in}A RCBO ({min_icu_ka:g}kA)"
             )
             parent_id = None
         else:
-            ik3_ka = round(sm.downstream_ipf_ka or max(1.0, origin_ik3_ka * 0.65), 2)
-            ik1_ka = round(ik3_ka * 0.72, 2)
-            up_lbl = f"{sm.parent_board_id} {sm.device_label}"
-            disc_is_ka = _estimate_mccb_mcb_discrimination_ka(sm.breaker_in_a, max_in)
-            vendor_ref = (
-                f"{sm.breaker_in_a}A {sm.breaker_curve.value} -> "
-                f"Hager/Schneider Acti9 {max_in}A RCBO ({min_icu_ka:g}kA)"
+            mat = sm.conductor_material
+            r20 = cables_std.get_r20_mohm_per_m(sm.cable_mm2, mat) / float(max(1, sm.parallel_runs))
+            x50 = cables_std.get_x_mohm_per_m(sm.cable_mm2, mat) / float(max(1, sm.parallel_runs))
+            r_sub = (r20 * sm.length_m) / 1000.0
+            x_sub = (x50 * sm.length_m) / 1000.0
+            r_tot = r_origin_ohm + r_sub
+            x_tot = x_origin_ohm + x_sub
+            z_tot_ohm = math.hypot(r_tot, x_tot)
+            z_tot_mohm = round(z_tot_ohm * 1000.0, 2)
+            rx_val = round(r_tot / max(x_tot, 1e-6), 2)
+            # Propagated complex 3-phase symmetrical fault current (IEC 60909)
+            ik3_calc = round((1.05 * u0_v) / max(z_tot_ohm * 1000.0, 1e-3), 2)
+            ik3_ka = (
+                round(sm.downstream_ipf_ka, 2) if sm.downstream_ipf_ka is not None else ik3_calc
             )
+            z_ln_sub = math.hypot(r_origin_ohm + 2.0 * r_sub * 1.2, x_origin_ohm + 2.0 * x_sub)
+            ik1_ka = round((0.95 * u0_v) / max(z_ln_sub * 1000.0, 1e-3), 2)
+            up_lbl = f"{sm.parent_board_id} {sm.device_label}"
+            disc_is_ka = _estimate_mccb_mcb_discrimination_ka(
+                sm.breaker_in_a, max_in, upstream_curve=sm.breaker_curve
+            )
+            up_fam = (
+                f"ComPacT NSX / Hager h3+ {sm.breaker_in_a}A MCCB"
+                if (sm.breaker_curve == BreakerCurve.MCCB or sm.breaker_in_a > 63)
+                else f"Hager/Acti9 {sm.breaker_in_a}A Type {sm.breaker_curve.value}"
+            )
+            vendor_ref = f"{up_fam} -> Acti9/Hager {max_in}A RCBO ({min_icu_ka:g}kA)"
             parent_id = sm.parent_board_id
 
         icu_pass = min_icu_ka >= ik3_ka - 1e-6
@@ -202,19 +336,21 @@ def evaluate_fault_and_selectivity(
         if disc_is_ka >= ik3_ka - 1e-6:
             sel_type = "total"
             note = (
-                f"Total discrimination up to Ik3={ik3_ka:.2f} kA (Is={disc_is_ka:.1f} kA >= Ik3)."
+                f"Total discrimination up to Ik3={ik3_ka:.2f} kA "
+                f"(Vendor Is={disc_is_ka:.1f} kA >= Ik3, Z={z_tot_mohm:.1f} mΩ, R/X={rx_val:.2f})."
             )
-        elif disc_is_ka >= ik1_ka * 0.6:
+        elif disc_is_ka >= ik1_ka * 0.5:
             sel_type = "partial"
             note = (
-                f"Partial selectivity up to Is={disc_is_ka:.1f} kA "
-                f"(Ik3={ik3_ka:.2f} kA; full overload + low-level fault discrimination)."
+                f"Partial selectivity up to Vendor Is={disc_is_ka:.1f} kA "
+                f"(Ik3={ik3_ka:.2f} kA, Z={z_tot_mohm:.1f} mΩ; full overload discrimination)."
             )
         else:
             sel_type = "check_required"
             note = (
-                f"Low discrimination limit Is={disc_is_ka:.1f} kA vs Ik3={ik3_ka:.2f} kA; "
-                "specify selective MCCB or larger upstream ratio."
+                f"Energy-limited MCB-to-MCB discrimination Is={disc_is_ka:.1f} kA vs "
+                f"Ik3={ik3_ka:.2f} kA (Z={z_tot_mohm:.1f} mΩ); upgrade sub-main to selective "
+                "MCCB or BS 88-2 gG switch-fuse for full discrimination."
             )
 
         boards.append(
@@ -225,6 +361,8 @@ def evaluate_fault_and_selectivity(
                 downstream_max_device_label=max_dev_lbl,
                 ik3_max_ka=ik3_ka,
                 ik1_min_ka=ik1_ka,
+                z_total_mohm=z_tot_mohm,
+                r_x_ratio=rx_val,
                 device_icu_ka=min_icu_ka,
                 breaking_capacity_pass=icu_pass,
                 discrimination_limit_is_ka=round(disc_is_ka, 2),
@@ -262,6 +400,7 @@ def evaluate_fault_and_selectivity(
         origin_ik3_max_ka=round(origin_ik3_ka, 2),
         origin_ik1_min_ka=origin_ik1_ka,
         eac_main_fuse_a=eac_fuse_a,
+        vendor_table_version=tables.standards_version,
         boards=boards,
         all_breaking_capacity_pass=all_icu,
         all_instantaneous_trip_pass=all_inst,

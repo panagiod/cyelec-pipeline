@@ -306,6 +306,36 @@ def _render_sld_incomer(
         ]
     )
 
+    ps = result.power_source_design
+    if ps is not None and (ps.has_mv_lv_transformer or ps.has_standby_generator):
+        ps_x = margin_x + 135
+        ps_y = 266
+        ps_lines: list[str] = []
+        if ps.has_mv_lv_transformer and ps.transformer_kva is not None:
+            ps_lines.append(
+                f"TX: 11kV/0.415kV {ps.transformer_kva}kVA (uk={ps.transformer_uk_pct:.0f}%, "
+                f"Ik3={ps.transformer_ik3_ka:.1f}kA)"
+            )
+        if ps.has_standby_generator and ps.generator_kva is not None:
+            ps_lines.append(
+                f"GEN: {ps.generator_kva:g}kVA + {ps.ats_rating_a}A 4P ATS "
+                f"(Ik3''={ps.generator_ik3_ka:.1f}kA)"
+            )
+        ps_h = 24 + len(ps_lines) * 14
+        parts.append(
+            f'  <rect x="{ps_x - 116}" y="{ps_y}" width="232" height="{ps_h}" '
+            'rx="4" fill="#fffbeb" stroke="#b45309" stroke-width="1.5" />'
+        )
+        parts.append(
+            f'  <text x="{ps_x}" y="{ps_y + 15}" text-anchor="middle" class="hdr" '
+            'style="fill:#92400e;">MV/LV &amp; STANDBY POWER</text>'
+        )
+        for pi, pl in enumerate(ps_lines):
+            parts.append(
+                f'  <text x="{ps_x}" y="{ps_y + 30 + pi * 14}" text-anchor="middle" '
+                f'class="xs">{_esc(pl)}</text>'
+            )
+
     # Official 2026 EAC Annex 1 (PV) & Annex 2 (Storage) Hybrid PV + R1/R2 Ripple-Control Branch
     if has_pv:
         pv_x = bus_x1 - 175

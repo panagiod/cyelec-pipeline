@@ -122,6 +122,10 @@ class CircuitOverride(BaseModel):
     conductor_material: Literal["copper", "aluminium"] | None = None
     parallel_runs: int | None = Field(default=None, ge=1, le=4)
     soil_thermal_resistivity_k_m_w: float | None = Field(default=None, ge=0.5, le=3.5)
+    motor_starting_mode: (
+        Literal["none", "dol", "soft_start", "vfd_inverter", "vvvf_lift"] | None
+    ) = None
+    harmonic_3rd_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     grouping_count: int | None = Field(default=None, ge=1)
     ambient_temp_c: int | None = Field(default=None, ge=10, le=70)
     rcd_protected: bool | None = None
@@ -537,6 +541,8 @@ class DesignOverrides(BaseModel):
     tender_boq_blank_rates: bool = False
     apply_corridor_grouping: bool = False
     include_tt_main_rcd_s: bool = True
+    mv_lv_transformer_kva: int | None = Field(default=None, ge=160, le=2500)
+    standby_generator_kva: float = Field(default=0.0, ge=0.0, le=2000.0)
     eac_metadata: EacProjectMetadata | None = None
     notes: str | None = None
 
@@ -570,6 +576,8 @@ class CircuitSpec(BaseModel):
     soil_thermal_resistivity_k_m_w: float = Field(default=2.5, ge=0.5, le=3.5)
     ground_temp_c: int | None = Field(default=None, ge=10, le=45)
     fire_resistant_cwz: bool = False
+    motor_starting_mode: Literal["none", "dol", "soft_start", "vfd_inverter", "vvvf_lift"] = "none"
+    harmonic_3rd_pct: float = Field(default=0.0, ge=0.0, le=100.0)
     ambient_temp_c: int = Field(default=40, ge=10, le=70)
     grouping_count: int = Field(default=1, ge=1)
     thermal_insulation_mm: int = Field(default=0, ge=0)
@@ -606,6 +614,8 @@ class SolvedCircuit(BaseModel):
     cg: float
     ci: float
     cs: float = 1.0
+    ch_harmonic: float = 1.0
+    neutral_sizing_governing: bool = False
     effective_derating: float
     it_tabulated_a: float
     iz_derated_a: float
@@ -615,6 +625,8 @@ class SolvedCircuit(BaseModel):
     voltage_drop_v: float
     voltage_drop_pct: float
     voltage_drop_pass: bool
+    starting_vd_pct: float | None = None
+    starting_vd_pass: bool = True
     r1_plus_r2_ohm: float
     zs_ohm: float
     zs_max_ohm: float
@@ -627,6 +639,7 @@ class SolvedCircuit(BaseModel):
     live_adiabatic_pass: bool = True
     ik1_min_a: float | None = None
     ipe_min_a: float | None = None
+    fault_z_mohm: float | None = None
     magnetic_trip_max_a: float | None = None
     instantaneous_trip_pass: bool = True
     recommended_containment: str = "20mm PVC"
@@ -646,6 +659,8 @@ class BoardFaultAndSelectivity(BaseModel):
     downstream_max_device_label: str
     ik3_max_ka: float = Field(gt=0.0)
     ik1_min_ka: float = Field(gt=0.0)
+    z_total_mohm: float | None = None
+    r_x_ratio: float | None = None
     device_icu_ka: float = Field(gt=0.0)
     breaking_capacity_pass: bool
     discrimination_limit_is_ka: float = Field(ge=0.0)
@@ -663,6 +678,7 @@ class SelectivityAnalysisResult(BaseModel):
     origin_ik3_max_ka: float = Field(gt=0.0)
     origin_ik1_min_ka: float = Field(gt=0.0)
     eac_main_fuse_a: int = Field(gt=0)
+    vendor_table_version: str = ""
     boards: list[BoardFaultAndSelectivity] = Field(default_factory=list)
     all_breaking_capacity_pass: bool = True
     all_instantaneous_trip_pass: bool = True
@@ -799,6 +815,28 @@ class EacComplianceResult(BaseModel):
     flags: list[ReviewFlag] = Field(default_factory=list)
 
 
+class PowerSourceEngineeringResult(BaseModel):
+    """MV/LV Substation Transformer (11kV/0.415kV) & Standby Generator + 4P ATS design."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    has_mv_lv_transformer: bool = False
+    transformer_kva: int | None = None
+    transformer_uk_pct: float | None = None
+    transformer_ir_a: float | None = None
+    transformer_ik3_ka: float | None = None
+    transformer_incomer_spec: str = ""
+    has_standby_generator: bool = False
+    generator_kva: float | None = None
+    generator_xd_subtransient_pct: float | None = None
+    generator_ir_a: float | None = None
+    generator_ik3_ka: float | None = None
+    generator_ik1_min_a: float | None = None
+    ats_rating_a: int | None = None
+    ats_spec: str = ""
+    notes: list[str] = Field(default_factory=list)
+
+
 class RunProvenance(BaseModel):
     """Immutable run provenance for multi-tenant SaaS auditability."""
 
@@ -839,6 +877,7 @@ class ElectricalDesignResult(BaseModel):
     din_rail_boards: list[DinRailBoardLayout] = Field(default_factory=list)
     lightning_risk: LightningRiskAssessment | None = None
     pv_storage_design: PvStorageEngineeringResult | None = None
+    power_source_design: PowerSourceEngineeringResult | None = None
     selectivity_analysis: SelectivityAnalysisResult | None = None
     review_flags: list[ReviewFlag] = Field(default_factory=list)
     has_blockers: bool

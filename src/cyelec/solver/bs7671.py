@@ -45,6 +45,9 @@ class _CandidateEval:
     vd_v: float
     vd_pct: float
     vd_pass: bool
+    starting_vd_pct: float | None
+    starting_vd_pass: bool
+    ch_harmonic: float
     r1_plus_r2_ohm: float
     r2_ohm: float
     zs_ohm: float
@@ -59,10 +62,38 @@ class _CandidateEval:
         return (
             self.thermal_pass
             and self.vd_pass
+            and self.starting_vd_pass
             and self.earth_fault_pass
             and self.cpc_adiabatic_pass
             and self.live_adiabatic_pass
         )
+
+
+_MOTOR_START_MULTIPLIER: dict[str, float] = {
+    "none": 1.0,
+    "dol": 6.0,
+    "soft_start": 2.5,
+    "vvvf_lift": 2.5,
+    "vfd_inverter": 1.5,
+}
+_MOTOR_START_VD_LIMIT_PCT = 10.0
+
+
+def _harmonic_neutral_derating(
+    harmonic_3rd_pct: float,
+    *,
+    is_three_phase: bool,
+    design_current_ib_a: float,
+) -> tuple[float, float, bool]:
+    """BS 7671 App. 4 Sec. 5.5 Table 4F3A: return (ch, neutral_current_a, neutral_governs)."""
+    if not is_three_phase or harmonic_3rd_pct <= 15.0:
+        return 1.0, 0.0, False
+    i_neutral_a = 3.0 * (harmonic_3rd_pct / 100.0) * design_current_ib_a
+    if harmonic_3rd_pct <= 33.0:
+        return 0.86, i_neutral_a, False
+    if harmonic_3rd_pct <= 45.0:
+        return 0.86, i_neutral_a, True
+    return 1.0, i_neutral_a, True
 
 
 # BS 7671 Appendix 5 / OSG Table 5E approximate insulated conductor cross-sectional area (mm²)
@@ -227,6 +258,7 @@ def _evaluate_cable(
     ca: float,
     ci: float,
     cs: float,
+    ch_harmonic: float,
     parallel_runs: int,
     earthing_system: EarthingSystem,
     ze_or_ra_ohm: float,
@@ -239,7 +271,7 @@ def _evaluate_cable(
 
     eff_group = spec.grouping_count + max(0, parallel_runs - 1)
     cg_eff, _ = cables_std.get_cg(eff_group)
-    effective_derating = ca * cg_eff * ci * cs
+    effective_derating = ca * cg_eff * ci * cs * ch_harmonic
 
     it_a = _tabulated_current(
         entry, spec.installation_method, spec.is_three_phase, spec.insulation_type
@@ -258,6 +290,15 @@ def _evaluate_cable(
     vd_v = (mv_a_m * spec.design_current_ib_a * effective_length_m * vd_dist) / 1000.0
     vd_pct = (vd_v / spec.nominal_voltage_v) * 100.0
     vd_pass = vd_pct <= spec.vd_limit_pct + 1e-9
+
+    if spec.motor_starting_mode != "none":
+        start_mult = _MOTOR_START_MULTIPLIER.get(spec.motor_starting_mode, 1.0)
+        svd = vd_pct * start_mult
+        starting_vd_pct: float | None = svd
+        starting_vd_pass = svd <= _MOTOR_START_VD_LIMIT_PCT + 1e-9
+    else:
+        starting_vd_pct = None
+        starting_vd_pass = True
 
     is_xlpe = spec.insulation_type == "xlpe_90c"
     temp_mult = (
@@ -302,6 +343,9 @@ def _evaluate_cable(
         vd_v=vd_v,
         vd_pct=vd_pct,
         vd_pass=vd_pass,
+        starting_vd_pct=starting_vd_pct,
+        starting_vd_pass=starting_vd_pass,
+        ch_harmonic=ch_harmonic,
         r1_plus_r2_ohm=r1_plus_r2_ohm,
         r2_ohm=r2_ohm,
         zs_ohm=zs_ohm,
@@ -341,6 +385,10 @@ def _apply_circuit_override(
         updates["parallel_runs"] = override.parallel_runs
     if override.soil_thermal_resistivity_k_m_w is not None:
         updates["soil_thermal_resistivity_k_m_w"] = override.soil_thermal_resistivity_k_m_w
+    if override.motor_starting_mode is not None:
+        updates["motor_starting_mode"] = override.motor_starting_mode
+    if override.harmonic_3rd_pct is not None:
+        updates["harmonic_3rd_pct"] = override.harmonic_3rd_pct
     if override.grouping_count is not None:
         updates["grouping_count"] = override.grouping_count
     if override.ambient_temp_c is not None:
@@ -483,6 +531,7 @@ def _select_cable_candidate(
     ca: float,
     ci: float,
     cs: float,
+    ch_harmonic: float,
     earthing_system: EarthingSystem,
     resolved_ze_ra: float,
     zs_max_ohm: float,
@@ -552,6 +601,7 @@ def _select_cable_candidate(
                 ca=ca,
                 ci=ci,
                 cs=cs,
+                ch_harmonic=ch_harmonic,
                 parallel_runs=n_runs,
                 earthing_system=earthing_system,
                 ze_or_ra_ohm=resolved_ze_ra,
@@ -568,6 +618,8 @@ def _select_cable_candidate(
                     upsize_reasons.append("thermal")
                 if not ev.vd_pass and "voltage_drop" not in upsize_reasons:
                     upsize_reasons.append("voltage_drop")
+                if not ev.starting_vd_pass and "motor_starting_vd" not in upsize_reasons:
+                    upsize_reasons.append("motor_starting_vd")
                 if (
                     earthing_system != EarthingSystem.TT
                     and not ev.earth_fault_pass
@@ -582,6 +634,7 @@ def _select_cable_candidate(
                     earthing_system == EarthingSystem.TT
                     and ev.thermal_pass
                     and ev.vd_pass
+                    and ev.starting_vd_pass
                     and ev.cpc_adiabatic_pass
                     and ev.live_adiabatic_pass
                     and not ev.earth_fault_pass
@@ -604,6 +657,9 @@ def _append_circuit_compliance_flags(
     cg: float,
     ci: float,
     cs: float,
+    ch_harmonic: float,
+    neutral_governs: bool,
+    i_neutral_a: float,
     earthing_system: EarthingSystem,
     resolved_ze_ra: float,
     standards: StandardsBundle,
@@ -612,8 +668,58 @@ def _append_circuit_compliance_flags(
     breaker_in_a: int,
     i2t_a2s: float,
 ) -> None:
-    """Append BS 7671 upsize, thermal, VD, earth-fault, parallel, CWZ, and adiabatic flags."""
+    """Append BS 7671 thermal, VD, motor-start, harmonic, earth-fault, and adiabatic flags."""
     eac_std = standards.eac_rules
+    if eff_spec.is_three_phase and eff_spec.harmonic_3rd_pct > 15.0:
+        gov_txt = (
+            f"neutral current governs (In={i_neutral_a:.1f} A)"
+            if neutral_governs
+            else "phase current governs"
+        )
+        flags.append(
+            ReviewFlag(
+                code="HARMONIC_NEUTRAL_DERATING",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                circuit_id=eff_spec.circuit_id,
+                regulation_ref="BS 7671 Appendix 4 Section 5.5 / Table 4F3A",
+                message=(
+                    f"Circuit {eff_spec.circuit_id} has {eff_spec.harmonic_3rd_pct:.0f}% "
+                    f"3rd-harmonic content (Ch={ch_harmonic:.2f}, {gov_txt}); "
+                    "verify full-size neutral conductor."
+                ),
+            )
+        )
+    if chosen.starting_vd_pct is not None and not chosen.starting_vd_pass:
+        flags.append(
+            ReviewFlag(
+                code="MOTOR_STARTING_VD_EXCEEDED",
+                severity=ReviewSeverity.BLOCKER,
+                category="bs7671",
+                circuit_id=eff_spec.circuit_id,
+                regulation_ref="BS 7671 Appendix 4 Section 6.4 / IEC 60364-5-52",
+                message=(
+                    f"Motor circuit {eff_spec.circuit_id} ({eff_spec.motor_starting_mode}) "
+                    f"starting ΔV={chosen.starting_vd_pct:.2f}% exceeds 10.0% limit; "
+                    "upsize feeder or fit soft-starter / VFD."
+                ),
+            )
+        )
+    elif "motor_starting_vd" in upsize_reasons and chosen.starting_vd_pct is not None:
+        flags.append(
+            ReviewFlag(
+                code="MOTOR_STARTING_VD_UPSIZED",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                circuit_id=eff_spec.circuit_id,
+                regulation_ref="BS 7671 Appendix 4 Section 6.4",
+                message=(
+                    f"Motor circuit {eff_spec.circuit_id} ({eff_spec.motor_starting_mode}) "
+                    f"upsized to {chosen.cable_mm2:g} mm² to hold starting ΔV="
+                    f"{chosen.starting_vd_pct:.2f}% <= 10.0%."
+                ),
+            )
+        )
     if chosen.parallel_runs > 1:
         flags.append(
             ReviewFlag(
@@ -688,7 +794,7 @@ def _append_circuit_compliance_flags(
                     f"Circuit {eff_spec.circuit_id} fails thermal capacity: "
                     f"Iz={chosen.iz_a:.2f} A < required {required_iz_a:.2f} A "
                     f"({chosen.parallel_runs}×{chosen.cable_mm2:g} mm², "
-                    f"Ca={ca}, Cg={cg}, Ci={ci}, Cs={cs})."
+                    f"Ca={ca}, Cg={cg}, Ci={ci}, Cs={cs}, Ch={ch_harmonic})."
                 ),
             )
         )
@@ -809,6 +915,7 @@ def solve_circuit(
     ze_or_ra_ohm: float | None = None,
     phase: PhaseAssignment = PhaseAssignment.L1,
     override: CircuitOverride | None = None,
+    origin_ik3_ka: float = 6.0,
 ) -> SolvedCircuit:
     """Deterministically size and verify a final circuit to BS 7671:2018+A2 and Cyprus EAC rules."""
     eff_spec = _apply_circuit_override(spec, override)
@@ -824,6 +931,11 @@ def solve_circuit(
 
     ca, base_cg, ci, cs, cg_exceeded = _resolve_derating_factors(
         eff_spec, standards, parallel_runs=eff_spec.parallel_runs
+    )
+    ch_harmonic, i_neutral_a, neutral_governs = _harmonic_neutral_derating(
+        eff_spec.harmonic_3rd_pct,
+        is_three_phase=eff_spec.is_three_phase,
+        design_current_ib_a=eff_spec.design_current_ib_a,
     )
 
     if cg_exceeded:
@@ -856,6 +968,9 @@ def solve_circuit(
     else:
         required_iz_a = float(breaker_in_a)
 
+    if neutral_governs and i_neutral_a > required_iz_a:
+        required_iz_a = i_neutral_a
+
     chosen, upsize_reasons = _select_cable_candidate(
         eff_spec,
         standards,
@@ -864,6 +979,7 @@ def solve_circuit(
         ca=ca,
         ci=ci,
         cs=cs,
+        ch_harmonic=ch_harmonic,
         earthing_system=earthing_system,
         resolved_ze_ra=resolved_ze_ra,
         zs_max_ohm=zs_max_ohm,
@@ -881,6 +997,9 @@ def solve_circuit(
         cg=chosen.effective_cg,
         ci=ci,
         cs=cs,
+        ch_harmonic=ch_harmonic,
+        neutral_governs=neutral_governs,
+        i_neutral_a=i_neutral_a,
         earthing_system=earthing_system,
         resolved_ze_ra=resolved_ze_ra,
         standards=standards,
@@ -922,6 +1041,7 @@ def solve_circuit(
             else eff_spec.length_m
         )
     )
+    x1_eff = chosen_entry.x_mohm_per_m / float(chosen.parallel_runs)
     ik1_min_a, ipe_min_a, mag_max_a, inst_pass = compute_circuit_fault_currents(
         u0_v=eac_std.system_nominal.u0_v,
         ze_or_ra_ohm=resolved_ze_ra,
@@ -934,6 +1054,13 @@ def solve_circuit(
         temp_mult=temp_mult_final,
         breaker_in_a=breaker_in_a,
         curve=curve,
+        origin_ik3_ka=origin_ik3_ka,
+        x1_mohm_m=x1_eff,
+    )
+    fault_z_mohm = (
+        round((0.95 * eac_std.system_nominal.u0_v * 1000.0) / max(ik1_min_a, 1.0), 1)
+        if ik1_min_a > 0
+        else None
     )
     vendor_ref = lookup_vendor_catalog_ref(
         breaker_in_a=breaker_in_a,
@@ -970,6 +1097,8 @@ def solve_circuit(
         cg=round(chosen.effective_cg, 4),
         ci=round(ci, 4),
         cs=round(cs, 4),
+        ch_harmonic=round(ch_harmonic, 3),
+        neutral_sizing_governing=neutral_governs,
         effective_derating=round(chosen.effective_derating, 4),
         it_tabulated_a=round(chosen.it_a, 2),
         iz_derated_a=round(chosen.iz_a, 2),
@@ -979,6 +1108,10 @@ def solve_circuit(
         voltage_drop_v=round(chosen.vd_v, 3),
         voltage_drop_pct=round(chosen.vd_pct, 3),
         voltage_drop_pass=chosen.vd_pass,
+        starting_vd_pct=(
+            round(chosen.starting_vd_pct, 2) if chosen.starting_vd_pct is not None else None
+        ),
+        starting_vd_pass=chosen.starting_vd_pass,
         r1_plus_r2_ohm=round(chosen.r1_plus_r2_ohm, 4),
         zs_ohm=round(chosen.zs_ohm, 4),
         zs_max_ohm=round(zs_max_ohm, 3),
@@ -993,6 +1126,7 @@ def solve_circuit(
         live_adiabatic_pass=chosen.live_adiabatic_pass,
         ik1_min_a=ik1_min_a,
         ipe_min_a=ipe_min_a,
+        fault_z_mohm=fault_z_mohm,
         magnetic_trip_max_a=mag_max_a,
         instantaneous_trip_pass=inst_pass,
         recommended_containment=containment,

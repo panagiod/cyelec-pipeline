@@ -245,16 +245,19 @@ def solve_submain(
     parallel_runs, cg, it_a, iz_a, thermal_ok, vd_v, vd_pct, r1_r2, zs_ohm, ef_ok = best_eval
     cpc_mm2 = _submain_cpc_mm2(chosen.size_mm2, chosen)
 
-    # Conservative 20°C attenuated downstream prospective short-circuit current Ipf at sub-board
-    z_origin_ohm = u0 / max(origin_ipf_ka * 1000.0, 1.0)
-    r_sub_pn_ohm = (
-        2.0 * (chosen.r20_mohm_per_m / float(parallel_runs)) * sub_board.submain_length_m
+    # IEC 60909 complex (R + jX) attenuated downstream prospective short-circuit current Ipf
+    from cyelec.solver.fault_selectivity import split_source_impedance_rx
+
+    z_origin_ohm = (1.05 * u0) / max(origin_ipf_ka * 1000.0, 1.0)
+    r_origin_ohm, x_origin_ohm = split_source_impedance_rx(z_origin_ohm, origin_ipf_ka)
+    r_sub_ohm = (
+        (chosen.r20_mohm_per_m / float(parallel_runs)) * sub_board.submain_length_m
     ) / 1000.0
-    x_sub_pn_ohm = (
-        2.0 * (chosen.x_mohm_per_m / float(parallel_runs)) * sub_board.submain_length_m
+    x_sub_ohm = (
+        (chosen.x_mohm_per_m / float(parallel_runs)) * sub_board.submain_length_m
     ) / 1000.0
-    z_sub_pn_ohm = math.hypot(r_sub_pn_ohm, x_sub_pn_ohm) if x_sub_pn_ohm > 0 else r_sub_pn_ohm
-    downstream_ipf_ka = round(u0 / ((z_origin_ohm + z_sub_pn_ohm) * 1000.0), 2)
+    z_sub_total_ohm = math.hypot(r_origin_ohm + r_sub_ohm, x_origin_ohm + x_sub_ohm)
+    downstream_ipf_ka = round((1.05 * u0) / max(z_sub_total_ohm * 1000.0, 1e-3), 2)
 
     if parallel_runs > 1:
         flags.append(
