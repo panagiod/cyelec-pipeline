@@ -22,6 +22,7 @@ from cyelec.ingest.ocr_blueprint import is_ocr_available
 from cyelec.render.pdf_export import is_weasyprint_available
 from cyelec.render.qet_bridge import is_qelectrotech_available
 from cyelec.saas.billing import is_stripe_configured
+from cyelec.saas.mailer import get_mail_provider_name, is_email_configured
 from cyelec.standards_loader import load_standards
 
 
@@ -48,6 +49,9 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
                 ocr_available=is_ocr_available(),
                 auth_required=is_auth_required_env(),
                 invite_code_required=invite_req,
+                stripe_configured=is_stripe_configured(),
+                email_configured=is_email_configured(),
+                mail_provider=get_mail_provider_name(),
                 ui_lang=ui_lang,
             )
         )
@@ -142,6 +146,8 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
             ocr_available=is_ocr_available(),
             pdf_export_available=is_weasyprint_available(),
             stripe_configured=is_stripe_configured(),
+            email_configured=is_email_configured(),
+            mail_provider=get_mail_provider_name(),
             google_sso_configured=bool(os.environ.get("CYELEC_GOOGLE_CLIENT_ID", "").strip()),
             auth_required=is_auth_required_env(),
             invite_code_required=bool(os.environ.get("CYELEC_PILOT_INVITE_CODE", "").strip()),

@@ -128,6 +128,21 @@ def verify_password(password: str, stored_hash: str, salt: str) -> bool:
     return hmac.compare_digest(digest, stored_hash)
 
 
+def hash_password_reset_token(raw_token: str) -> str:
+    """Compute a domain-separated HMAC-SHA256 digest of a plaintext password reset token."""
+    return hmac.new(
+        get_jwt_secret(),
+        f"cyelec-pw-reset-v1:{raw_token.strip()}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def generate_password_reset_token() -> tuple[str, str]:
+    """Generate a 256-bit URL-safe single-use reset token and its HMAC-SHA256 storage digest."""
+    raw = secrets.token_urlsafe(32)
+    return raw, hash_password_reset_token(raw)
+
+
 # ----------------------------------------------------------------------
 # Zero-Dependency RFC 7519 HS256 JWT Session Tokens
 # ----------------------------------------------------------------------

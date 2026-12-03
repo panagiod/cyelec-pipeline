@@ -2552,6 +2552,9 @@ export function ResultsWorkspace({
               dict={dict}
               uiLang={uiLang}
               session={session}
+              stripeConfigured={Boolean(config.stripeConfigured)}
+              emailConfigured={Boolean(config.emailConfigured)}
+              mailProvider={config.mailProvider ?? 'console'}
               currentResultPresent={Boolean(data)}
               currentBuilding={
                 (data?.result.design.building as unknown as Record<string, unknown> | undefined) ??

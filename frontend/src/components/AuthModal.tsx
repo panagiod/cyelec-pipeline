@@ -5,40 +5,117 @@ interface AuthModalProps {
   open: boolean
   uiLang?: 'en' | 'el'
   inviteRequired: boolean
+  emailConfigured?: boolean
+  initialResetToken?: string
   onClose: () => void
   onAuthenticated: (token: string, user: NonNullable<AuthSession['user']>) => void
 }
+
+type AuthMode = 'login' | 'register' | 'forgot' | 'reset'
 
 export function AuthModal({
   open,
   uiLang = 'en',
   inviteRequired,
+  emailConfigured = false,
+  initialResetToken = '',
   onClose,
   onAuthenticated,
 }: AuthModalProps) {
   const isEl = uiLang === 'el'
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const [mode, setMode] = useState<AuthMode>(initialResetToken ? 'reset' : 'login')
   const [firmName, setFirmName] = useState('')
   const [fullName, setFullName] = useState('')
   const [inviteCode, setInviteCode] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [resetToken, setResetToken] = useState(initialResetToken)
   const [errMsg, setErrMsg] = useState('')
+  const [infoMsg, setInfoMsg] = useState('')
   const [busy, setBusy] = useState(false)
 
   if (!open) return null
 
+  const switchMode = (next: AuthMode) => {
+    setMode(next)
+    setErrMsg('')
+    setInfoMsg('')
+  }
+
   const handleClose = () => {
     setPassword('')
     setErrMsg('')
+    setInfoMsg('')
     onClose()
+  }
+
+  const extractDetail = async (resp: Response): Promise<string> => {
+    const txt = await resp.text()
+    let detail = txt
+    try {
+      const parsed = JSON.parse(txt) as { detail?: unknown }
+      if (typeof parsed.detail === 'string' && parsed.detail) {
+        detail = parsed.detail
+      } else if (Array.isArray(parsed.detail)) {
+        detail = parsed.detail
+          .map((item) =>
+            typeof item === 'object' && item !== null && 'msg' in item
+              ? String((item as { msg: unknown }).msg)
+              : JSON.stringify(item),
+          )
+          .join('; ')
+      }
+    } catch {
+      // Response body was plain text
+    }
+    return detail || `HTTP ${resp.status}`
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy(true)
     setErrMsg('')
+    setInfoMsg('')
     try {
+      if (mode === 'forgot') {
+        const resp = await fetch('/v1/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email.trim() }),
+        })
+        if (!resp.ok) throw new Error(await extractDetail(resp))
+        const body = (await resp.json()) as { message?: string; email_configured?: boolean }
+        setInfoMsg(
+          isEl
+            ? body.email_configured
+              ? 'Εάν υπάρχει λογαριασμός με αυτό το email, έχει αποσταλεί σύνδεσμος επαναφοράς κωδικού (ισχύς 30 λεπτά).'
+              : 'Το αίτημα καταχωρήθηκε. Η αποστολή email δεν είναι ενεργή σε αυτό το περιβάλλον — επικοινωνήστε με τον διαχειριστή του γραφείου σας.'
+            : body.message ||
+                'If an account exists for that email, a password reset link has been sent.',
+        )
+        return
+      }
+
+      if (mode === 'reset') {
+        const resp = await fetch('/v1/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: resetToken.trim(), new_password: password }),
+        })
+        if (!resp.ok) throw new Error(await extractDetail(resp))
+        const body = (await resp.json()) as { email?: string }
+        if (body.email) setEmail(body.email)
+        setPassword('')
+        setResetToken('')
+        setMode('login')
+        setInfoMsg(
+          isEl
+            ? 'Ο κωδικός πρόσβασης ενημερώθηκε επιτυχώς. Μπορείτε τώρα να συνδεθείτε.'
+            : 'Password updated successfully. You can now sign in with your new password.',
+        )
+        return
+      }
+
       const endpoint = mode === 'login' ? '/v1/auth/login' : '/v1/auth/register'
       const body =
         mode === 'login'
@@ -55,27 +132,7 @@ export function AuthModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
-      if (!resp.ok) {
-        const txt = await resp.text()
-        let detail = txt
-        try {
-          const parsed = JSON.parse(txt) as { detail?: unknown }
-          if (typeof parsed.detail === 'string' && parsed.detail) {
-            detail = parsed.detail
-          } else if (Array.isArray(parsed.detail)) {
-            detail = parsed.detail
-              .map((item) =>
-                typeof item === 'object' && item !== null && 'msg' in item
-                  ? String((item as { msg: unknown }).msg)
-                  : JSON.stringify(item),
-              )
-              .join('; ')
-          }
-        } catch {
-          // Response body was plain text, keep raw txt
-        }
-        throw new Error(detail || `HTTP ${resp.status}`)
-      }
+      if (!resp.ok) throw new Error(await extractDetail(resp))
       const data = (await resp.json()) as {
         access_token: string
         user: NonNullable<AuthSession['user']>
@@ -119,9 +176,13 @@ export function AuthModal({
               {isEl ? 'CyElec — Πύλη Μηχανικών ΕΤΕΚ' : 'CyElec — ETEK Engineer Portal'}
             </h2>
             <div style={{ fontSize: '11px', color: 'var(--slate-500)' }}>
-              {isEl
-                ? 'Συνδεθείτε ή εγγράψτε το ηλεκτρολογικό μελετητικό σας γραφείο'
-                : 'Sign in or register your Cyprus electrical engineering firm'}
+              {mode === 'forgot' || mode === 'reset'
+                ? isEl
+                  ? 'Επαναφορά κωδικού πρόσβασης με ασφαλή κωδικό μίας χρήσης'
+                  : 'Self-serve password recovery with single-use reset token'
+                : isEl
+                  ? 'Συνδεθείτε ή εγγράψτε το ηλεκτρολογικό μελετητικό σας γραφείο'
+                  : 'Sign in or register your Cyprus electrical engineering firm'}
             </div>
           </div>
         </div>
@@ -131,7 +192,7 @@ export function AuthModal({
             type="button"
             className={`btn btn-xs ${mode === 'login' ? 'btn-accent' : 'btn-secondary'}`}
             style={{ flex: 1 }}
-            onClick={() => setMode('login')}
+            onClick={() => switchMode('login')}
           >
             {isEl ? 'Είσοδος' : 'Sign In'}
           </button>
@@ -139,7 +200,7 @@ export function AuthModal({
             type="button"
             className={`btn btn-xs ${mode === 'register' ? 'btn-accent' : 'btn-secondary'}`}
             style={{ flex: 1 }}
-            onClick={() => setMode('register')}
+            onClick={() => switchMode('register')}
           >
             {isEl ? 'Εγγραφή Γραφείου' : 'Create Firm Account'}
           </button>
@@ -184,30 +245,140 @@ export function AuthModal({
           </>
         )}
 
-        <label className="field-label" htmlFor="mEmail">
-          {isEl ? 'Επαγγελματικό Email' : 'Work Email'}
-        </label>
-        <input
-          id="mEmail"
-          className="input"
-          type="email"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
+        {(mode === 'login' || mode === 'register' || mode === 'forgot') && (
+          <>
+            <label className="field-label" htmlFor="mEmail">
+              {isEl ? 'Επαγγελματικό Email' : 'Work Email'}
+            </label>
+            <input
+              id="mEmail"
+              className="input"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </>
+        )}
 
-        <label className="field-label" htmlFor="mPass">
-          {isEl ? 'Κωδικός Πρόσβασης' : 'Password'}
-        </label>
-        <input
-          id="mPass"
-          className="input"
-          type="password"
-          required
-          minLength={8}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
+        {mode === 'reset' && (
+          <>
+            <label className="field-label" htmlFor="mResetToken">
+              {isEl ? 'Κωδικός Επαναφοράς (Token)' : 'Password Reset Token'}
+            </label>
+            <input
+              id="mResetToken"
+              className="input mono"
+              required
+              minLength={16}
+              placeholder={isEl ? 'Επικολλήστε τον κωδικό από το email' : 'Paste token from reset email'}
+              value={resetToken}
+              onChange={(e) => setResetToken(e.target.value)}
+            />
+          </>
+        )}
+
+        {(mode === 'login' || mode === 'register' || mode === 'reset') && (
+          <>
+            <label className="field-label" htmlFor="mPass">
+              {mode === 'reset'
+                ? isEl
+                  ? 'Νέος Κωδικός Πρόσβασης (τουλ. 8 χαρακτήρες)'
+                  : 'New Password (min. 8 characters)'
+                : isEl
+                  ? 'Κωδικός Πρόσβασης'
+                  : 'Password'}
+            </label>
+            <input
+              id="mPass"
+              className="input"
+              type="password"
+              required
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </>
+        )}
+
+        {mode === 'login' && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
+            <button
+              id="forgotPasswordBtn"
+              type="button"
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: 'var(--accent-600, #1d4ed8)',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+                fontSize: '11px',
+              }}
+              onClick={() => switchMode('forgot')}
+            >
+              {isEl ? 'Ξεχάσατε τον κωδικό;' : 'Forgot password?'}
+            </button>
+            <button
+              id="enterResetTokenBtn"
+              type="button"
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: 'var(--slate-500)',
+                cursor: 'pointer',
+                fontSize: '11px',
+              }}
+              onClick={() => switchMode('reset')}
+            >
+              {isEl ? 'Έχω κωδικό επαναφοράς' : 'Have a reset token?'}
+            </button>
+          </div>
+        )}
+
+        {mode === 'forgot' && (
+          <div style={{ fontSize: '11px', color: 'var(--slate-500)' }}>
+            {!emailConfigured && (
+              <div style={{ marginBottom: '4px', color: '#92400e' }}>
+                {isEl
+                  ? 'Σημείωση: Η αυτόματη αποστολή email (SMTP/Resend) είναι σε κατάσταση προετοιμασίας.'
+                  : 'Note: Automated email delivery (SMTP/Resend) is pending configuration on this host.'}
+              </div>
+            )}
+            <button
+              type="button"
+              style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: 'var(--accent-600, #1d4ed8)',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+                fontSize: '11px',
+              }}
+              onClick={() => switchMode('reset')}
+            >
+              {isEl ? 'Εισαγωγή κωδικού επαναφοράς →' : 'Already have a reset token? Enter it →'}
+            </button>
+          </div>
+        )}
+
+        {infoMsg && (
+          <div
+            id="authInfoMsg"
+            style={{
+              color: '#065f46',
+              background: '#ecfdf5',
+              border: '1px solid #a7f3d0',
+              borderRadius: '6px',
+              padding: '7px 9px',
+              fontSize: '11.5px',
+            }}
+          >
+            {infoMsg}
+          </div>
+        )}
 
         {errMsg && <div style={{ color: 'var(--err-text)', fontSize: '11.5px' }}>{errMsg}</div>}
 
@@ -219,9 +390,17 @@ export function AuthModal({
                 ? isEl
                   ? 'Είσοδος'
                   : 'Sign In'
-                : isEl
-                  ? 'Δημιουργία Λογαριασμού'
-                  : 'Create Account'}
+                : mode === 'register'
+                  ? isEl
+                    ? 'Δημιουργία Λογαριασμού'
+                    : 'Create Account'
+                  : mode === 'forgot'
+                    ? isEl
+                      ? 'Αποστολή Συνδέσμου Επαναφοράς'
+                      : 'Send Reset Link'
+                    : isEl
+                      ? 'Ενημέρωση Κωδικού'
+                      : 'Update Password'}
           </button>
           <button type="button" className="btn btn-secondary" onClick={handleClose}>
             {isEl ? 'Κλείσιμο' : 'Close'}

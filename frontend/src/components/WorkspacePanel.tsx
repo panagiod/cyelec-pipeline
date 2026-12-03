@@ -7,6 +7,9 @@ interface WorkspacePanelProps {
   dict: I18nDict
   uiLang?: 'en' | 'el'
   session: AuthSession
+  stripeConfigured?: boolean
+  emailConfigured?: boolean
+  mailProvider?: string
   currentResultPresent: boolean
   currentBuilding?: Record<string, unknown> | null
   currentOverridesPayload?: Record<string, unknown>
@@ -41,6 +44,9 @@ export function WorkspacePanel({
   dict,
   uiLang = 'en',
   session,
+  stripeConfigured = false,
+  emailConfigured = false,
+  mailProvider = 'console',
   currentResultPresent,
   currentBuilding = null,
   currentOverridesPayload,
@@ -307,6 +313,55 @@ export function WorkspacePanel({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div
+        id="saasReadinessStrip"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '8px',
+          alignItems: 'center',
+          padding: '8px 10px',
+          borderRadius: '8px',
+          background: 'var(--slate-50, #f8fafc)',
+          border: '1px solid var(--border, #e2e8f0)',
+          fontSize: '11.5px',
+        }}
+      >
+        <strong style={{ color: 'var(--navy-900)' }}>
+          {isEl ? 'Ετοιμότητα SaaS:' : 'SaaS Readiness:'}
+        </strong>
+        <span
+          className="badge"
+          style={{
+            background: stripeConfigured ? '#dcfce7' : '#fef3c7',
+            color: stripeConfigured ? '#166534' : '#92400e',
+          }}
+        >
+          {stripeConfigured
+            ? isEl
+              ? 'Stripe Χρεώσεις: Ενεργές'
+              : 'Stripe Billing: Live'
+            : isEl
+              ? 'Χρεώσεις: Τιμολόγηση / Σε αναμονή Stripe'
+              : 'Billing: Invoice / Stripe Pending'}
+        </span>
+        <span
+          className="badge"
+          style={{
+            background: emailConfigured ? '#dcfce7' : '#fef3c7',
+            color: emailConfigured ? '#166534' : '#92400e',
+          }}
+        >
+          {emailConfigured
+            ? isEl
+              ? `Αποστολή Email: Ενεργή (${mailProvider.toUpperCase()})`
+              : `Email Delivery: Live (${mailProvider.toUpperCase()})`
+            : isEl
+              ? 'Email Επαναφοράς: Λειτουργία Κονσόλας / Admin'
+              : 'Reset Email: Console / Admin Mode'}
+        </span>
+      </div>
+
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
         <label htmlFor="apiKeyInput" style={{ fontSize: '11.5px', fontWeight: 600 }}>
           {dict.apiKeyLabel}:

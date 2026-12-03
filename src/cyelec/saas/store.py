@@ -184,6 +184,12 @@ class WorkspaceStoreProtocol(Protocol):
     def update_user_password(
         self, tenant_id: str, user_id: str, new_password: str
     ) -> UserRecord | None: ...
+    def create_password_reset_token(
+        self, email: str, token_hash: str, *, ttl_minutes: int = 30
+    ) -> float: ...
+    def consume_password_reset_token(
+        self, token_hash: str, new_password: str
+    ) -> UserRecord | None: ...
     def delete_user(self, tenant_id: str, user_id: str) -> bool: ...
     def get_monthly_solve_count(self, tenant_id: str, month_key: str | None = None) -> int: ...
     def increment_monthly_solve_count(
@@ -351,6 +357,16 @@ class WorkspaceStore:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_usage_tenant ON usage_events(tenant_id);
+
+                CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                    token_hash TEXT PRIMARY KEY,
+                    email_norm TEXT NOT NULL,
+                    expires_epoch REAL NOT NULL,
+                    used_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_pw_reset_email
+                    ON password_reset_tokens(email_norm);
                 """
             )
             # Safe idempotent migrations for pre-existing SQLite databases
@@ -699,6 +715,84 @@ class WorkspaceStore:
             updated = self._conn.execute(
                 "SELECT * FROM users WHERE user_id = ? AND tenant_id = ?",
                 (user_id, tenant_id),
+            ).fetchone()
+        return self._row_to_user(updated) if updated is not None else None
+
+    def create_password_reset_token(
+        self, email: str, token_hash: str, *, ttl_minutes: int = 30
+    ) -> float:
+        email_norm = email.strip().lower()
+        now_s = time.time()
+        expires_epoch = now_s + max(1, ttl_minutes) * 60.0
+        now_iso = _utc_now()
+        with self._lock:
+            # Invalidate any previously issued unused tokens for this email
+            self._conn.execute(
+                """
+                UPDATE password_reset_tokens
+                SET used_at = ?
+                WHERE email_norm = ? AND used_at IS NULL
+                """,
+                (now_iso, email_norm),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO password_reset_tokens (
+                    token_hash, email_norm, expires_epoch, used_at, created_at
+                ) VALUES (?, ?, ?, NULL, ?)
+                """,
+                (token_hash, email_norm, expires_epoch, now_iso),
+            )
+            self._conn.commit()
+        return expires_epoch
+
+    def consume_password_reset_token(
+        self, token_hash: str, new_password: str
+    ) -> UserRecord | None:
+        # Validate password policy first so weak password attempts don't burn the reset link
+        pw_hash, pw_salt = hash_password(new_password)
+        now_s = time.time()
+        now_iso = _utc_now()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT token_hash, email_norm, expires_epoch, used_at
+                FROM password_reset_tokens
+                WHERE token_hash = ?
+                """,
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            if row["used_at"] is not None or float(row["expires_epoch"]) <= now_s:
+                return None
+            email_norm = str(row["email_norm"])
+            user_row = self._conn.execute(
+                "SELECT * FROM users WHERE lower(email) = ?",
+                (email_norm,),
+            ).fetchone()
+            if user_row is None:
+                return None
+            self._conn.execute(
+                """
+                UPDATE password_reset_tokens
+                SET used_at = ?
+                WHERE token_hash = ? AND used_at IS NULL
+                """,
+                (now_iso, token_hash),
+            )
+            self._conn.execute(
+                """
+                UPDATE users
+                SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ?
+                WHERE user_id = ? AND tenant_id = ?
+                """,
+                (pw_hash, pw_salt, now_iso, str(user_row["user_id"]), str(user_row["tenant_id"])),
+            )
+            self._conn.commit()
+            updated = self._conn.execute(
+                "SELECT * FROM users WHERE user_id = ? AND tenant_id = ?",
+                (str(user_row["user_id"]), str(user_row["tenant_id"])),
             ).fetchone()
         return self._row_to_user(updated) if updated is not None else None
 

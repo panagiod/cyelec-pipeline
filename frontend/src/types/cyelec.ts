@@ -69,6 +69,9 @@ export interface CyElecBootstrapConfig {
   ocrAvailable: boolean
   authRequired: boolean
   inviteCodeRequired: boolean
+  stripeConfigured?: boolean
+  emailConfigured?: boolean
+  mailProvider?: string
   guideTabHtml: string
 }
 

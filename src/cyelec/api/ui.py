@@ -46,6 +46,9 @@ def render_etek_workbench_html(
     ocr_available: bool = False,
     auth_required: bool = False,
     invite_code_required: bool = False,
+    stripe_configured: bool = False,
+    email_configured: bool = False,
+    mail_provider: str = "console",
     ui_lang: UiLang = "en",
 ) -> str:
     """Return the versioned React + TypeScript ETEK Workbench SPA shell (EN at / or EL at /el)."""
@@ -76,6 +79,9 @@ def render_etek_workbench_html(
         "ocrAvailable": ocr_available,
         "authRequired": auth_required,
         "inviteCodeRequired": invite_code_required,
+        "stripeConfigured": stripe_configured,
+        "emailConfigured": email_configured,
+        "mailProvider": mail_provider,
         "guideTabHtml": guide_tab_html,
     }
 

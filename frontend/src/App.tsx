@@ -222,7 +222,19 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [blueprintModalOpen, setBlueprintModalOpen] = useState<boolean>(false)
   const [blueprintCrossCheck, setBlueprintCrossCheck] =
     useState<BlueprintCrossCheckSnapshot | null>(null)
-  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false)
+  const [initialResetToken, setInitialResetToken] = useState<string>(() => {
+    if (typeof window === 'undefined') return ''
+    const params = new URLSearchParams(window.location.search)
+    const tok = (params.get('reset_token') || '').trim()
+    if (tok) {
+      params.delete('reset_token')
+      const cleanQs = params.toString()
+      const cleanUrl = `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}${window.location.hash}`
+      window.history.replaceState({}, '', cleanUrl)
+    }
+    return tok
+  })
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(() => Boolean(initialResetToken))
   const [fsModal, setFsModal] = useState<{ title: string; svg: string | null }>({
     title: '',
     svg: null,
@@ -1652,10 +1664,16 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       />
 
       <AuthModal
+        key={initialResetToken || 'auth'}
         open={authModalOpen}
         uiLang={config.uiLang}
         inviteRequired={config.inviteCodeRequired}
-        onClose={() => setAuthModalOpen(false)}
+        emailConfigured={Boolean(config.emailConfigured)}
+        initialResetToken={initialResetToken}
+        onClose={() => {
+          setAuthModalOpen(false)
+          setInitialResetToken('')
+        }}
         onAuthenticated={(token, user) => {
           safeStorageSet('cyelec_jwt', token)
           setSession((s) => ({

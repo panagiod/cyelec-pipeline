@@ -31,6 +31,8 @@ class HealthResponse(BaseModel):
     ocr_available: bool = False
     pdf_export_available: bool = False
     stripe_configured: bool = False
+    email_configured: bool = False
+    mail_provider: str = "console"
     google_sso_configured: bool = False
     auth_required: bool = False
     invite_code_required: bool = False
@@ -192,6 +194,33 @@ class PasswordUpdatedResponse(BaseModel):
 
     updated: bool
     email: str
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Self-serve password reset email request (anti-enumeration)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+
+
+class ForgotPasswordResponse(BaseModel):
+    """Uniform anti-enumeration response for forgot-password requests."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    accepted: bool = True
+    email_configured: bool = False
+    message: str
+
+
+class ConfirmPasswordResetRequest(BaseModel):
+    """Confirm self-serve password reset using a single-use HMAC-verified reset token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    new_password: str
 
 
 class LoginRequest(BaseModel):

@@ -18,6 +18,9 @@ from cyelec.api.schemas import (
     AuthMeResponse,
     AuthTokenResponse,
     ChangePasswordRequest,
+    ConfirmPasswordResetRequest,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     GoogleAuthRequest,
     LoginRequest,
     MemberDeletedResponse,
@@ -26,14 +29,17 @@ from cyelec.api.schemas import (
     ResetPasswordRequest,
     UpdateMemberRoleRequest,
 )
-from cyelec.api.workers import env_flag, slugify_tenant, validate_safe_id
+from cyelec.api.workers import env_flag, safe_base_url, slugify_tenant, validate_safe_id
 from cyelec.saas.auth import (
     AuthPrincipal,
     Role,
     create_access_token,
+    generate_password_reset_token,
+    hash_password_reset_token,
     verify_google_id_token,
 )
 from cyelec.saas.billing import QuotaStatus
+from cyelec.saas.mailer import is_email_configured, send_password_reset_email
 from cyelec.saas.store import TenantProfile, UserRecord
 
 
@@ -337,4 +343,89 @@ def build_auth_team_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="User account not found.")
         return PasswordUpdatedResponse(updated=True, email=updated.email)
 
+    _register_self_serve_password_reset_routes(router, ctx)
     return router
+
+
+def _register_self_serve_password_reset_routes(router: APIRouter, ctx: AppContext) -> None:
+    """Register public anti-enumeration forgot-password & single-use token reset routes."""
+    from urllib.parse import quote
+
+    @router.post("/v1/auth/forgot-password", response_model=ForgotPasswordResponse)
+    async def auth_forgot_password(
+        request: Request,
+        payload: ForgotPasswordRequest,
+    ) -> ForgotPasswordResponse:
+        """Issue a 30-min single-use HMAC reset token and email it if the account exists."""
+        email_clean = payload.email.strip().lower()
+        email_ready = is_email_configured()
+        uniform_msg = (
+            "If an account exists for that email, a password reset link has been sent."
+            if email_ready
+            else (
+                "If an account exists for that email, a reset request has been registered. "
+                "Live email delivery is not configured on this instance; contact your firm "
+                "owner or platform administrator if you need immediate password recovery."
+            )
+        )
+        if "@" not in email_clean or len(email_clean) > 254:
+            return ForgotPasswordResponse(
+                accepted=True,
+                email_configured=email_ready,
+                message=uniform_msg,
+            )
+
+        user = await anyio.to_thread.run_sync(ctx.store.get_user_by_email, email_clean)
+        if user is not None:
+            raw_token, token_hash = generate_password_reset_token()
+            await anyio.to_thread.run_sync(
+                lambda: ctx.store.create_password_reset_token(
+                    user.email, token_hash, ttl_minutes=30
+                )
+            )
+            base_url = (
+                os.environ.get("CYELEC_APP_BASE_URL", "").strip().rstrip("/")
+                or safe_base_url(request).rstrip("/")
+            )
+            reset_url = f"{base_url}/?reset_token={quote(raw_token, safe='')}"
+            await anyio.to_thread.run_sync(
+                lambda: send_password_reset_email(
+                    to_email=user.email,
+                    reset_url=reset_url,
+                    token=raw_token,
+                    expires_minutes=30,
+                )
+            )
+        return ForgotPasswordResponse(
+            accepted=True,
+            email_configured=email_ready,
+            message=uniform_msg,
+        )
+
+    @router.post("/v1/auth/reset-password", response_model=PasswordUpdatedResponse)
+    async def auth_reset_password(
+        payload: ConfirmPasswordResetRequest,
+    ) -> PasswordUpdatedResponse:
+        """Consume a single-use HMAC reset token and update the user's password."""
+        raw_token = payload.token.strip()
+        if len(raw_token) < 16 or len(raw_token) > 256:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid, expired, or already-used password reset token.",
+            )
+        token_hash = hash_password_reset_token(raw_token)
+        try:
+            updated = await anyio.to_thread.run_sync(
+                ctx.store.consume_password_reset_token,
+                token_hash,
+                payload.new_password,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid, expired, or already-used password reset token.",
+            )
+        return PasswordUpdatedResponse(updated=True, email=updated.email)
+

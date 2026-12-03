@@ -17,6 +17,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import os
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -872,6 +873,52 @@ class FirestoreWorkspaceStore:
             merge=True,
         )
         return self.get_user(tenant_id, user_id)
+
+    def create_password_reset_token(
+        self, email: str, token_hash: str, *, ttl_minutes: int = 30
+    ) -> float:
+        email_norm = email.strip().lower()
+        expires_epoch = time.time() + max(1, ttl_minutes) * 60.0
+        ref = self._db.collection("password_reset_tokens").document(token_hash)
+        ref.set(
+            {
+                "token_hash": token_hash,
+                "email_norm": email_norm,
+                "expires_epoch": expires_epoch,
+                "used_at": None,
+                "created_at": _utc_now(),
+            }
+        )
+        return expires_epoch
+
+    def consume_password_reset_token(
+        self, token_hash: str, new_password: str
+    ) -> UserRecord | None:
+        pw_hash, pw_salt = hash_password(new_password)
+        ref = self._db.collection("password_reset_tokens").document(token_hash)
+        snap = ref.get()
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        if data.get("used_at") is not None or float(data.get("expires_epoch", 0.0)) <= time.time():
+            return None
+        email_norm = str(data.get("email_norm", "")).strip().lower()
+        user = self.get_user_by_email(email_norm)
+        if user is None:
+            return None
+        now_iso = _utc_now()
+        ref.set({"used_at": now_iso}, merge=True)
+        u_ref = self._users_col(user.tenant_id).document(self._safe_id(user.user_id, "user_id"))
+        u_ref.set(
+            {
+                "password_hash": pw_hash,
+                "password_salt": pw_salt,
+                "auth_provider": "password",
+                "updated_at": now_iso,
+            },
+            merge=True,
+        )
+        return self.get_user(user.tenant_id, user.user_id)
 
     def delete_user(self, tenant_id: str, user_id: str) -> bool:
         ref = self._users_col(tenant_id).document(self._safe_id(user_id, "user_id"))
