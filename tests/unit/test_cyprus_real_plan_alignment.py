@@ -244,7 +244,7 @@ def test_sld_cyprus_hardware_and_per_board_sld_sheets(tmp_path: Path) -> None:
 
     assert "MCB C " in master_sld and "32A" in master_sld  # Dedicated inline SPD backup MCB
     assert "10mm² L / 6mm² E" in master_sld
-    assert "300mA TYPE S" in master_sld
+    assert "300mA TYPE-S" in master_sld
     assert "Ief:" in master_sld
     assert "RCBO 2P" in master_sld and "30mA A" in master_sld
     assert "(×" in master_sld  # Inline point counts on L/S load boxes

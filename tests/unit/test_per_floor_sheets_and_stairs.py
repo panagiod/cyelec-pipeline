@@ -203,7 +203,8 @@ def test_two_storey_shared_stairwell_circuit_switches_and_per_floor_svg_isolatio
     assert 'data-board-id="DB-1F"' in svg_1f_lite
     assert 'data-board-id="DB-GF"' not in svg_1f_lite
     assert "↓ STRAP←GF" in svg_1f_lite
-    assert f"{shared_ckt.spec.circuit_id}↓DB-GF" in svg_1f_lite
+    shared_tag = shared_ckt.cyprus_short_tag or shared_ckt.spec.circuit_id
+    assert f"{shared_tag}↓DB-GF" in svg_1f_lite
 
     # Vertical sub-main riser callouts on power sheets
     assert "↑ RISER→DB-1F (E-202)" in svg_gf_pwr
@@ -234,6 +235,7 @@ def test_three_storey_stairwell_places_intermediate_switch_on_middle_floor() -> 
     ]
     assert len(stair_light_ckts) == 1
     cid = stair_light_ckts[0].spec.circuit_id
+    ctag = stair_light_ckts[0].cyprus_short_tag or cid
     assert stair_light_ckts[0].spec.board_id == "DB-GF"
     assert "Intermediate" in stair_light_ckts[0].spec.description
 
@@ -261,11 +263,11 @@ def test_three_storey_stairwell_places_intermediate_switch_on_middle_floor() -> 
     svg_gf = render_floorplan_svg(p2, discipline="lighting", floor="GF")
     svg_1f = render_floorplan_svg(p2, discipline="lighting", floor="1F")
     assert "↑ STRAP→GF" in svg_b1
-    assert f"{cid}↑DB-GF" in svg_b1
+    assert f"{ctag}↑DB-GF" in svg_b1
     assert "↕ STRAP B1/1F" in svg_gf
     assert "1G-INT(s)" in svg_gf
     assert "↓ STRAP←GF" in svg_1f
-    assert f"{cid}↓DB-GF" in svg_1f
+    assert f"{ctag}↓DB-GF" in svg_1f
 
 
 def test_api_preview_envelope_and_phase3_pack_emit_per_floor_sheets(tmp_path: Path) -> None:

@@ -23,7 +23,7 @@ from cyelec.render.i18n import (
     localize_project_name,
     t_pair,
 )
-from cyelec.render.pdf_export import export_svg_sheet_to_pdf
+from cyelec.render.pdf_export import export_svg_pages_to_pdf, export_svg_sheet_to_pdf
 from cyelec.render.sld import render_board_sld_svg
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.text_fit import fit_text_lines
@@ -88,6 +88,16 @@ def _embed_svg_panel(
         return ""
 
     inner = _STYLE_TAG_RE.sub(_grab_style, inner)
+    # Drop clipped-out outer sheet chrome (legend sidebar, header title & ISO note)
+    # so WeasyPrint does not lay out invisible Pango text runs inside E-105 PDF export.
+    inner = "\n".join(
+        ln
+        for ln in inner.splitlines()
+        if 'data-layer="legend"' not in ln
+        and 'class="fp-title"' not in ln
+        and 'class="fp-sub"' not in ln
+        and 'class="iso-note"' not in ln
+    )
 
     # Namespace all element IDs and references so side-by-side clipPaths/markers never collide
     inner = _ID_ATTR_RE.sub(lambda mm: f'id="{prefix}{mm.group(1)}"', inner)
@@ -1356,7 +1366,10 @@ def export_cyprus_sheets_deliverables(
     outputs["e105_paired_lp_svg"] = e105_svg
     if export_pdf:
         pdf_p, _ = export_svg_sheet_to_pdf(
-            e105_svg, out_dir / "E105_lighting_power_pair.pdf", page_size="A3 landscape"
+            e105_svg,
+            out_dir / "E105_lighting_power_pair.pdf",
+            page_size="A3 landscape",
+            add_text_halos=False,
         )
         if pdf_p is not None:
             outputs["e105_paired_lp_pdf"] = pdf_p
@@ -1372,17 +1385,20 @@ def export_cyprus_sheets_deliverables(
             if pdf_p is not None:
                 outputs["e106_roof_solar_pdf"] = pdf_p
 
-    for bid, b_svg in build_board_sld_svgs(result.design).items():
+    board_svgs = build_board_sld_svgs(result.design)
+    for bid, b_svg in board_svgs.items():
         slug = safe_board_slug(bid)
         slug_l = slug.lower().replace("-", "_")
         svg_path = out_dir / f"E201_SLD_{slug}.svg"
         svg_path.write_text(b_svg, encoding="utf-8")
         outputs[f"e201_sld_{slug_l}_svg"] = svg_path
-        if export_pdf:
-            pdf_p, _ = export_svg_sheet_to_pdf(
-                svg_path, out_dir / f"E201_SLD_{slug}.pdf", page_size="A3 landscape"
-            )
-            if pdf_p is not None:
-                outputs[f"e201_sld_{slug_l}_pdf"] = pdf_p
+    if export_pdf and board_svgs:
+        pdf_p, _ = export_svg_pages_to_pdf(
+            list(board_svgs.values()),
+            out_dir / "E201_per_board_SLDs.pdf",
+            page_size="A3 landscape",
+        )
+        if pdf_p is not None:
+            outputs["e201_per_board_slds_pdf"] = pdf_p
 
     return outputs

@@ -84,9 +84,9 @@ def _render_sld_spd_block(
         else t_pair("SPD TYPE 2 (40kA)", "SPD ΤΥΠΟΥ 2 (40kA)", rl)
     )
     spd_sub1 = (
-        f"Iimp 10/350µs · Up≤1.5kV · {spd_conn}"
+        f"Iimp 10/350µs · Uc=275V · {spd_conn}"
         if lps_req
-        else f"In 20kA · Up≤1.5kV · Conn: {spd_conn}"
+        else f"In 20kA · Uc=275V · Up≤1.5kV · {spd_conn}"
     )
     spd_sub2 = (
         "10mm² L / 6mm² E · IEC 62305-2"
@@ -273,7 +273,7 @@ def _render_sld_incomer(
     if show_tt_rcd_s:
         rcd_ma = result.tt_main_rcd_ma
         rcd_s_lbl = t_pair(
-            f"MAIN RCD {rcd_ma}mA TYPE S",
+            f"MAIN RCD {rcd_ma}mA TYPE-S",
             f"ΚΥΡΙΟΣ ΔΔΕ {rcd_ma}mA ΤΥΠΟΥ S",
             lang,
         )

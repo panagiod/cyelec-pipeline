@@ -143,7 +143,7 @@ def _parse_page_size_mm(page_size: str) -> tuple[float, float]:
     return 420.0, 297.0
 
 
-def _prepare_svg_for_weasyprint(svg_content: str) -> str:
+def _prepare_svg_for_weasyprint(svg_content: str, *, add_text_halos: bool = True) -> str:
     """Strip XML prolog & convert CSS paint-order halos to WeasyPrint-safe two-pass SVG halos.
 
     WeasyPrint ignores CSS ``paint-order: stroke`` and paints the white halo stroke
@@ -160,6 +160,8 @@ def _prepare_svg_for_weasyprint(svg_content: str) -> str:
         return cleaned
 
     cleaned = _PAINT_ORDER_CSS_RE.sub("", cleaned)
+    if not add_text_halos:
+        return cleaned
 
     def _dup_with_halo(match: re.Match[str]) -> str:
         open_tag, cls_attr, inner = match.group(1), match.group(2), match.group(3)
@@ -217,6 +219,7 @@ def export_svg_sheet_to_pdf(
     pdf_path: Path,
     *,
     page_size: str = "A3 landscape",
+    add_text_halos: bool = True,
 ) -> tuple[Path | None, ReviewFlag | None]:
     """Render a vector drawing SVG onto an exact ISO 216 / ISO 5457 PDF sheet.
 
@@ -241,7 +244,7 @@ def export_svg_sheet_to_pdf(
 
         raw_svg = svg_path.read_text(encoding="utf-8")
         embedded_mm = _extract_svg_paper_mm(raw_svg)
-        svg_body = _prepare_svg_for_weasyprint(raw_svg)
+        svg_body = _prepare_svg_for_weasyprint(raw_svg, add_text_halos=add_text_halos)
 
         if embedded_mm is not None:
             pw_mm, ph_mm = embedded_mm

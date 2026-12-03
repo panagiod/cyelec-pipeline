@@ -49,6 +49,7 @@ const DEVICE_TYPE_EL: Record<string, string> = {
   switch: 'Διακόπτης Φωτισμού',
   dimmer_switch: 'Ρυθμιστής Έντασης (Dimmer)',
   staircase_pushbutton: 'Μπουτόν Χρονοδιακόπτη Κλιμακοστασίου (PB-T)',
+  doorbell_pushbutton: 'Μπουτόν Κουδουνιού Εισόδου (B)',
   fan_isolator_3p: 'Απομονωτής Εξαεριστήρα 3P',
   exhaust_fan: 'Εξαεριστήρας Λουτρού IP44',
   socket_twin: 'Διπλός Ρευματοδότης 13A',
