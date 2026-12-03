@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
@@ -11,6 +11,7 @@ from fastapi import (
     File,
     Form,
     Header,
+    HTTPException,
     Request,
     Response,
     UploadFile,
@@ -166,6 +167,8 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
                 "X-Input-SHA256": p2.design.provenance.input_sha256,
             },
         )
+
+    _register_acroform_routes(router, ctx)
 
     @router.post("/v1/dxf/layers", response_model=DxfLayersResponse)
     async def inspect_dxf_layers_upload(
@@ -384,3 +387,45 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         )
 
     return router
+
+
+def _register_acroform_routes(router: APIRouter, ctx: AppContext) -> None:
+    """Register direct fillable AcroForm PDF download routes for EAC & HMY 58.18-1 forms."""
+
+    @router.post("/v1/solve/benchmark/{template}/acroform/{form_kind}")
+    def solve_benchmark_acroform_pdf(
+        request: Request,
+        template: BenchmarkTemplate,
+        form_kind: Literal["eac_edd516", "hmy_58_18_1"],
+        overrides: Annotated[DesignOverrides | None, Body()] = None,
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> Response:
+        from cyelec.render.eac_acroform import (
+            generate_eac_edd516_fillable_pdf_bytes,
+            generate_hmy_58_18_1_fillable_pdf_bytes,
+        )
+
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        eff_overrides = ctx.merge_tenant_defaults(tid, overrides)
+        building = generate_benchmark_dxf(template)
+        p2 = run_phase2_pipeline(building, overrides=eff_overrides)
+        if form_kind == "eac_edd516":
+            pdf_bytes = generate_eac_edd516_fillable_pdf_bytes(p2)
+            fname = f"EAC_Form_EDD516_EDD707_{template.value}_Fillable.pdf"
+        else:
+            pdf_bytes = generate_hmy_58_18_1_fillable_pdf_bytes(p2)
+            fname = f"HMY_58_18_1_{template.value}_Fillable.pdf"
+        if not pdf_bytes:
+            raise HTTPException(
+                status_code=503,
+                detail="PDF AcroForm export requires WeasyPrint on this runtime.",
+            )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "X-Tenant-ID": tid,
+            },
+        )
+

@@ -1641,6 +1641,10 @@ def export_phase3_deliverables(
             if pdf_p is not None:
                 outputs[key] = pdf_p
 
+        from cyelec.render.eac_acroform import export_eac_acroform_pdfs
+
+        outputs.update(export_eac_acroform_pdfs(result, out_dir))
+
     manifest_path = out_dir / "manifest.json"
     write_deliverables_manifest(result, outputs, manifest_path)
     outputs["manifest_json"] = manifest_path

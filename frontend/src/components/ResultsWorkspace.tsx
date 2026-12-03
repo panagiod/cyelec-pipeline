@@ -2490,13 +2490,17 @@ export function ResultsWorkspace({
                 </div>
                 <div className="deliverable-tile">
                   <span className="deliv-code mono">
-                    {isEl ? 'ΑΗΚ Η.Μ.Υ. 58.18-1 (A4)' : 'EAC HMY 58.18-1 (A4)'}
+                    {isEl ? 'ΑΗΚ Ε-ΔΔ-516 & Η.Μ.Υ. 58.18-1 (Fillable PDF)' : 'EAC Ε-ΔΔ-516 & HMY 58.18-1 (Fillable PDF)'}
                   </span>
-                  <strong>{isEl ? 'Έντυπο ΑΗΚ & Τεύχος Υπολογισμών ΕΤΕΚ' : 'EAC Form HMY 58.18-1 & ETEK Report'}</strong>
+                  <strong>
+                    {isEl
+                      ? 'Συμπληρώσιμα Έντυπα ΑΗΚ / Η.Μ.Υ. AcroForm & Τεύχος ΕΤΕΚ'
+                      : 'Fillable AcroForm EAC / HMY PDFs & ETEK Calc Report'}
+                  </strong>
                   <p>
                     {isEl
-                      ? 'Προσυμπληρωμένο έντυπο αίτησης ΑΗΚ σε A4 Κάθετο και πλήρες τεύχος υπολογισμών BS 7671 & EN 12464-1 σε A4 Οριζόντιο.'
-                      : 'Pre-filled Cyprus EAC application form on A4 Portrait plus full auditable BS 7671 & EN 12464-1 calculation schedules on A4 Landscape.'}
+                      ? 'Διαδραστικά συμπληρώσιμα PDF (AcroForm) για ΑΗΚ Ε-ΔΔ-516/707 και Η.Μ.Υ. 58.18-1 (με πεδία επιτόπιων μετρήσεων R1+R2, IR, Zs, RCD) + πλήρες τεύχος υπολογισμών BS 7671 & EN 12464-1.'
+                      : 'Interactive fillable AcroForm PDFs for EAC Form Ε-ΔΔ-516/707 and HMY 58.18-1 (with editable site-test cells for R1+R2, IR, Zs, RCD ms) plus full BS 7671 & EN 12464-1 calculation reports.'}
                   </p>
                 </div>
               </div>
