@@ -90,6 +90,27 @@ def convert_dwg_to_dxf(
         cmd = [exe, "-y", "-o", str(target_dxf), str(dwg_path)]
         proc = _run_converter_cmd(cmd, timeout_s)
 
+    converted_ver = "R2018"
+    if tool == "dwg2dxf" and (
+        not target_dxf.is_file()
+        or target_dxf.stat().st_size == 0
+        or not has_dxf_entities_section(target_dxf)
+    ):
+        for ver_tag in ("r2000", "r2013", "r2010"):
+            fallback_dxf = out_dir / f"{dwg_path.stem}_{ver_tag}.dxf"
+            _run_converter_cmd(
+                [exe, "--as", ver_tag, "-y", "-o", str(fallback_dxf), str(dwg_path)],
+                timeout_s,
+            )
+            if (
+                fallback_dxf.is_file()
+                and fallback_dxf.stat().st_size > 0
+                and has_dxf_entities_section(fallback_dxf)
+            ):
+                target_dxf = fallback_dxf
+                converted_ver = ver_tag.upper()
+                break
+
     if not target_dxf.is_file() or target_dxf.stat().st_size == 0:
         # Check if ODA wrote uppercase .DXF or alternative casing
         candidates = [p for p in out_dir.iterdir() if p.is_file() and p.suffix.lower() == ".dxf"]
@@ -101,22 +122,9 @@ def convert_dwg_to_dxf(
             raise ValueError(
                 f"DWG-to-DXF conversion via '{tool}' failed (exit {proc.returncode})"
                 + (f": {err_tail}" if err_tail else ".")
+                + " If the drawing contains Revit/ArchiCAD AEC Proxy Objects or encrypted DWG "
+                "blocks, run EXPORTTOAUTOCAD in AutoCAD or export directly as IFC4 (.ifc)."
             )
-
-    # LibreDWG default output can silently truncate right after BLOCKS (missing ENTITIES);
-    # re-export targeting R2000 ASCII DXF immediately when ENTITIES is absent.
-    if tool == "dwg2dxf" and not has_dxf_entities_section(target_dxf):
-        fallback_dxf = out_dir / f"{dwg_path.stem}_r2000.dxf"
-        _run_converter_cmd(
-            [exe, "--as", "r2000", "-y", "-o", str(fallback_dxf), str(dwg_path)],
-            timeout_s,
-        )
-        if (
-            fallback_dxf.is_file()
-            and fallback_dxf.stat().st_size > 0
-            and has_dxf_entities_section(fallback_dxf)
-        ):
-            target_dxf = fallback_dxf
 
     sanitize_dxf_text_file(target_dxf)
 
@@ -125,7 +133,7 @@ def convert_dwg_to_dxf(
         severity=ReviewSeverity.INFO,
         category="geometry",
         message=(
-            f"Converted native AutoCAD '{dwg_path.name}' to R2018 DXF via isolated "
+            f"Converted native AutoCAD '{dwg_path.name}' to {converted_ver} DXF via isolated "
             f"subprocess '{tool}'. Verify converted layers and scale on floorplan overlay."
         ),
         requires_etek_signoff=False,

@@ -566,3 +566,46 @@ def read_dxf_resilient(dxf_path: Path) -> tuple[Drawing, bool, int]:
                     return doc, True, len(auditor.errors)
     finally:
         ez_logger.setLevel(prev_level)
+
+
+def inspect_dxf_proxy_and_underlay_diagnostics(
+    doc: Drawing,
+    dxf_path: Path,
+) -> tuple[int, list[str]]:
+    """Detect AutoCAD AEC proxy entities (Revit/ArchiCAD/MEP) and unresolved raster/PDF underlays.
+
+    Returns ``(proxy_entity_count, unresolved_underlay_refs)``.
+    """
+    proxy_count = 0
+    underlays: set[str] = set()
+    underlay_types = {"IMAGE", "PDFUNDERLAY", "DGNUNDERLAY", "DWFUNDERLAY", "OLE2FRAME"}
+
+    for ent in doc.modelspace():
+        etype = ent.dxftype()
+        if etype == "ACAD_PROXY_ENTITY":
+            proxy_count += 1
+        elif etype in underlay_types:
+            name = str(
+                ent.dxf.get("image_def_handle", "") or ent.dxf.get("underlay_def_handle", "")
+            )
+            underlays.add(f"{etype}:{name}" if name else etype)
+
+    for blk in doc.blocks:
+        if blk.is_any_layout:
+            continue
+        for ent in blk:
+            if ent.dxftype() == "ACAD_PROXY_ENTITY":
+                proxy_count += 1
+
+    # Also scan raw ASCII DXF bytes in case resilient streaming stripped proxy records
+    if (
+        proxy_count == 0
+        and dxf_path.is_file()
+        and dxf_path.stat().st_size <= _STREAM_BYPASS_SIZE_BYTES
+    ):
+        raw = dxf_path.read_bytes()
+        if not raw.startswith(b"AutoCAD Binary DXF"):
+            proxy_count = len(re.findall(rb"(?:\r?\n)ACAD_PROXY_ENTITY(?:\r?\n)", raw))
+
+    return proxy_count, sorted(underlays)
+

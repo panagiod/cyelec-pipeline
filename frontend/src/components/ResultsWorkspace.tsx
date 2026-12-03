@@ -2503,12 +2503,16 @@ export function ResultsWorkspace({
                   </p>
                 </div>
                 <div className="deliverable-tile">
-                  <span className="deliv-code mono">AutoCAD .DXF</span>
-                  <strong>{isEl ? 'Επεξεργάσιμο Ηλεκτρολογικό CAD (Paper Space)' : 'Editable Layered Electrical DXF (Paper Space)'}</strong>
+                  <span className="deliv-code mono">AutoCAD .DXF + IFC4 .IFC</span>
+                  <strong>
+                    {isEl
+                      ? 'Επεξεργάσιμο CAD (.DXF) & 3D BIM (.IFC4)'
+                      : 'Editable Electrical CAD (.DXF) & 3D BIM (.IFC4)'}
+                  </strong>
                   <p>
                     {isEl
-                      ? 'Έτοιμο για AutoCAD / BricsCAD με Paper Space ISO A3/A2/A1 στην ίδια ακριβή κλίμακα, περιθώριο 20 mm & ξεχωριστά επίπεδα CAD φωτισμού, ισχύος και συμβόλων IEC.'
-                      : 'Ready for AutoCAD / BricsCAD with matching ISO A3/A2/A1 Paper Space layouts at exact true scale, 20 mm filing margin & separated IEC electrical layers.'}
+                      ? 'Αρχεία AutoCAD / BricsCAD DXF σε Paper Space ISO (με ξεχωριστά επίπεδα IEC) συν τρισδιάστατο μοντέλο IFC4 BIM (electrical_model.ifc) για Revit / ArchiCAD με πίνακες, φωτιστικά, πρίζες, σωληνώσεις & κυκλώματα.'
+                      : 'AutoCAD / BricsCAD DXF with true-scale ISO Paper Space & IEC layers plus a standards-compliant 3D IFC4 BIM model (electrical_model.ifc) for Revit / ArchiCAD containing boards, devices, conduits & circuits.'}
                   </p>
                 </div>
                 <div className="deliverable-tile">

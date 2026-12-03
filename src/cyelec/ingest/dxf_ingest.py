@@ -23,7 +23,10 @@ from cyelec.ingest.dxf.rooms_and_openings import (
     _enhance_dxf_rooms_architecturally,
 )
 from cyelec.ingest.dxf.scanner import _DxfScanResult, _scan_dxf_entities
-from cyelec.ingest.dxf_sanitize import read_dxf_resilient
+from cyelec.ingest.dxf_sanitize import (
+    inspect_dxf_proxy_and_underlay_diagnostics,
+    read_dxf_resilient,
+)
 from cyelec.ingest.plan_splitter import split_side_by_side_plans
 from cyelec.ingest.room_classifier import (
     RoomClassifierFallback,
@@ -287,16 +290,34 @@ def ingest_dxf(
             or bool(str(blk.block.dxf.get("xref_path", "")).strip())
         )
     )
-    if xref_names:
+    proxy_count, underlay_refs = inspect_dxf_proxy_and_underlay_diagnostics(doc, dxf_path)
+    all_external_refs = sorted({*xref_names, *underlay_refs})
+    if all_external_refs:
         flags.append(
             ReviewFlag(
                 code="DXF_UNRESOLVED_XREFS",
                 severity=ReviewSeverity.WARNING,
                 category="geometry",
                 message=(
-                    f"Input CAD references {len(xref_names)} external XREF block(s) "
-                    f"({', '.join(xref_names[:5])}). Bind XREFs in AutoCAD (XREF -> Bind -> "
-                    "Insert) if architectural walls, grids, or sanitary fixtures are missing."
+                    f"Input CAD references {len(all_external_refs)} external XREF/underlay "
+                    f"attachment(s) ({', '.join(all_external_refs[:5])}). Bind XREFs in AutoCAD "
+                    "(XREF -> Bind -> Insert) or upload architectural PDFs directly if walls or "
+                    "sanitary fixtures are missing."
+                ),
+                requires_etek_signoff=True,
+            )
+        )
+    if proxy_count > 0:
+        flags.append(
+            ReviewFlag(
+                code="DWG_PROXY_ENTITIES_DETECTED",
+                severity=ReviewSeverity.WARNING,
+                category="geometry",
+                message=(
+                    f"Detected {proxy_count} AutoCAD AEC Proxy object(s) (ACAD_PROXY_ENTITY) "
+                    "typically produced by Revit / ArchiCAD / AutoCAD Architecture. Run "
+                    "EXPORTTOAUTOCAD (with PROXYGRAPHICS=1) in AutoCAD, or export directly as "
+                    "IFC4 (.ifc) for lossless BIM walls, doors, and room boundaries."
                 ),
                 requires_etek_signoff=True,
             )

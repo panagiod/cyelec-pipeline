@@ -429,3 +429,36 @@ def _register_acroform_routes(router: APIRouter, ctx: AppContext) -> None:
             },
         )
 
+    @router.post("/v1/solve/benchmark/{template}/ifc")
+    def solve_benchmark_ifc_export(
+        request: Request,
+        template: BenchmarkTemplate,
+        overrides: Annotated[DesignOverrides | None, Body()] = None,
+        x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
+    ) -> Response:
+        import tempfile
+        from pathlib import Path
+
+        from cyelec.render.ifc_export import export_electrical_ifc
+
+        tid = ctx.effective_tenant(request, x_tenant_id)
+        eff_overrides = ctx.merge_tenant_defaults(tid, overrides)
+        building = generate_benchmark_dxf(template)
+        p2 = run_phase2_pipeline(building, overrides=eff_overrides)
+        with tempfile.TemporaryDirectory(prefix="cyelec_ifc_") as tmp_dir:
+            ifc_path = export_electrical_ifc(p2, Path(tmp_dir) / "electrical_model.ifc")
+            if ifc_path is None or not ifc_path.is_file():
+                raise HTTPException(
+                    status_code=503,
+                    detail="IFC4 BIM export requires ifcopenshell on this runtime.",
+                )
+            ifc_bytes = ifc_path.read_bytes()
+        fname = f"CyElec_{template.value}_Electrical_IFC4.ifc"
+        return Response(
+            content=ifc_bytes,
+            media_type="application/x-step",
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "X-Tenant-ID": tid,
+            },
+        )

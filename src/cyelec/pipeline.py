@@ -1537,10 +1537,17 @@ def export_phase3_deliverables(
     details_out = export_details_notes(result, out_dir)
     outputs.update(details_out)
 
-    # Full 10-Section Cyprus Tender BOQ (Summary + Engineer Priced Estimate + Blank Contractor)
+    # Full 10/11-Section Cyprus Tender BOQ (Summary + Engineer Priced Estimate + Blank Contractor)
     tender_boq_path = out_dir / "tender_boq_10section.xlsx"
     export_tender_boq_10section_xlsx(result.design, tender_boq_path)
     outputs["tender_boq_xlsx"] = tender_boq_path
+
+    # Two-way IFC4 3D Electrical BIM Export (Revit / ArchiCAD / BIMcollab)
+    from cyelec.render.ifc_export import export_electrical_ifc
+
+    ifc_path = export_electrical_ifc(result, out_dir / "electrical_model.ifc")
+    if ifc_path is not None:
+        outputs["electrical_ifc"] = ifc_path
 
     if run_qet_subprocess:
         qet_status = render_qet_via_subprocess(qet_path, out_dir / "qet_render", fmt="svg")
