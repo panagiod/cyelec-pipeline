@@ -291,7 +291,7 @@ class ResidentialSystemsBrief(BaseModel):
     plot_length_m: float = Field(default=24.0, gt=5.0, le=200.0)
     plot_width_m: float = Field(default=18.0, gt=5.0, le=200.0)
     street_setback_m: float = Field(default=6.0, gt=1.0, le=60.0)
-    conduit_drafting_style: Literal["homerun_arcs", "full_routed"] = "homerun_arcs"
+    conduit_drafting_style: Literal["cyprus_clean", "homerun_arcs", "full_routed"] = "cyprus_clean"
     final_circuit_protection: Literal["rcbo", "rccb_mcb"] = "rcbo"
     # Module A: Exterior Facade/Perimeter Lighting & Dedicated IP65 Power (BS 7671 Sec. 714)
     include_exterior_power_lighting: bool = True
@@ -300,6 +300,12 @@ class ResidentialSystemsBrief(BaseModel):
     apartment_supply_tier: Literal["1x40A", "3x30A", "3x40A"] = "3x30A"
     include_ev_parking_provision: bool = True
     include_staircase_timer: bool = True
+    # Cyprus Residential Appliance Spurs & Penthouse Roof Garden Sub-DB (e.g. DB-ROOF)
+    include_microwave_circuit: bool = False
+    include_waste_disposal: bool = False
+    include_water_softener: bool = False
+    include_doorbell: bool = False
+    include_roof_garden_db: bool = False
 
 
 class PvStorageEngineeringResult(BaseModel):
@@ -613,7 +619,10 @@ class DesignOverrides(BaseModel):
     tender_boq_blank_rates: bool = False
     containment_grouping_mode: ContainmentGroupingMode = "auto"
     apply_corridor_grouping: bool = False
+    circuit_tag_style: Literal["cyprus_lsp", "sequential"] = "cyprus_lsp"
+    cpc_sizing_mode: Literal["standard", "cyprus_reduced"] = "standard"
     include_tt_main_rcd_s: bool = True
+    tt_main_rcd_ma: Literal[100, 300] = 100
     mv_lv_transformer_kva: int | None = Field(default=None, ge=160, le=2500)
     standby_generator_kva: float = Field(default=0.0, ge=0.0, le=2000.0)
     eac_metadata: EacProjectMetadata | None = None
@@ -654,6 +663,7 @@ class CircuitSpec(BaseModel):
     ambient_temp_c: int = Field(default=40, ge=10, le=70)
     grouping_count: int = Field(default=1, ge=1)
     grouping_arrangement: Literal["bunched_enclosed", "perforated_tray"] = "bunched_enclosed"
+    cpc_sizing_mode: Literal["standard", "cyprus_reduced"] = "standard"
     thermal_insulation_mm: int = Field(default=0, ge=0)
     preferred_curve: BreakerCurve = BreakerCurve.B
     min_breaker_in_a: int | None = Field(default=None, gt=0)
@@ -672,6 +682,9 @@ class SolvedCircuit(BaseModel):
     spec: CircuitSpec
     phase: PhaseAssignment
     board_way_ref: str = ""
+    cyprus_tag: str = ""
+    cyprus_short_tag: str = ""
+    point_count: int = Field(default=0, ge=0)
     breaker_in_a: int
     breaker_curve: BreakerCurve
     device_label: str
@@ -944,7 +957,10 @@ class ElectricalDesignResult(BaseModel):
     paper_size: Literal["auto", "A3", "A2", "A1"] = "auto"
     drawing_scale: Literal["auto", "1:50", "1:100", "1:200"] = "auto"
     branding: TenantBranding | None = None
+    circuit_tag_style: Literal["cyprus_lsp", "sequential"] = "cyprus_lsp"
+    cpc_sizing_mode: Literal["standard", "cyprus_reduced"] = "standard"
     include_tt_main_rcd_s: bool = True
+    tt_main_rcd_ma: Literal[100, 300] = 100
     eac_metadata: EacProjectMetadata | None = None
     residential_brief: ResidentialSystemsBrief = Field(default_factory=ResidentialSystemsBrief)
     lumen_checks: list[RoomLumenCheck] = Field(default_factory=list)

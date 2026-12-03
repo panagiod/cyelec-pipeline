@@ -497,6 +497,122 @@ export function SupplyStandardsPage({
               </label>
             </RichTooltip>
           </div>
+
+          {form.includeTtMainRcdS && form.earthingSystem === 'TT' && (
+            <div className="field-row" style={{ marginTop: 8 }}>
+              <label htmlFor="ttMainRcdMaSel">
+                {isEl ? 'Ευαισθησία Γενικού ΔΔΕ Τύπου S (mA)' : 'Main Type S TT RCD Rating (IΔn)'}
+              </label>
+              <select
+                id="ttMainRcdMaSel"
+                className="select"
+                value={String(form.ttMainRcdMa)}
+                onChange={(e) =>
+                  onChange('ttMainRcdMa', (Number(e.target.value) === 300 ? 300 : 100) as 100 | 300)
+                }
+              >
+                <option value="100">
+                  {isEl
+                    ? '100 mA Τύπου S (Προεπιλογή Κύπρου · Ra ≤ 500 Ω)'
+                    : '100 mA Type S (Standard Cyprus · Ra ≤ 500 Ω)'}
+                </option>
+                <option value="300">
+                  {isEl
+                    ? '300 mA Τύπου S (Υψηλή αντοχή διαρροής / Μεγάλοι πίνακες · Ra ≤ 166 Ω)'
+                    : '300 mA Type S (High leakage immunity / Large boards · Ra ≤ 166 Ω)'}
+                </option>
+              </select>
+            </div>
+          )}
+
+          <div className="field-row" style={{ marginTop: 10 }}>
+            <label htmlFor="circuitTagStyleSel">
+              {isEl ? 'Σήμανση Κυκλωμάτων (Σχέδια & SLD)' : 'Circuit Tagging Style (Plans & SLD)'}
+            </label>
+            <select
+              id="circuitTagStyleSel"
+              className="select"
+              value={form.circuitTagStyle}
+              onChange={(e) =>
+                onChange(
+                  'circuitTagStyle',
+                  e.target.value as EngineeringFormState['circuitTagStyle'],
+                )
+              }
+            >
+              <option value="cyprus_lsp">
+                {isEl
+                  ? 'Πρότυπο Κύπρου L / S / P (L1, S1, P1/COOKER, P2/AC, P4/WH…)'
+                  : 'Cyprus Functional L / S / P (L1, S1, P1/COOKER, P2/AC, P4/WH…)'}
+              </option>
+              <option value="sequential">
+                {isEl
+                  ? 'Αύξουσα Αρίθμηση (C1, C2, C3…)'
+                  : 'Sequential Numbering (C1, C2, C3…)'}
+              </option>
+            </select>
+          </div>
+
+          <div className="field-row" style={{ marginTop: 10 }}>
+            <label htmlFor="conduitDraftingStyleSel">
+              {isEl ? 'Στυλ Σχεδίασης Ισχύος E-102 (Έγχρωμο)' : 'Power Plan E-102 Drafting Style (Full Colour)'}
+            </label>
+            <select
+              id="conduitDraftingStyleSel"
+              className="select"
+              value={form.conduitDraftingStyle}
+              onChange={(e) =>
+                onChange(
+                  'conduitDraftingStyle',
+                  e.target.value as EngineeringFormState['conduitDraftingStyle'],
+                )
+              }
+            >
+              <option value="cyprus_clean">
+                {isEl
+                  ? 'Καθαρό Κυπριακό (Έγχρωμο · απευθείας ετικέτες S1/P-κωδικοί & τόξα κουζίνας)'
+                  : 'Cyprus Clean Tags (Full Colour · direct S1/P-codes & kitchen DP arcs)'}
+              </option>
+              <option value="homerun_arcs">
+                {isEl
+                  ? 'Τόξα & Βέλη Προς Πίνακα (Home-Run)'
+                  : 'Home-Run Arrows & Loop Arcs'}
+              </option>
+              <option value="full_routed">
+                {isEl
+                  ? 'Πλήρης Δρομολόγηση Σωληνώσεων'
+                  : 'Full Routed Perimeter Conduits'}
+              </option>
+            </select>
+          </div>
+
+          <div className="field-row" style={{ marginTop: 10 }}>
+            <label htmlFor="cpcSizingModeSel">
+              {isEl ? 'Διατομή Αγωγού Γείωσης CPC (BS 7671 Καν. 543)' : 'CPC Earthing Conductor Sizing (BS 7671 Reg 543)'}
+            </label>
+            <select
+              id="cpcSizingModeSel"
+              className="select"
+              value={form.cpcSizingMode}
+              onChange={(e) =>
+                onChange(
+                  'cpcSizingMode',
+                  e.target.value as EngineeringFormState['cpcSizingMode'],
+                )
+              }
+            >
+              <option value="standard">
+                {isEl
+                  ? 'Τυπική Ίση Διατομή Πίν. 54.7 (2.5/2.5 · 6/6 · 10/10 mm²)'
+                  : 'Standard Table 54.7 Full Size (2.5/2.5 · 6/6 · 10/10 mm²)'}
+              </option>
+              <option value="cyprus_reduced">
+                {isEl
+                  ? 'Μειωμένος CPC Κύπρου (αδιαβατικά ελεγμένος: 2.5/1.5 · 6/2.5 · 10/4 mm²)'
+                  : 'Cyprus Reduced H07V-U (adiabatic/Zs verified: 2.5/1.5 · 6/2.5 · 10/4 mm²)'}
+              </option>
+            </select>
+          </div>
         </section>
       </div>
 
@@ -733,6 +849,66 @@ export function BuildingSystemsPage({
       stdEl: 'E-101 Φωτισμός',
       impactEn: 'Places wall sconce symbols on E-101 Lighting & BOQ.',
       impactEl: 'Τοποθετεί απλίκες στο E-101 Φωτισμού & στο BOQ.',
+    },
+    {
+      id: 'briefMicrowave',
+      key: 'includeMicrowave',
+      titleEn: 'Built-in Microwave Radial (P/MW · 16A RCBO)',
+      titleEl: 'Εντοιχισμένος Φούρνος Μικροκυμάτων (P/MW · 16A RCBO)',
+      descEn: 'Dedicated 16 A / 2.5 mm² radial circuit controlled via kitchen 20 A DP switch grid.',
+      descEl: 'Ανεξάρτητη γραμμή 16 A / 2.5 mm² με διακόπτη DP 20 A στον πάγκο κουζίνας.',
+      stdEn: 'Cyprus Kitchen',
+      stdEl: 'Κουζίνα Κύπρου',
+      impactEn: 'Adds P/MW circuit, SLD way, kitchen DP arc & BOQ entry.',
+      impactEl: 'Προσθέτει κύκλωμα P/MW, θέση στο SLD, τόξο κουζίνας & BOQ.',
+    },
+    {
+      id: 'briefWasteDisposal',
+      key: 'includeWasteDisposal',
+      titleEn: 'Sink Waste Disposal / Skoupidofagos (P/WD · 16A)',
+      titleEl: 'Σκουπιδοφάγος Νεροχύτη (P/WD · 16A RCBO)',
+      descEn: 'Dedicated 16 A Type A RCBO under-sink food waste disposer circuit with counter DP isolator.',
+      descEl: 'Ανεξάρτητη γραμμή 16 A Type A RCBO για σκουπιδοφάγο με διακόπτη DP στον πάγκο.',
+      stdEn: 'Cyprus Kitchen',
+      stdEl: 'Κουζίνα Κύπρου',
+      impactEn: 'Adds P/WD (Skoupidofagos) circuit on SLD, E-102 & BOQ.',
+      impactEl: 'Προσθέτει κύκλωμα P/WD (Σκουπιδοφάγος) σε SLD, E-102 & BOQ.',
+    },
+    {
+      id: 'briefWaterSoftener',
+      key: 'includeWaterSoftener',
+      titleEn: 'Water Softener Supply (P/SOFT · 10A RCBO)',
+      titleEl: 'Αποσκληρυντής Νερού (P/SOFT · 10A RCBO)',
+      descEn: 'Dedicated 10 A supply routed to roof plant or utility (assigned to DB-ROOF when enabled).',
+      descEl: 'Ανεξάρτητη παροχή 10 A (συνδέεται στον DB-ROOF εάν είναι ενεργός).',
+      stdEn: 'Cyprus Roof/Util',
+      stdEl: 'Δώμα / Μηχ.',
+      impactEn: 'Adds P/SOFT circuit on main DB or DB-ROOF & E-106 roof sheet.',
+      impactEl: 'Προσθέτει P/SOFT στον πίνακα/DB-ROOF & στο σχέδιο E-106.',
+    },
+    {
+      id: 'briefDoorbell',
+      key: 'includeDoorbell',
+      titleEn: 'Entrance Doorbell Push-Button (B)',
+      titleEl: 'Μπουτόν Κουδουνιού Εισόδου (B)',
+      descEn: 'Places an IP44 circular (B) bell push-button adjacent to the main entrance door (+1.2 m).',
+      descEl: 'Τοποθετεί στεγανό μπουτόν κουδουνιού (B) IP44 στην κύρια είσοδο (+1.2 m).',
+      stdEn: 'E-101 Entrance',
+      stdEl: 'E-101 Είσοδος',
+      impactEn: 'Places warm-amber (B) doorbell symbol on E-101 Lighting plan.',
+      impactEl: 'Τοποθετεί έγχρωμο σύμβολο (B) στο E-101 Φωτισμού.',
+    },
+    {
+      id: 'briefRoofGardenDb',
+      key: 'includeRoofGardenDb',
+      titleEn: 'Penthouse Roof-Garden Sub-DB (DB-ROOF · IP65)',
+      titleEl: 'Υποπίνακας Roof Garden (DB-ROOF · IP65)',
+      descEn: 'Dedicated IP65 roof sub-board with 63 A isolator, Type 2 SPD, S1 BBQ socket ring & L1 pergola lights.',
+      descEl: 'Στεγανός υποπίνακας δώματος με απομονωτή 63 A, SPD T2, ρευματοδότες BBQ (S1) & φωτισμό πέργκολας (L1).',
+      stdEn: 'E-106 & E-201',
+      stdEl: 'E-106 & E-201',
+      impactEn: 'Generates DB-ROOF sub-main, dedicated E-201-DB-ROOF SLD & E-106 roof garden layout.',
+      impactEl: 'Δημιουργεί υποπαροχή DB-ROOF, ξεχωριστό SLD E-201-DB-ROOF & κάτοψη E-106.',
     },
   ]
 

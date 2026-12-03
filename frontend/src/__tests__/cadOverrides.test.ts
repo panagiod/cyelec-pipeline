@@ -13,11 +13,15 @@ function sampleForm(): EngineeringFormState {
     eacProfile: 'cyprus_eac_17th_a3',
     earthingSystem: 'TT',
     includeTtMainRcdS: true,
+    ttMainRcdMa: 100,
     zeOhm: '',
     ambientC: '',
     reportLanguage: 'en',
     paperSize: 'auto',
     drawingScale: 'auto',
+    circuitTagStyle: 'cyprus_lsp',
+    cpcSizingMode: 'standard',
+    conduitDraftingStyle: 'cyprus_clean',
     pvKva: '0',
     supplyHeadroomPct: '0',
     containmentGroupingMode: 'auto',
@@ -37,6 +41,11 @@ function sampleForm(): EngineeringFormState {
     includeSmokeDetectors: true,
     includeKitchenFcus: true,
     includeWaterPumps: true,
+    includeMicrowave: false,
+    includeWasteDisposal: false,
+    includeWaterSoftener: false,
+    includeDoorbell: false,
+    includeRoofGardenDb: false,
     includeGateMotor: false,
     includeSiteWorks: true,
     includeExteriorPowerLighting: true,
@@ -210,6 +219,32 @@ describe('cadOverridesReducer & Undo/Redo history', () => {
     // Undo switch group change & verify
     h = cadOverridesReducer(h, { type: 'UNDO' })
     expect(h.present.switchGroupOverrides['DEV-L1']).toBeUndefined()
+  })
+
+  it('serializes Cyprus L/S/P tagging, clean drafting, reduced CPC, 300mA RCD & roof-garden DB', () => {
+    const f = {
+      ...sampleForm(),
+      circuitTagStyle: 'cyprus_lsp' as const,
+      cpcSizingMode: 'cyprus_reduced' as const,
+      ttMainRcdMa: 300 as const,
+      conduitDraftingStyle: 'cyprus_clean' as const,
+      includeMicrowave: true,
+      includeWasteDisposal: true,
+      includeWaterSoftener: true,
+      includeDoorbell: true,
+      includeRoofGardenDb: true,
+    }
+    const payload = buildOverridesPayload(f, INITIAL_CAD_HISTORY.present)
+    expect(payload.circuit_tag_style).toBe('cyprus_lsp')
+    expect(payload.cpc_sizing_mode).toBe('cyprus_reduced')
+    expect(payload.tt_main_rcd_ma).toBe(300)
+    const brief = payload.residential_brief as Record<string, unknown>
+    expect(brief.conduit_drafting_style).toBe('cyprus_clean')
+    expect(brief.include_microwave_circuit).toBe(true)
+    expect(brief.include_waste_disposal).toBe(true)
+    expect(brief.include_water_softener).toBe(true)
+    expect(brief.include_doorbell).toBe(true)
+    expect(brief.include_roof_garden_db).toBe(true)
   })
 })
 

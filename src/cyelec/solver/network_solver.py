@@ -33,6 +33,7 @@ _NON_CONSUMING_CONTROL_DEVICES: frozenset[DeviceType] = frozenset(
         DeviceType.ROOM_THERMOSTAT,
         DeviceType.KNX_KEYPAD,
         DeviceType.STAIRCASE_PUSHBUTTON,
+        DeviceType.DOORBELL_PUSHBUTTON,
     }
 )
 

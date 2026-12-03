@@ -96,18 +96,47 @@ def _render_placed_devices_and_tags(
     _badge = ctx.badge
     parts = ctx.parts
     deferred_tags = ctx.deferred_tags
-    # 8. Placed Electrical Devices (Authentic IEC 60617 / Cyprus Symbols)
+    from cyelec.solver.cyprus_tags import build_circuit_tag_map
+
+    tag_style = ctx.result.design.circuit_tag_style
+    tag_map = build_circuit_tag_map(ctx.result.design.circuits, tag_style, short=False)
+    short_tag_map = build_circuit_tag_map(ctx.result.design.circuits, tag_style, short=True)
+    is_cyprus_clean_power = (
+        discipline == "power"
+        and ctx.result.design.residential_brief.conduit_drafting_style == "cyprus_clean"
+    )
+    tagged_socket_pts: dict[str, list[tuple[float, float]]] = {}
+    _power_direct_tag_types: frozenset[DeviceType] = frozenset(
+        {
+            DeviceType.COOKER_CONTROL_UNIT,
+            DeviceType.WATER_HEATER_DP_SWITCH,
+            DeviceType.HEATER_DP_SWITCH,
+            DeviceType.BOILER_ISOLATOR,
+            DeviceType.TOWEL_RAIL_FCU,
+            DeviceType.WATER_BOOSTER_PUMP,
+            DeviceType.EV_WALLBOX,
+            DeviceType.GATE_MOTOR,
+            DeviceType.HEAT_PUMP_OUTDOOR,
+            DeviceType.VRV_OUTDOOR,
+            DeviceType.LIFT_ISOLATOR_3P,
+            DeviceType.CO_JET_FAN,
+        }
+    )
+
+    # 8. Placed Electrical Devices (Authentic IEC 60617 / Cyprus Symbols — Full Colour)
     for dev in active_devices:
         dx = tx(dev.location_mm.x_mm)
         dy = ty(dev.location_mm.y_mm)
-        cid = dev.circuit_id or "?"
+        cid_raw = dev.circuit_id or "?"
         cid_attr = dev.circuit_id or ""
+        cid = tag_map.get(cid_attr, cid_raw)
+        cid_short = short_tag_map.get(cid_attr, cid_raw)
         dt = dev.device_type
         s_dev = len(parts)
         badge_spec = _DEVICE_BADGE_SPECS.get(dt)
         if badge_spec is not None:
             b_lbl, b_fill, b_stroke, b_fg, b_w, b_h, b_anchor = badge_spec
-            _badge(
+            fx_b, fy_b = _badge(
                 dx,
                 dy,
                 b_lbl,
@@ -118,6 +147,23 @@ def _render_placed_devices_and_tags(
                 h=b_h,
                 anchor=b_anchor,
             )
+            if is_cyprus_clean_power and cid_attr:
+                if dt == DeviceType.EXTERIOR_SOCKET_IP65:
+                    deferred_tags.append((fx_b, fy_b, f"WP {cid_short}", "#0369a1", cid_attr))
+                elif dt in _power_direct_tag_types:
+                    deferred_tags.append((fx_b, fy_b, cid, b_fg, cid_attr))
+        elif dt == DeviceType.DOORBELL_PUSHBUTTON:
+            layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
+            parts.append(
+                f'  <circle cx="{dx:.1f}" cy="{dy:.1f}" r="5.2" '
+                'fill="#fef3c7" stroke="#b45309" stroke-width="1.45" />'
+            )
+            parts.append(
+                f'  <text x="{dx:.1f}" y="{dy + 2.4:.1f}" text-anchor="middle" '
+                'style="fill:#92400e;font-size:6.8px;font-weight:700;pointer-events:none;">B</text>'
+            )
+            if discipline == "lighting" and cid_attr:
+                deferred_tags.append((dx, dy, cid_short, "#92400e", cid_attr))
         elif dt == DeviceType.LUMINAIRE:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
@@ -133,7 +179,9 @@ def _render_placed_devices_and_tags(
                 f'x2="{dx + 3.9:.1f}" y2="{dy - 3.9:.1f}" stroke="#92400e" stroke-width="1.2" />'
             )
             if discipline == "lighting" and dev.switch_group:
-                deferred_tags.append((dx, dy, f"{cid}({dev.switch_group})", "#78350f", cid_attr))
+                deferred_tags.append(
+                    (dx, dy, f"{cid_short}({dev.switch_group})", "#78350f", cid_attr)
+                )
         elif dt == DeviceType.PENDANT_LIGHT:
             layout.register_obstacle((dx - 8.0, dy - 8.0, dx + 8.0, dy + 8.0))
             parts.append(
@@ -145,7 +193,9 @@ def _render_placed_devices_and_tags(
                 'fill="#f59e0b" stroke="#78350f" stroke-width="1.0" />'
             )
             if discipline == "lighting":
-                pd_tag = f"PD({dev.switch_group})" if dev.switch_group else "PD"
+                pd_tag = (
+                    f"{cid_short}({dev.switch_group})" if dev.switch_group else f"{cid_short}/PD"
+                )
                 deferred_tags.append((dx, dy, pd_tag, "#78350f", cid_attr))
         elif dt == DeviceType.GARDEN_BOLLARD:
             layout.register_obstacle((dx - 6.0, dy - 6.0, dx + 6.0, dy + 6.0))
@@ -153,7 +203,9 @@ def _render_placed_devices_and_tags(
                 f'  <circle cx="{dx:.1f}" cy="{dy:.1f}" r="4.6" '
                 'fill="#fde68a" stroke="#b45309" stroke-width="1.4" />'
             )
-            deferred_tags.append((dx, dy, "BOL", "#92400e", cid_attr))
+            deferred_tags.append(
+                (dx, dy, f"BOL/{cid_short}" if cid_attr else "BOL", "#92400e", cid_attr)
+            )
         elif dt == DeviceType.MIRROR_LIGHT:
             layout.register_obstacle((dx - 7.0, dy - 5.0, dx + 7.0, dy + 5.0))
             parts.append(
@@ -203,6 +255,12 @@ def _render_placed_devices_and_tags(
         elif dt == DeviceType.SOCKET_TWIN:
             layout.register_obstacle((dx - 7.0, dy - 7.0, dx + 7.0, dy + 7.0))
             parts.extend(_render_iec_twin_socket(dx, dy, dev.wall_angle_deg))
+            if is_cyprus_clean_power and cid_attr:
+                prev_pts = tagged_socket_pts.setdefault(cid_attr, [])
+                min_gap_px = 38.0 if len(active_devices) > 85 else 24.0
+                if all(math.hypot(dx - px, dy - py) >= min_gap_px for px, py in prev_pts):
+                    deferred_tags.append((dx, dy, cid_short, "#0f766e", cid_attr))
+                    prev_pts.append((dx, dy))
         elif dt == DeviceType.SPLIT_AC:
             fx, fy = _badge(dx, dy, "AC", fill="#ebf8ff", stroke="#2b6cb0", fg="#2b6cb0", w=18.0)
             deferred_tags.append((fx, fy, cid, "#1d4ed8", cid_attr))

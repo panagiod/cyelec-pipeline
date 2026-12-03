@@ -285,6 +285,7 @@ _LIGHTING_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.SWITCH,
         DeviceType.DIMMER_SWITCH,
         DeviceType.STAIRCASE_PUSHBUTTON,
+        DeviceType.DOORBELL_PUSHBUTTON,
         DeviceType.FAN_ISOLATOR_3P,
         DeviceType.SHAVER_SOCKET,
         DeviceType.PIR_OCCUPANCY_SENSOR,

@@ -394,7 +394,7 @@ def _render_iso_title_block(
     )
     parts.append(
         f'  <text x="{tx + 6.0:.1f}" y="{cy + 9.5:.1f}" class="tb-lbl">'
-        f'{"ΚΩΔ. ΕΛΕΓΧΟΥ / ΗΜΕΡ." if is_el else "REV / SHA-256"}</text>'
+        f"{'ΚΩΔ. ΕΛΕΓΧΟΥ / ΗΜΕΡ.' if is_el else 'REV / SHA-256'}</text>"
     )
     parts.append(
         f'  <text x="{tx + 6.0:.1f}" y="{cy + 20.0:.1f}" class="tb-xs">'
@@ -406,8 +406,7 @@ def _render_iso_title_block(
     )
     sign_lbl = "ΣΦΡΑΓΙΔΑ & ΥΠΟΓΡΑΦΗ ΕΤΕΚ" if is_el else "ETEK SIGN-OFF & STAMP"
     parts.append(
-        f'  <text x="{mid_x + 6.0:.1f}" y="{cy + 9.5:.1f}" class="tb-lbl">'
-        f"{_esc(sign_lbl)}</text>"
+        f'  <text x="{mid_x + 6.0:.1f}" y="{cy + 9.5:.1f}" class="tb-lbl">{_esc(sign_lbl)}</text>'
     )
     return th
 
@@ -450,10 +449,22 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
     )
     for idx, (color, label) in enumerate(legend_items):
         iy = ly + 31.0 + idx * row_h
-        parts.append(
-            f'  <rect x="{lx + 9:.1f}" y="{iy - 7.5:.1f}" width="10.5" height="8.5" '
-            f'fill="{color}" stroke="#475569" stroke-width="0.8" />'
-        )
+        if color == "#c53030":
+            sx, sy, sw_i, sh_i = lx + 9.0, iy - 7.5, 10.5, 8.5
+            parts.append(
+                f'  <rect x="{sx:.1f}" y="{sy:.1f}" width="{sw_i:.1f}" height="{sh_i:.1f}" '
+                'fill="#ffffff" stroke="#c53030" stroke-width="0.9" />'
+            )
+            parts.append(
+                f'  <polygon points="{sx:.1f},{sy + sh_i:.1f} '
+                f'{sx + sw_i:.1f},{sy:.1f} {sx + sw_i:.1f},{sy + sh_i:.1f}" '
+                'fill="#c53030" />'
+            )
+        else:
+            parts.append(
+                f'  <rect x="{lx + 9:.1f}" y="{iy - 7.5:.1f}" width="10.5" height="8.5" '
+                f'fill="{color}" stroke="#475569" stroke-width="0.8" />'
+            )
         parts.append(f'  <text x="{lx + 24:.1f}" y="{iy:.1f}" class="leg-txt">{_esc(label)}</text>')
 
     my = ly + leg_h + 9.0

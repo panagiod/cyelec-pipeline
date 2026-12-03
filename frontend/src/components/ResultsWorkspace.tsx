@@ -226,6 +226,7 @@ export function ResultsWorkspace({
   onStatus,
 }: ResultsWorkspaceProps) {
   const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
+  const [selectedSldBoard, setSelectedSldBoard] = useState<string>('ALL')
   const [compareSource, setCompareSource] = useState<boolean>(false)
   const [compareFloorIdx, setCompareFloorIdx] = useState<number>(0)
   const [demoBannerDismissed, setDemoBannerDismissed] = useState<boolean>(false)
@@ -345,6 +346,12 @@ export function ResultsWorkspace({
 
   const activeDrawingSvg = (() => {
     if (!data) return ''
+    if (planSheet === 'paired_lp') {
+      return data.paired_lp_svg || data.floorplan_svg
+    }
+    if (planSheet === 'roof_solar') {
+      return data.roof_solar_svg || data.floorplan_svg
+    }
     if (effectiveFloor !== 'ALL') {
       const flrSvg = data.floor_sheets?.[effectiveFloor]?.[planSheet]
       if (flrSvg) return flrSvg
@@ -579,6 +586,30 @@ export function ResultsWorkspace({
       isEl ? `E-103${flrCodeSfx} Ασθενή` : `E-103${flrCodeSfx} ELV`,
       isEl ? 'Δίκτυο Cat6 RJ45, Wi-Fi AP, TV, θυροτηλεόραση & πυρανίχνευση.' : 'Cat6 RJ45 outlets, PoE Wi-Fi APs, TV, intercom & BS 5839 fire detection.',
     ],
+    ...(data?.paired_lp_svg
+      ? ([
+          [
+            'paired_lp',
+            'btnSheetPairedLp',
+            isEl ? 'E-105 Διπλό (Φ+Ι)' : 'E-105 Pair (L+P)',
+            isEl
+              ? 'Διπλή έγχρωμη κάτοψη A3: Φωτισμός (E-101) & Ισχύς (E-102) δίπλα-δίπλα.'
+              : 'Side-by-side full-colour A3 sheet combining E-101 Lighting & E-102 Power.',
+          ],
+        ] as Array<[PlanSheet, string, string, string]>)
+      : []),
+    ...(data?.roof_solar_svg
+      ? ([
+          [
+            'roof_solar',
+            'btnSheetRoofSolar',
+            isEl ? 'E-106 Δώμα & Ηλιακά' : 'E-106 Roof & Solar',
+            isEl
+              ? 'Ηλιακά πλαίσια & ντεπόζιτα ανά διαμέρισμα (P/WH, P/PP), Φ/Β & Roof Garden DB-ROOF.'
+              : 'Per-flat roof solar heaters & water tanks (P/WH, P/PP), PV array & DB-ROOF.',
+          ],
+        ] as Array<[PlanSheet, string, string, string]>)
+      : []),
   ]
 
   const stage3Tabs: Array<[WorkbenchTabId, string, string]> = [
@@ -1544,7 +1575,11 @@ export function ResultsWorkspace({
                       ? `E-102${flrCodeSfx} Power Layout`
                       : planSheet === 'elv'
                         ? `E-103${flrCodeSfx} ELV Fire Layout`
-                        : `E-100${flrCodeSfx} Combined Layout`
+                        : planSheet === 'paired_lp'
+                          ? 'E-105 Paired Lighting & Power Plan'
+                          : planSheet === 'roof_solar'
+                            ? 'E-106 Roof Solar Tanks & PV Plan'
+                            : `E-100${flrCodeSfx} Combined Layout`
 
               const drawingViewer = (
                 <SvgSheetViewer
@@ -1945,15 +1980,41 @@ export function ResultsWorkspace({
                           onClick={() => onSelect({ kind: 'circuit', circuitId: cid })}
                         >
                           <td>
-                            <strong>{cid}</strong>
-                            {c.board_way_ref && (
-                              <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
-                                ({c.board_way_ref})
-                              </div>
+                            {c.cyprus_tag && form.circuitTagStyle !== 'sequential' ? (
+                              <>
+                                <strong>{c.cyprus_tag}</strong>
+                                <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
+                                  {cid}
+                                  {c.board_way_ref ? ` · ${c.board_way_ref}` : ''}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <strong>{cid}</strong>
+                                {c.board_way_ref && (
+                                  <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
+                                    ({c.board_way_ref})
+                                  </div>
+                                )}
+                              </>
                             )}
                           </td>
                           <td>{c.spec.board_id ?? 'DB1'}</td>
-                          <td>{formatCircuitDescription(c.spec.description, isEl)}</td>
+                          <td>
+                            {formatCircuitDescription(c.spec.description, isEl)}
+                            {typeof c.point_count === 'number' && c.point_count > 0 && (
+                              <span
+                                style={{
+                                  marginLeft: 6,
+                                  fontSize: '10.5px',
+                                  fontWeight: 600,
+                                  color: '#0369a1',
+                                }}
+                              >
+                                (×{c.point_count})
+                              </span>
+                            )}
+                          </td>
                           <td>
                             {is3p ? (
                               <span className="badge b-info">{isEl ? '3Φ' : '3P'}</span>
@@ -2032,18 +2093,80 @@ export function ResultsWorkspace({
             </div>
           )}
 
-          {activeTab === 'sld' && data && (
-            <SvgSheetViewer
-              id="sldSvg"
-              title={isEl ? 'E-201 Μονογραμμικό Διάγραμμα' : 'E-201 Single-Line Diagram'}
-              exportTitle="E-201 Single-Line Diagram"
-              uiLang={uiLang}
-              svgMarkup={data.sld_svg}
-              selection={selection}
-              onSelectEntity={onSelect}
-              onOpenFullscreen={onOpenFullscreen}
-            />
-          )}
+          {activeTab === 'sld' &&
+            data &&
+            (() => {
+              const boardMap = data.board_sld_svgs ?? {}
+              const boardIds = Object.keys(boardMap)
+              const effBoard =
+                selectedSldBoard !== 'ALL' && boardMap[selectedSldBoard]
+                  ? selectedSldBoard
+                  : 'ALL'
+              const activeSldSvg = effBoard === 'ALL' ? data.sld_svg : boardMap[effBoard]
+              const activeTitle =
+                effBoard === 'ALL'
+                  ? isEl
+                    ? 'E-201 Μονογραμμικό Διάγραμμα (Όλοι οι Πίνακες)'
+                    : 'E-201 Single-Line Diagram (Master)'
+                  : isEl
+                    ? `E-201 Μονογραμμικό Πίνακα — ${effBoard}`
+                    : `E-201 Single-Line Diagram — ${effBoard}`
+              return (
+                <div>
+                  {boardIds.length >= 2 && (
+                    <div
+                      className="sld-board-pills"
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: '6px',
+                        alignItems: 'center',
+                        marginBottom: '8px',
+                        padding: '6px 10px',
+                        background: '#f8fafc',
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '8px',
+                      }}
+                    >
+                      <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#334155' }}>
+                        {isEl ? 'Φύλλο Πίνακα:' : 'Board SLD Sheet:'}
+                      </span>
+                      <button
+                        type="button"
+                        className={`btn btn-xs ${effBoard === 'ALL' ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setSelectedSldBoard('ALL')}
+                      >
+                        {isEl ? 'Γενικό (Όλοι)' : 'Master (All Boards)'}
+                      </button>
+                      {boardIds.map((bid) => (
+                        <button
+                          key={bid}
+                          type="button"
+                          className={`btn btn-xs ${effBoard === bid ? 'btn-primary' : 'btn-secondary'}`}
+                          onClick={() => setSelectedSldBoard(bid)}
+                        >
+                          {bid}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <SvgSheetViewer
+                    id="sldSvg"
+                    title={activeTitle}
+                    exportTitle={
+                      effBoard === 'ALL'
+                        ? 'E-201 Single-Line Diagram'
+                        : `E-201 SLD ${effBoard}`
+                    }
+                    uiLang={uiLang}
+                    svgMarkup={activeSldSvg}
+                    selection={selection}
+                    onSelectEntity={onSelect}
+                    onOpenFullscreen={onOpenFullscreen}
+                  />
+                </div>
+              )
+            })()}
 
           {activeTab === 'riser' && data && (
             <SvgSheetViewer

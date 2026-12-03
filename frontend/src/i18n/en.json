@@ -114,7 +114,7 @@
   "anchorMeter": "EAC Meter Cabinet",
   "anchorEarth": "Earth Electrode Pit",
   "anchorTelecom": "Telecom ONT / Fiber",
-  "ttMainRcdLabel": "Include 100mA S-Type Main TT RCD (Delay)",
+  "ttMainRcdLabel": "Include S-Type Main TT RCD (100/300mA Delay)",
   "unpricedTender": "Unpriced (Tender)",
   "dinBoardsLabel": "DIN-Rail DBs",
   "photometricsLabel": "Photometrics (EN 12464-1)",

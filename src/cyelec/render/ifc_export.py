@@ -43,6 +43,7 @@ _DEVICE_IFC_CLASS: dict[DeviceType, str] = {
     DeviceType.DIMMER_SWITCH: "IfcSwitchingDevice",
     DeviceType.SHUTTER_SWITCH: "IfcSwitchingDevice",
     DeviceType.STAIRCASE_PUSHBUTTON: "IfcSwitchingDevice",
+    DeviceType.DOORBELL_PUSHBUTTON: "IfcSwitchingDevice",
     DeviceType.COOKER_CONTROL_UNIT: "IfcSwitchingDevice",
     DeviceType.WATER_HEATER_DP_SWITCH: "IfcSwitchingDevice",
     DeviceType.HEATER_DP_SWITCH: "IfcSwitchingDevice",
@@ -430,9 +431,7 @@ def _export_devices_and_conduits(
 ) -> None:
     """Create 3D IFC4 electrical devices and routed IfcCableCarrierSegment conduit trunks."""
     default_floor = next(iter(storey_by_floor.keys()))
-    circ_by_id: dict[str, SolvedCircuit] = {
-        c.spec.circuit_id: c for c in result.design.circuits
-    }
+    circ_by_id: dict[str, SolvedCircuit] = {c.spec.circuit_id: c for c in result.design.circuits}
     sys_products: dict[str, list[Any]] = {cid: [] for cid in circuit_sys_map}
 
     for dev in result.spatial.devices:

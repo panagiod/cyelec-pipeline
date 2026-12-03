@@ -360,10 +360,25 @@ def carry_forward_overrides(
             prev_overrides.apply_corridor_grouping,
             defaults.apply_corridor_grouping,
         ),
+        circuit_tag_style=_pick(
+            new_overrides.circuit_tag_style,
+            prev_overrides.circuit_tag_style,
+            defaults.circuit_tag_style,
+        ),
+        cpc_sizing_mode=_pick(
+            new_overrides.cpc_sizing_mode,
+            prev_overrides.cpc_sizing_mode,
+            defaults.cpc_sizing_mode,
+        ),
         include_tt_main_rcd_s=_pick(
             new_overrides.include_tt_main_rcd_s,
             prev_overrides.include_tt_main_rcd_s,
             defaults.include_tt_main_rcd_s,
+        ),
+        tt_main_rcd_ma=_pick(
+            new_overrides.tt_main_rcd_ma,
+            prev_overrides.tt_main_rcd_ma,
+            defaults.tt_main_rcd_ma,
         ),
         eac_metadata=_pick(
             new_overrides.eac_metadata, prev_overrides.eac_metadata, defaults.eac_metadata

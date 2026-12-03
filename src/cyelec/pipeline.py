@@ -49,6 +49,7 @@ from cyelec.models.spatial import (
 )
 from cyelec.render.board_designs import export_board_designs_deliverables
 from cyelec.render.calc_report import export_calc_reports
+from cyelec.render.cyprus_sheets import export_cyprus_sheets_deliverables
 from cyelec.render.details_dxf import export_details_notes
 from cyelec.render.eac_forms import export_eac_application_form
 from cyelec.render.eac_pack import (
@@ -72,6 +73,7 @@ from cyelec.render.tender_boq_xlsx import export_tender_boq_10section_xlsx
 from cyelec.solver.balancer import balance_three_phase_loads
 from cyelec.solver.boq import generate_boq
 from cyelec.solver.bs7671 import _apply_circuit_override, solve_circuit
+from cyelec.solver.cyprus_tags import assign_cyprus_circuit_tags, count_circuit_load_points
 from cyelec.solver.eac_compliance import evaluate_eac_compliance
 from cyelec.solver.fault_selectivity import evaluate_fault_and_selectivity
 from cyelec.solver.grouper import generate_circuits, split_oversized_routed_circuits
@@ -298,7 +300,7 @@ def _tag_apartment_block_independent_meters(
                     }
                 )
             )
-        elif sb.board_id in ("DB-EV", "DB-POOL", "DB-EPS"):
+        elif sb.board_id in ("DB-EV", "DB-POOL", "DB-EPS", "DB-ROOF"):
             tagged_sbs.append(sb)
         else:
             flat_idx += 1
@@ -311,6 +313,37 @@ def _tag_apartment_block_independent_meters(
                 )
             )
     return building.model_copy(update={"sub_boards": tagged_sbs}), tagged_sbs
+
+
+def _ensure_roof_garden_subboard(
+    building: BuildingModel,
+    brief: ResidentialSystemsBrief,
+    *,
+    is_three_phase: bool = True,
+) -> BuildingModel:
+    """Attach penthouse/private roof-garden `DB-ROOF` SubBoardSpec when requested in brief."""
+    if not brief.include_roof_garden_db:
+        return building
+    if any(sb.board_id == "DB-ROOF" for sb in building.sub_boards):
+        return building
+    parent_id = building.db_anchor.id
+    if building.building_type == BuildingType.APARTMENT_BLOCK and building.sub_boards:
+        flat_sbs = [
+            sb
+            for sb in building.sub_boards
+            if sb.board_id not in ("DB-COM", "DB-EV", "DB-POOL", "DB-EPS", "DB-ROOF")
+        ]
+        if flat_sbs:
+            parent_id = flat_sbs[-1].board_id
+    roof_sb = SubBoardSpec(
+        board_id="DB-ROOF",
+        floor="RF",
+        parent_board_id=parent_id,
+        location_mm=building.db_anchor.location_mm,
+        submain_length_m=14.0,
+        is_three_phase=is_three_phase,
+    )
+    return building.model_copy(update={"sub_boards": [*building.sub_boards, roof_sb]})
 
 
 def run_phase1_pipeline(
@@ -413,7 +446,12 @@ def run_phase1_pipeline(
                 imbalance_target_pct=eac_rules.supply_rules.phase_imbalance_target_pct,
             )
 
-    # 2b. Solve sub-mains (multi-floor sub-boards OR >100A commercial functional SDB-LP / SDB-HVAC)
+    # 2b. Solve sub-mains (multi-floor sub-boards, optional DB-ROOF, OR >100A commercial SDBs)
+    effective_building = _ensure_roof_garden_subboard(
+        effective_building,
+        residential_brief,
+        is_three_phase=is_three_phase_supply,
+    )
     active_sub_boards, raw_specs, effective_specs = _resolve_commercial_functional_subboards(
         effective_building, raw_specs, effective_specs, phase_balance, overrides
     )
@@ -442,6 +480,7 @@ def run_phase1_pipeline(
             )
 
     # 3. BS 7671 deterministic sizing & compliance verification for each circuit
+    cpc_mode = overrides.cpc_sizing_mode if overrides is not None else "standard"
     solved_circuits: list[SolvedCircuit] = []
     for raw_spec in raw_specs:
         ov = circuit_overrides.get(raw_spec.circuit_id)
@@ -452,7 +491,11 @@ def run_phase1_pipeline(
                 PhaseAssignment.THREE_PHASE if raw_spec.is_three_phase else PhaseAssignment.L1
             )
 
-        circuit_spec_for_solve = raw_spec
+        circuit_spec_for_solve = (
+            raw_spec.model_copy(update={"cpc_sizing_mode": cpc_mode})
+            if raw_spec.cpc_sizing_mode != cpc_mode
+            else raw_spec
+        )
         board_ze_ra = ze_or_ra_ohm
         board_ik3_ka = (
             origin_ipf_ka
@@ -467,7 +510,9 @@ def run_phase1_pipeline(
         if sub_m is not None:
             # Enforce BS 7671 cumulative ΔV: ΔV_submain + ΔV_final <= 3% (lighting) / 5% (power)
             remaining_vd = max(0.5, round(raw_spec.vd_limit_pct - sub_m.voltage_drop_pct, 2))
-            circuit_spec_for_solve = raw_spec.model_copy(update={"vd_limit_pct": remaining_vd})
+            circuit_spec_for_solve = circuit_spec_for_solve.model_copy(
+                update={"vd_limit_pct": remaining_vd}
+            )
             if earthing_system != EarthingSystem.TT:
                 board_ze_ra = round(ze_or_ra_ohm + sub_m.r1_plus_r2_ohm, 4)
             if sub_m.downstream_ipf_ka is not None:
@@ -499,6 +544,7 @@ def run_phase1_pipeline(
         is_three_phase_supply=is_three_phase_supply,
         sub_mains_by_board={sm.board_id: sm for sm in solved_sub_mains},
     )
+    solved_circuits = assign_cyprus_circuit_tags(solved_circuits)
 
     # Apply chosen final-circuit protection topology (individual RCBOs vs per-phase RCCB + MCBs)
     prot_flags: list[ReviewFlag] = []
@@ -649,6 +695,9 @@ def run_phase1_pipeline(
         drawing_scale=drawing_scale,
         branding=branding,
         include_tt_main_rcd_s=(overrides.include_tt_main_rcd_s if overrides is not None else True),
+        tt_main_rcd_ma=(overrides.tt_main_rcd_ma if overrides is not None else 100),
+        circuit_tag_style=(overrides.circuit_tag_style if overrides is not None else "cyprus_lsp"),
+        cpc_sizing_mode=cpc_mode,
         eac_metadata=overrides.eac_metadata if overrides is not None else None,
         residential_brief=residential_brief,
         lightning_risk=lightning_risk,
@@ -1354,6 +1403,12 @@ def run_phase2_pipeline(
         extra_flags=spatial_flags,
         precomputed_specs=specs,
     )
+    pt_counts = count_circuit_load_points(bound_devices, design.circuits)
+    design = design.model_copy(
+        update={
+            "circuits": assign_cyprus_circuit_tags(design.circuits, point_counts=pt_counts),
+        }
+    )
 
     # Keep spatial total conduit length synced with final effective circuit lengths
     total_conduit_m = round(sum(c.spec.length_m for c in design.circuits), 2)
@@ -1617,6 +1672,16 @@ def export_phase3_deliverables(
     outputs["e201_sld_svg"] = e201_svg_path
     outputs["e201_sld_dxf"] = e201_dxf_path
     outputs["sld_qet"] = qet_path
+
+    # E-105 Paired Side-by-Side L+P A3, E-106 Roof Solar Tanks/Garden, & Per-Board E-201 SLDs
+    cyprus_out = export_cyprus_sheets_deliverables(
+        result,
+        out_dir,
+        export_pdf=export_pdf,
+        lighting_svg=e101_svg_path.read_text(encoding="utf-8"),
+        power_svg=e102_svg_path.read_text(encoding="utf-8"),
+    )
+    outputs.update(cyprus_out)
 
     # E-202 Vertical Riser Diagram & Physical 18mm DIN-Rail DB Elevation + Selectivity
     riser_out = export_riser_and_db_deliverables(result, out_dir)

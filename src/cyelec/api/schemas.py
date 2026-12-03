@@ -77,6 +77,9 @@ class SolvePreviewEnvelope(BaseModel):
     details_svg: str = ""
     floors: list[str] = Field(default_factory=list)
     floor_sheets: dict[str, dict[str, str]] = Field(default_factory=dict)
+    paired_lp_svg: str = ""
+    roof_solar_svg: str = ""
+    board_sld_svgs: dict[str, str] = Field(default_factory=dict)
 
 
 class DxfLayersResponse(BaseModel):

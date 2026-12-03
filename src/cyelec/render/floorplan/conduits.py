@@ -213,9 +213,7 @@ def _room_wall_perimeter_trace(
         return None
     inset = room_poly.buffer(-85.0, quad_segs=1, join_style="mitre")
     ring = (
-        inset.exterior
-        if isinstance(inset, Polygon) and not inset.is_empty
-        else room_poly.exterior
+        inset.exterior if isinstance(inset, Polygon) and not inset.is_empty else room_poly.exterior
     )
     ring_len = float(ring.length)
     if ring_len < 400.0:
@@ -305,6 +303,7 @@ def _render_homerun_conduits(
             DeviceType.SWITCH,
             DeviceType.DIMMER_SWITCH,
             DeviceType.STAIRCASE_PUSHBUTTON,
+            DeviceType.DOORBELL_PUSHBUTTON,
             DeviceType.FAN_ISOLATOR_3P,
             DeviceType.EAC_METER_CABINET,
             DeviceType.EARTH_PIT,
@@ -322,6 +321,16 @@ def _render_homerun_conduits(
             DeviceType.EV_WALLBOX,
         )
         by_cid_room.setdefault((dev.circuit_id, dev.room_id, is_ext), []).append(dev)
+
+    from cyelec.solver.cyprus_tags import build_circuit_tag_map
+
+    short_tag_map = build_circuit_tag_map(
+        ctx.result.design.circuits, ctx.result.design.circuit_tag_style, short=True
+    )
+    is_clean_power = (
+        discipline == "power"
+        and ctx.result.design.residential_brief.conduit_drafting_style == "cyprus_clean"
+    )
 
     # Identify the primary (closest-to-DB) room per (cid, floor, is_ext) for full home-run badge
     primary_room_for_cid_flr: dict[tuple[str, str, bool], str] = {}
@@ -344,6 +353,7 @@ def _render_homerun_conduits(
         is_lite = cat in (CircuitCategory.LIGHTING, CircuitCategory.EMERGENCY_LIGHTING)
         if (discipline == "lighting" and not is_lite) or (discipline == "power" and is_lite):
             continue
+        disp_cid = short_tag_map.get(cid, cid)
         is_wall_loop = cat in (
             CircuitCategory.SOCKET_RING,
             CircuitCategory.SOCKET_RADIAL,
@@ -393,6 +403,9 @@ def _render_homerun_conduits(
 
         fx, fy = tx(ordered[0].location_mm.x_mm), ty(ordered[0].location_mm.y_mm)
         is_primary_room = primary_room_for_cid_flr.get((cid, flr, is_ext)) == rid
+        # Cyprus Clean Power mode: direct S1/P-tags replace noisy socket conduit loops on E-102
+        if is_clean_power:
+            continue
         show_hr = is_primary_room or discipline in ("lighting", "power")
 
         if show_hr:
@@ -413,7 +426,9 @@ def _render_homerun_conduits(
                     f'  <polygon points="{pts_a}" fill="{c_stroke}" style="pointer-events:none;" />'
                 )
                 arrow = "↓" if goes_down else "↑"
-                tag_txt = f"{cid}{arrow}{true_bid}" if is_primary_room else f"{cid}{arrow}"
+                tag_txt = (
+                    f"{disp_cid}{arrow}{true_bid}" if is_primary_room else f"{disp_cid}{arrow}"
+                )
                 deferred_tags.append((hx, hy, tag_txt, c_stroke, cid))
             else:
                 ddx, ddy = db_x - fx, db_y - fy
@@ -435,7 +450,7 @@ def _render_homerun_conduits(
                         'style="pointer-events:none;" />'
                     )
                     hr_target = local_bid if local_bid else building.db_anchor.id
-                    tag_txt = f"{cid}→{hr_target}" if is_primary_room else f"{cid}→"
+                    tag_txt = f"{disp_cid}→{hr_target}" if is_primary_room else f"{disp_cid}→"
                     deferred_tags.append((hx, hy, tag_txt, c_stroke, cid))
 
         if (not is_ext) and len(ordered) >= 2:
@@ -578,7 +593,10 @@ def _render_conduits_and_wiring(
     board_pts: dict[str, tuple[float, float]] = {
         bid: (tx(bx_mm), ty(by_mm)) for bid, (bx_mm, by_mm) in board_mm_by_id.items()
     }
-    use_homerun = result.design.residential_brief.conduit_drafting_style == "homerun_arcs"
+    use_homerun = result.design.residential_brief.conduit_drafting_style in (
+        "cyprus_clean",
+        "homerun_arcs",
+    )
 
     if discipline == "elv":
         _render_elv_conduits(
@@ -627,6 +645,126 @@ def _render_conduits_and_wiring(
             )
 
     _render_switch_legs(ctx, active_devices, room_floor)
+    _render_kitchen_dp_grid_arcs(ctx, active_devices)
+
+
+def _render_kitchen_dp_grid_arcs(
+    ctx: _FloorplanCanvas,
+    active_devices: list[PlacedDevice],
+) -> None:
+    """Render curved colour Cyprus DP switch-grid arcs to built-in kitchen appliance outlets."""
+    if ctx.discipline not in ("power", "combined"):
+        return
+    tx, ty, parts = ctx.tx, ctx.ty, ctx.parts
+    kitchen_room_ids = {
+        r.id
+        for r in ctx.result.design.building.rooms
+        if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+    }
+    if not kitchen_room_ids:
+        return
+
+    for k_rid in sorted(kitchen_room_ids):
+        grid_fcus = [
+            d
+            for d in active_devices
+            if d.room_id == k_rid and d.device_type == DeviceType.KITCHEN_FCU
+        ]
+        appl_outlets = [
+            d
+            for d in active_devices
+            if d.room_id == k_rid
+            and d.device_type
+            in (
+                DeviceType.OVEN_OUTLET,
+                DeviceType.APPLIANCE_OUTLET,
+                DeviceType.COOKER_OUTLET,
+            )
+        ]
+        if not grid_fcus or not appl_outlets:
+            continue
+        # Connect each appliance outlet cleanly to the nearest DP switch-grid FCU via Bézier arc
+        s_arc = len(parts)
+        for idx, outlet in enumerate(appl_outlets):
+            ox_mm, oy_mm = outlet.location_mm.x_mm, outlet.location_mm.y_mm
+            nearest_fcu = min(
+                grid_fcus,
+                key=lambda f: math.hypot(f.location_mm.x_mm - ox_mm, f.location_mm.y_mm - oy_mm),
+            )
+            dist_mm = math.hypot(
+                nearest_fcu.location_mm.x_mm - ox_mm,
+                nearest_fcu.location_mm.y_mm - oy_mm,
+            )
+            if dist_mm < 150.0 or dist_mm > 6500.0:
+                continue
+            sx, sy = tx(nearest_fcu.location_mm.x_mm), ty(nearest_fcu.location_mm.y_mm)
+            ex, ey = tx(ox_mm), ty(oy_mm)
+            adx, ady = ex - sx, ey - sy
+            adist = math.hypot(adx, ady)
+            if adist < 6.0:
+                continue
+            bulge = (0.18 if idx % 2 == 0 else -0.18) * adist
+            cx = (sx + ex) * 0.5 - (ady / adist) * bulge
+            cy = (sy + ey) * 0.5 + (adx / adist) * bulge
+            parts.append(
+                f'  <path d="M {sx:.1f} {sy:.1f} Q {cx:.1f} {cy:.1f} {ex:.1f} {ey:.1f}" '
+                'fill="none" stroke="#be185d" stroke-width="1.05" stroke-opacity="0.78" '
+                'stroke-dasharray="4,2" style="pointer-events:none;" />'
+            )
+            parts.append(
+                f'  <circle cx="{ex:.1f}" cy="{ey:.1f}" r="1.8" '
+                'fill="#be185d" style="pointer-events:none;" />'
+            )
+        if len(parts) > s_arc:
+            _tag_svg_lines(parts, s_arc, {"data-layer": "conduits", "data-kitchen-grid": "true"})
+
+
+def _iec_diagonal_db_symbol(
+    cx: float,
+    cy: float,
+    label: str,
+    *,
+    fill: str,
+    stroke: str,
+    font_px: float,
+    extra_attrs: str,
+) -> tuple[float, list[str]]:
+    """Return (total_width, svg_lines) for colour IEC 60617 diagonal half-filled DB badge."""
+    icon_w = 13.0
+    txt_w = max(24.0, estimate_text_size(label, font_px, bold=True)[0] + 8.0)
+    tot_w = icon_w + txt_w
+    x0 = cx - tot_w / 2.0
+    y0 = cy - 8.0
+    ix1 = x0 + icon_w
+    tri_pts = f"{x0:.1f},{y0:.1f} {ix1:.1f},{y0:.1f} {x0:.1f},{y0 + 16:.1f}"
+    lines = [
+        (
+            f'  <rect class="txt-mask db-badge" {extra_attrs} '
+            f'x="{x0:.1f}" y="{y0:.1f}" width="{tot_w:.1f}" height="16" '
+            f'fill="{fill}" stroke="{stroke}" stroke-width="1.5" rx="2" />'
+        ),
+        # Classic Cyprus / IEC 60617 diagonal half-filled DB emblem (left compartment)
+        (
+            f'  <rect class="txt-mask" x="{x0:.1f}" y="{y0:.1f}" width="{icon_w:.1f}" height="16" '
+            f'fill="#ffffff" stroke="{stroke}" stroke-width="1.2" '
+            'style="pointer-events:none;" />'
+        ),
+        (
+            f'  <polygon class="txt-mask" points="{tri_pts}" fill="{fill}" '
+            'style="pointer-events:none;" />'
+        ),
+        (
+            f'  <line class="txt-mask" x1="{x0:.1f}" y1="{y0 + 16:.1f}" '
+            f'x2="{ix1:.1f}" y2="{y0:.1f}" '
+            f'stroke="{stroke}" stroke-width="1.0" style="pointer-events:none;" />'
+        ),
+        (
+            f'  <text x="{ix1 + txt_w / 2.0:.1f}" y="{cy + 2.9:.1f}" text-anchor="middle" '
+            f'style="fill:#ffffff;font-size:{font_px:.1f}px;font-weight:700;pointer-events:none;">'
+            f"{_esc(label)}</text>"
+        ),
+    ]
+    return tot_w, lines
 
 
 def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
@@ -642,28 +780,22 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
     is_multifloor = len(all_floors) >= 2
     mdb_floor = _resolve_db_anchor_floor(ctx)
 
-    # 7. Distribution Board Anchor (DB1 / MDB) & Sub-Boards
+    # 7. Distribution Board Anchor (DB1 / MDB) & Sub-Boards (IEC 60617 diagonal colour emblem)
     if visible_bids is None or building.db_anchor.id in visible_bids:
         dbx = tx(building.db_anchor.location_mm.x_mm)
         dby = ty(building.db_anchor.location_mm.y_mm)
-        db_w = max(28.0, estimate_text_size(building.db_anchor.id, 8.0, bold=True)[0] + 8.0)
+        db_w, db_lines = _iec_diagonal_db_symbol(
+            dbx,
+            dby,
+            building.db_anchor.id,
+            fill="#c53030",
+            stroke="#742a2a",
+            font_px=7.8,
+            extra_attrs='data-db="true" data-anchor="db"',
+        )
         layout.register_badge(dbx, dby, db_w, 16.0)
         s_db = len(parts)
-        parts.extend(
-            [
-                (
-                    f'  <rect class="txt-mask db-badge" data-db="true" data-anchor="db" '
-                    f'x="{dbx - db_w / 2:.1f}" y="{dby - 8:.1f}" '
-                    f'width="{db_w:.1f}" height="16" fill="#c53030" stroke="#742a2a" '
-                    'stroke-width="1.5" rx="2" />'
-                ),
-                (
-                    f'  <text x="{dbx:.1f}" y="{dby + 3:.1f}" text-anchor="middle" '
-                    'style="fill:#ffffff;font-size:8.0px;font-weight:700;pointer-events:none;">'
-                    f"{_esc(building.db_anchor.id)}</text>"
-                ),
-            ]
-        )
+        parts.extend(db_lines)
         _tag_svg_lines(parts, s_db, {"data-layer": "power", "data-board-id": building.db_anchor.id})
 
         # Multi-storey vertical sub-main riser reference at MDB (pointing to E-202)
@@ -709,29 +841,28 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
             continue
         sbx = tx(sb.location_mm.x_mm)
         sby = ty(sb.location_mm.y_mm)
-        sb_w = max(36.0, estimate_text_size(sb.board_id, 7.2, bold=True)[0] + 8.0)
-        fx, fy, shifted = _find_free_badge_center(sbx, sby, sb_w, 16.0)
+        est_w = 13.0 + max(24.0, estimate_text_size(sb.board_id, 7.2, bold=True)[0] + 8.0)
+        fx, fy, shifted = _find_free_badge_center(sbx, sby, est_w, 16.0)
+        is_roof_or_pool = sb.board_id.upper() in ("DB-ROOF", "DB-POOL")
+        sb_fill = "#0f766e" if is_roof_or_pool else "#dd6b20"
+        sb_stroke = "#115e59" if is_roof_or_pool else "#7b341e"
+        sb_w, sb_lines = _iec_diagonal_db_symbol(
+            fx,
+            fy,
+            sb.board_id,
+            fill=sb_fill,
+            stroke=sb_stroke,
+            font_px=7.2,
+            extra_attrs=f'data-sub-board="{_esc(sb.board_id)}"',
+        )
         layout.register_badge(fx, fy, sb_w, 16.0)
         s_sb = len(parts)
         if shifted:
             parts.append(
                 f'  <line x1="{sbx:.1f}" y1="{sby:.1f}" x2="{fx:.1f}" y2="{fy:.1f}" '
-                'stroke="#7b341e" stroke-width="0.75" style="pointer-events:none;" />'
+                f'stroke="{sb_stroke}" stroke-width="0.75" style="pointer-events:none;" />'
             )
-        parts.extend(
-            [
-                (
-                    f'  <rect class="txt-mask db-badge" data-sub-board="{_esc(sb.board_id)}" '
-                    f'x="{fx - sb_w / 2:.1f}" y="{fy - 8:.1f}" width="{sb_w:.1f}" height="16" '
-                    'fill="#dd6b20" stroke="#7b341e" stroke-width="1.5" rx="2" />'
-                ),
-                (
-                    f'  <text x="{fx:.1f}" y="{fy + 2.8:.1f}" text-anchor="middle" '
-                    'style="fill:#ffffff;font-size:7.2px;font-weight:700;pointer-events:none;">'
-                    f"{_esc(sb.board_id)}</text>"
-                ),
-            ]
-        )
+        parts.extend(sb_lines)
         _tag_svg_lines(parts, s_sb, {"data-layer": "power", "data-board-id": sb.board_id})
 
         if (

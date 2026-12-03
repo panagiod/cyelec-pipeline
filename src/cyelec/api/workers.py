@@ -340,17 +340,32 @@ def render_preview_envelope_sync(tenant_id: str, p2: Phase2DesignResult) -> Solv
                 "elv": render_floorplan_svg(p2, discipline="elv", floor=flr),
             }
 
+    from cyelec.render.cyprus_sheets import (
+        build_board_sld_svgs,
+        render_paired_lighting_power_svg,
+        render_roof_solar_tanks_svg,
+        should_render_roof_solar_sheet,
+    )
+
+    lighting_svg = render_floorplan_svg(p2, discipline="lighting")
+    power_svg = render_floorplan_svg(p2, discipline="power")
+    paired_lp_svg = render_paired_lighting_power_svg(
+        p2, lighting_svg=lighting_svg, power_svg=power_svg
+    )
+    roof_solar_svg = render_roof_solar_tanks_svg(p2) if should_render_roof_solar_sheet(p2) else ""
+    board_sld_svgs = build_board_sld_svgs(p2.design)
+
     return sanitize_model_utf8(
         SolvePreviewEnvelope(
             tenant_id=tenant_id,
             result=p2,
             floorplan_svg=render_floorplan_svg(p2, discipline="combined"),
             sld_svg=render_sld_svg(p2.design),
-            lighting_svg=render_floorplan_svg(p2, discipline="lighting"),
+            lighting_svg=lighting_svg,
             lighting_heatmap_svg=render_floorplan_svg(
                 p2, discipline="lighting", show_lux_heatmap=True
             ),
-            power_svg=render_floorplan_svg(p2, discipline="power"),
+            power_svg=power_svg,
             elv_svg=render_floorplan_svg(p2, discipline="elv"),
             site_svg=render_site_plan_svg(p2),
             riser_svg=render_riser_and_db_svg(p2),
@@ -359,6 +374,9 @@ def render_preview_envelope_sync(tenant_id: str, p2: Phase2DesignResult) -> Solv
             details_svg=render_details_notes_svg(p2),
             floors=floors,
             floor_sheets=floor_sheets,
+            paired_lp_svg=paired_lp_svg,
+            roof_solar_svg=roof_solar_svg,
+            board_sld_svgs=board_sld_svgs,
         )
     )
 

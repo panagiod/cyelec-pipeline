@@ -81,6 +81,7 @@ class DeviceType(StrEnum):
     EV_SUB_DB = "ev_sub_db"
     CO_JET_FAN = "co_jet_fan"
     STAIRCASE_PUSHBUTTON = "staircase_pushbutton"
+    DOORBELL_PUSHBUTTON = "doorbell_pushbutton"
 
 
 DEVICE_DISCIPLINE_MAP: dict[DeviceType, DeviceDiscipline] = {
@@ -97,6 +98,7 @@ DEVICE_DISCIPLINE_MAP: dict[DeviceType, DeviceDiscipline] = {
     DeviceType.SWITCH: "lighting",
     DeviceType.DIMMER_SWITCH: "lighting",
     DeviceType.STAIRCASE_PUSHBUTTON: "lighting",
+    DeviceType.DOORBELL_PUSHBUTTON: "lighting",
     DeviceType.FAN_ISOLATOR_3P: "lighting",
     DeviceType.EMERGENCY_LUMINAIRE: "lighting",
     DeviceType.EXIT_SIGN: "lighting",

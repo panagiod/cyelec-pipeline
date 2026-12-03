@@ -253,6 +253,16 @@ export function TopMenuBar({
           desc: isEl ? 'Υπόγεια παροχή ΑΗΚ, φρεάτιο γείωσης & περιβάλλων χώρος' : 'EAC incoming cable trench, earth pit & external site works',
           onClick: () => onNavigate('site'),
         },
+        {
+          label: isEl ? 'E-105 Διπλό A3 (Φωτισμός + Ισχύς)' : 'E-105 Paired A3 (Lighting + Power)',
+          desc: isEl ? 'Διπλή έγχρωμη κάτοψη E-101 & E-102 σε ένα A3 (πρότυπο Κύπρου)' : 'Side-by-side full-colour E-101 & E-102 on one A3 sheet',
+          onClick: () => onOpenPlanSheet('paired_lp'),
+        },
+        {
+          label: isEl ? 'E-106 Δώμα, Ηλιακά & Ντεπόζιτα' : 'E-106 Roof, Solar Tanks & PV Plan',
+          desc: isEl ? 'Ηλιακά πλαίσια, ντεπόζιτα ανά διαμέρισμα, Φ/Β & DB-ROOF' : 'Per-flat solar panels & tanks (P/WH, P/PP), PV array & DB-ROOF',
+          onClick: () => onOpenPlanSheet('roof_solar'),
+        },
         { kind: 'divider' },
         {
           label: isEl ? 'E-201 Μονογραμμικό Διάγραμμα (SLD)' : 'E-201 Single-Line Diagram (SLD)',

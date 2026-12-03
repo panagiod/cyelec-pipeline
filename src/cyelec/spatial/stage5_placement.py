@@ -1310,5 +1310,39 @@ def place_stage5_residential_systems(
     _place_fire_knx_and_garden_systems(ctx)
     place_exterior_and_communal_systems(ctx)
 
+    if brief.include_doorbell and not is_comm:
+        entry_room = next(
+            (
+                r
+                for r in building.rooms
+                if r.normalized_type
+                in (RoomType.CORRIDOR, RoomType.COMMON_LOBBY, RoomType.LIVING_ROOM)
+            ),
+            primary_room,
+        )
+        entry_door = next((d for d in building.doors if d.room_id == entry_room.id), None)
+        if entry_door is not None:
+            ang_r = math.radians(entry_door.angle_deg)
+            bx = entry_door.hinge.x_mm - math.cos(ang_r) * 180.0
+            by = entry_door.hinge.y_mm - math.sin(ang_r) * 180.0
+            db_pt = Point2D(x_mm=round(bx, 1), y_mm=round(by, 1))
+            db_ang = entry_door.angle_deg
+        else:
+            c_ent = entry_room.centroid_mm()
+            db_pt = Point2D(x_mm=round(c_ent.x_mm, 1), y_mm=round(c_ent.y_mm, 1))
+            db_ang = 0.0
+        ctx.new_devices.append(
+            PlacedDevice(
+                device_id=ctx.next_id("BELL"),
+                device_type=DeviceType.DOORBELL_PUSHBUTTON,
+                room_id=entry_room.id,
+                location_mm=db_pt,
+                mounting_height_mm=1200,
+                wall_angle_deg=db_ang,
+                ip_rating="IP44",
+                label="B",
+            )
+        )
+
     _ = primary_union  # kept for future boundary-clipped refinement
     return ctx.new_devices, ctx.flags

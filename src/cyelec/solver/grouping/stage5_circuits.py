@@ -244,6 +244,252 @@ def _build_stage5_hvac_and_plant_circuits(
                 vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
             )
         )
+    circuits.extend(
+        _build_cyprus_appliances_and_roof_db_circuits(
+            building=building,
+            brief=brief,
+            primary_board_id=primary_board_id,
+            primary_db=primary_db,
+            utility_room=utility_room,
+            method=method,
+            u0=u0,
+            rcd_idn=rcd_idn,
+            standards=standards,
+            overrides=overrides,
+            next_id=next_id,
+        )
+    )
+    return circuits
+
+
+def _build_cyprus_appliances_and_roof_db_circuits(
+    *,
+    building: BuildingModel,
+    brief: ResidentialSystemsBrief,
+    primary_board_id: str,
+    primary_db: Point2D,
+    utility_room: Room,
+    method: Literal["A", "B", "C", "D", "E", "F"],
+    u0: float,
+    rcd_idn: int,
+    standards: StandardsBundle,
+    overrides: DesignOverrides | None,
+    next_id: list[int],
+) -> list[CircuitSpec]:
+    """Build optional Cyprus kitchen appliance radials (MW, WD), softener & DB-ROOF finals."""
+    defaults = standards.room_templates.circuit_defaults
+    eac_std = standards.eac_rules
+    circuits: list[CircuitSpec] = []
+    if brief.include_microwave_circuit:
+        kitchen_room = next(
+            (
+                r
+                for r in building.rooms
+                if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+            ),
+            utility_room,
+        )
+        mw_w = 2400.0
+        mw_div = round(mw_w * 0.70, 1)
+        circuits.append(
+            CircuitSpec(
+                circuit_id=_alloc_cid(next_id),
+                board_id=primary_board_id,
+                description="Built-in Microwave Oven (20A DP Switch)",
+                category=CircuitCategory.APPLIANCE,
+                topology=CircuitTopology.RADIAL,
+                room_ids=[kitchen_room.id],
+                connected_load_w=mw_w,
+                diversity_factor=0.70,
+                diversified_load_w=mw_div,
+                power_factor=0.95,
+                design_current_ib_a=round(mw_div / (u0 * 0.95), 2),
+                nominal_voltage_v=u0,
+                is_three_phase=False,
+                length_m=_estimate_radial_length_m(
+                    primary_db, [kitchen_room], defaults.vertical_drop_allowance_m
+                ),
+                installation_method=method,
+                ambient_temp_c=_resolve_ambient_c([kitchen_room], standards, overrides),
+                grouping_count=1,
+                preferred_curve=BreakerCurve.B,
+                min_breaker_in_a=20,
+                min_cable_mm2=2.5,
+                rcd_protected=True,
+                rcd_idn_ma=rcd_idn,
+                vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+            )
+        )
+
+    if brief.include_waste_disposal:
+        kitchen_room = next(
+            (
+                r
+                for r in building.rooms
+                if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+            ),
+            utility_room,
+        )
+        wd_w = 750.0
+        wd_div = round(wd_w * 0.80, 1)
+        circuits.append(
+            CircuitSpec(
+                circuit_id=_alloc_cid(next_id),
+                board_id=primary_board_id,
+                description="Kitchen Sink Waste Disposal / Skoupidofagos (16A/20A DP)",
+                category=CircuitCategory.APPLIANCE,
+                topology=CircuitTopology.RADIAL,
+                room_ids=[kitchen_room.id],
+                connected_load_w=wd_w,
+                diversity_factor=0.80,
+                diversified_load_w=wd_div,
+                power_factor=0.85,
+                design_current_ib_a=round(wd_div / (u0 * 0.85), 2),
+                nominal_voltage_v=u0,
+                is_three_phase=False,
+                length_m=_estimate_radial_length_m(
+                    primary_db, [kitchen_room], defaults.vertical_drop_allowance_m
+                ),
+                installation_method=method,
+                ambient_temp_c=_resolve_ambient_c([kitchen_room], standards, overrides),
+                grouping_count=1,
+                preferred_curve=BreakerCurve.C,
+                min_breaker_in_a=16,
+                min_cable_mm2=2.5,
+                rcd_protected=True,
+                rcd_idn_ma=rcd_idn,
+                vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+            )
+        )
+
+    if brief.include_water_softener and not brief.include_roof_garden_db:
+        sf_w = 350.0
+        circuits.append(
+            CircuitSpec(
+                circuit_id=_alloc_cid(next_id),
+                board_id=primary_board_id,
+                description="Water Softener Unit (10A RCBO)",
+                category=CircuitCategory.WATER_PUMP,
+                topology=CircuitTopology.RADIAL,
+                room_ids=[utility_room.id],
+                connected_load_w=sf_w,
+                diversity_factor=0.80,
+                diversified_load_w=round(sf_w * 0.80, 1),
+                power_factor=0.90,
+                design_current_ib_a=round((sf_w * 0.80) / (u0 * 0.90), 2),
+                nominal_voltage_v=u0,
+                is_three_phase=False,
+                length_m=_estimate_radial_length_m(
+                    primary_db, [utility_room], defaults.vertical_drop_allowance_m
+                ),
+                installation_method=method,
+                ambient_temp_c=_resolve_ambient_c([utility_room], standards, overrides),
+                grouping_count=1,
+                preferred_curve=BreakerCurve.B,
+                min_breaker_in_a=10,
+                min_cable_mm2=1.5,
+                rcd_protected=True,
+                rcd_idn_ma=rcd_idn,
+                vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+            )
+        )
+
+    if brief.include_roof_garden_db:
+        roof_bid = "DB-ROOF"
+        roof_amb = (
+            overrides.ambient_temp_c
+            if (overrides is not None and overrides.ambient_temp_c is not None)
+            else eac_std.ambient_defaults_c.roof_outdoor_c
+        )
+        # S1: Roof Garden IP65 Weatherproof BBQ / Counter Socket Ring Final (32A RCBO)
+        rg_s_w = 3600.0
+        rg_s_div = round(rg_s_w * 0.65, 1)
+        circuits.append(
+            CircuitSpec(
+                circuit_id=_alloc_cid(next_id),
+                board_id=roof_bid,
+                description="Roof Garden IP65 W/P BBQ & Counter Sockets (Ring Final)",
+                category=CircuitCategory.SOCKET_RING,
+                topology=CircuitTopology.RING_FINAL,
+                room_ids=[utility_room.id],
+                connected_load_w=rg_s_w,
+                diversity_factor=0.65,
+                diversified_load_w=rg_s_div,
+                power_factor=0.95,
+                design_current_ib_a=round(rg_s_div / (u0 * 0.95), 2),
+                nominal_voltage_v=u0,
+                is_three_phase=False,
+                length_m=32.0,
+                installation_method=method,
+                ambient_temp_c=roof_amb,
+                grouping_count=1,
+                preferred_curve=BreakerCurve.B,
+                min_breaker_in_a=32,
+                min_cable_mm2=2.5,
+                rcd_protected=True,
+                rcd_idn_ma=rcd_idn,
+                vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+            )
+        )
+        # L1: Roof Garden Pergola & Stair Outdoor Lighting (6A RCBO)
+        rg_l_w = 300.0
+        rg_l_div = round(rg_l_w * 0.66, 1)
+        circuits.append(
+            CircuitSpec(
+                circuit_id=_alloc_cid(next_id),
+                board_id=roof_bid,
+                description="Roof Garden Pergola & Stair IP65 Lighting",
+                category=CircuitCategory.LIGHTING,
+                topology=CircuitTopology.RADIAL,
+                room_ids=[utility_room.id],
+                connected_load_w=rg_l_w,
+                diversity_factor=0.66,
+                diversified_load_w=rg_l_div,
+                power_factor=0.95,
+                design_current_ib_a=round(rg_l_div / (u0 * 0.95), 2),
+                nominal_voltage_v=u0,
+                is_three_phase=False,
+                length_m=22.0,
+                installation_method=method,
+                ambient_temp_c=roof_amb,
+                grouping_count=1,
+                preferred_curve=BreakerCurve.B,
+                min_breaker_in_a=6,
+                min_cable_mm2=1.5,
+                rcd_protected=True,
+                rcd_idn_ma=rcd_idn,
+                vd_limit_pct=eac_std.voltage_drop_limits_pct.lighting,
+            )
+        )
+        if brief.include_water_softener:
+            sf_w = 350.0
+            circuits.append(
+                CircuitSpec(
+                    circuit_id=_alloc_cid(next_id),
+                    board_id=roof_bid,
+                    description="Roof Water Softener Unit (10A RCBO)",
+                    category=CircuitCategory.WATER_PUMP,
+                    topology=CircuitTopology.RADIAL,
+                    room_ids=[utility_room.id],
+                    connected_load_w=sf_w,
+                    diversity_factor=0.80,
+                    diversified_load_w=round(sf_w * 0.80, 1),
+                    power_factor=0.90,
+                    design_current_ib_a=round((sf_w * 0.80) / (u0 * 0.90), 2),
+                    nominal_voltage_v=u0,
+                    is_three_phase=False,
+                    length_m=14.0,
+                    installation_method=method,
+                    ambient_temp_c=roof_amb,
+                    grouping_count=1,
+                    preferred_curve=BreakerCurve.B,
+                    min_breaker_in_a=10,
+                    min_cable_mm2=1.5,
+                    rcd_protected=True,
+                    rcd_idn_ma=rcd_idn,
+                    vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
+                )
+            )
     return circuits
 
 

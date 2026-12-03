@@ -611,6 +611,15 @@ def _select_cable_candidate(
     upsize_reasons: list[str] = []
     chosen: _CandidateEval | None = None
 
+    _cy_reduced_cpc: dict[float, tuple[float, ...]] = {
+        1.5: (1.5,),
+        2.5: (1.5, 2.5),
+        4.0: (2.5, 4.0),
+        6.0: (2.5, 4.0, 6.0),
+        10.0: (4.0, 6.0, 10.0),
+        16.0: (6.0, 10.0, 16.0),
+    }
+
     for n_runs in run_options:
         run_candidates = (
             candidates
@@ -618,28 +627,37 @@ def _select_cable_candidate(
             else [c for c in candidates if c.size_mm2 >= 35.0] or candidates
         )
         for idx, entry in enumerate(run_candidates):
-            cpc_mm2 = fixed_cpc if fixed_cpc is not None else entry.default_cpc_mm2
-            ev = _evaluate_cable(
-                entry=entry,
-                cpc_mm2=cpc_mm2,
-                spec=eff_spec,
-                standards=standards,
-                required_iz_a=required_iz_a,
-                ca=ca,
-                ci=ci,
-                cs=cs,
-                ch_harmonic=ch_harmonic,
-                parallel_runs=n_runs,
-                earthing_system=earthing_system,
-                ze_or_ra_ohm=resolved_ze_ra,
-                zs_max_ohm=zs_max_ohm,
-                i2t_a2s=i2t_a2s,
-            )
-            chosen = ev
-            if ev.all_pass:
-                if n_runs > start_runs and "parallel_runs" not in upsize_reasons:
-                    upsize_reasons.append("parallel_runs")
-                return chosen, upsize_reasons
+            if fixed_cpc is not None:
+                cpc_options: tuple[float, ...] = (fixed_cpc,)
+            elif eff_spec.cpc_sizing_mode == "cyprus_reduced" and material == "copper":
+                cpc_options = _cy_reduced_cpc.get(entry.size_mm2, (entry.default_cpc_mm2,))
+            else:
+                cpc_options = (entry.default_cpc_mm2,)
+            ev: _CandidateEval | None = None
+            for cpc_mm2 in cpc_options:
+                ev = _evaluate_cable(
+                    entry=entry,
+                    cpc_mm2=cpc_mm2,
+                    spec=eff_spec,
+                    standards=standards,
+                    required_iz_a=required_iz_a,
+                    ca=ca,
+                    ci=ci,
+                    cs=cs,
+                    ch_harmonic=ch_harmonic,
+                    parallel_runs=n_runs,
+                    earthing_system=earthing_system,
+                    ze_or_ra_ohm=resolved_ze_ra,
+                    zs_max_ohm=zs_max_ohm,
+                    i2t_a2s=i2t_a2s,
+                )
+                chosen = ev
+                if ev.all_pass:
+                    if n_runs > start_runs and "parallel_runs" not in upsize_reasons:
+                        upsize_reasons.append("parallel_runs")
+                    return chosen, upsize_reasons
+            if ev is None:
+                continue
             if idx < len(run_candidates) - 1 or n_runs < run_options[-1]:
                 if not ev.thermal_pass and "thermal" not in upsize_reasons:
                     upsize_reasons.append("thermal")
@@ -666,7 +684,7 @@ def _select_cable_candidate(
                     and ev.live_adiabatic_pass
                     and not ev.earth_fault_pass
                 ):
-                    return chosen, upsize_reasons
+                    return ev, upsize_reasons
 
     if chosen is None:
         raise RuntimeError(f"No cable candidate available for circuit '{eff_spec.circuit_id}'.")

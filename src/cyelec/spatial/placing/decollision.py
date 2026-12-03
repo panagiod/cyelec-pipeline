@@ -82,6 +82,7 @@ def _wall_priority(dev: PlacedDevice, *, has_telecom_override: bool) -> int:
         DeviceType.SWITCH,
         DeviceType.DIMMER_SWITCH,
         DeviceType.STAIRCASE_PUSHBUTTON,
+        DeviceType.DOORBELL_PUSHBUTTON,
         DeviceType.FAN_ISOLATOR_3P,
         DeviceType.MIRROR_LIGHT,
     ):

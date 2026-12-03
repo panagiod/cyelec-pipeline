@@ -452,7 +452,7 @@ def _build_apartment_meter_bank(
     flat_sms = [
         sm
         for sm in (sub_mains or [])
-        if sm.board_id not in ("DB-COM", "DB-EV", "DB-POOL", "DB-EPS")
+        if sm.board_id not in ("DB-COM", "DB-EV", "DB-POOL", "DB-EPS", "DB-ROOF")
     ]
     n_modeled_flats = max(1, len(flat_sms))
     per_flat_div_kva = (
@@ -649,8 +649,10 @@ def evaluate_eac_compliance(
         if is_apt_block
         else []
     )
-    use_meter_bank_sizing = is_apt_block and bool(communal_circuits) and (
-        len(communal_circuits) < len(circuits) or bool(sub_mains)
+    use_meter_bank_sizing = (
+        is_apt_block
+        and bool(communal_circuits)
+        and (len(communal_circuits) < len(circuits) or bool(sub_mains))
     )
 
     if use_meter_bank_sizing:

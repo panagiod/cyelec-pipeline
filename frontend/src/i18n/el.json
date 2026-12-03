@@ -114,7 +114,7 @@
   "anchorMeter": "Ερμάριο Μετρητή ΑΗΚ",
   "anchorEarth": "Φρεάτιο Γείωσης",
   "anchorTelecom": "Ερμάριο Οπτικής Ίνας ONT",
-  "ttMainRcdLabel": "Γενικός ΔΔΕ 100 mA Τύπου S (Χρονοκαθυστέρησης TT)",
+  "ttMainRcdLabel": "Γενικός ΔΔΕ Τύπου S (100/300 mA Χρονοκαθυστέρησης TT)",
   "unpricedTender": "Χωρίς Τιμές (Προσφορά)",
   "dinBoardsLabel": "Ηλεκτρικοί Πίνακες",
   "photometricsLabel": "Φωτοτεχνία (EN 12464-1)",

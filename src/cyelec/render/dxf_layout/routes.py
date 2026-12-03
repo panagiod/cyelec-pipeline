@@ -163,7 +163,7 @@ def _add_dxf_conduit_routes(
     circuit_cat_map = {c.spec.circuit_id: c.spec.category for c in result.design.circuits}
     room_floor: dict[str, str] = {r.id: r.floor for r in result.design.building.rooms}
     drafting_style = result.design.residential_brief.conduit_drafting_style
-    use_homerun_style = drafting_style == "homerun_arcs"
+    use_homerun_style = drafting_style in ("cyprus_clean", "homerun_arcs")
 
     if use_homerun_style and "E-ROUTE-CONDUIT" in doc.layers:
         with suppress(Exception):

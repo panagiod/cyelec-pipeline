@@ -323,6 +323,9 @@ export interface CircuitResult {
   }
   phase: 'L1' | 'L2' | 'L3' | '3P'
   board_way_ref?: string
+  cyprus_tag?: string
+  cyprus_short_tag?: string
+  point_count?: number
   breaker_in_a: number
   breaker_curve: string
   device_label: string
@@ -485,9 +488,19 @@ export interface SolvePreviewEnvelope {
   details_svg: string
   floors?: string[]
   floor_sheets?: Record<string, Record<string, string>>
+  paired_lp_svg?: string
+  roof_solar_svg?: string
+  board_sld_svgs?: Record<string, string>
 }
 
-export type PlanSheet = 'combined' | 'lighting' | 'heatmap' | 'power' | 'elv'
+export type PlanSheet =
+  | 'combined'
+  | 'lighting'
+  | 'heatmap'
+  | 'power'
+  | 'elv'
+  | 'paired_lp'
+  | 'roof_solar'
 
 export type AnchorTarget = 'db' | 'meter' | 'earth' | 'telecom'
 
@@ -677,11 +690,15 @@ export interface EngineeringFormState {
   eacProfile: 'cyprus_eac_17th_a3' | 'cyprus_eac_18th_a2'
   earthingSystem: 'TT' | 'TN-S' | 'TN-C-S'
   includeTtMainRcdS: boolean
+  ttMainRcdMa: 100 | 300
   zeOhm: string
   ambientC: string
   reportLanguage: 'en' | 'el' | 'bilingual'
   paperSize: 'auto' | 'A3' | 'A2' | 'A1'
   drawingScale: 'auto' | '1:50' | '1:100' | '1:200'
+  circuitTagStyle: 'cyprus_lsp' | 'sequential'
+  cpcSizingMode: 'standard' | 'cyprus_reduced'
+  conduitDraftingStyle: 'cyprus_clean' | 'homerun_arcs' | 'full_routed'
   pvKva: string
   supplyHeadroomPct: string
   containmentGroupingMode: 'auto' | 'separate_conduits' | 'perforated_tray' | 'enclosed_trunking'
@@ -701,6 +718,11 @@ export interface EngineeringFormState {
   includeSmokeDetectors: boolean
   includeKitchenFcus: boolean
   includeWaterPumps: boolean
+  includeMicrowave: boolean
+  includeWasteDisposal: boolean
+  includeWaterSoftener: boolean
+  includeDoorbell: boolean
+  includeRoofGardenDb: boolean
   includeGateMotor: boolean
   includeSiteWorks: boolean
   includeExteriorPowerLighting: boolean

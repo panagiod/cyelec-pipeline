@@ -19,7 +19,7 @@ from cyelec.render._glyph_metrics import DEJAVU_BOLD_EM, DEJAVU_REGULAR_EM
 from cyelec.render.label_layout import estimate_text_size
 
 _TEXT_LINE_RE = re.compile(r"^\s*<text\b[^>]*>.*</text>\s*$")
-_MASK_LINE_RE = re.compile(r'^\s*<rect class="txt-mask[ "][^>]*/>\s*$')
+_MASK_LINE_RE = re.compile(r'^\s*<(?:rect|polygon|line) class="txt-mask[ "][^>]*/>\s*$')
 _BREAK_AFTER = (" ", "/", "-", ",", "|", "+", "&", ")", ";", ":")
 
 
