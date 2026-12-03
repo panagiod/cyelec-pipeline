@@ -47,7 +47,9 @@ def build_exterior_power_and_lighting_circuits(
 
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
     is_house = building.building_type == BuildingType.INDEPENDENT_HOUSE
     circuits: list[CircuitSpec] = []
@@ -156,7 +158,9 @@ def build_communal_parking_and_plant_circuits(
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
     ul = eac_std.system_nominal.ul_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
 
     is_comm = is_commercial_building(building)

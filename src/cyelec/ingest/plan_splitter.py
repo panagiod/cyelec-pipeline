@@ -61,13 +61,31 @@ _CORE_FLOOR_TYPES: frozenset[RoomType] = _HABITABLE_INDOOR_TYPES | frozenset(
 
 _DB_ROOM_PREF_ORDER: tuple[RoomType, ...] = (
     RoomType.PLANT_ROOM,
+    RoomType.METER_ROOM,
+    RoomType.COMMON_LOBBY,
     RoomType.CORRIDOR,
     RoomType.UTILITY,
     RoomType.STAIRWELL,
     RoomType.STORAGE,
     RoomType.OPEN_OFFICE,
+    RoomType.RETAIL_FLOOR,
+    RoomType.WAREHOUSE,
+    RoomType.SERVER_ROOM,
     RoomType.LIVING_ROOM,
     RoomType.KITCHEN_LIVING,
+    RoomType.MEETING_ROOM,
+    RoomType.KITCHEN,
+)
+
+_DB_FORBIDDEN_TYPES: frozenset[RoomType] = frozenset(
+    {
+        RoomType.BEDROOM,
+        RoomType.MASTER_BEDROOM,
+        RoomType.BATHROOM,
+        RoomType.ENSUITE,
+        RoomType.WC,
+        RoomType.VERANDA,
+    }
 )
 
 _PRIVATE_CLOSET_TOKENS: tuple[str, ...] = (
@@ -559,7 +577,12 @@ def select_accessible_db_location(
 
     dry_indoor = [r for r in cluster_rooms if not r.is_wet_room and not r.is_outdoor]
     accessible = [r for r in dry_indoor if not _is_private_closet_room(r)]
-    search_pool = accessible if accessible else (dry_indoor if dry_indoor else cluster_rooms)
+    non_sleeping = [r for r in accessible if r.normalized_type not in _DB_FORBIDDEN_TYPES]
+    search_pool = (
+        non_sleeping
+        if non_sleeping
+        else (accessible if accessible else (dry_indoor if dry_indoor else cluster_rooms))
+    )
 
     host_room: Room | None = None
     for rtype in _DB_ROOM_PREF_ORDER:

@@ -365,6 +365,56 @@ def _place_room_dedicated_appliances(
             )
 
 
+def _outside_site_offset(
+    site_union: BaseGeometry,
+    ext_pt: Point,
+    ux: float,
+    uy: float,
+    db_pt: Point,
+    *,
+    dist_mm: float,
+    lateral_mm: float = 0.0,
+) -> Point2D:
+    """Place an exterior site fixture strictly outside ``site_union`` (concave-safe).
+
+    Tries the primary outward ray first (preserving exact convex behavior); if a concave
+    wing encloses that ray, tests flipped and 8-compass directions before snapping to the
+    outer convex-hull boundary nearest ``db_pt``.
+    """
+    min_clear = max(110.0, dist_mm * 0.55)
+    primary = Point(
+        float(ext_pt.x) + ux * dist_mm - uy * lateral_mm,
+        float(ext_pt.y) + uy * dist_mm + ux * lateral_mm,
+    )
+    if (not site_union.contains(primary)) and float(site_union.distance(primary)) >= min_clear:
+        return Point2D(x_mm=round(float(primary.x), 1), y_mm=round(float(primary.y), 1))
+
+    compass: list[tuple[float, float]] = [(-ux, -uy)]
+    for deg in range(0, 360, 45):
+        rad = math.radians(deg)
+        compass.append((math.cos(rad), math.sin(rad)))
+    compass.sort(key=lambda v: -(v[0] * ux + v[1] * uy))
+    for dx, dy in compass:
+        cand = Point(
+            float(ext_pt.x) + dx * dist_mm - dy * lateral_mm,
+            float(ext_pt.y) + dy * dist_mm + dx * lateral_mm,
+        )
+        if (not site_union.contains(cand)) and float(site_union.distance(cand)) >= min_clear:
+            return Point2D(x_mm=round(float(cand.x), 1), y_mm=round(float(cand.y), 1))
+
+    hull = site_union.convex_hull
+    hull_pt = nearest_points(hull.boundary, db_pt)[0]
+    hc = hull.centroid
+    hdx = float(hull_pt.x) - float(hc.x)
+    hdy = float(hull_pt.y) - float(hc.y)
+    hnorm = max(math.hypot(hdx, hdy), 1.0)
+    hux, huy = hdx / hnorm, hdy / hnorm
+    return Point2D(
+        x_mm=round(float(hull_pt.x) + hux * dist_mm - huy * lateral_mm, 1),
+        y_mm=round(float(hull_pt.y) + huy * dist_mm + hux * lateral_mm, 1),
+    )
+
+
 def _place_site_meter_and_earth_pit(
     building: BuildingModel,
     all_room_polys: list[Polygon],
@@ -398,8 +448,9 @@ def _place_site_meter_and_earth_pit(
             site_centroid = site_union.centroid
             ref_room_id = primary_rooms[0].id
         else:
+            site_union = unary_union(all_room_polys)
             site_outer = outer_ring
-            site_centroid = unary_union(all_room_polys).centroid
+            site_centroid = site_union.centroid
             ref_room_id = building.rooms[0].id
 
         db_pt = Point(building.db_anchor.location_mm.x_mm, building.db_anchor.location_mm.y_mm)
@@ -411,17 +462,15 @@ def _place_site_meter_and_earth_pit(
         mtr_loc = (
             Point2D(x_mm=round(meter_override.x_mm, 1), y_mm=round(meter_override.y_mm, 1))
             if meter_override is not None
-            else Point2D(
-                x_mm=round(float(ext_pt.x) + ux * 180.0, 1),
-                y_mm=round(float(ext_pt.y) + uy * 180.0, 1),
+            else _outside_site_offset(
+                site_union, ext_pt, ux, uy, db_pt, dist_mm=180.0, lateral_mm=0.0
             )
         )
         pit_loc = (
             Point2D(x_mm=round(earth_pit_override.x_mm, 1), y_mm=round(earth_pit_override.y_mm, 1))
             if earth_pit_override is not None
-            else Point2D(
-                x_mm=round(float(ext_pt.x) + ux * 700.0 - uy * 350.0, 1),
-                y_mm=round(float(ext_pt.y) + uy * 700.0 + ux * 350.0, 1),
+            else _outside_site_offset(
+                site_union, ext_pt, ux, uy, db_pt, dist_mm=700.0, lateral_mm=350.0
             )
         )
         devices.append(

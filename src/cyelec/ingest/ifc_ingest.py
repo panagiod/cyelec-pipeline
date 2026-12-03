@@ -403,17 +403,25 @@ def build_model_from_ifc_records(
             allow_topology_inference=bool(element_signs is not None or ifc_doors is not None),
         )
 
+    from cyelec.ingest.plan_splitter import select_accessible_db_location
+
+    poly_by_room_id = {rid: poly for rid, _fl, poly in room_polys}
     sub_boards: list[SubBoardSpec] = []
     active_floors = [fl for fl in ordered_floors if floor_rooms_map.get(fl)]
     if len(active_floors) >= 2:
         for f_idx, fl in enumerate(active_floors):
-            host = _pick_dry_db_room(floor_rooms_map[fl])
+            fl_rooms = floor_rooms_map[fl]
+            fl_polys = [
+                poly_by_room_id.get(r.id, Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]))
+                for r in fl_rooms
+            ]
+            _host, sb_loc = select_accessible_db_location(fl_rooms, fl_polys, [], doors=doors)
             sub_boards.append(
                 SubBoardSpec(
                     board_id=f"DB-{fl}",
                     floor=fl,
                     parent_board_id="MDB",
-                    location_mm=host.centroid_mm(),
+                    location_mm=sb_loc,
                     submain_length_m=6.0 + 10.0 * f_idx,
                     is_three_phase=True,
                 )
@@ -439,16 +447,20 @@ def build_model_from_ifc_records(
     elif db_location_mm is not None:
         db_anchor = DistributionBoardAnchor(id="DB1", location_mm=db_location_mm)
     else:
-        host = _pick_dry_db_room(rooms)
-        db_anchor = DistributionBoardAnchor(id="DB1", location_mm=host.centroid_mm())
+        all_polys = [
+            poly_by_room_id.get(r.id, Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]))
+            for r in rooms
+        ]
+        host, db_loc = select_accessible_db_location(rooms, all_polys, [], doors=doors)
+        db_anchor = DistributionBoardAnchor(id="DB1", location_mm=db_loc)
         flags.append(
             ReviewFlag(
                 code="DB_ANCHOR_INFERRED",
                 severity=ReviewSeverity.WARNING,
                 category="geometry",
                 message=(
-                    "No IfcElectricDistributionBoard found in IFC model; placed DB1 at "
-                    f"{host.raw_label} centroid."
+                    "No IfcElectricDistributionBoard found in IFC model; placed DB1 on "
+                    f"accessible interior wall of {host.raw_label}."
                 ),
             )
         )

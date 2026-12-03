@@ -164,6 +164,7 @@ class _RoomLightingOutcome:
     room_lum_group_a: list[str]
     mirror_id: str | None
     fan_id: str | None
+    has_group_c: bool = False
 
 
 def _place_wet_room_accessories(
@@ -489,6 +490,7 @@ def _place_room_luminaires(
             )
         )
 
+    has_group_c = False
     # Opt-in Cyprus decorative wall sconces (φωτιστικά τοίχου) for bedrooms & living/dining
     if (
         brief is not None
@@ -496,6 +498,7 @@ def _place_room_luminaires(
         and not room.is_wet_room
         and not room.is_outdoor
     ):
+        sconce_grp = "c" if room_lum_group_b else "b"
         bed_for_ws = next((fn for fn in room.furniture if fn.furniture_type == "bed"), None)
         if room.normalized_type in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM):
             ws_pts: list[tuple[Point2D, float]] = []
@@ -519,7 +522,10 @@ def _place_room_luminaires(
             for ws_idx, (ws_pt, ws_ang) in enumerate(ws_pts, start=1):
                 ws_id = _next_dev("WS")
                 room_lum_ids.append(ws_id)
-                room_lum_group_b.append(ws_id)
+                if sconce_grp == "c":
+                    has_group_c = True
+                else:
+                    room_lum_group_b.append(ws_id)
                 devices.append(
                     PlacedDevice(
                         device_id=ws_id,
@@ -530,7 +536,7 @@ def _place_room_luminaires(
                         mounting_height_mm=1600.0,
                         wall_angle_deg=ws_ang,
                         ip_rating="IP20",
-                        switch_group="b",
+                        switch_group=sconce_grp,
                         luminaire_wattage_w=8.0,
                         luminaire_fixture_type="3000K Decorative Wall Sconce",
                         lumens=700,
@@ -546,7 +552,10 @@ def _place_room_luminaires(
                     p = best_w.line.interpolate(frac, normalized=True)
                     ws_id = _next_dev("WS")
                     room_lum_ids.append(ws_id)
-                    room_lum_group_b.append(ws_id)
+                    if sconce_grp == "c":
+                        has_group_c = True
+                    else:
+                        room_lum_group_b.append(ws_id)
                     devices.append(
                         PlacedDevice(
                             device_id=ws_id,
@@ -559,7 +568,7 @@ def _place_room_luminaires(
                             mounting_height_mm=1800.0,
                             wall_angle_deg=best_w.angle_deg,
                             ip_rating="IP20",
-                            switch_group="b",
+                            switch_group=sconce_grp,
                             luminaire_wattage_w=10.0,
                             luminaire_fixture_type="3000K Decorative Wall Sconce",
                             lumens=900,
@@ -613,6 +622,7 @@ def _place_room_luminaires(
         room_lum_group_a=room_lum_group_a,
         mirror_id=mirror_id,
         fan_id=fan_id,
+        has_group_c=has_group_c,
     )
 
 
@@ -799,28 +809,33 @@ def _place_room_switches(
             RoomType.LIVING_ROOM,
             RoomType.KITCHEN_LIVING,
         )
+        need_far_sw = room.area_m2 >= 30.0 or len(room_doors) >= 3 or is_two_way_multi_entry
+        has_far_sw = need_far_sw and (len(room_doors) >= 2 or bool(valid_walls))
+        gangs = "3G" if lighting.has_group_c else "2G"
+        ways = "2W" if has_far_sw else "1W"
+        prim_sw_type = f"{gangs}{ways}"
+        prim_sw_grp = "a,b,c" if lighting.has_group_c else "a,b"
         devices.append(
             PlacedDevice(
                 device_id=_next_dev("DIM" if is_dimmable_living else "SW"),
                 room_id=room.id,
                 device_type=(DeviceType.DIMMER_SWITCH if is_dimmable_living else DeviceType.SWITCH),
                 label=(
-                    f"2G1W LED Dimmer/Zone Switch ({room.raw_label})"
+                    f"{prim_sw_type} LED Dimmer/Zone Switch ({room.raw_label})"
                     if is_dimmable_living
-                    else f"2G1W Zone Switch ({room.raw_label})"
+                    else f"{prim_sw_type} Zone Switch ({room.raw_label})"
                 ),
                 location_mm=sw_pt,
                 mounting_height_mm=1200.0,
                 wall_angle_deg=sw_ang,
                 ip_rating=sw_ip,
-                switch_group="a,b",
-                switch_type="2G1W",
+                switch_group=prim_sw_grp,
+                switch_type=prim_sw_type,
                 controlled_device_ids=room_lum_ids,
             )
         )
         # Add secondary 2-way (αλέ-ρετούρ) switch in large/multi-entry open rooms
-        need_far_sw = room.area_m2 >= 30.0 or len(room_doors) >= 3 or is_two_way_multi_entry
-        if need_far_sw and (len(room_doors) >= 2 or valid_walls):
+        if has_far_sw:
             if len(room_doors) >= 2:
                 far_door = max(
                     room_doors[1:],
@@ -951,7 +966,7 @@ def _place_room_switches(
                     wall_angle_deg=mid_cand.angle_deg,
                     ip_rating=sw_ip,
                     switch_group="a",
-                    switch_type="1G2W",
+                    switch_type="1G-INT",
                     controlled_device_ids=room_lum_ids,
                 )
             )
@@ -972,7 +987,7 @@ def _place_room_switches(
                 wall_angle_deg=sw_ang,
                 ip_rating=sw_ip,
                 switch_group="a",
-                switch_type="1G1W",
+                switch_type="1G-DIM" if use_dimmer else "1G1W",
                 controlled_device_ids=room_lum_ids,
             )
         )

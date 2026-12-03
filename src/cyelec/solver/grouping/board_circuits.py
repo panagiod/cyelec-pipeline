@@ -51,7 +51,9 @@ def _build_board_lighting_circuits(
     defaults = tmpl_std.circuit_defaults
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
 
     lighting_w: dict[str, float] = {}
@@ -153,7 +155,9 @@ def _build_board_socket_circuits(
     defaults = tmpl_std.circuit_defaults
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
 
     kitchen_util_rooms: list[Room] = []
@@ -280,7 +284,9 @@ def _build_board_ac_shutter_appliance_circuits(
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
     ul = eac_std.system_nominal.ul_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
     brief = (
         overrides.residential_brief

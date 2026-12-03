@@ -152,6 +152,7 @@ class _Stage5Context:
     primary_room: Room
     utility_room: Room
     distinct_floors: list[str]
+    existing_devices: list[PlacedDevice] = field(default_factory=list)
     new_devices: list[PlacedDevice] = field(default_factory=list)
     flags: list[ReviewFlag] = field(default_factory=list)
     seq: dict[str, int] = field(default_factory=dict)
@@ -199,11 +200,15 @@ class _Stage5Context:
         self._valid_walls_cache[room.id] = segs
         return segs
 
-    def wall_point(self, room: Room, frac: float = 0.35) -> tuple[Point2D, float]:
+    def wall_point(
+        self, room: Room, frac: float = 0.35, *, prefer_interior: bool = False
+    ) -> tuple[Point2D, float]:
         """Pick a clean wall point strictly on a solid wall segment (never on glazing/doors)."""
         segs = self.valid_walls(room)
         if segs:
-            ordered = sorted(segs, key=lambda c: c.line.length, reverse=True)
+            pool = [c for c in segs if not c.is_exterior and c.line.length >= 800.0]
+            active = pool if (prefer_interior and pool) else segs
+            ordered = sorted(active, key=lambda c: c.line.length, reverse=True)
             best = ordered[0]
             pt = best.line.interpolate(max(0.08, min(0.92, frac)), normalized=True)
             return (
@@ -212,12 +217,16 @@ class _Stage5Context:
             )
         return _wall_point_and_angle(room, frac=frac)
 
-    def snap_wall(self, room: Room, target: Point2D) -> tuple[Point2D, float]:
+    def snap_wall(
+        self, room: Room, target: Point2D, *, prefer_interior: bool = False
+    ) -> tuple[Point2D, float]:
         """Project a target onto the nearest valid solid wall segment of ``room``."""
         segs = self.valid_walls(room)
         if segs:
+            pool = [c for c in segs if not c.is_exterior and c.line.length >= 600.0]
+            active = pool if (prefer_interior and pool) else segs
             tpt = Point(target.x_mm, target.y_mm)
-            best = min(segs, key=lambda c: float(c.line.distance(tpt)))
+            best = min(active, key=lambda c: float(c.line.distance(tpt)))
             proj = best.line.interpolate(best.line.project(tpt))
             return (
                 Point2D(x_mm=round(float(proj.x), 1), y_mm=round(float(proj.y), 1)),
@@ -313,6 +322,39 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
                 (fn for fn in kitchen.furniture if fn.furniture_type == "kitchen_counter"),
                 None,
             )
+            # Fall back to already-placed cooker / oven / dishwasher wall anchor in open-plan rooms
+            kitchen_appl = next(
+                (
+                    d
+                    for d in ctx.existing_devices
+                    if d.room_id == kitchen.id
+                    and d.device_type
+                    in (DeviceType.COOKER_CONTROL_UNIT, DeviceType.APPLIANCE_OUTLET)
+                ),
+                None,
+            )
+            anchor_pt = (
+                stove_furn.centroid_mm
+                if stove_furn
+                else (
+                    counter_furn.centroid_mm
+                    if counter_furn
+                    else (kitchen_appl.location_mm if kitchen_appl else None)
+                )
+            )
+            # Identify the primary solid kitchen wall (preferring interior solid walls over glazing)
+            k_segs = ctx.valid_walls(kitchen)
+            int_k_segs = [c for c in k_segs if not c.is_exterior and c.line.length >= 900.0]
+            k_pool = int_k_segs if int_k_segs else k_segs
+            kitchen_wall = (
+                min(
+                    k_pool,
+                    key=lambda c: float(c.line.distance(Point(anchor_pt.x_mm, anchor_pt.y_mm))),
+                )
+                if (k_pool and anchor_pt is not None)
+                else (max(k_pool, key=lambda c: c.line.length) if k_pool else None)
+            )
+
             fcu_specs = [
                 (
                     "Extractor Hood 13A FCU",
@@ -336,11 +378,14 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
                 ),
             ]
             for fcu_lbl, fcu_h, snap_pt, frac in fcu_specs:
-                loc, ang = (
-                    ctx.snap_wall(kitchen, snap_pt)
-                    if snap_pt is not None
-                    else ctx.wall_point(kitchen, frac=frac)
-                )
+                if snap_pt is not None:
+                    loc, ang = ctx.snap_wall(kitchen, snap_pt, prefer_interior=True)
+                elif kitchen_wall is not None:
+                    wpt = kitchen_wall.line.interpolate(max(0.12, min(0.88, frac)), normalized=True)
+                    loc = Point2D(x_mm=round(float(wpt.x), 1), y_mm=round(float(wpt.y), 1))
+                    ang = kitchen_wall.angle_deg
+                else:
+                    loc, ang = ctx.wall_point(kitchen, frac=frac, prefer_interior=True)
                 ctx.new_devices.append(
                     PlacedDevice(
                         device_id=ctx.next_id("FCU"),
@@ -1254,6 +1299,7 @@ def place_stage5_residential_systems(
         primary_room=primary_room,
         utility_room=utility_room,
         distinct_floors=list(dict.fromkeys(r.floor for r in building.rooms)),
+        existing_devices=existing_devices,
     )
 
     if not is_comm:
@@ -1265,5 +1311,4 @@ def place_stage5_residential_systems(
     place_exterior_and_communal_systems(ctx)
 
     _ = primary_union  # kept for future boundary-clipped refinement
-    _ = existing_devices
     return ctx.new_devices, ctx.flags

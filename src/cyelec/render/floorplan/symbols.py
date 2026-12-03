@@ -114,6 +114,28 @@ def _render_iec_switch(
                 f'  <line x1="{x2 - tx_p:.1f}" y1="{y2 - ty_p:.1f}" '
                 f'x2="{x2 + tx_p:.1f}" y2="{y2 + ty_p:.1f}" stroke="{stroke}" stroke-width="1.2" />'
             )
+    elif "2W" in st_up and ("2G" in st_up or "3G" in st_up):
+        # Authentic IEC 60617 2-Gang / 3-Gang 2-Way (αλέ-ρετούρ): opposing stems + multi-gang ticks
+        out.append(
+            f'  <line x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
+            f'x2="{dx + 7.8:.1f}" y2="{dy - 8.8:.1f}" stroke="{stroke}" stroke-width="1.35" />'
+        )
+        out.append(
+            f'  <line x1="{dx + 4.4:.1f}" y1="{dy - 7.2:.1f}" '
+            f'x2="{dx + 7.4:.1f}" y2="{dy - 4.8:.1f}" stroke="{stroke}" stroke-width="1.25" />'
+        )
+        out.append(
+            f'  <line x1="{dx + 6.0:.1f}" y1="{dy - 9.2:.1f}" '
+            f'x2="{dx + 9.0:.1f}" y2="{dy - 6.8:.1f}" stroke="{stroke}" stroke-width="1.25" />'
+        )
+        out.append(
+            f'  <line x1="{dx - 2.2:.1f}" y1="{dy + 2.6:.1f}" '
+            f'x2="{dx - 7.2:.1f}" y2="{dy + 8.2:.1f}" stroke="{stroke}" stroke-width="1.35" />'
+        )
+        out.append(
+            f'  <line x1="{dx - 5.2:.1f}" y1="{dy + 9.2:.1f}" '
+            f'x2="{dx - 8.6:.1f}" y2="{dy + 6.8:.1f}" stroke="{stroke}" stroke-width="1.3" />'
+        )
     elif "2W" in st_up:
         # Authentic IEC 60617 2-way (αλέ-ρετούρ): opposing angled actuator stems with ticks
         out.append(
@@ -132,8 +154,8 @@ def _render_iec_switch(
             f'  <line x1="{dx - 5.2:.1f}" y1="{dy + 9.2:.1f}" '
             f'x2="{dx - 8.6:.1f}" y2="{dy + 6.8:.1f}" stroke="{stroke}" stroke-width="1.3" />'
         )
-    elif "2G" in st_up:
-        # 2-Gang switch: angled stem with twin parallel ticks
+    elif "2G" in st_up or "3G" in st_up:
+        # 2-Gang / 3-Gang switch: angled stem with twin parallel ticks
         out.append(
             f'  <line x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
             f'x2="{dx + 7.8:.1f}" y2="{dy - 8.8:.1f}" stroke="{stroke}" stroke-width="1.35" />'

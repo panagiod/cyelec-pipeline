@@ -41,7 +41,9 @@ def _build_stage5_hvac_and_plant_circuits(
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
     ul = eac_std.system_nominal.ul_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
     circuits: list[CircuitSpec] = []
 
@@ -263,7 +265,9 @@ def _build_stage5_elv_site_and_knx_circuits(
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
     ul = eac_std.system_nominal.ul_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
     circuits: list[CircuitSpec] = []
 
@@ -408,7 +412,9 @@ def _build_ev_and_commercial_feeders(
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
     ul = eac_std.system_nominal.ul_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
     circuits: list[CircuitSpec] = []
 

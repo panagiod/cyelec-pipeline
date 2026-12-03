@@ -145,7 +145,8 @@ def _render_placed_devices_and_tags(
                 'fill="#f59e0b" stroke="#78350f" stroke-width="1.0" />'
             )
             if discipline == "lighting":
-                deferred_tags.append((dx, dy, "PD", "#78350f", cid_attr))
+                pd_tag = f"PD({dev.switch_group})" if dev.switch_group else "PD"
+                deferred_tags.append((dx, dy, pd_tag, "#78350f", cid_attr))
         elif dt == DeviceType.GARDEN_BOLLARD:
             layout.register_obstacle((dx - 6.0, dy - 6.0, dx + 6.0, dy + 6.0))
             parts.append(

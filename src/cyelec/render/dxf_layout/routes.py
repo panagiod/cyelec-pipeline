@@ -514,7 +514,9 @@ def _format_dxf_device_tag(dev: PlacedDevice) -> str:
     if dt == DeviceType.PIR_OCCUPANCY_SENSOR:
         return f"{cid}:OCC-PIR"
     if dt == DeviceType.DIMMER_SWITCH:
-        return f"{cid}:{short_id} DIM"
+        st = dev.switch_type or "1G-DIM"
+        grp = dev.switch_group or "a"
+        return f"{cid}:{short_id} {st}({grp})"
     if dt == DeviceType.STAIRCASE_PUSHBUTTON:
         return f"{cid}:PB-T H+1200"
     if dt == DeviceType.SHUTTER_SWITCH:
@@ -537,6 +539,7 @@ def _format_dxf_device_tag(dev: PlacedDevice) -> str:
     if dt in (
         DeviceType.LUMINAIRE,
         DeviceType.PENDANT_LIGHT,
+        DeviceType.WALL_SCONCE,
         DeviceType.OUTDOOR_PIR_LIGHT,
         DeviceType.EXTERIOR_FACADE_LIGHT,
         DeviceType.GARDEN_BOLLARD,
@@ -564,10 +567,15 @@ def _format_dxf_device_tag(dev: PlacedDevice) -> str:
 def _dxf_device_block_layer_rot(dev: PlacedDevice) -> tuple[str, str, float]:
     """Return (block_name, dxf_layer, rotation_deg) for a placed device."""
     blk_name = _BLOCK_NAMES.get(dev.device_type, "CYELEC_APPL")
-    if dev.device_type == DeviceType.SWITCH:
-        if dev.switch_type == "2G1W":
+    if dev.device_type in (DeviceType.SWITCH, DeviceType.DIMMER_SWITCH):
+        st = (dev.switch_type or "").upper()
+        if "INT" in st:
+            blk_name = "CYELEC_SWITCH_INT"
+        elif "2W" in st and ("2G" in st or "3G" in st):
+            blk_name = "CYELEC_SWITCH_2G2W"
+        elif "2G" in st or "3G" in st:
             blk_name = "CYELEC_SWITCH_2G"
-        elif dev.switch_type == "1G2W":
+        elif "2W" in st:
             blk_name = "CYELEC_SWITCH_2W"
 
     for types, layer, use_wall_angle in _DXF_LAYER_GROUPS:

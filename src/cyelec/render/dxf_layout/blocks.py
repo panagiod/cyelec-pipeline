@@ -97,6 +97,26 @@ def _ensure_iec_blocks(doc: Drawing, inv_scale: float) -> None:
         blk.add_line((_s(110.0), _s(110.0)), (_s(145.0), _s(75.0)), dxfattribs={"layer": "0"})
         blk.add_line((-_s(110.0), -_s(110.0)), (-_s(145.0), -_s(75.0)), dxfattribs={"layer": "0"})
 
+    # 8b. 2-Gang 2-Way Switch (IEC circle + opposing levers + twin ticks)
+    if "CYELEC_SWITCH_2G2W" not in doc.blocks:
+        blk = doc.blocks.new(name="CYELEC_SWITCH_2G2W")
+        blk.add_circle((0.0, 0.0), radius=_s(65.0), dxfattribs={"layer": "0"})
+        blk.add_line((-_s(110.0), -_s(110.0)), (_s(135.0), _s(135.0)), dxfattribs={"layer": "0"})
+        blk.add_line((_s(100.0), _s(100.0)), (_s(135.0), _s(65.0)), dxfattribs={"layer": "0"})
+        blk.add_line((_s(135.0), _s(135.0)), (_s(170.0), _s(100.0)), dxfattribs={"layer": "0"})
+        blk.add_line((-_s(110.0), -_s(110.0)), (-_s(145.0), -_s(75.0)), dxfattribs={"layer": "0"})
+
+    # 8c. Intermediate Switch (IEC 60617 1G-INT cross switch: 4 opposing stems + ticks)
+    if "CYELEC_SWITCH_INT" not in doc.blocks:
+        blk = doc.blocks.new(name="CYELEC_SWITCH_INT")
+        blk.add_circle((0.0, 0.0), radius=_s(65.0), dxfattribs={"layer": "0"})
+        blk.add_line((-_s(110.0), -_s(110.0)), (_s(110.0), _s(110.0)), dxfattribs={"layer": "0"})
+        blk.add_line((-_s(110.0), _s(110.0)), (_s(110.0), -_s(110.0)), dxfattribs={"layer": "0"})
+        blk.add_line((_s(110.0), _s(110.0)), (_s(145.0), _s(75.0)), dxfattribs={"layer": "0"})
+        blk.add_line((-_s(110.0), -_s(110.0)), (-_s(145.0), -_s(75.0)), dxfattribs={"layer": "0"})
+        blk.add_line((-_s(110.0), _s(110.0)), (-_s(75.0), _s(145.0)), dxfattribs={"layer": "0"})
+        blk.add_line((_s(110.0), -_s(110.0)), (_s(75.0), -_s(145.0)), dxfattribs={"layer": "0"})
+
     # 9. IP44 Vanity Mirror Light (wall bar + centered luminaire)
     if "CYELEC_MIRROR_LIGHT" not in doc.blocks:
         blk = doc.blocks.new(name="CYELEC_MIRROR_LIGHT")

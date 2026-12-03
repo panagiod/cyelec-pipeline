@@ -1500,10 +1500,11 @@ def ingest_vector_pdf(
     if split_db_anchor is not None:
         db_anchor = split_db_anchor
     else:
-        dry_indoor = [r for r in rooms if not r.is_wet_room and not r.is_outdoor]
-        corridor = next((r for r in dry_indoor if r.normalized_type == RoomType.CORRIDOR), None)
-        db_room = corridor or (max(dry_indoor, key=lambda r: r.area_m2) if dry_indoor else rooms[0])
-        db_anchor = DistributionBoardAnchor(id="DB1", location_mm=db_room.centroid_mm())
+        from cyelec.ingest.plan_splitter import select_accessible_db_location
+
+        room_polys = [Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in rooms]
+        _db_room, db_loc = select_accessible_db_location(rooms, room_polys, [], doors=doors)
+        db_anchor = DistributionBoardAnchor(id="DB1", location_mm=db_loc)
 
     inferred_bt = building_type if building_type is not None else _infer_building_type(rooms)
     if (

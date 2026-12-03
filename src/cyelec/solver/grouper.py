@@ -66,7 +66,9 @@ def _build_shared_stair_and_life_safety_circuits(
     defaults = standards.room_templates.circuit_defaults
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
-    method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
+    method: Literal["A", "B", "C", "D", "E", "F"] = (
+        eac_std.ambient_defaults_c.default_installation_method
+    )
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
     circuits: list[CircuitSpec] = []
 

@@ -87,8 +87,26 @@ class _FloorplanCanvas:
 
         if _is_clear(bx, by):
             return bx, by, False
-        for r in (12.0, 20.0, 30.0, 42.0, 56.0, 72.0):
-            for ang in (0.0, 180.0, -90.0, 90.0, -45.0, 45.0, -135.0, 135.0):
+        angles_16 = (
+            0.0,
+            180.0,
+            -90.0,
+            90.0,
+            -45.0,
+            45.0,
+            -135.0,
+            135.0,
+            -22.5,
+            22.5,
+            -67.5,
+            67.5,
+            -112.5,
+            112.5,
+            -157.5,
+            157.5,
+        )
+        for r in (12.0, 20.0, 30.0, 42.0, 56.0, 72.0, 92.0, 115.0, 140.0):
+            for ang in angles_16:
                 ra = math.radians(ang)
                 cx = bx + r * math.cos(ra)
                 cy = by + r * math.sin(ra)
