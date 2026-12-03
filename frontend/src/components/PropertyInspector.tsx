@@ -17,7 +17,11 @@ import {
   type CadOverridesState,
   type CadSelection,
   type CircuitOverrideDraft,
+  type ConductorMaterial,
+  type InstallationMethod,
+  type InsulationType,
   type KnowledgeRoomResponse,
+  type MotorStartingMode,
   type RoomType,
   type SolvePreviewEnvelope,
 } from '../types/cyelec'
@@ -39,7 +43,9 @@ interface PropertyInspectorProps {
   onSetRoomType: (roomId: string, roomType: RoomType | null) => void
   onSetRoomCeiling: (roomId: string, ceilingMm: number | null) => void
   onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
+  onDeleteCircuit?: (circuitId: string) => void
   onReassignDeviceCircuit: (deviceId: string, circuitId: string | null) => void
+  onSetSwitchGroup?: (deviceId: string, group: string | null) => void
   onStartMoveDevice: (deviceId: string) => void
   onDeleteDevice: (deviceId: string) => void
   onApplyOverrides: () => void
@@ -53,8 +59,16 @@ interface PropertyInspectorProps {
   onQuickViewExport: () => void
 }
 
-const STANDARD_BREAKERS = [6, 10, 16, 20, 25, 32, 40, 50, 63]
-const STANDARD_CABLES = [1.5, 2.5, 4, 6, 10, 16, 25]
+const STANDARD_BREAKERS = [6, 10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125]
+const STANDARD_CABLES = [1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95]
+const SWITCH_GROUP_DEVICES = new Set([
+  'luminaire',
+  'pendant_light',
+  'wall_sconce',
+  'mirror_light',
+  'switch',
+  'dimmer_switch',
+])
 
 export function PropertyInspector({
   dict,
@@ -73,7 +87,9 @@ export function PropertyInspector({
   onSetRoomType,
   onSetRoomCeiling,
   onPatchCircuit,
+  onDeleteCircuit,
   onReassignDeviceCircuit,
+  onSetSwitchGroup,
   onStartMoveDevice,
   onDeleteDevice,
   onApplyOverrides,
@@ -301,6 +317,23 @@ export function PropertyInspector({
                     : '—'}
                 </strong>
               </div>
+              {lumen.ugr_estimated !== undefined && lumen.ugr_estimated !== null && (
+                <div className="insp-kv">
+                  <span>UGR</span>
+                  <strong className={`mono ${lumen.ugr_pass === false ? 'txt-err' : 'txt-ok'}`}>
+                    {lumen.ugr_estimated.toFixed(1)}
+                    {lumen.ugr_target ? ` / ${lumen.ugr_target}` : ''}
+                  </strong>
+                </div>
+              )}
+              {lumen.lpd_w_per_m2 !== undefined && lumen.lpd_w_per_m2 !== null && (
+                <div className="insp-kv">
+                  <span>LPD</span>
+                  <strong className={`mono ${lumen.lpd_pass === false ? 'txt-err' : 'txt-ok'}`}>
+                    {lumen.lpd_w_per_m2.toFixed(1)} W/m²
+                  </strong>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -469,6 +502,34 @@ export function PropertyInspector({
               </option>
             ))}
           </select>
+
+          {onSetSwitchGroup && SWITCH_GROUP_DEVICES.has(devType) && (
+            <div style={{ marginTop: '8px' }}>
+              <label className="field-label" htmlFor="inspDeviceSwitchGroup">
+                {isEl ? 'Ομάδα Διακόπτη (a/b/c)' : 'Switch Group (a/b/c)'}
+              </label>
+              <select
+                id="inspDeviceSwitchGroup"
+                className="select mono"
+                value={overrides.switchGroupOverrides[devId] ?? placed?.switch_group ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value
+                  onSetSwitchGroup(devId, val === (placed?.switch_group ?? '') ? null : val || null)
+                }}
+              >
+                <option value="">
+                  {isEl
+                    ? `Αυτόματο (${placed?.switch_group || 'a'})`
+                    : `Auto (${placed?.switch_group || 'a'})`}
+                </option>
+                <option value="a">a</option>
+                <option value="b">b</option>
+                <option value="c">c</option>
+                <option value="a,b">a,b (2-Gang)</option>
+                <option value="a,b,c">a,b,c (3-Gang)</option>
+              </select>
+            </div>
+          )}
 
           <div className="insp-btn-row" style={{ marginTop: '10px' }}>
             <button
@@ -781,6 +842,235 @@ export function PropertyInspector({
               />
             </div>
           </div>
+
+          <div className="row2" style={{ marginTop: '6px' }}>
+            <div>
+              <label className="field-label" htmlFor="inspCircBoard">
+                {isEl ? 'Πίνακας' : 'Board'}
+              </label>
+              <select
+                id="inspCircBoard"
+                className="select mono"
+                value={draft.board_id ?? circ.spec.board_id ?? design.building.db_anchor?.id ?? 'DB1'}
+                onChange={(e) => {
+                  const next = e.target.value
+                  const curBid = circ.spec.board_id ?? design.building.db_anchor?.id ?? 'DB1'
+                  onPatchCircuit(cid, { board_id: next === curBid ? undefined : next })
+                }}
+              >
+                {Array.from(
+                  new Set([
+                    design.building.db_anchor?.id ?? 'DB1',
+                    ...(design.building.sub_boards?.map((b) => b.board_id) ?? []),
+                    ...overrides.customSubBoards.map((b) => b.board_id),
+                    circ.spec.board_id ?? 'DB1',
+                  ]),
+                ).map((bid) => (
+                  <option key={bid} value={bid}>
+                    {bid}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="inspCircLoadW">
+                {isEl ? 'Φορτίο (W)' : 'Load (W)'}
+              </label>
+              <input
+                id="inspCircLoadW"
+                type="number"
+                className="input mono"
+                min={50}
+                step={100}
+                placeholder={String(Math.round(circ.spec.connected_load_w ?? 0))}
+                value={draft.connected_load_w ?? ''}
+                onChange={(e) => {
+                  const v = Number.parseFloat(e.target.value)
+                  onPatchCircuit(cid, {
+                    connected_load_w: Number.isFinite(v) && v > 0 ? v : undefined,
+                  })
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="row2" style={{ marginTop: '6px' }}>
+            <div>
+              <label className="field-label" htmlFor="inspCircMethod">
+                {isEl ? 'Μέθοδος (App. 4)' : 'Method (App. 4)'}
+              </label>
+              <select
+                id="inspCircMethod"
+                className="select"
+                value={draft.installation_method ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    installation_method: (e.target.value || undefined) as
+                      | InstallationMethod
+                      | undefined,
+                  })
+                }
+              >
+                <option value="">
+                  {isEl
+                    ? `Αυτόματο (${circ.spec.installation_method ?? 'B'})`
+                    : `Auto (${circ.spec.installation_method ?? 'B'})`}
+                </option>
+                {(['A', 'B', 'C', 'D', 'E', 'F'] as InstallationMethod[]).map((m) => (
+                  <option key={m} value={m}>
+                    Method {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="inspCircInsulation">
+                {isEl ? 'Μόνωση' : 'Insulation'}
+              </label>
+              <select
+                id="inspCircInsulation"
+                className="select"
+                value={draft.insulation_type ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    insulation_type: (e.target.value || undefined) as InsulationType | undefined,
+                  })
+                }
+              >
+                <option value="">
+                  {isEl
+                    ? `Αυτόματο (${circ.insulation_type ?? 'pvc_70c'})`
+                    : `Auto (${circ.insulation_type ?? 'pvc_70c'})`}
+                </option>
+                <option value="pvc_70c">PVC 70°C</option>
+                <option value="xlpe_90c">XLPE/SWA 90°C</option>
+                <option value="fp_cwz">FP200 CWZ (BS 6387)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="row2" style={{ marginTop: '6px' }}>
+            <div>
+              <label className="field-label" htmlFor="inspCircMaterial">
+                {isEl ? 'Αγωγός' : 'Conductor'}
+              </label>
+              <select
+                id="inspCircMaterial"
+                className="select"
+                value={draft.conductor_material ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    conductor_material: (e.target.value || undefined) as
+                      | ConductorMaterial
+                      | undefined,
+                  })
+                }
+              >
+                <option value="">
+                  {isEl
+                    ? `Αυτόματο (${circ.conductor_material === 'aluminium' ? 'Al' : 'Cu'})`
+                    : `Auto (${circ.conductor_material === 'aluminium' ? 'Al' : 'Cu'})`}
+                </option>
+                <option value="copper">Copper (Cu)</option>
+                <option value="aluminium">Aluminium (Al)</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="inspCircParallel">
+                {isEl ? 'Παράλληλοι' : 'Parallel Runs'}
+              </label>
+              <select
+                id="inspCircParallel"
+                className="select mono"
+                value={draft.parallel_runs ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    parallel_runs: e.target.value ? Number.parseInt(e.target.value, 10) : undefined,
+                  })
+                }
+              >
+                <option value="">
+                  {isEl
+                    ? `Αυτόματο (${circ.parallel_runs ?? 1}×)`
+                    : `Auto (${circ.parallel_runs ?? 1}×)`}
+                </option>
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n}×
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="row2" style={{ marginTop: '6px' }}>
+            <div>
+              <label className="field-label" htmlFor="inspCircMotorStart">
+                {isEl ? 'Εκκίνηση Κινητήρα' : 'Motor Start'}
+              </label>
+              <select
+                id="inspCircMotorStart"
+                className="select"
+                value={draft.motor_starting_mode ?? ''}
+                onChange={(e) =>
+                  onPatchCircuit(cid, {
+                    motor_starting_mode: (e.target.value || undefined) as
+                      | MotorStartingMode
+                      | undefined,
+                  })
+                }
+              >
+                <option value="">
+                  {isEl
+                    ? `Αυτόματο (${circ.spec.motor_starting_mode ?? 'none'})`
+                    : `Auto (${circ.spec.motor_starting_mode ?? 'none'})`}
+                </option>
+                <option value="none">None (1.0×)</option>
+                <option value="dol">DOL (6.0×)</option>
+                <option value="soft_start">Soft-Start (3.0×)</option>
+                <option value="vfd_inverter">VFD / Inverter (1.5×)</option>
+                <option value="vvvf_lift">VVVF Lift (2.0×)</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="inspCircHarmonic">
+                {isEl ? '3η Αρμονική (%)' : '3rd Harmonic (%)'}
+              </label>
+              <input
+                id="inspCircHarmonic"
+                type="number"
+                className="input mono"
+                min={0}
+                max={100}
+                step={5}
+                placeholder={String(circ.spec.harmonic_3rd_pct ?? 0)}
+                value={draft.harmonic_3rd_pct ?? ''}
+                onChange={(e) => {
+                  const v = Number.parseFloat(e.target.value)
+                  onPatchCircuit(cid, {
+                    harmonic_3rd_pct: Number.isFinite(v) && v >= 0 ? Math.min(100, v) : undefined,
+                  })
+                }}
+              />
+            </div>
+          </div>
+
+          {onDeleteCircuit && (
+            <div className="insp-btn-row" style={{ marginTop: '10px' }}>
+              <button
+                id="btnInspDeleteCircuit"
+                type="button"
+                className="btn btn-danger btn-xs"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  onDeleteCircuit(cid)
+                  onSelect({ kind: 'none' })
+                }}
+              >
+                ✕ {isEl ? 'Διαγραφή Κυκλώματος' : 'Delete Circuit'}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="insp-btn-row">

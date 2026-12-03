@@ -25,6 +25,8 @@ import type {
   CadSelection,
   CadTool,
   CircuitOverrideDraft,
+  CustomCircuitDraft,
+  CustomSubBoardDraft,
   CyElecBootstrapConfig,
   EngineeringFormState,
   FloorRowSpec,
@@ -91,6 +93,10 @@ interface ResultsWorkspaceProps {
   onSelectPlaceSymbol: (deviceType: string) => void
   onStartRelocateAnchor: (anchor: AnchorTarget) => void
   onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
+  onAddCustomSubBoard?: (sb: CustomSubBoardDraft) => void
+  onDeleteSubBoard?: (boardId: string) => void
+  onAddCustomCircuit?: (c: CustomCircuitDraft) => void
+  onDeleteCircuit?: (circuitId: string) => void
   onApplyOverrides: () => void
   onResetOverrides: () => void
   onUndo: () => void
@@ -186,6 +192,10 @@ export function ResultsWorkspace({
   onSelectPlaceSymbol,
   onStartRelocateAnchor,
   onPatchCircuit,
+  onAddCustomSubBoard,
+  onDeleteSubBoard,
+  onAddCustomCircuit,
+  onDeleteCircuit,
   onApplyOverrides,
   onResetOverrides,
   onUndo,
@@ -1708,9 +1718,14 @@ export function ResultsWorkspace({
                           data={data}
                           selection={selection}
                           roomTypeOverrides={overrides.roomTypeOverrides}
+                          overrides={overrides}
                           onSelect={onSelect}
                           onJumpToDrawings={() => onActiveTabChange('drawings')}
                           onJumpToSld={() => onActiveTabChange('sld')}
+                          onAddCustomSubBoard={onAddCustomSubBoard}
+                          onDeleteSubBoard={onDeleteSubBoard}
+                          onAddCustomCircuit={onAddCustomCircuit}
+                          onDeleteCircuit={onDeleteCircuit}
                         />
                       ) : (
                         <LayersPalettePanel

@@ -3,12 +3,18 @@ import type {
   AnchorTarget,
   CadOverridesState,
   CircuitOverrideDraft,
+  CustomCircuitDraft,
   CustomDeviceDraft,
+  CustomSubBoardDraft,
   RoomType,
 } from '../types/cyelec'
 
 export const EMPTY_CAD_OVERRIDES: CadOverridesState = {
   circuitOverrides: {},
+  customSubBoards: [],
+  deletedSubBoardIds: [],
+  customCircuits: [],
+  deletedCircuitIds: [],
   roomTypeOverrides: {},
   roomCeilingOverridesMm: {},
   anchorOverrides: {},
@@ -16,6 +22,7 @@ export const EMPTY_CAD_OVERRIDES: CadOverridesState = {
   movedDevicesMm: {},
   deletedDeviceIds: [],
   deviceCircuitOverrides: {},
+  switchGroupOverrides: {},
 }
 
 export interface CadOverridesHistory {
@@ -32,6 +39,10 @@ export const INITIAL_CAD_HISTORY: CadOverridesHistory = {
 
 export type CadOverrideAction =
   | { type: 'PATCH_CIRCUIT'; circuitId: string; patch: Partial<CircuitOverrideDraft> }
+  | { type: 'ADD_CUSTOM_SUB_BOARD'; subBoard: CustomSubBoardDraft }
+  | { type: 'DELETE_SUB_BOARD'; boardId: string }
+  | { type: 'ADD_CUSTOM_CIRCUIT'; circuit: CustomCircuitDraft }
+  | { type: 'DELETE_CIRCUIT'; circuitId: string }
   | { type: 'SET_ROOM_TYPE'; roomId: string; roomType: RoomType | null }
   | { type: 'SET_ROOM_CEILING'; roomId: string; ceilingMm: number | null }
   | { type: 'SET_ANCHOR'; anchor: AnchorTarget; coords: [number, number] }
@@ -39,6 +50,7 @@ export type CadOverrideAction =
   | { type: 'MOVE_DEVICE'; deviceId: string; coords: [number, number] }
   | { type: 'DELETE_DEVICE'; deviceId: string }
   | { type: 'REASSIGN_DEVICE_CIRCUIT'; deviceId: string; circuitId: string | null }
+  | { type: 'SET_SWITCH_GROUP'; deviceId: string; switchGroup: string | null }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'RESET_ALL' }
@@ -55,6 +67,14 @@ function pushHistory(state: CadOverridesHistory, nextPresent: CadOverridesState)
 
 function cleanCircuitDraft(draft: CircuitOverrideDraft): CircuitOverrideDraft | null {
   const out: CircuitOverrideDraft = {}
+  if (draft.board_id?.trim()) out.board_id = draft.board_id.trim()
+  if (draft.description?.trim()) out.description = draft.description.trim()
+  if (draft.connected_load_w !== undefined && draft.connected_load_w > 0) {
+    out.connected_load_w = draft.connected_load_w
+  }
+  if (draft.power_factor !== undefined && draft.power_factor > 0.1 && draft.power_factor <= 1.0) {
+    out.power_factor = draft.power_factor
+  }
   if (draft.phase) out.phase = draft.phase
   if (draft.grouping_count !== undefined && draft.grouping_count >= 1) {
     out.grouping_count = Math.round(draft.grouping_count)
@@ -65,6 +85,20 @@ function cleanCircuitDraft(draft: CircuitOverrideDraft): CircuitOverrideDraft | 
   if (draft.breaker_curve) out.breaker_curve = draft.breaker_curve
   if (draft.cable_mm2 !== undefined && draft.cable_mm2 > 0) out.cable_mm2 = draft.cable_mm2
   if (draft.length_m !== undefined && draft.length_m > 0) out.length_m = draft.length_m
+  if (draft.installation_method) out.installation_method = draft.installation_method
+  if (draft.insulation_type) out.insulation_type = draft.insulation_type
+  if (draft.conductor_material) out.conductor_material = draft.conductor_material
+  if (draft.parallel_runs !== undefined && draft.parallel_runs >= 1 && draft.parallel_runs <= 4) {
+    out.parallel_runs = Math.round(draft.parallel_runs)
+  }
+  if (draft.motor_starting_mode) out.motor_starting_mode = draft.motor_starting_mode
+  if (
+    draft.harmonic_3rd_pct !== undefined &&
+    draft.harmonic_3rd_pct >= 0 &&
+    draft.harmonic_3rd_pct <= 100
+  ) {
+    out.harmonic_3rd_pct = draft.harmonic_3rd_pct
+  }
   return Object.keys(out).length > 0 ? out : null
 }
 
@@ -108,6 +142,59 @@ export function cadOverridesReducer(
       if (cleaned) nextMap[action.circuitId] = cleaned
       else delete nextMap[action.circuitId]
       return pushHistory(state, { ...cur, circuitOverrides: nextMap })
+    }
+    case 'ADD_CUSTOM_SUB_BOARD': {
+      const bid = action.subBoard.board_id.trim()
+      if (!bid || cur.customSubBoards.some((b) => b.board_id === bid)) return state
+      return pushHistory(state, {
+        ...cur,
+        customSubBoards: [...cur.customSubBoards, { ...action.subBoard, board_id: bid }],
+        deletedSubBoardIds: cur.deletedSubBoardIds.filter((id) => id !== bid),
+      })
+    }
+    case 'DELETE_SUB_BOARD': {
+      const isCustom = cur.customSubBoards.some((b) => b.board_id === action.boardId)
+      if (isCustom) {
+        return pushHistory(state, {
+          ...cur,
+          customSubBoards: cur.customSubBoards.filter((b) => b.board_id !== action.boardId),
+          customCircuits: cur.customCircuits.filter((c) => c.board_id !== action.boardId),
+        })
+      }
+      if (cur.deletedSubBoardIds.includes(action.boardId)) return state
+      return pushHistory(state, {
+        ...cur,
+        deletedSubBoardIds: [...cur.deletedSubBoardIds, action.boardId],
+      })
+    }
+    case 'ADD_CUSTOM_CIRCUIT': {
+      const cid = action.circuit.circuit_id.trim()
+      if (!cid || cur.customCircuits.some((c) => c.circuit_id === cid)) return state
+      return pushHistory(state, {
+        ...cur,
+        customCircuits: [...cur.customCircuits, { ...action.circuit, circuit_id: cid }],
+        deletedCircuitIds: cur.deletedCircuitIds.filter((id) => id !== cid),
+      })
+    }
+    case 'DELETE_CIRCUIT': {
+      const isCustom = cur.customCircuits.some((c) => c.circuit_id === action.circuitId)
+      if (isCustom) {
+        const nextMap = { ...cur.circuitOverrides }
+        delete nextMap[action.circuitId]
+        return pushHistory(state, {
+          ...cur,
+          customCircuits: cur.customCircuits.filter((c) => c.circuit_id !== action.circuitId),
+          circuitOverrides: nextMap,
+        })
+      }
+      if (cur.deletedCircuitIds.includes(action.circuitId)) return state
+      const nextMap = { ...cur.circuitOverrides }
+      delete nextMap[action.circuitId]
+      return pushHistory(state, {
+        ...cur,
+        circuitOverrides: nextMap,
+        deletedCircuitIds: [...cur.deletedCircuitIds, action.circuitId],
+      })
     }
     case 'SET_ROOM_TYPE': {
       const nextMap = { ...cur.roomTypeOverrides }
@@ -158,10 +245,13 @@ export function cadOverridesReducer(
       if (isCustom) {
         const nextReassign = { ...cur.deviceCircuitOverrides }
         delete nextReassign[action.deviceId]
+        const nextSw = { ...cur.switchGroupOverrides }
+        delete nextSw[action.deviceId]
         return pushHistory(state, {
           ...cur,
           customDevices: cur.customDevices.filter((d) => d.device_id !== action.deviceId),
           deviceCircuitOverrides: nextReassign,
+          switchGroupOverrides: nextSw,
         })
       }
       if (cur.deletedDeviceIds.includes(action.deviceId)) return state
@@ -169,10 +259,13 @@ export function cadOverridesReducer(
       delete nextMoved[action.deviceId]
       const nextReassign = { ...cur.deviceCircuitOverrides }
       delete nextReassign[action.deviceId]
+      const nextSw = { ...cur.switchGroupOverrides }
+      delete nextSw[action.deviceId]
       return pushHistory(state, {
         ...cur,
         movedDevicesMm: nextMoved,
         deviceCircuitOverrides: nextReassign,
+        switchGroupOverrides: nextSw,
         deletedDeviceIds: [...cur.deletedDeviceIds, action.deviceId],
       })
     }
@@ -181,6 +274,12 @@ export function cadOverridesReducer(
       if (!action.circuitId) delete nextMap[action.deviceId]
       else nextMap[action.deviceId] = action.circuitId
       return pushHistory(state, { ...cur, deviceCircuitOverrides: nextMap })
+    }
+    case 'SET_SWITCH_GROUP': {
+      const nextMap = { ...cur.switchGroupOverrides }
+      if (!action.switchGroup?.trim()) delete nextMap[action.deviceId]
+      else nextMap[action.deviceId] = action.switchGroup.trim()
+      return pushHistory(state, { ...cur, switchGroupOverrides: nextMap })
     }
   }
 }
@@ -192,13 +291,18 @@ export function countPendingOverrides(ov: CadOverridesState): number {
   }
   return (
     circuitEdits +
+    ov.customSubBoards.length +
+    ov.deletedSubBoardIds.length +
+    ov.customCircuits.length +
+    ov.deletedCircuitIds.length +
     Object.keys(ov.roomTypeOverrides).length +
     Object.keys(ov.roomCeilingOverridesMm).length +
     Object.keys(ov.anchorOverrides).length +
     ov.customDevices.length +
     Object.keys(ov.movedDevicesMm).length +
     ov.deletedDeviceIds.length +
-    Object.keys(ov.deviceCircuitOverrides).length
+    Object.keys(ov.deviceCircuitOverrides).length +
+    Object.keys(ov.switchGroupOverrides).length
   )
 }
 
@@ -222,6 +326,22 @@ export function useCadOverrides() {
   const patchCircuit = useCallback(
     (circuitId: string, patch: Partial<CircuitOverrideDraft>) =>
       dispatch({ type: 'PATCH_CIRCUIT', circuitId, patch }),
+    [],
+  )
+  const addCustomSubBoard = useCallback(
+    (subBoard: CustomSubBoardDraft) => dispatch({ type: 'ADD_CUSTOM_SUB_BOARD', subBoard }),
+    [],
+  )
+  const deleteSubBoard = useCallback(
+    (boardId: string) => dispatch({ type: 'DELETE_SUB_BOARD', boardId }),
+    [],
+  )
+  const addCustomCircuit = useCallback(
+    (circuit: CustomCircuitDraft) => dispatch({ type: 'ADD_CUSTOM_CIRCUIT', circuit }),
+    [],
+  )
+  const deleteCircuit = useCallback(
+    (circuitId: string) => dispatch({ type: 'DELETE_CIRCUIT', circuitId }),
     [],
   )
   const setRoomType = useCallback(
@@ -257,6 +377,11 @@ export function useCadOverrides() {
       dispatch({ type: 'REASSIGN_DEVICE_CIRCUIT', deviceId, circuitId }),
     [],
   )
+  const setSwitchGroup = useCallback(
+    (deviceId: string, switchGroup: string | null) =>
+      dispatch({ type: 'SET_SWITCH_GROUP', deviceId, switchGroup }),
+    [],
+  )
   const undo = useCallback(() => dispatch({ type: 'UNDO' }), [])
   const redo = useCallback(() => dispatch({ type: 'REDO' }), [])
   const resetAll = useCallback(() => dispatch({ type: 'RESET_ALL' }), [])
@@ -275,6 +400,10 @@ export function useCadOverrides() {
       canRedo,
       pendingCount,
       patchCircuit,
+      addCustomSubBoard,
+      deleteSubBoard,
+      addCustomCircuit,
+      deleteCircuit,
       setRoomType,
       setRoomCeiling,
       setAnchor,
@@ -282,6 +411,7 @@ export function useCadOverrides() {
       moveDevice,
       deleteDevice,
       reassignDeviceCircuit,
+      setSwitchGroup,
       undo,
       redo,
       resetAll,
@@ -292,6 +422,10 @@ export function useCadOverrides() {
       canRedo,
       pendingCount,
       patchCircuit,
+      addCustomSubBoard,
+      deleteSubBoard,
+      addCustomCircuit,
+      deleteCircuit,
       setRoomType,
       setRoomCeiling,
       setAnchor,
@@ -299,6 +433,7 @@ export function useCadOverrides() {
       moveDevice,
       deleteDevice,
       reassignDeviceCircuit,
+      setSwitchGroup,
       undo,
       redo,
       resetAll,

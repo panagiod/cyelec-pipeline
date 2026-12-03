@@ -111,6 +111,10 @@ class CircuitOverride(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     circuit_id: str
+    board_id: str | None = Field(default=None, min_length=1, max_length=32)
+    description: str | None = Field(default=None, min_length=1, max_length=160)
+    connected_load_w: float | None = Field(default=None, gt=0.0, le=500000.0)
+    power_factor: float | None = Field(default=None, gt=0.1, le=1.0)
     phase: PhaseAssignment | None = None
     breaker_in_a: int | None = Field(default=None, gt=0)
     breaker_curve: BreakerCurve | None = None
@@ -515,6 +519,54 @@ class CustomDeviceSpec(BaseModel):
     label: str | None = Field(default=None, max_length=120)
 
 
+class CustomSubBoardSpec(BaseModel):
+    """Engineer-created sub-distribution board added to the editable distribution tree."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    board_id: str = Field(min_length=1, max_length=32)
+    floor: str = Field(default="GF", min_length=1, max_length=16)
+    parent_board_id: str = Field(default="MDB", min_length=1, max_length=32)
+    submain_length_m: float = Field(default=12.0, gt=0.0, le=300.0)
+    is_three_phase: bool = True
+    installation_method: Literal["A", "B", "C", "D", "E", "F"] = "C"
+    conductor_material: Literal["copper", "aluminium"] = "copper"
+    ambient_temp_c: int = Field(default=40, ge=10, le=70)
+    independent_eac_meter: bool = False
+    eac_meter_id: str | None = Field(default=None, max_length=32)
+
+
+class CustomCircuitSpec(BaseModel):
+    """Engineer-created custom electrical circuit / load added to any board in the tree."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    circuit_id: str = Field(min_length=1, max_length=32)
+    board_id: str = Field(default="DB1", min_length=1, max_length=32)
+    description: str = Field(min_length=1, max_length=160)
+    category: CircuitCategory = CircuitCategory.OTHER
+    topology: CircuitTopology = CircuitTopology.RADIAL
+    connected_load_w: float = Field(gt=0.0, le=500000.0)
+    diversity_factor: float = Field(default=1.0, gt=0.0, le=1.0)
+    power_factor: float = Field(default=0.95, gt=0.1, le=1.0)
+    is_three_phase: bool = False
+    length_m: float = Field(default=20.0, gt=0.0, le=500.0)
+    installation_method: Literal["A", "B", "C", "D", "E", "F"] = "B"
+    insulation_type: Literal["pvc_70c", "xlpe_90c", "fp_cwz"] = "pvc_70c"
+    conductor_material: Literal["copper", "aluminium"] = "copper"
+    parallel_runs: int = Field(default=1, ge=1, le=4)
+    motor_starting_mode: Literal["none", "dol", "soft_start", "vfd_inverter", "vvvf_lift"] = "none"
+    harmonic_3rd_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    preferred_curve: BreakerCurve = BreakerCurve.B
+    min_breaker_in_a: int | None = Field(default=None, gt=0)
+    min_cable_mm2: float = Field(default=2.5, gt=0.0)
+    rcd_protected: bool = True
+    rcd_idn_ma: int | None = Field(default=30, gt=0)
+    vd_limit_pct: float = Field(default=5.0, gt=0.0, le=10.0)
+    fixed_phase: PhaseAssignment | None = None
+    room_ids: list[str] = Field(default_factory=list)
+
+
 class DesignOverrides(BaseModel):
     """Structured stateless engineer overrides accepted by every pipeline run."""
 
@@ -528,6 +580,10 @@ class DesignOverrides(BaseModel):
     prospective_fault_current_ka: float | None = Field(default=None, gt=0.0)
     min_supply_headroom_pct: float = Field(default=0.0, ge=0.0, le=50.0)
     min_main_breaker_a: int | None = Field(default=None, ge=30, le=400)
+    custom_sub_boards: list[CustomSubBoardSpec] = Field(default_factory=list)
+    deleted_sub_board_ids: list[str] = Field(default_factory=list)
+    custom_circuits: list[CustomCircuitSpec] = Field(default_factory=list)
+    deleted_circuit_ids: list[str] = Field(default_factory=list)
     circuit_overrides: dict[str, CircuitOverride] = Field(default_factory=dict)
     room_type_overrides: dict[str, RoomType] = Field(default_factory=dict)
     room_ceiling_overrides_mm: dict[str, float] = Field(default_factory=dict)
@@ -535,6 +591,7 @@ class DesignOverrides(BaseModel):
     moved_devices_mm: dict[str, Point2D] = Field(default_factory=dict)
     deleted_device_ids: list[str] = Field(default_factory=list)
     device_circuit_overrides: dict[str, str] = Field(default_factory=dict)
+    switch_group_overrides: dict[str, str] = Field(default_factory=dict)
     db_location_override_mm: Point2D | None = None
     meter_location_override_mm: Point2D | None = None
     earth_pit_location_override_mm: Point2D | None = None

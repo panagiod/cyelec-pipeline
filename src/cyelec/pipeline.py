@@ -82,6 +82,11 @@ from cyelec.solver.residential_engineering import (
     compute_room_lumen_checks,
 )
 from cyelec.solver.submain import finalize_submain_cumulative_vd, solve_submain
+from cyelec.solver.tree_overrides import (
+    apply_circuit_tree_overrides,
+    apply_sub_board_overrides,
+    apply_switch_group_overrides,
+)
 from cyelec.spatial.placement import build_switch_legs, place_electrical_devices
 from cyelec.spatial.router import route_circuits
 from cyelec.spatial.wet_zones import compute_building_wet_zones
@@ -359,13 +364,21 @@ def run_phase1_pipeline(
     if ev_kw != building.ev_charger_kw:
         b_updates["ev_charger_kw"] = ev_kw
     effective_building = building.model_copy(update=b_updates) if b_updates else building
-
-    # 1. Deterministic circuit grouping (reusing Phase 2 specs when precomputed)
-    raw_specs = (
-        precomputed_specs
-        if precomputed_specs is not None
-        else generate_circuits(effective_building, standards, overrides=overrides)
-    )
+    tree_flags: list[ReviewFlag] = []
+    if precomputed_specs is None:
+        raw_specs = generate_circuits(effective_building, standards, overrides=overrides)
+        effective_building, sb_flags = apply_sub_board_overrides(effective_building, overrides)
+        tree_flags.extend(sb_flags)
+        raw_specs, c_flags = apply_circuit_tree_overrides(
+            effective_building,
+            raw_specs,
+            overrides,
+            u0_v=eac_rules.system_nominal.u0_v,
+            ul_v=eac_rules.system_nominal.ul_v,
+        )
+        tree_flags.extend(c_flags)
+    else:
+        raw_specs = precomputed_specs
     if routed_lengths_m:
         raw_specs = [
             spec.model_copy(update={"length_m": routed_lengths_m[spec.circuit_id]})
@@ -652,7 +665,7 @@ def run_phase1_pipeline(
         result = result.model_copy(update={"power_source_design": power_source_design})
     din_rail_boards = compute_din_rail_layouts(result)
     selectivity_analysis, sel_flags = evaluate_fault_and_selectivity(result)
-    all_flags = [*result.review_flags, *ps_flags, *sel_flags]
+    all_flags = [*tree_flags, *result.review_flags, *ps_flags, *sel_flags]
     result = result.model_copy(
         update={
             "din_rail_boards": din_rail_boards,
@@ -997,6 +1010,8 @@ def _apply_device_overrides(
             )
         )
 
+    out, sw_flags = apply_switch_group_overrides(out, overrides)
+    flags.extend(sw_flags)
     return out, explicit_circuit_map, flags
 
 
@@ -1143,6 +1158,26 @@ def run_phase2_pipeline(
         if not did_split:
             break
         spatial_flags.extend(split_flags)
+        bound_devices, routed_circuits, routing_flags = route_circuits(
+            building,
+            specs,
+            placed_devices,
+            explicit_circuit_map=explicit_circuit_map or None,
+        )
+        routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
+
+    # 4.1 Apply editable distribution tree overrides (custom sub-boards, custom/deleted circuits)
+    building, sb_flags = apply_sub_board_overrides(building, overrides)
+    spatial_flags.extend(sb_flags)
+    specs, tree_flags = apply_circuit_tree_overrides(
+        building,
+        specs,
+        overrides,
+        u0_v=standards.eac_rules.system_nominal.u0_v,
+        ul_v=standards.eac_rules.system_nominal.ul_v,
+    )
+    if sb_flags or tree_flags:
+        spatial_flags.extend(tree_flags)
         bound_devices, routed_circuits, routing_flags = route_circuits(
             building,
             specs,

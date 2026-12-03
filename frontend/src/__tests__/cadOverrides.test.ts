@@ -126,6 +126,81 @@ describe('cadOverridesReducer & Undo/Redo history', () => {
       },
     })
   })
+  it('supports custom sub-boards, custom/deleted circuits, extended BS 7671 overrides & switch groups', () => {
+    let h = INITIAL_CAD_HISTORY
+    h = cadOverridesReducer(h, {
+      type: 'ADD_CUSTOM_SUB_BOARD',
+      subBoard: {
+        board_id: 'SDB-SPA',
+        floor: 'GF',
+        parent_board_id: 'DB1',
+        submain_length_m: 18,
+        is_three_phase: true,
+        installation_method: 'D',
+        conductor_material: 'copper',
+      },
+    })
+    h = cadOverridesReducer(h, {
+      type: 'ADD_CUSTOM_CIRCUIT',
+      circuit: {
+        circuit_id: 'C-SPA1',
+        board_id: 'SDB-SPA',
+        description: 'Outdoor Spa 3P',
+        category: 'other',
+        topology: 'radial',
+        connected_load_w: 7200,
+        diversity_factor: 1.0,
+        power_factor: 0.92,
+        is_three_phase: true,
+        length_m: 22,
+        installation_method: 'D',
+        insulation_type: 'xlpe_90c',
+        conductor_material: 'copper',
+        parallel_runs: 1,
+        motor_starting_mode: 'soft_start',
+        harmonic_3rd_pct: 0,
+        preferred_curve: 'C',
+        rcd_protected: true,
+        rcd_idn_ma: 30,
+      },
+    })
+    h = cadOverridesReducer(h, { type: 'DELETE_CIRCUIT', circuitId: 'C14' })
+    h = cadOverridesReducer(h, {
+      type: 'PATCH_CIRCUIT',
+      circuitId: 'C1',
+      patch: {
+        board_id: 'SDB-SPA',
+        installation_method: 'E',
+        insulation_type: 'fp_cwz',
+        conductor_material: 'aluminium',
+        parallel_runs: 2,
+        motor_starting_mode: 'vfd_inverter',
+        harmonic_3rd_pct: 25,
+      },
+    })
+    h = cadOverridesReducer(h, { type: 'SET_SWITCH_GROUP', deviceId: 'DEV-L1', switchGroup: 'c' })
+
+    const payload = buildOverridesPayload(sampleForm(), h.present)
+    expect(payload.custom_sub_boards).toHaveLength(1)
+    expect(payload.custom_circuits).toHaveLength(1)
+    expect(payload.deleted_circuit_ids).toEqual(['C14'])
+    expect(payload.switch_group_overrides).toEqual({ 'DEV-L1': 'c' })
+    expect((payload.circuit_overrides as Record<string, Record<string, unknown>>).C1).toMatchObject(
+      {
+        board_id: 'SDB-SPA',
+        installation_method: 'E',
+        insulation_type: 'fp_cwz',
+        conductor_material: 'aluminium',
+        parallel_runs: 2,
+        motor_starting_mode: 'vfd_inverter',
+        harmonic_3rd_pct: 25,
+      },
+    )
+
+    // Undo switch group change & verify
+    h = cadOverridesReducer(h, { type: 'UNDO' })
+    expect(h.present.switchGroupOverrides['DEV-L1']).toBeUndefined()
+  })
 })
 
 describe('measureDistanceMm ruler geometry', () => {

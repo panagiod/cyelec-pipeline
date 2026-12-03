@@ -365,6 +365,10 @@ def _apply_circuit_override(
         return spec
 
     updates: dict[str, object] = {}
+    if override.board_id is not None:
+        updates["board_id"] = override.board_id.strip()
+    if override.description is not None:
+        updates["description"] = override.description.strip()
     if override.phase is not None:
         updates["fixed_phase"] = override.phase
     if override.breaker_curve is not None:
@@ -397,16 +401,33 @@ def _apply_circuit_override(
         updates["rcd_protected"] = override.rcd_protected
     if override.rcd_idn_ma is not None:
         updates["rcd_idn_ma"] = override.rcd_idn_ma
-    if override.diversity_factor is not None:
-        diversified_w = spec.connected_load_w * override.diversity_factor
-        denom = (
-            math.sqrt(3.0) * spec.nominal_voltage_v * spec.power_factor
-            if spec.is_three_phase
-            else spec.nominal_voltage_v * spec.power_factor
+    if (
+        override.connected_load_w is not None
+        or override.diversity_factor is not None
+        or override.power_factor is not None
+    ):
+        conn_w = (
+            override.connected_load_w
+            if override.connected_load_w is not None
+            else spec.connected_load_w
         )
-        updates["diversity_factor"] = override.diversity_factor
+        div_f = (
+            override.diversity_factor
+            if override.diversity_factor is not None
+            else spec.diversity_factor
+        )
+        pf = override.power_factor if override.power_factor is not None else spec.power_factor
+        diversified_w = round(conn_w * div_f, 2)
+        denom = (
+            math.sqrt(3.0) * spec.nominal_voltage_v * pf
+            if spec.is_three_phase
+            else spec.nominal_voltage_v * pf
+        )
+        updates["connected_load_w"] = conn_w
+        updates["diversity_factor"] = div_f
+        updates["power_factor"] = pf
         updates["diversified_load_w"] = diversified_w
-        updates["design_current_ib_a"] = diversified_w / denom
+        updates["design_current_ib_a"] = round(diversified_w / denom, 2)
 
     if not updates:
         return spec

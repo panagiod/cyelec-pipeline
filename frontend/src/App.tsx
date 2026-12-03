@@ -1501,6 +1501,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onFormChange={updateFormField}
           onOpenFullscreen={(title, svg) => setFsModal({ title, svg })}
           onSearchKnowledge={handleSearchKnowledge}
+          onAddCustomSubBoard={cad.addCustomSubBoard}
+          onDeleteSubBoard={cad.deleteSubBoard}
+          onAddCustomCircuit={cad.addCustomCircuit}
+          onDeleteCircuit={cad.deleteCircuit}
           onStatus={(msg, tone) => setStatus({ msg, tone })}
         />
 
@@ -1523,7 +1527,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               onSetRoomType={cad.setRoomType}
               onSetRoomCeiling={cad.setRoomCeiling}
               onPatchCircuit={cad.patchCircuit}
+              onDeleteCircuit={cad.deleteCircuit}
               onReassignDeviceCircuit={cad.reassignDeviceCircuit}
+              onSetSwitchGroup={cad.setSwitchGroup}
               onStartMoveDevice={(devId) => {
                 setRelocateMode(false)
                 setSelection({ kind: 'device', deviceId: devId })

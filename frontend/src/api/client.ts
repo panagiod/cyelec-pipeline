@@ -82,11 +82,29 @@ export function buildOverridesPayload(
       entry.breaker_in_a = draft.breaker_in_a
     }
     if (draft.breaker_curve) entry.breaker_curve = draft.breaker_curve
+    if (draft.board_id?.trim()) entry.board_id = draft.board_id.trim()
+    if (draft.description?.trim()) entry.description = draft.description.trim()
+    if (draft.connected_load_w !== undefined && draft.connected_load_w > 0) {
+      entry.connected_load_w = draft.connected_load_w
+    }
+    if (draft.power_factor !== undefined && draft.power_factor > 0.1 && draft.power_factor <= 1.0) {
+      entry.power_factor = draft.power_factor
+    }
     if (draft.cable_mm2 !== undefined && draft.cable_mm2 > 0) {
       entry.cable_mm2 = draft.cable_mm2
     }
     if (draft.length_m !== undefined && draft.length_m > 0) {
       entry.length_m = draft.length_m
+    }
+    if (draft.installation_method) entry.installation_method = draft.installation_method
+    if (draft.insulation_type) entry.insulation_type = draft.insulation_type
+    if (draft.conductor_material) entry.conductor_material = draft.conductor_material
+    if (draft.parallel_runs !== undefined && draft.parallel_runs >= 1 && draft.parallel_runs <= 4) {
+      entry.parallel_runs = Math.round(draft.parallel_runs)
+    }
+    if (draft.motor_starting_mode) entry.motor_starting_mode = draft.motor_starting_mode
+    if (draft.harmonic_3rd_pct !== undefined && draft.harmonic_3rd_pct >= 0) {
+      entry.harmonic_3rd_pct = draft.harmonic_3rd_pct
     }
     if (Object.keys(entry).length > 1) {
       circuitOverrides[cid] = entry
@@ -114,6 +132,10 @@ export function buildOverridesPayload(
     drawing_scale: form.drawingScale,
     apply_corridor_grouping: form.applyCorridorCg,
     tender_boq_blank_rates: form.tenderBlankRates,
+    custom_sub_boards: cadOverrides.customSubBoards,
+    deleted_sub_board_ids: cadOverrides.deletedSubBoardIds,
+    custom_circuits: cadOverrides.customCircuits,
+    deleted_circuit_ids: cadOverrides.deletedCircuitIds,
     circuit_overrides: circuitOverrides,
     room_type_overrides: cadOverrides.roomTypeOverrides,
     room_ceiling_overrides_mm: cadOverrides.roomCeilingOverridesMm,
@@ -121,6 +143,7 @@ export function buildOverridesPayload(
     moved_devices_mm: movedDevicesMm,
     deleted_device_ids: cadOverrides.deletedDeviceIds,
     device_circuit_overrides: cadOverrides.deviceCircuitOverrides,
+    switch_group_overrides: cadOverrides.switchGroupOverrides,
     boq_rate_overrides: {
       vat_rate: form.vatRate,
     },

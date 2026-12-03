@@ -270,6 +270,11 @@ export interface BuildingRoom {
   is_outdoor?: boolean
 }
 
+export type InstallationMethod = 'A' | 'B' | 'C' | 'D' | 'E' | 'F'
+export type InsulationType = 'pvc_70c' | 'xlpe_90c' | 'fp_cwz'
+export type ConductorMaterial = 'copper' | 'aluminium'
+export type MotorStartingMode = 'none' | 'dol' | 'soft_start' | 'vfd_inverter' | 'vvvf_lift'
+
 export interface PlacedDeviceModel {
   device_id: string
   room_id: string
@@ -279,6 +284,8 @@ export interface PlacedDeviceModel {
   mounting_height_mm: number
   ip_rating: string
   circuit_id?: string | null
+  switch_group?: string | null
+  switch_type?: string | null
   luminaire_wattage_w?: number | null
   luminaire_fixture_type?: string | null
   lumens?: number | null
@@ -295,8 +302,15 @@ export interface CircuitResult {
     connected_load_w?: number
     diversified_load_w?: number
     diversity_factor?: number
+    power_factor?: number
     design_current_ib_a: number
     length_m: number
+    installation_method?: InstallationMethod
+    insulation_type?: InsulationType
+    conductor_material?: ConductorMaterial
+    parallel_runs?: number
+    motor_starting_mode?: MotorStartingMode
+    harmonic_3rd_pct?: number
     grouping_count: number
     ambient_temp_c?: number
     vd_limit_pct?: number
@@ -312,9 +326,16 @@ export interface CircuitResult {
   vendor_catalog_ref?: string
   cable_mm2: number
   cpc_mm2: number
+  conductor_material?: ConductorMaterial
+  insulation_type?: InsulationType
+  parallel_runs?: number
+  cable_spec_label?: string
   ca?: number
   cg?: number
   ci?: number
+  cs?: number
+  ch_harmonic?: number
+  neutral_sizing_governing?: boolean
   effective_derating?: number
   it_tabulated_a?: number
   iz_derated_a: number
@@ -324,6 +345,8 @@ export interface CircuitResult {
   voltage_drop_v?: number
   voltage_drop_pct: number
   voltage_drop_pass?: boolean
+  starting_vd_pct?: number | null
+  starting_vd_pass?: boolean
   r1_plus_r2_ohm?: number
   zs_ohm?: number
   zs_max_ohm?: number
@@ -363,6 +386,7 @@ export interface DinRailBoardSummary {
   floor: string
   board_role?: string
   parent_board_id?: string | null
+  eac_meter_id?: string | null
   total_modules_used: number
   total_modules_capacity: number
   spare_pct: number
@@ -381,6 +405,13 @@ export interface RoomLumenCheckModel {
   min_lux?: number | null
   uniformity_u0?: number | null
   u0_target?: number
+  ugr_estimated?: number | null
+  ugr_target?: number | null
+  ugr_pass?: boolean
+  lpd_w_per_m2?: number | null
+  lpd_target_w_per_m2?: number | null
+  lpd_pass?: boolean
+  polar_profile_name?: string
   luminaire_count: number
   compliant: boolean
 }
@@ -459,12 +490,54 @@ export type AnchorTarget = 'db' | 'meter' | 'earth' | 'telecom'
 export type AnchorOverrides = Partial<Record<AnchorTarget, [number, number]>>
 
 export interface CircuitOverrideDraft {
+  board_id?: string
+  description?: string
+  connected_load_w?: number
+  power_factor?: number
   phase?: 'L1' | 'L2' | 'L3' | '3P'
   grouping_count?: number
   breaker_in_a?: number
   breaker_curve?: 'B' | 'C' | 'D'
   cable_mm2?: number
   length_m?: number
+  installation_method?: InstallationMethod
+  insulation_type?: InsulationType
+  conductor_material?: ConductorMaterial
+  parallel_runs?: number
+  motor_starting_mode?: MotorStartingMode
+  harmonic_3rd_pct?: number
+}
+
+export interface CustomSubBoardDraft {
+  board_id: string
+  floor: string
+  parent_board_id: string
+  submain_length_m: number
+  is_three_phase: boolean
+  installation_method: InstallationMethod
+  conductor_material: ConductorMaterial
+}
+
+export interface CustomCircuitDraft {
+  circuit_id: string
+  board_id: string
+  description: string
+  category: string
+  topology: 'radial' | 'ring_final'
+  connected_load_w: number
+  diversity_factor: number
+  power_factor: number
+  is_three_phase: boolean
+  length_m: number
+  installation_method: InstallationMethod
+  insulation_type: InsulationType
+  conductor_material: ConductorMaterial
+  parallel_runs: number
+  motor_starting_mode: MotorStartingMode
+  harmonic_3rd_pct: number
+  preferred_curve: 'B' | 'C' | 'D'
+  rcd_protected: boolean
+  rcd_idn_ma: number | null
 }
 
 export interface CustomDeviceDraft {
@@ -481,6 +554,10 @@ export interface CustomDeviceDraft {
 
 export interface CadOverridesState {
   circuitOverrides: Record<string, CircuitOverrideDraft>
+  customSubBoards: CustomSubBoardDraft[]
+  deletedSubBoardIds: string[]
+  customCircuits: CustomCircuitDraft[]
+  deletedCircuitIds: string[]
   roomTypeOverrides: Record<string, RoomType>
   roomCeilingOverridesMm: Record<string, number>
   anchorOverrides: AnchorOverrides
@@ -488,6 +565,7 @@ export interface CadOverridesState {
   movedDevicesMm: Record<string, [number, number]>
   deletedDeviceIds: string[]
   deviceCircuitOverrides: Record<string, string>
+  switchGroupOverrides: Record<string, string>
 }
 
 export type CadSelection =

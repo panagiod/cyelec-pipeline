@@ -554,7 +554,11 @@ def split_oversized_routed_circuits(
     tmpl_std = standards.room_templates
     defaults = tmpl_std.circuit_defaults
     u0 = standards.eac_rules.system_nominal.u0_v
-    protected_ids = set(overrides.circuit_overrides.keys()) if overrides is not None else set()
+    protected_ids: set[str] = set()
+    if overrides is not None:
+        protected_ids.update(overrides.circuit_overrides.keys())
+        protected_ids.update(c.circuit_id.strip() for c in overrides.custom_circuits)
+        protected_ids.update(cid.strip() for cid in overrides.deleted_circuit_ids)
 
     new_specs: list[CircuitSpec] = []
     flags: list[ReviewFlag] = []
@@ -648,28 +652,24 @@ def split_oversized_routed_circuits(
     if not did_split:
         return specs, [], False
 
-    # Deterministically renumber C1..CN unless user supplied circuit overrides
-    if not protected_ids:
-        renumbered = [
-            s.model_copy(update={"circuit_id": f"C{idx}"})
-            for idx, s in enumerate(new_specs, start=1)
-        ]
-        return renumbered, flags, True
-
-    used_ids: set[str] = set()
-    next_num = len(new_specs) + 1
-    out: list[CircuitSpec] = []
+    # Deterministically renumber auto-generated circuits C1..CN consistently across runs
+    # (preserving engineer-defined custom_circuits IDs verbatim).
+    custom_ids = (
+        {c.circuit_id.strip() for c in overrides.custom_circuits if c.circuit_id.strip()}
+        if overrides is not None
+        else set()
+    )
+    next_idx = 1
+    renumbered: list[CircuitSpec] = []
     for s in new_specs:
-        if s.circuit_id not in used_ids:
-            used_ids.add(s.circuit_id)
-            out.append(s)
-        else:
-            while f"C{next_num}" in used_ids or f"C{next_num}" in protected_ids:
-                next_num += 1
-            cid = f"C{next_num}"
-            used_ids.add(cid)
-            out.append(s.model_copy(update={"circuit_id": cid}))
-    return out, flags, True
+        if s.circuit_id in custom_ids:
+            renumbered.append(s)
+            continue
+        while f"C{next_idx}" in custom_ids:
+            next_idx += 1
+        renumbered.append(s.model_copy(update={"circuit_id": f"C{next_idx}"}))
+        next_idx += 1
+    return renumbered, flags, True
 
 
 __all__ = ["generate_circuits", "is_commercial_building", "split_oversized_routed_circuits"]
