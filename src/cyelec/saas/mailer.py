@@ -3,15 +3,38 @@
 from __future__ import annotations
 
 import html
+import http.client
+import json
 import logging
 import os
 import smtplib
 import ssl
 from email.message import EmailMessage
 
-import httpx
-
 _logger = logging.getLogger("cyelec.mailer")
+
+
+def _https_post_json(
+    host: str,
+    path: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, object],
+    timeout_s: float = 10.0,
+) -> bool:
+    """Send an HTTPS JSON POST using Python stdlib (zero extra runtime dependencies)."""
+    body = json.dumps(payload).encode("utf-8")
+    ctx = ssl.create_default_context()
+    conn = http.client.HTTPSConnection(host, 443, timeout=timeout_s, context=ctx)
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        resp.read()
+        if resp.status < 200 or resp.status >= 300:
+            raise RuntimeError(f"HTTP {resp.status} from {host}{path}")
+        return True
+    finally:
+        conn.close()
 
 
 def get_mail_provider_name() -> str:
@@ -79,23 +102,21 @@ def _send_via_resend(to_email: str, subject: str, text_body: str, html_body: str
     if not api_key:
         return False
     sender = os.environ.get("CYELEC_MAIL_FROM", "").strip() or "CyElec <no-reply@cyelec.com.cy>"
-    resp = httpx.post(
-        "https://api.resend.com/emails",
+    return _https_post_json(
+        "api.resend.com",
+        "/emails",
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
-        json={
+        payload={
             "from": sender,
             "to": [to_email],
             "subject": subject,
             "text": text_body,
             "html": html_body,
         },
-        timeout=10.0,
     )
-    resp.raise_for_status()
-    return True
 
 
 def _send_via_sendgrid(to_email: str, subject: str, text_body: str, html_body: str) -> bool:
@@ -103,13 +124,14 @@ def _send_via_sendgrid(to_email: str, subject: str, text_body: str, html_body: s
     if not api_key:
         return False
     sender = os.environ.get("CYELEC_MAIL_FROM", "").strip() or "no-reply@cyelec.com.cy"
-    resp = httpx.post(
-        "https://api.sendgrid.com/v3/mail/send",
+    return _https_post_json(
+        "api.sendgrid.com",
+        "/v3/mail/send",
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
-        json={
+        payload={
             "personalizations": [{"to": [{"email": to_email}]}],
             "from": {"email": sender, "name": "CyElec ETEK Workbench"},
             "subject": subject,
@@ -118,10 +140,7 @@ def _send_via_sendgrid(to_email: str, subject: str, text_body: str, html_body: s
                 {"type": "text/html", "value": html_body},
             ],
         },
-        timeout=10.0,
     )
-    resp.raise_for_status()
-    return True
 
 
 def send_password_reset_email(
