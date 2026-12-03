@@ -136,11 +136,11 @@ describe('Clean Guided Upload Path & Default Demo Dismissal', () => {
       expect(document.getElementById('fileStatusRow')?.textContent).toContain('Next: Circuits & Boards')
     })
 
-    // 4. Clearing the uploaded file cleanly returns to Starter mode with 4 demo cards available again
+    // 4. Clearing the uploaded file cleanly returns to Starter mode with 5 demo cards available again
     fireEvent.click(document.getElementById('btnClearFiles') as HTMLButtonElement)
     await waitFor(() => {
       expect(document.getElementById('demoSamplesSection')).toBeInTheDocument()
-      expect(document.querySelectorAll('[data-demo-card]')).toHaveLength(4)
+      expect(document.querySelectorAll('[data-demo-card]')).toHaveLength(5)
     })
   })
 

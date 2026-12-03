@@ -149,9 +149,11 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
     aux_boards = [
         bd
         for bd in boards
-        if bd.board_role in ("secondary_pool", "secondary_eps", "secondary_functional")
+        if bd.board_role
+        in ("secondary_pool", "secondary_eps", "secondary_ev", "secondary_functional")
     ]
     tier_short = eac.recommended_supply_tier.split("(")[0].strip()
+    is_apt_block = b.building_type.value == "apartment_block"
     first_hab_idx = 2 if has_multi_boards else 1
     for idx, lvl in enumerate(levels):
         ly = y_bot + idx * step_y
@@ -161,10 +163,16 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
         )
 
         if lvl == "SITE / STREET":
+            meter_lbl = (
+                f"EAC METER BANK ({design.residential_brief.apartment_count}x FLATS "
+                f"{design.residential_brief.apartment_supply_tier} + M-COM {tier_short})"
+                if is_apt_block
+                else f"EAC METER ({tier_short})"
+            )
             msp.add_text(
-                f"EAC METER ({tier_short})",
-                dxfattribs={"layer": "E-RISER-PWR", "height": 2.1},
-            ).set_placement((pwr_x - 18.0, ly + 4.0))
+                meter_lbl,
+                dxfattribs={"layer": "E-RISER-PWR", "height": 1.9 if is_apt_block else 2.1},
+            ).set_placement((pwr_x - 24.0 if is_apt_block else pwr_x - 18.0, ly + 4.0))
             msp.add_text(
                 "CYTA FIBER PIT", dxfattribs={"layer": "E-RISER-ELV", "height": 2.1}
             ).set_placement((elv_x - 16.0, ly + 4.0))
@@ -422,8 +430,10 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
     aux_boards = [
         bd
         for bd in boards
-        if bd.board_role in ("secondary_pool", "secondary_eps", "secondary_functional")
+        if bd.board_role
+        in ("secondary_pool", "secondary_eps", "secondary_ev", "secondary_functional")
     ]
+    is_apt_block = b.building_type.value == "apartment_block"
     tier_short = eac.recommended_supply_tier.split("(")[0].strip()
 
     svg_w = 1190
@@ -547,14 +557,25 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
                 f'class="lbl" style="{fs_css}fill:#4a5568;">{esc(l_txt)}</text>'
             )
         if lvl == "SITE / STREET":
-            parts.append(box(pwr_x, ly, 136, 24, "#c53030", "", 0))
-            parts += _svg_box_text(
-                pwr_x,
-                mid,
-                f"{t_pair('EAC-MC', 'ΕΡΜΑΡΙΟ ΑΗΚ', lang)} ({tier_short})",
-                136,
-                "wlbl",
-            )
+            if is_apt_block:
+                mb_txt = t_pair(
+                    f"EAC METER BANK ({design.residential_brief.apartment_count}x "
+                    f"{design.residential_brief.apartment_supply_tier} + M-COM)",
+                    f"ΜΕΤΡΗΤΕΣ ΑΗΚ ({design.residential_brief.apartment_count}× "
+                    f"{design.residential_brief.apartment_supply_tier} + M-COM)",
+                    lang,
+                )
+                parts.append(box(pwr_x, ly, 152, 26, "#c53030", "", 0))
+                parts += _svg_box_text(pwr_x, mid - 1.0, mb_txt, 152, "wlbl")
+            else:
+                parts.append(box(pwr_x, ly, 136, 24, "#c53030", "", 0))
+                parts += _svg_box_text(
+                    pwr_x,
+                    mid,
+                    f"{t_pair('EAC-MC', 'ΕΡΜΑΡΙΟ ΑΗΚ', lang)} ({tier_short})",
+                    136,
+                    "wlbl",
+                )
             parts.append(box(elv_x, ly, 100, 24, "#2b6cb0", "", 0))
             parts += _svg_box_text(elv_x, mid, t("e202_fiber_pit", lang), 100, "wlbl")
             parts.append(box(ear_x, ly, 96, 24, "#2f855a", "", 0))

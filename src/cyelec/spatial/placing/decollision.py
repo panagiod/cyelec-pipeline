@@ -56,6 +56,8 @@ _EXTERIOR_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.POOL_SUB_DB,
         DeviceType.GARDEN_BOLLARD,
         DeviceType.OUTDOOR_PIR_LIGHT,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
+        DeviceType.EXTERIOR_SOCKET_IP65,
         DeviceType.CCTV_CAMERA,
         DeviceType.ALARM_SIREN,
         DeviceType.INTERCOM_OUTDOOR,
@@ -79,6 +81,7 @@ def _wall_priority(dev: PlacedDevice, *, has_telecom_override: bool) -> int:
     if dev.device_type in (
         DeviceType.SWITCH,
         DeviceType.DIMMER_SWITCH,
+        DeviceType.STAIRCASE_PUSHBUTTON,
         DeviceType.FAN_ISOLATOR_3P,
         DeviceType.MIRROR_LIGHT,
     ):
@@ -98,6 +101,9 @@ def _wall_priority(dev: PlacedDevice, *, has_telecom_override: bool) -> int:
         DeviceType.UFH_MANIFOLD,
         DeviceType.WATER_BOOSTER_PUMP,
         DeviceType.VRV_INDOOR_ISOLATOR,
+        DeviceType.LIFT_ISOLATOR_3P,
+        DeviceType.EV_SUB_DB,
+        DeviceType.CO_JET_FAN,
     ):
         return 2
     return 3
@@ -145,7 +151,9 @@ def _decollide_ceiling_devices(
         x0, y0 = dev.location_mm.x_mm, dev.location_mm.y_mm
         same_flr = [(ax, ay) for ax, ay, af in accepted_ceiling if af == flr]
 
-        if dev.device_type == DeviceType.LUMINAIRE:
+        if dev.device_type == DeviceType.LUMINAIRE or (
+            dev.device_type == DeviceType.EMERGENCY_LUMINAIRE and "exterior" in dev.label.lower()
+        ):
             accepted_ceiling.append((x0, y0, flr))
             continue
         if dev.device_type == DeviceType.PENDANT_LIGHT and (

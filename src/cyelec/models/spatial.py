@@ -75,6 +75,12 @@ class DeviceType(StrEnum):
     PIR_OCCUPANCY_SENSOR = "pir_occupancy_sensor"
     KNX_KEYPAD = "knx_keypad"
     GARDEN_BOLLARD = "garden_bollard"
+    EXTERIOR_FACADE_LIGHT = "exterior_facade_light"
+    EXTERIOR_SOCKET_IP65 = "exterior_socket_ip65"
+    LIFT_ISOLATOR_3P = "lift_isolator_3p"
+    EV_SUB_DB = "ev_sub_db"
+    CO_JET_FAN = "co_jet_fan"
+    STAIRCASE_PUSHBUTTON = "staircase_pushbutton"
 
 
 DEVICE_DISCIPLINE_MAP: dict[DeviceType, DeviceDiscipline] = {
@@ -85,16 +91,19 @@ DEVICE_DISCIPLINE_MAP: dict[DeviceType, DeviceDiscipline] = {
     DeviceType.LINEAR_COVE: "lighting",
     DeviceType.OUTDOOR_PIR_LIGHT: "lighting",
     DeviceType.GARDEN_BOLLARD: "lighting",
+    DeviceType.EXTERIOR_FACADE_LIGHT: "lighting",
     DeviceType.MIRROR_LIGHT: "lighting",
     DeviceType.EXHAUST_FAN: "lighting",
     DeviceType.SWITCH: "lighting",
     DeviceType.DIMMER_SWITCH: "lighting",
+    DeviceType.STAIRCASE_PUSHBUTTON: "lighting",
     DeviceType.FAN_ISOLATOR_3P: "lighting",
     DeviceType.EMERGENCY_LUMINAIRE: "lighting",
     DeviceType.EXIT_SIGN: "lighting",
     DeviceType.PIR_OCCUPANCY_SENSOR: "lighting",
     # Small power, kitchen/wet-room FCUs, HVAC, EV & earthing (E-102)
     DeviceType.SOCKET_TWIN: "power",
+    DeviceType.EXTERIOR_SOCKET_IP65: "power",
     DeviceType.SHAVER_SOCKET: "power",
     DeviceType.KITCHEN_FCU: "power",
     DeviceType.SPLIT_AC: "power",
@@ -108,6 +117,9 @@ DEVICE_DISCIPLINE_MAP: dict[DeviceType, DeviceDiscipline] = {
     DeviceType.WATER_BOOSTER_PUMP: "power",
     DeviceType.GATE_MOTOR: "power",
     DeviceType.EV_WALLBOX: "power",
+    DeviceType.EV_SUB_DB: "power",
+    DeviceType.LIFT_ISOLATOR_3P: "power",
+    DeviceType.CO_JET_FAN: "power",
     DeviceType.POOL_SUB_DB: "power",
     DeviceType.COOKER_CONTROL_UNIT: "power",
     DeviceType.COOKER_OUTLET: "power",

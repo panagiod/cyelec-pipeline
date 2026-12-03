@@ -123,3 +123,33 @@ references:
       - "Bahrain T8-77-02: Residential rooms use 1-3 luminaires/room (not workplace downlight grids), 30% spare MCB ways per DB, alpha switch tagging, mounting height schedule"
       - "Duplex BIM: Multi-unit dwellings require independent kitchen & utility dedicated appliances in every unit"
       - "Clinic BIM: Commercial healthcare/office facilities require emergency luminaires + exit signs (~1 per 80-100 m²), area-scaled sockets (4 per 10 m² exam room, not flat 10), central 3P HVAC instead of 128 split A/C units"
+
+  - ref_id: "EN12464_2_2014"
+    title: "Light and lighting — Lighting of work places — Part 2: Outdoor work places"
+    author_or_body: "CEN (European Committee for Standardization)"
+    edition: "EN 12464-2:2014 & BS 7671 Section 714 (Outdoor Lighting)"
+    scope: "Exterior building entrances, pedestrian walkways, driveways, open car parks, and covered pilotis / underground garages: maintained illuminance Em, uniformity U0, glare rating GR, IP65/IK08 ingress & impact protection, photocell/astronomical timeclock control"
+    key_clauses:
+      - "Table 5.1 Walkways & building perimeters: 20 lx (U0>=0.25); Building entrances & steps: 50-100 lx (U0>=0.40)"
+      - "Table 5.1 Traffic areas / car parks: Open car parks 10-20 lx, Covered pilotis & underground garages 75 lx (U0>=0.40, IP65/IK08)"
+      - "BS 7671 Section 714 & Reg 411.3.3: Dedicated 30 mA RCBO for outdoor lighting & weatherproof IP65 sockets; 45 °C Cyprus ambient derating"
+
+  - ref_id: "EN81_20_2020"
+    title: "Safety rules for the construction and installation of lifts — Part 20: Passenger and goods passenger lifts"
+    author_or_body: "CEN / Cyprus Electromechanical Services (HMY)"
+    edition: "EN 81-20:2020 & BS 7671"
+    scope: "Independent passenger lift motor feeder (Type D, lockable 3P isolator), independent 1P shaft lighting (>=50 lx) & pit/car-top 13A maintenance socket circuit, independent car lighting & emergency autodialler alarm circuit, top-of-shaft fire recall interface"
+    key_clauses:
+      - "Clause 5.2.1.4 & 5.10.5: Well lighting (>=50 lx) and pit/car-top 13A maintenance sockets MUST be fed from a circuit independent of the main 3P lift motor isolator"
+      - "Clause 5.4.10: Car lighting, ventilation & emergency two-way alarm communication on an independent circuit with emergency battery backup"
+      - "BS 5839-1 / Cyprus Fire Service: Top-of-shaft smoke detection & ground-floor fire recall interface"
+
+  - ref_id: "EU_EPBD_EV_2024"
+    title: "EU Energy Performance of Buildings Directive (EPBD) & Cyprus EV-Ready Parking Regulations"
+    author_or_body: "European Parliament / Cyprus MCIT & EAC"
+    edition: "Directive (EU) 2024/1275 & BS 7671 Section 722"
+    scope: "Pre-cabling / ducting and load-managed EV charging sub-distribution (DB-EV) for new multi-unit residential buildings with covered pilotis or underground parking spaces; Type A + 6 mA DC RDC-DD protection and Dynamic Load Management (DLM)"
+    key_clauses:
+      - "Multi-unit residential buildings with parking: pre-cabling/ducting for every bay plus dedicated EV sub-distribution board (DB-EV) with dynamic load management"
+      - "BS 7671 Section 722: Dedicated 30 mA Type A + 6 mA DC RDC-DD protection per EV charging point"
+

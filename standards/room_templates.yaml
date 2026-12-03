@@ -70,7 +70,6 @@ rooms:
         "waiting area",
         "galerie",
         "gallery",
-        "common room",
         "dayroom",
         "cafeteria",
         "canteen",
@@ -84,7 +83,6 @@ rooms:
         "breakout",
         "breakout area",
         "lounge area",
-        "common area",
         "group room",
         "team interaction",
         "sitting",
@@ -551,10 +549,7 @@ rooms:
         "side entrance",
         "foyer",
         "lobby",
-        "lift lobby",
-        "elevator lobby",
         "service lobby",
-        "stair lobby",
         "diadromos",
         "eisodos",
         "xol",
@@ -775,8 +770,6 @@ rooms:
         "wine cellar",
         "kelari",
         "tool storage",
-        "garage",
-        "carport",
         "files",
         "file room",
         "secure doc",
@@ -818,9 +811,6 @@ rooms:
         "ΚΕΛΑΡΙ",
         "ΚΕΛΛΑΡΙ",
         "ΓΚΑΡΝΤΑΡΟΜΠΑ",
-        "ΓΚΑΡΑΖ",
-        "ΧΩΡΟΣ ΣΤΑΘΜΕΥΣΗΣ",
-        "ΚΑΛΥΜΜΕΝΟΣ ΧΩΡΟΣ ΣΤΑΘΜΕΥΣΗΣ",
       ]
     lighting_w_per_m2: 6.0
     min_lighting_points: 1
@@ -1207,9 +1197,6 @@ rooms:
         "pump room",
         "fire pump",
         "sprinkler",
-        "switchroom",
-        "switch room",
-        "lv room",
         "ups room",
         "battery room",
         "substation",
@@ -1233,7 +1220,6 @@ rooms:
         "ahu room",
         "ahu",
         "mep room",
-        "meter room",
         "riser room",
         "riser",
         "elec riser",
@@ -1245,7 +1231,7 @@ rooms:
         "水泵房",
         "空调机房",
       ]
-    aliases_el: ["ΜΗΧΑΝΟΣΤΑΣΙΟ", "ΛΕΒΗΤΟΣΤΑΣΙΟ", "ΧΩΡΟΣ ΠΙΝΑΚΩΝ", "ΜΗΧΑΝΟΛΟΓΙΚΑ", "ΜΗΧ."]
+    aliases_el: ["ΜΗΧΑΝΟΣΤΑΣΙΟ", "ΛΕΒΗΤΟΣΤΑΣΙΟ", "ΜΗΧΑΝΟΛΟΓΙΚΑ", "ΜΗΧ."]
     lighting_w_per_m2: 8.0
     min_lighting_points: 2
     lighting_zone: "day"
@@ -1339,7 +1325,7 @@ rooms:
     lighting_w_per_m2: 6.0
     min_lighting_points: 1
     lighting_zone: "day"
-    socket_count_default: 0
+    socket_count_default: 1
     socket_group: "none"
     has_split_ac: false
     ac_electrical_w: 0.0
@@ -1347,7 +1333,7 @@ rooms:
     is_outdoor: false
     dedicated_appliances:
       - key: "lift_3p_motor_feeder"
-        label: "3-Phase Passenger Lift Motor Feeder (Type D)"
+        label: "3-Phase Passenger Lift Motor Feeder (EN 81-20, Lockable 3P Isolator, Type D)"
         category: "lift"
         connected_w: 15000.0
         diversity: 1.0
@@ -1356,3 +1342,166 @@ rooms:
         min_cable_mm2: 6.0
         curve: "D"
         is_three_phase: true
+      - key: "lift_shaft_light_pit_socket"
+        label: "Lift Shaft Lighting & Pit / Car-Top 13A Socket (Independent 1P, EN 81-20 Cl. 5.2.1.4)"
+        category: "lift"
+        connected_w: 800.0
+        diversity: 1.0
+        power_factor: 0.95
+        min_breaker_in_a: 16
+        min_cable_mm2: 2.5
+        curve: "B"
+        is_three_phase: false
+      - key: "lift_car_light_alarm"
+        label: "Lift Car Lighting, Ventilation & Emergency Alarm (Independent 1P, EN 81-20 Cl. 5.4.10)"
+        category: "lift"
+        connected_w: 350.0
+        diversity: 1.0
+        power_factor: 0.95
+        min_breaker_in_a: 10
+        min_cable_mm2: 1.5
+        curve: "B"
+        is_three_phase: false
+
+  common_lobby:
+    aliases_en:
+      [
+        "common lobby",
+        "communal lobby",
+        "entrance lobby",
+        "building lobby",
+        "main lobby",
+        "lift lobby",
+        "elevator lobby",
+        "stair lobby",
+        "common area",
+        "common room",
+        "communal area",
+        "floor landing",
+        "landing",
+        "building entrance",
+        "main entrance hall",
+        "koinochristos",
+      ]
+    aliases_el:
+      [
+        "ΚΟΙΝΟΧΡΗΣΤΟΣ ΧΩΡΟΣ",
+        "ΚΟΙΝΟΧΡΗΣΤΟ",
+        "ΕΙΣΟΔΟΣ ΚΤΙΡΙΟΥ",
+        "ΛΟΜΠΙ",
+        "ΠΛΑΤΥΣΚΑΛΟ",
+        "ΠΡΟΘΑΛΑΜΟΣ ΑΝΕΛΚΥΣΤΗΡΑ",
+        "ΚΟΙΝ. ΧΩΡΟΣ",
+      ]
+    lighting_w_per_m2: 8.0
+    min_lighting_points: 2
+    lighting_zone: "day"
+    socket_count_default: 1
+    socket_group: "general"
+    has_split_ac: false
+    ac_electrical_w: 0.0
+    is_wet_room: false
+    is_outdoor: false
+    dedicated_appliances: []
+
+  parking_pilotis:
+    aliases_en:
+      [
+        "pilotis",
+        "parking pilotis",
+        "covered parking",
+        "parking",
+        "parking area",
+        "parking space",
+        "parking bay",
+        "car park",
+        "carport",
+        "open parking",
+        "ground parking",
+        "pyloti",
+      ]
+    aliases_el:
+      [
+        "ΠΥΛΩΤΗ",
+        "ΠΙΛΟΤΗ",
+        "ΧΩΡΟΣ ΣΤΑΘΜΕΥΣΗΣ",
+        "ΚΑΛΥΜΜΕΝΟΣ ΧΩΡΟΣ ΣΤΑΘΜΕΥΣΗΣ",
+        "ΠΑΡΚΙΝΓΚ",
+        "ΣΤΑΘΜΕΥΣΗ",
+      ]
+    lighting_w_per_m2: 6.5
+    min_lighting_points: 2
+    lighting_zone: "day"
+    socket_count_default: 2
+    socket_group: "general"
+    has_split_ac: false
+    ac_electrical_w: 0.0
+    is_wet_room: false
+    is_outdoor: true
+    dedicated_appliances: []
+
+  underground_garage:
+    aliases_en:
+      [
+        "underground garage",
+        "underground parking",
+        "basement garage",
+        "basement parking",
+        "garage",
+        "parking garage",
+        "parkade",
+        "subterranean parking",
+        "tiefgarage",
+        "sous-sol parking",
+      ]
+    aliases_el:
+      [
+        "ΥΠΟΓΕΙΟ ΓΚΑΡΑΖ",
+        "ΥΠΟΓΕΙΟΣ ΧΩΡΟΣ ΣΤΑΘΜΕΥΣΗΣ",
+        "ΥΠΟΓΕΙΟ ΠΑΡΚΙΝΓΚ",
+        "ΓΚΑΡΑΖ",
+      ]
+    lighting_w_per_m2: 7.5
+    min_lighting_points: 2
+    lighting_zone: "day"
+    socket_count_default: 2
+    socket_group: "general"
+    has_split_ac: false
+    ac_electrical_w: 0.0
+    is_wet_room: false
+    is_outdoor: false
+    dedicated_appliances: []
+
+  meter_room:
+    aliases_en:
+      [
+        "meter room",
+        "eac meter room",
+        "metering room",
+        "switchroom",
+        "switch room",
+        "lv switchroom",
+        "lv room",
+        "meter cabinet room",
+        "zahlerraum",
+        "zaehlerraum",
+      ]
+    aliases_el:
+      [
+        "ΧΩΡΟΣ ΜΕΤΡΗΤΩΝ",
+        "ΧΩΡΟΣ ΜΕΤΡΗΤΩΝ ΑΗΚ",
+        "ΔΩΜΑΤΙΟ ΜΕΤΡΗΤΩΝ",
+        "ΧΩΡΟΣ ΠΙΝΑΚΩΝ",
+        "ΕΡΜΑΡΙΟ ΜΕΤΡΗΤΩΝ ΑΗΚ",
+      ]
+    lighting_w_per_m2: 8.0
+    min_lighting_points: 1
+    lighting_zone: "day"
+    socket_count_default: 1
+    socket_group: "general"
+    has_split_ac: false
+    ac_electrical_w: 0.0
+    is_wet_room: false
+    is_outdoor: false
+    dedicated_appliances: []
+

@@ -126,6 +126,7 @@ _STRINGS: dict[str, tuple[str, str]] = {
     "e204_role_floor": ("SECONDARY FLOOR DB", "ΥΠΟΠΙΝΑΚΑΣ ΟΡΟΦΟΥ"),
     "e204_role_pool": ("SECONDARY IP65 POOL DB", "ΥΠΟΠΙΝΑΚΑΣ ΠΙΣΙΝΑΣ IP65"),
     "e204_role_eps": ("SECONDARY EPS BACKUP DB", "ΥΠΟΠΙΝΑΚΑΣ ΕΦΕΔΡΕΙΑΣ EPS"),
+    "e204_role_ev": ("SECONDARY EV PARKING DB", "ΥΠΟΠΙΝΑΚΑΣ EV ΣΤΑΘΜΕΥΣΗΣ (DB-EV)"),
     "e204_role_func": ("SECONDARY FUNCTIONAL SDB", "ΛΕΙΤΟΥΡΓΙΚΟΣ ΥΠΟΠΙΝΑΚΑΣ SDB"),
     "e204_door_hdr": (
         "INSIDE-DOOR CIRCUIT DIRECTORY (BS 7671 REG 514.9.1 / HMY 58.18-1)",
@@ -198,6 +199,10 @@ _ROOM_TYPE_EL: dict[RoomType, str] = {
     RoomType.UTILITY: "Πλυσταριό",
     RoomType.VERANDA: "Βεράντα",
     RoomType.STORAGE: "Αποθήκη",
+    RoomType.COMMON_LOBBY: "Κοινόχρηστη Είσοδος / Λόμπι",
+    RoomType.PARKING_PILOTIS: "Πυλωτή / Καλυμμένος Χώρος Στάθμευσης",
+    RoomType.UNDERGROUND_GARAGE: "Υπόγειο Γκαράζ",
+    RoomType.METER_ROOM: "Χώρος Μετρητών ΑΗΚ",
     RoomType.OPEN_OFFICE: "Χώρος Γραφείων",
     RoomType.MEETING_ROOM: "Αίθουσα Συσκέψεων",
     RoomType.SERVER_ROOM: "Χώρος Διακομιστών",
@@ -265,12 +270,30 @@ _BENCHMARK_NAME_EL: tuple[tuple[str, str], ...] = (
     ("Cyprus 4-Bedroom Detached Villa", "Μονοκατοικία 4 Υπνοδωματίων + Φ/Β & EV (216 m²)"),
     ("Cyprus 2-Storey Villa", "Διώροφη Κατοικία Κύπρου (228 m² — MDB → DB-GF & DB-1F)"),
     ("Cyprus Commercial Office", "Εμπορικό Γραφείο Κύπρου (450 m² — Μετρητές CT)"),
+    (
+        "Cyprus Multi-Unit Apartment Block",
+        "Πολυκατοικία Κύπρου 336 m² (Πυλωτή, Κοινόχρηστα & Τυπικό 1ου)",
+    ),
+    (
+        "Cyprus Apartment Block",
+        "Πολυκατοικία Κύπρου (Πυλωτή, Ανελκυστήρας, Κοινόχρηστα & Ερμάριο Μετρητών ΑΗΚ)",
+    ),
 )
 
 
 _BUILDING_TYPE_EL: dict[str, str] = {
+    "studio": "Στούντιο",
+    "apartment_1bed": "Διαμέρισμα 1 Υπν.",
+    "apartment_2bed": "Διαμέρισμα 2 Υπν.",
+    "apartment_3bed_plus": "Διαμέρισμα 3+ Υπν.",
     "apartment": "Διαμέρισμα",
     "independent_house": "Μονοκατοικία",
+    "apartment_block": "Πολυκατοικία (Κοινόχρηστα + Μετρητές ΑΗΚ)",
+    "common_area_small": "Μικροί Κοινόχρηστοι Χώροι",
+    "office": "Γραφειακοί Χώροι",
+    "shop": "Εμπορικό Κατάστημα",
+    "workshop": "Εργαστήριο / Αποθήκη",
+    "industrial": "Βιομηχανικό Κτίριο",
     "commercial": "Εμπορικό Κτίριο",
 }
 
@@ -384,6 +407,102 @@ _CIRCUIT_DESC_EXACT_EL: tuple[tuple[str, str], ...] = (
         "3-Phase Central HVAC / Chiller Plant Feeder",
         "Τριφασική Παροχή Κεντρικού Κλιματισμού / Ψύκτη",
     ),
+    (
+        "External Garden, Facade & Perimeter Lighting (Photocell / Astro Timer)",
+        "Εξωτερικός Φωτισμός Κήπου, Όψης & Περιμέτρου (Φωτοκύτταρο / Αστρον.)",
+    ),
+    (
+        (
+            "External Facade, Entrance & Perimeter Lighting "
+            "(Photocell / Astro Timer, BS 7671 Sec. 714)"
+        ),
+        "Εξωτερικός Φωτισμός Όψης, Εισόδου & Περιμέτρου (Τμ. 714)",
+    ),
+    (
+        "External Weatherproof IP65 Power Sockets (Dedicated 30 mA RCBO, BS 7671 Reg. 411.3.3)",
+        "Εξωτερικοί Στεγανοί Ρευματοδότες IP65 (Ανεξ. 30 mA RCBO)",
+    ),
+    (
+        "Vehicular Parking Barrier / Garage Roller-Shutter Motor & Beacon (IP65)",
+        "Μπάρα / Ρολό Εισόδου Στάθμευσης & Φάρος Ασφαλείας (IP65)",
+    ),
+    (
+        "Underground Garage CO/NO2 Detection & Jet-Fan Smoke Extraction Feeder",
+        "Εξαερισμός Υπόγειου Γκαράζ — Ανίχνευση CO/NO2 & Jet-Fan",
+    ),
+    (
+        "Underground Garage Stormwater / Sewage Sump Pump Set (Duty/Standby)",
+        "Αντλιοστάσιο Ομβρίων / Αποστράγγισης Υπόγειου Γκαράζ",
+    ),
+    (
+        "Communal Duty/Standby Cold-Water Booster Pump Set",
+        "Κοινόχρηστο Πιεστικό Συγκρότημα Νερού (Duty/Standby)",
+    ),
+    (
+        "Domestic Water Booster & Plant Circulation Pump Set",
+        "Πιεστικό Νερού & Κυκλοφορητής Μηχανοστασίου",
+    ),
+    (
+        "Fire-Fighting Booster & Jockey Pump Feeder (FP200 Fire-Rated, ",
+        "Πυροσβεστικό Συγκρότημα & Jockey (Πυράντοχο FP200, ",
+    ),
+    (
+        "EV-Ready Parking Sub-DB Feeder (DB-EV, ",
+        "Υποπαροχή Πίνακα Φόρτισης EV Στάθμευσης (DB-EV, ",
+    ),
+    (
+        "Bays Dynamic Load Managed, BS 7671 Sec. 722)",
+        "Θέσεις Δυναμικής Διαχείρισης DLM, Τμ. 722)",
+    ),
+    (
+        "Communal Fire Alarm Panel & Lift Fire Recall Spur (BS 5839-1 — Dedicated RCBO)",
+        "Κοινόχρηστος Πίνακας Πυρανίχνευσης & Ανάκληση Ανελκυστήρα (BS 5839-1)",
+    ),
+    (
+        "Communal Stairwell Lighting",
+        "Κοινόχρηστος Φωτισμός Κλιμακοστασίου",
+    ),
+    (
+        "Staircase Timer / PIR Push-Buttons",
+        "Χρονοδιακόπτης Κλιμακοστασίου / Μπουτόν PIR",
+    ),
+    (
+        "3-Phase Passenger Lift Motor Feeder (EN 81-20, Lockable 3P Isolator, Type D)",
+        "Τριφασική Παροχή Κινητήρα Ανελκυστήρα (EN 81-20, Απομονωτής 3Π, Τύπου D)",
+    ),
+    (
+        "Lift Shaft Lighting & Pit / Car-Top 13A Socket (Independent 1P, EN 81-20 Cl. 5.2.1.4)",
+        "Φωτισμός Φρεατίου & Ρευματοδότης 13A Πυθμένα Ανελκυστήρα (EN 81-20)",
+    ),
+    (
+        "Lift Car Lighting, Ventilation & Emergency Alarm (Independent 1P, EN 81-20 Cl. 5.4.10)",
+        "Φωτισμός, Εξαερισμός & Συναγερμός Θαλάμου Ανελκυστήρα (EN 81-20)",
+    ),
+    (
+        "Automatic Dusk-to-Dawn Exterior Facade & Perimeter Lighting Control (Sec. 714)",
+        "Αυτόματος Έλεγχος Εξωτερικού Φωτισμού Όψης & Περιμέτρου (Τμ. 714)",
+    ),
+    (
+        "Communal Stairwell & Landing Timed Push-Button Lighting Controller",
+        "Χρονοδιακόπτης Φωτισμού Κοινόχρηστου Κλιμακοστασίου (ΚΤ1)",
+    ),
+    (
+        "EV Parking Sub-DB Main Disconnection (BS 7671 Sec. 722)",
+        "Γενικός Απομονωτής Υποπίνακα Φόρτισης EV (Τμ. 722)",
+    ),
+    (
+        "EV Sub-Distribution Transient Overvoltage Protection",
+        "Προστασία Υπερτάσεων Υποπίνακα EV (SPD)",
+    ),
+    (
+        "Dynamic Load Balancing across Parking EV Bays (EU EPBD 2024/1275)",
+        "Δυναμική Διαχείριση Φορτίου Φορτιστών EV (ΕΕ EPBD 2024/1275)",
+    ),
+    (
+        "Mode 3 EV Charger Point (7.4 kW DLM Controlled)",
+        "Σημείο Φόρτισης EV Mode 3 (7.4 kW με Έλεγχο DLM)",
+    ),
+    ("Parking Bay #", "Θέση Στάθμευσης #"),
     ("3-Phase Passenger Lift Motor Feeder (Type D)", "Τριφασική Παροχή Ανελκυστήρα (Τύπου D)"),
     ("Kitchenette Water Boiler / Coffee Radial", "Παροχή Βραστήρα / Κουζινάκι Γραφείου"),
     ("Split A/C Unit - ", "Κλιματιστικό Split A/C — "),

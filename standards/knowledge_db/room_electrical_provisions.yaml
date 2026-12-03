@@ -645,7 +645,7 @@ rooms:
     dimmer_preferred_residential: false
 
   lift_shaft:
-    ref_ids: ["BS5266_EN1838_ABB", "BS7671_2018_A2"]
+    ref_ids: ["EN81_20_2020", "BS5266_EN1838_ABB", "BS5839_TODD_2025", "BS7671_2018_A2"]
     target_lux: 100
     u0_min: 0.40
     ugr_max: 28
@@ -657,18 +657,135 @@ rooms:
     residential_max_m2_per_luminaire: 10.0
     residential_min_luminaires: 1
     residential_max_luminaires: 2
-    socket_res_min: 0
+    socket_res_min: 1
     socket_res_area_step_m2: 999.0
     socket_res_perim_step_m: 999.0
-    socket_res_max: 0
-    socket_comm_min: 0
+    socket_res_max: 1
+    socket_comm_min: 1
     socket_comm_area_step_m2: 999.0
-    socket_comm_max: 0
+    socket_comm_max: 1
     shaver_socket_required: false
-    emergency_luminaire_mode: "never"
-    emergency_area_threshold_m2: 9999.0
+    emergency_luminaire_mode: "always"
+    emergency_area_threshold_m2: 0.0
     exit_sign_commercial: false
-    fire_detector_type: "none"
+    fire_detector_type: "smoke"
     pir_occupancy_commercial: false
     two_way_switch_preferred: false
     dimmer_preferred_residential: false
+
+  common_lobby:
+    ref_ids: ["EN12464_1_2021", "BS5266_EN1838_ABB", "BS5839_TODD_2025", "CYPRUS_MOEC_EAC_2026"]
+    target_lux: 150
+    u0_min: 0.40
+    ugr_max: 22
+    cri_min: 80
+    apply_workplace_u0_fill_residential: false
+    apply_workplace_u0_fill_commercial: true
+    residential_fixture_watts: 15.0
+    commercial_fixture_watts: 18.0
+    residential_max_m2_per_luminaire: 8.0
+    residential_min_luminaires: 2
+    residential_max_luminaires: 8
+    socket_res_min: 1
+    socket_res_area_step_m2: 20.0
+    socket_res_perim_step_m: 10.0
+    socket_res_max: 2
+    socket_comm_min: 1
+    socket_comm_area_step_m2: 20.0
+    socket_comm_max: 3
+    shaver_socket_required: false
+    emergency_luminaire_mode: "always"
+    emergency_area_threshold_m2: 0.0
+    exit_sign_commercial: true
+    fire_detector_type: "smoke"
+    pir_occupancy_commercial: true
+    two_way_switch_preferred: false
+    dimmer_preferred_residential: false
+
+  parking_pilotis:
+    ref_ids: ["EN12464_2_2014", "BS5266_EN1838_ABB", "EU_EPBD_EV_2024", "BS7671_2018_A2"]
+    target_lux: 75
+    u0_min: 0.40
+    ugr_max: 28
+    cri_min: 80
+    apply_workplace_u0_fill_residential: false
+    apply_workplace_u0_fill_commercial: false
+    residential_fixture_watts: 36.0
+    commercial_fixture_watts: 36.0
+    residential_max_m2_per_luminaire: 24.0
+    residential_min_luminaires: 2
+    residential_max_luminaires: 16
+    socket_res_min: 2
+    socket_res_area_step_m2: 60.0
+    socket_res_perim_step_m: 20.0
+    socket_res_max: 4
+    socket_comm_min: 2
+    socket_comm_area_step_m2: 60.0
+    socket_comm_max: 6
+    shaver_socket_required: false
+    emergency_luminaire_mode: "always"
+    emergency_area_threshold_m2: 0.0
+    exit_sign_commercial: true
+    fire_detector_type: "heat"
+    pir_occupancy_commercial: true
+    two_way_switch_preferred: false
+    dimmer_preferred_residential: false
+
+  underground_garage:
+    ref_ids: ["EN12464_2_2014", "BS5266_EN1838_ABB", "BS5839_TODD_2025", "EU_EPBD_EV_2024"]
+    target_lux: 75
+    u0_min: 0.40
+    ugr_max: 28
+    cri_min: 80
+    apply_workplace_u0_fill_residential: false
+    apply_workplace_u0_fill_commercial: false
+    residential_fixture_watts: 36.0
+    commercial_fixture_watts: 36.0
+    residential_max_m2_per_luminaire: 22.0
+    residential_min_luminaires: 2
+    residential_max_luminaires: 20
+    socket_res_min: 2
+    socket_res_area_step_m2: 50.0
+    socket_res_perim_step_m: 18.0
+    socket_res_max: 6
+    socket_comm_min: 2
+    socket_comm_area_step_m2: 50.0
+    socket_comm_max: 6
+    shaver_socket_required: false
+    emergency_luminaire_mode: "always"
+    emergency_area_threshold_m2: 0.0
+    exit_sign_commercial: true
+    fire_detector_type: "heat"
+    pir_occupancy_commercial: true
+    two_way_switch_preferred: false
+    dimmer_preferred_residential: false
+
+  meter_room:
+    ref_ids: ["CYPRUS_MOEC_EAC_2026", "BS5266_EN1838_ABB", "BS7671_2018_A2"]
+    target_lux: 200
+    u0_min: 0.40
+    ugr_max: 25
+    cri_min: 80
+    apply_workplace_u0_fill_residential: false
+    apply_workplace_u0_fill_commercial: false
+    residential_fixture_watts: 18.0
+    commercial_fixture_watts: 24.0
+    residential_max_m2_per_luminaire: 10.0
+    residential_min_luminaires: 1
+    residential_max_luminaires: 4
+    socket_res_min: 1
+    socket_res_area_step_m2: 15.0
+    socket_res_perim_step_m: 8.0
+    socket_res_max: 2
+    socket_comm_min: 1
+    socket_comm_area_step_m2: 15.0
+    socket_comm_max: 2
+    shaver_socket_required: false
+    emergency_luminaire_mode: "always"
+    emergency_area_threshold_m2: 0.0
+    exit_sign_commercial: false
+    fire_detector_type: "smoke"
+    pir_occupancy_commercial: false
+    two_way_switch_preferred: false
+    dimmer_preferred_residential: false
+

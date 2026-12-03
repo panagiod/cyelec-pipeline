@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Callable
 
+from cyelec.models.building import BuildingType
 from cyelec.models.electrical import (
     BoqItem,
     BoqRateOverrides,
@@ -15,6 +16,7 @@ from cyelec.models.electrical import (
 )
 from cyelec.models.spatial import DeviceType, SpatialLayoutResult
 from cyelec.solver.eac_compliance import iec_din_incomer_rating_a, is_armoured_swa_circuit
+from cyelec.solver.grouping.helpers import is_whole_building_exterior_scope
 from cyelec.solver.residential_engineering import is_spd_type12_required
 from cyelec.standards_loader import CyprusBoqRates, StandardsBundle
 
@@ -394,6 +396,74 @@ def _add_boq_boards_and_switchgear(
         sw["rcd_type_s_100ma_2p"],
     )
 
+    has_astro_timer = any(
+        sl.code == "TWL"
+        for brd in design.din_rail_boards
+        for row in brd.rows
+        for sl in row.slots
+    )
+    if has_astro_timer:
+        _add(
+            "Switchgear",
+            "2M DIN Astronomical Timeclock & Twilight Photocell Relay (BS 7671 Sec. 714)",
+            "Αστρονομικός Χρονοδιακόπτης & Φωτοκύτταρο Ράγας DIN 2M (Τμ. 714)",
+            "no.",
+            1,
+            sw.get("photocell_astro_timer_din", 115.0),
+        )
+    has_stair_timer = any(
+        sl.code == "KT1"
+        for brd in design.din_rail_boards
+        for row in brd.rows
+        for sl in row.slots
+    )
+    if has_stair_timer:
+        _add(
+            "Switchgear",
+            "1M DIN Communal Staircase Time-Lag Relay (0.5–10 min + Pre-Off Warning)",
+            "Χρονοδιακόπτης Κλιμακοστασίου Ράγας DIN 1M (με Προειδοποίηση Σβησίματος)",
+            "no.",
+            1,
+            sw.get("staircase_timer_din", 85.0),
+        )
+    if design.building.building_type == BuildingType.APARTMENT_BLOCK:
+        n_meters = max(2, design.residential_brief.apartment_count) + 1
+        _add(
+            "Switchgear",
+            (
+                f"EAC Central Multi-Unit Meter Bank Enclosure & Isolators "
+                f"({design.residential_brief.apartment_count}x Flats "
+                f"{design.residential_brief.apartment_supply_tier} + 1x Landlord M-COM)"
+            ),
+            (
+                f"Κεντρικός Πίνακας Μετρητών ΑΗΚ Πολυκατοικίας "
+                f"({design.residential_brief.apartment_count}× Διαμερίσματα "
+                f"{design.residential_brief.apartment_supply_tier} + 1× Κοινόχρηστος M-COM)"
+            ),
+            "way",
+            n_meters,
+            sw.get("eac_central_meter_bank_per_unit", 320.0),
+        )
+    ev_sub_board = next(
+        (bd for bd in design.din_rail_boards if bd.board_role == "secondary_ev"),
+        None,
+    )
+    if ev_sub_board is not None:
+        _add(
+            "Switchgear",
+            (
+                "IP65/IK08 EV Parking Sub-DB (DB-EV), Dynamic Load Manager (DLM), "
+                "3x CT Clamps & Type 2 SPD (EU EPBD / BS 7671 Sec. 722)"
+            ),
+            (
+                "Υποπίνακας Φόρτισης EV Στάθμευσης IP65 (DB-EV), Ελεγκτής Δυναμικής "
+                "Διαχείρισης (DLM), 3× CT & SPD (ΕΕ EPBD / Τμ. 722)"
+            ),
+            "set",
+            1,
+            sw.get("ev_sub_db_dlm_kit", 1450.0),
+        )
+
 
 def _add_boq_accessories_and_points(
     _add: _AddBoqItem,
@@ -633,6 +703,464 @@ def _add_boq_earthing_pv_ev(
         )
 
 
+def _add_boq_stage5_lighting_and_plant(
+    _add: _AddBoqItem,
+    acc: dict[str, float],
+    dev_counts: Counter[DeviceType],
+) -> None:
+    """Append Stage-5 specialty lighting, exterior IP65 power, shutters, HVAC & lift/plant BOQ."""
+    _add(
+        "Lighting",
+        "LED Rotary Dimmer Switch (Trailing-Edge 250W, H=+1200 mm)",
+        "Ρυθμιστής Έντασης LED (Dimmer 250W, H=+1200 mm)",
+        "no.",
+        dev_counts[DeviceType.DIMMER_SWITCH],
+        acc.get("dimmer_switch", 48.0),
+    )
+    _add(
+        "Lighting",
+        "Dining / Feature Pendant Luminaire Point (3000K)",
+        "Φωτιστικό Κρεμαστό Τραπεζαρίας (3000K)",
+        "no.",
+        dev_counts[DeviceType.PENDANT_LIGHT],
+        acc.get("pendant_light_point", 55.0),
+    )
+    _add(
+        "Lighting",
+        "Decorative LED Wall Sconce Point (8-10W, 3000K, H=+1600-1800 mm)",
+        "Φωτιστικό Τοίχου LED (Απλίκα 8-10W, 3000K, H=+1600-1800 mm)",
+        "no.",
+        dev_counts[DeviceType.WALL_SCONCE],
+        acc.get("wall_sconce_point", 46.0),
+    )
+    _add(
+        "Lighting",
+        "IP65 Outdoor LED PIR Security / Entry Floodlight (20W)",
+        "Εξωτερικός Προβολέας LED IP65 με Αισθητήρα Κίνησης PIR",
+        "no.",
+        dev_counts[DeviceType.OUTDOOR_PIR_LIGHT],
+        acc.get("outdoor_pir_light_ip65", 68.0),
+    )
+    _add(
+        "Lighting",
+        "IP65 Architectural Exterior Facade / Perimeter LED Luminaire (BS 7671 Sec. 714)",
+        "Εξωτερικό Φωτιστικό Όψης / Περιμέτρου LED IP65 (BS 7671 Τμ. 714)",
+        "no.",
+        dev_counts[DeviceType.EXTERIOR_FACADE_LIGHT],
+        acc.get("exterior_facade_light_ip65", 74.0),
+    )
+    _add(
+        "Lighting",
+        "Illuminated Communal Staircase Timer Push-Button (H=+1200 mm)",
+        "Φωτιζόμενο Μπουτόν Χρονοδιακόπτη Κλιμακοστασίου (H=+1200 mm)",
+        "no.",
+        dev_counts[DeviceType.STAIRCASE_PUSHBUTTON],
+        acc.get("staircase_pushbutton_illuminated", 26.0),
+    )
+    _add(
+        "Accessories",
+        "IP65 Weatherproof 13 A Twin Exterior Socket Outlet (30 mA RCBO, H=+600 mm)",
+        "Εξωτερικός Στεγανός Διπλός Ρευματοδότης 13 A IP65 (30 mA RCBO)",
+        "no.",
+        dev_counts[DeviceType.EXTERIOR_SOCKET_IP65],
+        acc.get("exterior_socket_ip65", 46.0),
+    )
+    _add(
+        "Mechanical & Plant",
+        "Motorized Window Shutter Double-Pole Up/Down Switch & Conduit (H=+1200 mm)",
+        "Διακόπτης Ηλεκτρικού Ρολού (Πάνω/Κάτω) με Σωλήνωση",
+        "no.",
+        dev_counts[DeviceType.SHUTTER_SWITCH],
+        acc.get("shutter_switch_dp", 34.0),
+    )
+    _add(
+        "Mechanical & Plant",
+        "13 A Switched Fused Connection Unit — SFCU (Kitchen Hood / Fridge / Microwave)",
+        (
+            "Ασφαλειοδιακόπτης 13 A με Διακόπτη SFCU "
+            "(Απορροφητήρας / Ψυγείο / Φούρνος Μικροκυμάτων)"
+        ),
+        "no.",
+        dev_counts[DeviceType.KITCHEN_FCU],
+        acc.get("kitchen_fcu_13a", 32.0),
+    )
+    _add(
+        "Mechanical & Plant",
+        "Room Heating/Cooling Thermostat Point & Control Conduit (H=+1500 mm)",
+        "Θερμοστάτης Χώρου (Θέρμανση / Ενδοδαπέδια / VRV) με Σωλήνωση Ελέγχου",
+        "no.",
+        dev_counts[DeviceType.ROOM_THERMOSTAT],
+        acc.get("room_thermostat_point", 58.0),
+    )
+    _add(
+        "Mechanical & Plant",
+        "20 A Double-Pole Space Heater Switch with Neon Indicator & Flex Outlet (H=+450 mm)",
+        "Διακόπτης Θέρμανσης 20 A Διπολικός με Ενδεικτική Λυχνία & Έξοδο (H=+450 mm)",
+        "no.",
+        dev_counts[DeviceType.HEATER_DP_SWITCH],
+        acc.get("heater_dp_switch_20a", 42.0),
+    )
+    _add(
+        "Mechanical & Plant",
+        "13 A SFCU Bathroom Heated Towel Rail Point (IP44, Outside BS 7671 Sec. 701 Zone 2)",
+        "Παροχή Θερμαινόμενης Πετσετοκρεμάστρας Λουτρού 13 A SFCU (Εκτός Ζώνης 2)",
+        "no.",
+        dev_counts[DeviceType.TOWEL_RAIL_FCU],
+        acc.get("towel_rail_fcu_13a", 46.0),
+    )
+    if dev_counts[DeviceType.BOILER_ISOLATOR] > 0:
+        _add(
+            "Mechanical & Plant",
+            "20 A DP Central Heating Boiler Isolator, Circulation Pump & Timeclock Kit",
+            "Απομονωτής Λέβητα Κεντρικής Θέρμανσης 20 A DP, Κυκλοφορητής & Χρονοδιακόπτης",
+            "set",
+            dev_counts[DeviceType.BOILER_ISOLATOR],
+            acc.get("boiler_isolator_20a_kit", 95.0),
+        )
+    if dev_counts[DeviceType.HEAT_PUMP_OUTDOOR] > 0:
+        _add(
+            "Mechanical & Plant",
+            "3-Phase IP65 Rotary Isolator & Hydrobox/UFH Manifold Power Connection Kit",
+            "Τριφασικός Απομονωτής IP65 Αντλίας Θερμότητας & Σύνδεση Ενδοδαπέδιας",
+            "set",
+            1,
+            acc.get("heat_pump_3p_isolator_kit", 185.0),
+        )
+    if dev_counts[DeviceType.VRV_OUTDOOR] > 0:
+        _add(
+            "Mechanical & Plant",
+            "3-Phase IP65 VRV/VRF Outdoor Isolator & Indoor FCU Isolation Kit",
+            "Τριφασικός Απομονωτής IP65 Εξωτερικής Μονάδας VRV & Εσωτερικών Μονάδων FCU",
+            "set",
+            1,
+            acc.get("vrv_3p_isolator_kit", 195.0),
+        )
+    if dev_counts[DeviceType.WATER_BOOSTER_PUMP] > 0:
+        _add(
+            "Mechanical & Plant",
+            "Water Pressure Booster & Hot-Water Recirculation Pump IP55 Isolator Kit",
+            "Απομονωτής IP55 Πιεστικού Νερού & Κυκλοφορητή Ζεστού Νερού",
+            "set",
+            dev_counts[DeviceType.WATER_BOOSTER_PUMP],
+            acc.get("water_pump_isolator_kit", 72.0),
+        )
+    if dev_counts[DeviceType.LIFT_ISOLATOR_3P] > 0:
+        _add(
+            "Mechanical & Plant",
+            (
+                "EN 81-20 Passenger Lift Lockable 3P Motor Isolator (Q-LIFT), "
+                "Independent Shaft/Car Isolators & Pit IP65 13A Socket Kit"
+            ),
+            (
+                "Ασφαλιζόμενος Τριπολικός Απομονωτής Ανελκυστήρα (Q-LIFT, EN 81-20), "
+                "Ανεξάρτητοι Απομονωτές Φρεατίου/Θαλάμου & Ρευματοδότης Πυθμένα IP65"
+            ),
+            "set",
+            dev_counts[DeviceType.LIFT_ISOLATOR_3P],
+            acc.get("lift_3p_lockable_isolator_kit", 210.0),
+        )
+    if dev_counts[DeviceType.CO_JET_FAN] > 0:
+        _add(
+            "Mechanical & Plant",
+            "Underground Garage CO/NO2 Sensor, Control Panel & Extraction Jet-Fan Supply Kit",
+            "Σύστημα Ανίχνευσης CO/NO2, Πίνακας Ελέγχου & Παροχή Jet-Fan Υπόγειου Γκαράζ",
+            "set",
+            dev_counts[DeviceType.CO_JET_FAN],
+            acc.get("co_jet_fan_control_kit", 480.0),
+        )
+    if dev_counts[DeviceType.GATE_MOTOR] > 0:
+        _add(
+            "Mechanical & Plant",
+            "Sliding Yard Gate / Garage Motor IP65 Isolator, Safety Photocells & Beacon Wiring",
+            "Ηλεκτρική Παροχή Αυλόπορτας / Γκαραζόπορτας με Φωτοκύτταρα Ασφαλείας",
+            "set",
+            1,
+            acc.get("gate_motor_supply_kit", 110.0),
+        )
+    if dev_counts[DeviceType.POOL_SUB_DB] > 0:
+        _add(
+            "Mechanical & Plant",
+            "Swimming Pool IP65 Sub-DB, 30mA RCBOs & SELV 12V Transformer (BS 7671 Sec. 702)",
+            "Υποπίνακας Πισίνας IP65, 30mA RCBO & Μετασχηματιστής SELV 12V (Τμ. 702)",
+            "set",
+            1,
+            acc.get("pool_sub_db_sec702_kit", 680.0),
+        )
+
+
+def _add_boq_stage5_elv_site_and_knx(
+    _add: _AddBoqItem,
+    design: ElectricalDesignResult,
+    acc: dict[str, float],
+    dev_counts: Counter[DeviceType],
+) -> None:
+    """Append Stage-5 ELV, fire/emergency, external site works, earthing/LPS & KNX BOQ lines."""
+    brief = design.residential_brief
+    if dev_counts[DeviceType.TELECOM_CABINET] > 0:
+        _add(
+            "ELV & Security",
+            "9U Wall-Mounted Telecom Rack, 24-Port Cat6 Patch Panel & Cyta Fiber ONT Provision",
+            (
+                "Επιτοίχιο Ερμάριο Τηλεπικοινωνιών 9U, Patch Panel 24-Port Cat6 "
+                "& Πρόνοια Οπτικής Ίνας"
+            ),
+            "set",
+            1,
+            acc.get("telecom_cabinet_9u_patch", 390.0),
+        )
+    if dev_counts[DeviceType.TV_ANTENNA_RISER] > 0:
+        _add(
+            "ELV & Security",
+            (
+                "Roof TV/SAT Antenna Mast (UHF + Satellite), 2xØ25mm Coax Riser, "
+                "TV/SAT Multiswitch & 10mm² Mast Bonding"
+            ),
+            (
+                "Ιστός Κεραίας TV/SAT Δώματος (UHF + Δορυφορική), 2xØ25mm Άνοδος, "
+                "Multiswitch & Γείωση 10mm²"
+            ),
+            "set",
+            dev_counts[DeviceType.TV_ANTENNA_RISER],
+            acc.get("tv_sat_roof_antenna_kit", 240.0),
+        )
+    _add(
+        "ELV & Security",
+        "Dual Cat6 UTP RJ45 Data Outlet incl. Cable Run to Telecom Rack (H=+450 mm)",
+        "Διπλός Ρευματοδότης Δεδομένων Cat6 RJ45 με Καλωδίωση στο Ερμάριο Τηλεπικοινωνιών",
+        "no.",
+        dev_counts[DeviceType.DATA_RJ45],
+        acc.get("cat6_dual_rj45_point", 68.0),
+    )
+    _add(
+        "ELV & Security",
+        "TV / Satellite RG6 Coaxial Outlet incl. Star Cable to Rack",
+        "Ρευματοδότης Τηλεόρασης / Δορυφορικής RG6 με Καλωδίωση",
+        "no.",
+        dev_counts[DeviceType.TV_OUTLET],
+        acc.get("tv_coax_point", 42.0),
+    )
+    _add(
+        "ELV & Security",
+        "Ceiling PoE Wi-Fi 6 Access Point Cat6A Drop & Conduit",
+        "Σημείο Οροφής PoE Wi-Fi 6 Access Point (Cat6A)",
+        "no.",
+        dev_counts[DeviceType.WIFI_AP],
+        acc.get("wifi_poe_ap_drop", 55.0),
+    )
+    if dev_counts[DeviceType.INTERCOM_OUTDOOR] > 0:
+        _add(
+            "ELV & Security",
+            "IP Video Intercom System (IP65 Outdoor Gate Unit, 1x Monitor & Electric Strike)",
+            "Σύστημα Θυροτηλεόρασης IP (Εξωτερική Μονάδα IP65, 1x Οθόνη & Ηλεκτρική Κλειδαριά)",
+            "set",
+            1,
+            acc.get("video_intercom_kit_outdoor_indoor", 440.0),
+        )
+        extra_mon = max(0, dev_counts[DeviceType.INTERCOM_INDOOR] - 1)
+        _add(
+            "ELV & Security",
+            "Additional Floor Video Intercom Indoor Monitor (7-inch Touch)",
+            "Επιπρόσθετη Εσωτερική Οθόνη Θυροτηλεόρασης Ορόφου",
+            "no.",
+            extra_mon,
+            acc.get("video_intercom_extra_monitor", 165.0),
+        )
+    if dev_counts[DeviceType.ALARM_PANEL] > 0:
+        _add(
+            "ELV & Security",
+            "EN 50131 Grade 2 Intruder Alarm Control Panel, Entry Keypad & External Siren",
+            "Κεντρικός Πίνακας Συναγερμού Grade 2, Πληκτρολόγιο & Εξωτερική Σειρήνα",
+            "set",
+            1,
+            acc.get("intruder_alarm_panel_keypad_siren", 520.0),
+        )
+    _add(
+        "ELV & Security",
+        "Intruder Alarm Dual-Tech PIR Motion Detector & Magnetic Contact Wiring",
+        "Αισθητήρας Κίνησης Συναγερμού Dual-Tech PIR & Μαγνητική Επαφή",
+        "no.",
+        dev_counts[DeviceType.ALARM_PIR],
+        acc.get("intruder_alarm_pir_point", 58.0),
+    )
+    _add(
+        "ELV & Security",
+        "IP67 4MP Exterior PoE CCTV Camera Point & Cat6 Drop to NVR (H=+2800 mm)",
+        "Σημείο Εξωτερικής Κάμερας CCTV IP67 PoE με Καλωδίωση Cat6",
+        "no.",
+        dev_counts[DeviceType.CCTV_CAMERA],
+        acc.get("cctv_poe_camera_point", 145.0),
+    )
+    n_smoke_heat = dev_counts[DeviceType.SMOKE_DETECTOR] + dev_counts[DeviceType.HEAT_DETECTOR]
+    _add(
+        "ELV & Security",
+        "BS 5839-6 Grade D1 Interlinked Optical Smoke / Kitchen Heat Detector (230V+Bat)",
+        "Διασυνδεδεμένος Ανιχνευτής Καπνού / Θερμότητας (BS 5839-6 Grade D1)",
+        "no.",
+        n_smoke_heat,
+        acc.get("smoke_heat_detector_grade_d1", 52.0),
+    )
+    if dev_counts[DeviceType.FIRE_ALARM_PANEL] > 0:
+        _add(
+            "ELV & Security",
+            "BS 5839-1 Addressable Fire Alarm Control Panel (FACP) + 24V Standby Battery",
+            "Διευθυνσιοδοτούμενος Πίνακας Πυρανίχνευσης (BS 5839-1 FACP) με Μπαταρίες",
+            "no.",
+            dev_counts[DeviceType.FIRE_ALARM_PANEL],
+            acc.get("fire_alarm_panel_facp", 680.0),
+        )
+    if dev_counts[DeviceType.FIRE_CALL_POINT] > 0:
+        _add(
+            "ELV & Security",
+            "BS 5839-1 Manual Fire Alarm Break-Glass Call Point (MCP, H=+1400 mm AFFL)",
+            "Κομβίο Συναγερμού Πυρκαγιάς MCP (BS 5839-1, H=+1400 mm)",
+            "no.",
+            dev_counts[DeviceType.FIRE_CALL_POINT],
+            acc.get("fire_call_point_mcp", 48.0),
+        )
+    if dev_counts[DeviceType.FIRE_SOUNDER] > 0:
+        _add(
+            "ELV & Security",
+            "BS 5839-1 Electronic Fire Alarm Sounder / Visual Beacon (>=65 dB(A))",
+            "Ηχητική Σειρήνα / Οπτικός Φάρος Πυρανίχνευσης (BS 5839-1)",
+            "no.",
+            dev_counts[DeviceType.FIRE_SOUNDER],
+            acc.get("fire_sounder_beacon", 62.0),
+        )
+    if dev_counts[DeviceType.EMERGENCY_LUMINAIRE] > 0:
+        _add(
+            "Accessories",
+            "BS 5266-1 / EN 1838 3h Self-Contained LED Emergency Escape Luminaire",
+            "Φωτιστικό Ασφαλείας LED Αυτονομίας 3 Ωρών (BS 5266-1 / EN 1838)",
+            "no.",
+            dev_counts[DeviceType.EMERGENCY_LUMINAIRE],
+            acc.get("emergency_luminaire_3h", 68.0),
+        )
+    if dev_counts[DeviceType.EXIT_SIGN] > 0:
+        _add(
+            "Accessories",
+            "IEC 60598-2-22 Illuminated Emergency Exit Sign (3h Maintained LED)",
+            "Φωτιζόμενη Πινακίδα Εξόδου Κινδύνου EXIT 3h LED (IEC 60598-2-22)",
+            "no.",
+            dev_counts[DeviceType.EXIT_SIGN],
+            acc.get("emergency_exit_sign_3h", 78.0),
+        )
+    if dev_counts[DeviceType.SHAVER_SOCKET] > 0:
+        _add(
+            "Accessories",
+            "BS EN 61558-2-5 Dual-Voltage Isolating Bathroom Shaver Supply Unit (Zone 2)",
+            "Ρευματοδότης Ξυριστικής Μηχανής με Μετ/στή Απομόνωσης (Ζώνη 2 IP44)",
+            "no.",
+            dev_counts[DeviceType.SHAVER_SOCKET],
+            acc.get("shaver_socket_zone2", 54.0),
+        )
+    if dev_counts[DeviceType.PIR_OCCUPANCY_SENSOR] > 0:
+        _add(
+            "Accessories",
+            "Ceiling-Mounted 360° PIR Lighting Occupancy Sensor (EN 12464 Energy Control)",
+            "Αισθητήρας Παρουσίας PIR Οροφής 360° Ελέγχου Φωτισμού",
+            "no.",
+            dev_counts[DeviceType.PIR_OCCUPANCY_SENSOR],
+            acc.get("pir_occupancy_sensor", 46.0),
+        )
+    if dev_counts[DeviceType.GARDEN_BOLLARD] > 0:
+        _add(
+            "Site Works",
+            "IP65 Exterior LED Garden / Driveway Bollard & SWA Underground Connection",
+            "Εξωτερικό Φωτιστικό Κήπου Bollard IP65 με Υπόγεια Παροχή",
+            "no.",
+            dev_counts[DeviceType.GARDEN_BOLLARD],
+            acc.get("garden_bollard_ip65_point", 95.0),
+        )
+    if dev_counts[DeviceType.EV_SUB_DB] > 0:
+        n_ev_bays = max(
+            2,
+            min(
+                brief.apartment_count
+                if design.building.building_type == BuildingType.APARTMENT_BLOCK
+                else 4,
+                16,
+            ),
+        )
+        _add(
+            "Site Works",
+            (
+                "EU EPBD EV-Ready Parking Bay Pre-Wiring Duct (Ø32mm HDPE + Draw Wire "
+                "& Junction Box per Bay from DB-EV)"
+            ),
+            (
+                "Πρόνοια Υποδομής Φόρτισης EV Θέσης Στάθμευσης (Σωλήνα Ø32mm HDPE, "
+                "Οδηγός & Κουτί από DB-EV ανά Θέση, ΕΕ EPBD)"
+            ),
+            "bay",
+            n_ev_bays,
+            acc.get("ev_bay_prewiring_duct_per_bay", 140.0),
+        )
+    if brief.include_site_works and is_whole_building_exterior_scope(design.building):
+        trench_m = round(max(6.0, brief.street_setback_m + 3.0), 1)
+        _add(
+            "Site Works",
+            "Underground EAC Supply Trench (2xØ110mm HDPE Ducts, Sand Bed & Warning Tape)",
+            "Υπόγεια Εκσκαφή & Σωλήνες Παροχής ΑΗΚ (2xØ110mm HDPE με Ταινία Σήμανσης)",
+            "m",
+            trench_m,
+            acc.get("underground_trench_eac_duct_per_m", 48.0),
+        )
+        _add(
+            "Site Works",
+            "Underground Telecom / Cyta Fiber Entry Ducts (2xØ32mm HDPE + Draw Pit)",
+            "Υπόγειοι Σωλήνες Τηλεπικοινωνιών / Cyta (2xØ32mm HDPE & Φρεάτιο)",
+            "m",
+            trench_m,
+            acc.get("underground_telecom_duct_per_m", 18.0),
+        )
+    if brief.earthing_electrode_type == "foundation_ring" and brief.include_site_works:
+        _add(
+            "Earthing",
+            "Foundation / Ring Earth Electrode (30x3.5mm Cu/Galv Tape, Clamps & Test Links)",
+            "Θεμελιακή / Δακτυλιοειδής Γείωση (Ταινία 30x3.5mm, Σφιγκτήρες & Σημεία Ελέγχου)",
+            "set",
+            1,
+            acc.get("foundation_ring_earthing_kit", 420.0),
+        )
+    if design.lightning_risk is not None and design.lightning_risk.lps_required:
+        _add(
+            "Earthing",
+            (
+                "IEC 62305 External Lightning Protection System "
+                "(Class IV Air Term, Down Conductors)"
+            ),
+            "Σύστημα Εξωτερικής Αντικεραυνικής Προστασίας (IEC 62305 Κατηγορία IV)",
+            "set",
+            1,
+            acc.get("lps_class4_external_kit", 2450.0),
+        )
+    if brief.include_knx:
+        _add(
+            "KNX Automation",
+            "KNX Bus Power Supply 640mA (DIN-Rail) & IP/DALI Interface Gateway",
+            "Τροφοδοτικό KNX 640mA (Ράγας DIN) & Πύλη IP/DALI",
+            "set",
+            1,
+            acc.get("knx_psu_640ma_din", 240.0),
+        )
+        _add(
+            "KNX Automation",
+            "KNX 8-Channel Switching / Dimming / Shutter DIN-Rail Actuator",
+            "Ενεργοποιητής KNX 8 Καναλιών (Φωτισμός / Ρολά / Dimming)",
+            "no.",
+            2,
+            acc.get("knx_actuator_8ch_din", 340.0),
+        )
+        _add(
+            "KNX Automation",
+            "KNX 4-Fold Tactile Scene / Temperature Keypad incl. EIB Bus Cable",
+            "Πληκτρολόγιο Σκηνών KNX 4-Πλήκτρων με Καλώδιο EIB Bus",
+            "no.",
+            dev_counts[DeviceType.KNX_KEYPAD],
+            acc.get("knx_scene_keypad", 145.0),
+        )
+
+
 def _add_boq_stage5_and_commissioning(
     _add: _AddBoqItem,
     design: ElectricalDesignResult,
@@ -641,382 +1169,10 @@ def _add_boq_stage5_and_commissioning(
 ) -> None:
     """Append BOQ Section 6 & 10: Stage-5 residential/commercial systems & testing."""
     acc = rates.accessories_eur
-    brief = design.residential_brief
     if spatial is not None:
         dev_counts = Counter(d.device_type for d in spatial.devices)
-        _add(
-            "Lighting",
-            "LED Rotary Dimmer Switch (Trailing-Edge 250W, H=+1200 mm)",
-            "Ρυθμιστής Έντασης LED (Dimmer 250W, H=+1200 mm)",
-            "no.",
-            dev_counts[DeviceType.DIMMER_SWITCH],
-            acc.get("dimmer_switch", 48.0),
-        )
-        _add(
-            "Lighting",
-            "Dining / Feature Pendant Luminaire Point (3000K)",
-            "Φωτιστικό Κρεμαστό Τραπεζαρίας (3000K)",
-            "no.",
-            dev_counts[DeviceType.PENDANT_LIGHT],
-            acc.get("pendant_light_point", 55.0),
-        )
-        _add(
-            "Lighting",
-            "Decorative LED Wall Sconce Point (8-10W, 3000K, H=+1600-1800 mm)",
-            "Φωτιστικό Τοίχου LED (Απλίκα 8-10W, 3000K, H=+1600-1800 mm)",
-            "no.",
-            dev_counts[DeviceType.WALL_SCONCE],
-            acc.get("wall_sconce_point", 46.0),
-        )
-        _add(
-            "Lighting",
-            "IP65 Outdoor LED PIR Security / Entry Floodlight (20W)",
-            "Εξωτερικός Προβολέας LED IP65 με Αισθητήρα Κίνησης PIR",
-            "no.",
-            dev_counts[DeviceType.OUTDOOR_PIR_LIGHT],
-            acc.get("outdoor_pir_light_ip65", 68.0),
-        )
-        # Mechanical / Shutters / Plant
-        _add(
-            "Mechanical & Plant",
-            "Motorized Window Shutter Double-Pole Up/Down Switch & Conduit (H=+1200 mm)",
-            "Διακόπτης Ηλεκτρικού Ρολού (Πάνω/Κάτω) με Σωλήνωση",
-            "no.",
-            dev_counts[DeviceType.SHUTTER_SWITCH],
-            acc.get("shutter_switch_dp", 34.0),
-        )
-        _add(
-            "Mechanical & Plant",
-            "13 A Switched Fused Connection Unit — SFCU (Kitchen Hood / Fridge / Microwave)",
-            (
-                "Ασφαλειοδιακόπτης 13 A με Διακόπτη SFCU "
-                "(Απορροφητήρας / Ψυγείο / Φούρνος Μικροκυμάτων)"
-            ),
-            "no.",
-            dev_counts[DeviceType.KITCHEN_FCU],
-            acc.get("kitchen_fcu_13a", 32.0),
-        )
-        _add(
-            "Mechanical & Plant",
-            "Room Heating/Cooling Thermostat Point & Control Conduit (H=+1500 mm)",
-            "Θερμοστάτης Χώρου (Θέρμανση / Ενδοδαπέδια / VRV) με Σωλήνωση Ελέγχου",
-            "no.",
-            dev_counts[DeviceType.ROOM_THERMOSTAT],
-            acc.get("room_thermostat_point", 58.0),
-        )
-        _add(
-            "Mechanical & Plant",
-            "20 A Double-Pole Space Heater Switch with Neon Indicator & Flex Outlet (H=+450 mm)",
-            "Διακόπτης Θέρμανσης 20 A Διπολικός με Ενδεικτική Λυχνία & Έξοδο (H=+450 mm)",
-            "no.",
-            dev_counts[DeviceType.HEATER_DP_SWITCH],
-            acc.get("heater_dp_switch_20a", 42.0),
-        )
-        _add(
-            "Mechanical & Plant",
-            "13 A SFCU Bathroom Heated Towel Rail Point (IP44, Outside BS 7671 Sec. 701 Zone 2)",
-            "Παροχή Θερμαινόμενης Πετσετοκρεμάστρας Λουτρού 13 A SFCU (Εκτός Ζώνης 2)",
-            "no.",
-            dev_counts[DeviceType.TOWEL_RAIL_FCU],
-            acc.get("towel_rail_fcu_13a", 46.0),
-        )
-        if dev_counts[DeviceType.BOILER_ISOLATOR] > 0:
-            _add(
-                "Mechanical & Plant",
-                "20 A DP Central Heating Boiler Isolator, Circulation Pump & Timeclock Kit",
-                "Απομονωτής Λέβητα Κεντρικής Θέρμανσης 20 A DP, Κυκλοφορητής & Χρονοδιακόπτης",
-                "set",
-                dev_counts[DeviceType.BOILER_ISOLATOR],
-                acc.get("boiler_isolator_20a_kit", 95.0),
-            )
-        if dev_counts[DeviceType.HEAT_PUMP_OUTDOOR] > 0:
-            _add(
-                "Mechanical & Plant",
-                "3-Phase IP65 Rotary Isolator & Hydrobox/UFH Manifold Power Connection Kit",
-                "Τριφασικός Απομονωτής IP65 Αντλίας Θερμότητας & Σύνδεση Ενδοδαπέδιας",
-                "set",
-                1,
-                acc.get("heat_pump_3p_isolator_kit", 185.0),
-            )
-        if dev_counts[DeviceType.VRV_OUTDOOR] > 0:
-            _add(
-                "Mechanical & Plant",
-                "3-Phase IP65 VRV/VRF Outdoor Isolator & Indoor FCU Isolation Kit",
-                "Τριφασικός Απομονωτής IP65 Εξωτερικής Μονάδας VRV & Εσωτερικών Μονάδων FCU",
-                "set",
-                1,
-                acc.get("vrv_3p_isolator_kit", 195.0),
-            )
-        if dev_counts[DeviceType.WATER_BOOSTER_PUMP] > 0:
-            _add(
-                "Mechanical & Plant",
-                "Water Pressure Booster & Hot-Water Recirculation Pump IP55 Isolator Kit",
-                "Απομονωτής IP55 Πιεστικού Νερού & Κυκλοφορητή Ζεστού Νερού",
-                "set",
-                1,
-                acc.get("water_pump_isolator_kit", 72.0),
-            )
-        if dev_counts[DeviceType.GATE_MOTOR] > 0:
-            _add(
-                "Mechanical & Plant",
-                "Sliding Yard Gate / Garage Motor IP65 Isolator, Safety Photocells & Beacon Wiring",
-                "Ηλεκτρική Παροχή Αυλόπορτας / Γκαραζόπορτας με Φωτοκύτταρα Ασφαλείας",
-                "set",
-                1,
-                acc.get("gate_motor_supply_kit", 110.0),
-            )
-        if dev_counts[DeviceType.POOL_SUB_DB] > 0:
-            _add(
-                "Mechanical & Plant",
-                "Swimming Pool IP65 Sub-DB, 30mA RCBOs & SELV 12V Transformer (BS 7671 Sec. 702)",
-                "Υποπίνακας Πισίνας IP65, 30mA RCBO & Μετασχηματιστής SELV 12V (Τμ. 702)",
-                "set",
-                1,
-                acc.get("pool_sub_db_sec702_kit", 680.0),
-            )
-        # ELV / Weak-Current / Security / Life Safety
-        if dev_counts[DeviceType.TELECOM_CABINET] > 0:
-            _add(
-                "ELV & Security",
-                "9U Wall-Mounted Telecom Rack, 24-Port Cat6 Patch Panel & Cyta Fiber ONT Provision",
-                (
-                    "Επιτοίχιο Ερμάριο Τηλεπικοινωνιών 9U, Patch Panel 24-Port Cat6 "
-                    "& Πρόνοια Οπτικής Ίνας"
-                ),
-                "set",
-                1,
-                acc.get("telecom_cabinet_9u_patch", 390.0),
-            )
-        if dev_counts[DeviceType.TV_ANTENNA_RISER] > 0:
-            _add(
-                "ELV & Security",
-                (
-                    "Roof TV/SAT Antenna Mast (UHF + Satellite), 2xØ25mm Coax Riser, "
-                    "TV/SAT Multiswitch & 10mm² Mast Bonding"
-                ),
-                (
-                    "Ιστός Κεραίας TV/SAT Δώματος (UHF + Δορυφορική), 2xØ25mm Άνοδος, "
-                    "Multiswitch & Γείωση 10mm²"
-                ),
-                "set",
-                dev_counts[DeviceType.TV_ANTENNA_RISER],
-                acc.get("tv_sat_roof_antenna_kit", 240.0),
-            )
-        _add(
-            "ELV & Security",
-            "Dual Cat6 UTP RJ45 Data Outlet incl. Cable Run to Telecom Rack (H=+450 mm)",
-            "Διπλός Ρευματοδότης Δεδομένων Cat6 RJ45 με Καλωδίωση στο Ερμάριο Τηλεπικοινωνιών",
-            "no.",
-            dev_counts[DeviceType.DATA_RJ45],
-            acc.get("cat6_dual_rj45_point", 68.0),
-        )
-        _add(
-            "ELV & Security",
-            "TV / Satellite RG6 Coaxial Outlet incl. Star Cable to Rack",
-            "Ρευματοδότης Τηλεόρασης / Δορυφορικής RG6 με Καλωδίωση",
-            "no.",
-            dev_counts[DeviceType.TV_OUTLET],
-            acc.get("tv_coax_point", 42.0),
-        )
-        _add(
-            "ELV & Security",
-            "Ceiling PoE Wi-Fi 6 Access Point Cat6A Drop & Conduit",
-            "Σημείο Οροφής PoE Wi-Fi 6 Access Point (Cat6A)",
-            "no.",
-            dev_counts[DeviceType.WIFI_AP],
-            acc.get("wifi_poe_ap_drop", 55.0),
-        )
-        if dev_counts[DeviceType.INTERCOM_OUTDOOR] > 0:
-            _add(
-                "ELV & Security",
-                "IP Video Intercom System (IP65 Outdoor Gate Unit, 1x Monitor & Electric Strike)",
-                "Σύστημα Θυροτηλεόρασης IP (Εξωτερική Μονάδα IP65, 1x Οθόνη & Ηλεκτρική Κλειδαριά)",
-                "set",
-                1,
-                acc.get("video_intercom_kit_outdoor_indoor", 440.0),
-            )
-            extra_mon = max(0, dev_counts[DeviceType.INTERCOM_INDOOR] - 1)
-            _add(
-                "ELV & Security",
-                "Additional Floor Video Intercom Indoor Monitor (7-inch Touch)",
-                "Επιπρόσθετη Εσωτερική Οθόνη Θυροτηλεόρασης Ορόφου",
-                "no.",
-                extra_mon,
-                acc.get("video_intercom_extra_monitor", 165.0),
-            )
-        if dev_counts[DeviceType.ALARM_PANEL] > 0:
-            _add(
-                "ELV & Security",
-                "EN 50131 Grade 2 Intruder Alarm Control Panel, Entry Keypad & External Siren",
-                "Κεντρικός Πίνακας Συναγερμού Grade 2, Πληκτρολόγιο & Εξωτερική Σειρήνα",
-                "set",
-                1,
-                acc.get("intruder_alarm_panel_keypad_siren", 520.0),
-            )
-        _add(
-            "ELV & Security",
-            "Intruder Alarm Dual-Tech PIR Motion Detector & Magnetic Contact Wiring",
-            "Αισθητήρας Κίνησης Συναγερμού Dual-Tech PIR & Μαγνητική Επαφή",
-            "no.",
-            dev_counts[DeviceType.ALARM_PIR],
-            acc.get("intruder_alarm_pir_point", 58.0),
-        )
-        _add(
-            "ELV & Security",
-            "IP67 4MP Exterior PoE CCTV Camera Point & Cat6 Drop to NVR (H=+2800 mm)",
-            "Σημείο Εξωτερικής Κάμερας CCTV IP67 PoE με Καλωδίωση Cat6",
-            "no.",
-            dev_counts[DeviceType.CCTV_CAMERA],
-            acc.get("cctv_poe_camera_point", 145.0),
-        )
-        n_smoke_heat = dev_counts[DeviceType.SMOKE_DETECTOR] + dev_counts[DeviceType.HEAT_DETECTOR]
-        _add(
-            "ELV & Security",
-            "BS 5839-6 Grade D1 Interlinked Optical Smoke / Kitchen Heat Detector (230V+Bat)",
-            "Διασυνδεδεμένος Ανιχνευτής Καπνού / Θερμότητας (BS 5839-6 Grade D1)",
-            "no.",
-            n_smoke_heat,
-            acc.get("smoke_heat_detector_grade_d1", 52.0),
-        )
-        if dev_counts[DeviceType.FIRE_ALARM_PANEL] > 0:
-            _add(
-                "ELV & Security",
-                "BS 5839-1 Addressable Fire Alarm Control Panel (FACP) + 24V Standby Battery",
-                "Διευθυνσιοδοτούμενος Πίνακας Πυρανίχνευσης (BS 5839-1 FACP) με Μπαταρίες",
-                "no.",
-                dev_counts[DeviceType.FIRE_ALARM_PANEL],
-                acc.get("fire_alarm_panel_facp", 680.0),
-            )
-        if dev_counts[DeviceType.FIRE_CALL_POINT] > 0:
-            _add(
-                "ELV & Security",
-                "BS 5839-1 Manual Fire Alarm Break-Glass Call Point (MCP, H=+1400 mm AFFL)",
-                "Κομβίο Συναγερμού Πυρκαγιάς MCP (BS 5839-1, H=+1400 mm)",
-                "no.",
-                dev_counts[DeviceType.FIRE_CALL_POINT],
-                acc.get("fire_call_point_mcp", 48.0),
-            )
-        if dev_counts[DeviceType.FIRE_SOUNDER] > 0:
-            _add(
-                "ELV & Security",
-                "BS 5839-1 Electronic Fire Alarm Sounder / Visual Beacon (>=65 dB(A))",
-                "Ηχητική Σειρήνα / Οπτικός Φάρος Πυρανίχνευσης (BS 5839-1)",
-                "no.",
-                dev_counts[DeviceType.FIRE_SOUNDER],
-                acc.get("fire_sounder_beacon", 62.0),
-            )
-        if dev_counts[DeviceType.EMERGENCY_LUMINAIRE] > 0:
-            _add(
-                "Accessories",
-                "BS 5266-1 / EN 1838 3h Self-Contained LED Emergency Escape Luminaire",
-                "Φωτιστικό Ασφαλείας LED Αυτονομίας 3 Ωρών (BS 5266-1 / EN 1838)",
-                "no.",
-                dev_counts[DeviceType.EMERGENCY_LUMINAIRE],
-                acc.get("emergency_luminaire_3h", 68.0),
-            )
-        if dev_counts[DeviceType.EXIT_SIGN] > 0:
-            _add(
-                "Accessories",
-                "IEC 60598-2-22 Illuminated Emergency Exit Sign (3h Maintained LED)",
-                "Φωτιζόμενη Πινακίδα Εξόδου Κινδύνου EXIT 3h LED (IEC 60598-2-22)",
-                "no.",
-                dev_counts[DeviceType.EXIT_SIGN],
-                acc.get("emergency_exit_sign_3h", 78.0),
-            )
-        if dev_counts[DeviceType.SHAVER_SOCKET] > 0:
-            _add(
-                "Accessories",
-                "BS EN 61558-2-5 Dual-Voltage Isolating Bathroom Shaver Supply Unit (Zone 2)",
-                "Ρευματοδότης Ξυριστικής Μηχανής με Μετ/στή Απομόνωσης (Ζώνη 2 IP44)",
-                "no.",
-                dev_counts[DeviceType.SHAVER_SOCKET],
-                acc.get("shaver_socket_zone2", 54.0),
-            )
-        if dev_counts[DeviceType.PIR_OCCUPANCY_SENSOR] > 0:
-            _add(
-                "Accessories",
-                "Ceiling-Mounted 360° PIR Lighting Occupancy Sensor (EN 12464 Energy Control)",
-                "Αισθητήρας Παρουσίας PIR Οροφής 360° Ελέγχου Φωτισμού",
-                "no.",
-                dev_counts[DeviceType.PIR_OCCUPANCY_SENSOR],
-                acc.get("pir_occupancy_sensor", 46.0),
-            )
-        # External Site Works & Trenching
-        if dev_counts[DeviceType.GARDEN_BOLLARD] > 0:
-            _add(
-                "Site Works",
-                "IP65 Exterior LED Garden / Driveway Bollard & SWA Underground Connection",
-                "Εξωτερικό Φωτιστικό Κήπου Bollard IP65 με Υπόγεια Παροχή",
-                "no.",
-                dev_counts[DeviceType.GARDEN_BOLLARD],
-                acc.get("garden_bollard_ip65_point", 95.0),
-            )
-        if brief.include_site_works and design.building.building_type.value == "independent_house":
-            trench_m = round(max(6.0, brief.street_setback_m + 3.0), 1)
-            _add(
-                "Site Works",
-                "Underground EAC Supply Trench (2xØ110mm HDPE Ducts, Sand Bed & Warning Tape)",
-                "Υπόγεια Εκσκαφή & Σωλήνες Παροχής ΑΗΚ (2xØ110mm HDPE με Ταινία Σήμανσης)",
-                "m",
-                trench_m,
-                acc.get("underground_trench_eac_duct_per_m", 48.0),
-            )
-            _add(
-                "Site Works",
-                "Underground Telecom / Cyta Fiber Entry Ducts (2xØ32mm HDPE + Draw Pit)",
-                "Υπόγειοι Σωλήνες Τηλεπικοινωνιών / Cyta (2xØ32mm HDPE & Φρεάτιο)",
-                "m",
-                trench_m,
-                acc.get("underground_telecom_duct_per_m", 18.0),
-            )
-        # Foundation Earthing & IEC 62305-2 LPS
-        if brief.earthing_electrode_type == "foundation_ring" and brief.include_site_works:
-            _add(
-                "Earthing",
-                "Foundation / Ring Earth Electrode (30x3.5mm Cu/Galv Tape, Clamps & Test Links)",
-                "Θεμελιακή / Δακτυλιοειδής Γείωση (Ταινία 30x3.5mm, Σφιγκτήρες & Σημεία Ελέγχου)",
-                "set",
-                1,
-                acc.get("foundation_ring_earthing_kit", 420.0),
-            )
-        if design.lightning_risk is not None and design.lightning_risk.lps_required:
-            _add(
-                "Earthing",
-                (
-                    "IEC 62305 External Lightning Protection System "
-                    "(Class IV Air Term, Down Conductors)"
-                ),
-                "Σύστημα Εξωτερικής Αντικεραυνικής Προστασίας (IEC 62305 Κατηγορία IV)",
-                "set",
-                1,
-                acc.get("lps_class4_external_kit", 2450.0),
-            )
-        # Optional Smart Home KNX
-        if brief.include_knx:
-            _add(
-                "KNX Automation",
-                "KNX Bus Power Supply 640mA (DIN-Rail) & IP/DALI Interface Gateway",
-                "Τροφοδοτικό KNX 640mA (Ράγας DIN) & Πύλη IP/DALI",
-                "set",
-                1,
-                acc.get("knx_psu_640ma_din", 240.0),
-            )
-            _add(
-                "KNX Automation",
-                "KNX 8-Channel Switching / Dimming / Shutter DIN-Rail Actuator",
-                "Ενεργοποιητής KNX 8 Καναλιών (Φωτισμός / Ρολά / Dimming)",
-                "no.",
-                2,
-                acc.get("knx_actuator_8ch_din", 340.0),
-            )
-            _add(
-                "KNX Automation",
-                "KNX 4-Fold Tactile Scene / Temperature Keypad incl. EIB Bus Cable",
-                "Πληκτρολόγιο Σκηνών KNX 4-Πλήκτρων με Καλώδιο EIB Bus",
-                "no.",
-                dev_counts[DeviceType.KNX_KEYPAD],
-                acc.get("knx_scene_keypad", 145.0),
-            )
+        _add_boq_stage5_lighting_and_plant(_add, acc, dev_counts)
+        _add_boq_stage5_elv_site_and_knx(_add, design, acc, dev_counts)
 
     # Section 10: Testing, Commissioning, HMY 58 Certification & As-Built Drawings
     _add(

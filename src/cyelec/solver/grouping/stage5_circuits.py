@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Literal
 
-from cyelec.models.building import BuildingModel, BuildingType, Point2D, Room
+from cyelec.models.building import BuildingModel, Point2D, Room, RoomType
 from cyelec.models.electrical import (
     BreakerCurve,
     CircuitCategory,
@@ -35,7 +35,7 @@ def _build_stage5_hvac_and_plant_circuits(
     overrides: DesignOverrides | None,
     next_id: list[int],
 ) -> list[CircuitSpec]:
-    """Build Stage 5 residential central HVAC (Heat Pump / VRV), water pump & gate circuits."""
+    """Build Stage 5 residential central HVAC (Heat Pump / VRV) & domestic water pump circuits."""
     tmpl_std = standards.room_templates
     defaults = tmpl_std.circuit_defaults
     eac_std = standards.eac_rules
@@ -43,7 +43,6 @@ def _build_stage5_hvac_and_plant_circuits(
     ul = eac_std.system_nominal.ul_v
     method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
-    is_house = building.building_type == BuildingType.INDEPENDENT_HOUSE
     circuits: list[CircuitSpec] = []
 
     if brief.hvac_mode == "heat_pump_ufh":
@@ -209,7 +208,9 @@ def _build_stage5_hvac_and_plant_circuits(
             )
         )
 
-    if brief.include_water_pumps:
+    if brief.include_water_pumps and not any(
+        r.normalized_type == RoomType.PLANT_ROOM for r in building.rooms
+    ):
         wp_w = 750.0
         wp_div = round(wp_w * 0.50, 1)
         circuits.append(
@@ -241,37 +242,6 @@ def _build_stage5_hvac_and_plant_circuits(
                 vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
             )
         )
-
-    if brief.include_gate_motor and is_house:
-        gt_w = 500.0
-        gt_div = round(gt_w * 0.30, 1)
-        circuits.append(
-            CircuitSpec(
-                circuit_id=_alloc_cid(next_id),
-                board_id=primary_board_id,
-                description="Sliding Yard Gate / Garage Door Motor & Photocells",
-                category=CircuitCategory.GATE_GARAGE,
-                topology=CircuitTopology.RADIAL,
-                room_ids=[primary_room.id],
-                connected_load_w=gt_w,
-                diversity_factor=0.30,
-                diversified_load_w=gt_div,
-                power_factor=0.85,
-                design_current_ib_a=round(gt_div / (u0 * 0.85), 2),
-                nominal_voltage_v=u0,
-                is_three_phase=False,
-                length_m=max(15.0, brief.street_setback_m + 10.0),
-                installation_method=method,
-                ambient_temp_c=outdoor_ambient,
-                grouping_count=1,
-                preferred_curve=BreakerCurve.C,
-                min_breaker_in_a=10,
-                min_cable_mm2=2.5,
-                rcd_protected=True,
-                rcd_idn_ma=rcd_idn,
-                vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
-            )
-        )
     return circuits
 
 
@@ -288,14 +258,13 @@ def _build_stage5_elv_site_and_knx_circuits(
     overrides: DesignOverrides | None,
     next_id: list[int],
 ) -> list[CircuitSpec]:
-    """Build Stage 5 smoke detection, ELV power, garden lighting, pool feeder & KNX circuits."""
+    """Build Stage 5 smoke detection, ELV power, pool feeder & KNX circuits."""
     defaults = standards.room_templates.circuit_defaults
     eac_std = standards.eac_rules
     u0 = eac_std.system_nominal.u0_v
     ul = eac_std.system_nominal.ul_v
     method: Literal["B", "C"] = eac_std.ambient_defaults_c.default_installation_method
     rcd_idn = eac_std.earthing.default_rcd_idn_ma
-    is_house = building.building_type == BuildingType.INDEPENDENT_HOUSE
     circuits: list[CircuitSpec] = []
 
     if brief.include_smoke_detectors:
@@ -358,37 +327,6 @@ def _build_stage5_elv_site_and_knx_circuits(
                 rcd_protected=True,
                 rcd_idn_ma=rcd_idn,
                 vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
-            )
-        )
-
-    if brief.include_site_works and is_house:
-        grd_w = 400.0
-        grd_div = round(grd_w * 0.80, 1)
-        circuits.append(
-            CircuitSpec(
-                circuit_id=_alloc_cid(next_id),
-                board_id=primary_board_id,
-                description="External Garden & Perimeter Lighting (Photocell / Astro Timer)",
-                category=CircuitCategory.LIGHTING,
-                topology=CircuitTopology.RADIAL,
-                room_ids=[primary_room.id],
-                connected_load_w=grd_w,
-                diversity_factor=0.80,
-                diversified_load_w=grd_div,
-                power_factor=0.95,
-                design_current_ib_a=round(grd_div / (u0 * 0.95), 2),
-                nominal_voltage_v=u0,
-                is_three_phase=False,
-                length_m=max(20.0, brief.plot_length_m),
-                installation_method=method,
-                ambient_temp_c=outdoor_ambient,
-                grouping_count=1,
-                preferred_curve=BreakerCurve.B,
-                min_breaker_in_a=10,
-                min_cable_mm2=1.5,
-                rcd_protected=True,
-                rcd_idn_ma=rcd_idn,
-                vd_limit_pct=eac_std.voltage_drop_limits_pct.lighting,
             )
         )
 
@@ -464,6 +402,7 @@ def _build_ev_and_commercial_feeders(
     standards: StandardsBundle,
     overrides: DesignOverrides | None,
     next_id: list[int],
+    skip_ev_wallbox: bool = False,
 ) -> list[CircuitSpec]:
     """Build optional EV Mode 3 charger and commercial 3-phase HVAC/process feeders."""
     eac_std = standards.eac_rules
@@ -476,7 +415,7 @@ def _build_ev_and_commercial_feeders(
     effective_ev_kw = (
         brief.ev_charger_kw if brief.ev_charger_kw is not None else building.ev_charger_kw
     )
-    if effective_ev_kw > 0.0:
+    if effective_ev_kw > 0.0 and not skip_ev_wallbox:
         ev_w = round(effective_ev_kw * 1000.0, 1)
         is_3p_ev = effective_ev_kw > 7.4
         ev_v = ul if is_3p_ev else u0

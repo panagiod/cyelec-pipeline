@@ -30,6 +30,8 @@ _LUM_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.WALL_SCONCE,
         DeviceType.LINEAR_COVE,
         DeviceType.OUTDOOR_PIR_LIGHT,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
+        DeviceType.GARDEN_BOLLARD,
         DeviceType.MIRROR_LIGHT,
     }
 )
@@ -37,8 +39,11 @@ _LUM_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
 _FLOOR_LEVEL_ROOMS: frozenset[RoomType] = frozenset(
     {
         RoomType.CORRIDOR,
+        RoomType.COMMON_LOBBY,
         RoomType.STAIRWELL,
         RoomType.VERANDA,
+        RoomType.PARKING_PILOTIS,
+        RoomType.UNDERGROUND_GARAGE,
         RoomType.STORAGE,
         RoomType.LIFT_SHAFT,
     }
@@ -68,11 +73,12 @@ class RoomPhotometricGridResult:
 
 
 def target_uniformity_u0(room_type: RoomType) -> float:
-    """Return BS EN 12464-1 minimum illuminance uniformity ratio U_0 = E_min / E_avg."""
+    """Return BS EN 12464-1 / EN 12464-2 minimum illuminance uniformity U_0 = E_min / E_avg."""
     if room_type in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM):
         return 0.60
     if room_type in (
         RoomType.CORRIDOR,
+        RoomType.COMMON_LOBBY,
         RoomType.VERANDA,
         RoomType.STORAGE,
         RoomType.STAIRWELL,
@@ -107,9 +113,13 @@ def _beam_exponent(dev: PlacedDevice) -> float:
         DeviceType.WALL_SCONCE,
         DeviceType.MIRROR_LIGHT,
         DeviceType.OUTDOOR_PIR_LIGHT,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
+        DeviceType.GARDEN_BOLLARD,
     ):
         return 0.5
-    if dev.luminaire_fixture_type and "bulkhead" in dev.luminaire_fixture_type.lower():
+    if dev.luminaire_fixture_type and any(
+        tok in dev.luminaire_fixture_type.lower() for tok in ("bulkhead", "batten", "vapour")
+    ):
         return 0.5
     return 1.0
 

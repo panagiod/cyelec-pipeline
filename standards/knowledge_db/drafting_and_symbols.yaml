@@ -61,6 +61,54 @@ device_symbols:
     label_en: "Ceiling PIR Occupancy Sensor (Lighting Energy Control)"
     label_el: "Αισθητήρας Παρουσίας PIR Οροφής"
     ref_ids: ["EN12464_1_2021", "IEC60617_USNCS_V4"]
+  exterior_facade_light:
+    code: "EXT-L"
+    dxf_block: "CYELEC_EXT_FACADE"
+    dxf_layer: "E-LITE"
+    discipline: "lighting"
+    label_en: "IP65 Exterior Architectural Facade Luminaire (BS 7671 Sec. 714)"
+    label_el: "Εξωτερικό Φωτιστικό Όψης IP65 (BS 7671 Τμ. 714)"
+    ref_ids: ["EN12464_2_2014", "BS7671_2018_A2", "IEC60617_USNCS_V4"]
+  exterior_socket_ip65:
+    code: "EXT-S"
+    dxf_block: "CYELEC_SOCK_IP65"
+    dxf_layer: "E-SOCK"
+    discipline: "power"
+    label_en: "IP65 Weatherproof 13A Socket Outlet (Dedicated 30 mA RCBO)"
+    label_el: "Στεγανός Εξωτερικός Ρευματοδότης 13A IP65 (RCBO 30 mA)"
+    ref_ids: ["BS7671_2018_A2", "EN12464_2_2014", "IEC60617_USNCS_V4"]
+  lift_isolator_3p:
+    code: "Q-LIFT"
+    dxf_block: "CYELEC_PLANT_BOX"
+    dxf_layer: "E-APPL"
+    discipline: "power"
+    label_en: "EN 81-20 Lockable 3P Lift Main Isolator & Fire Recall Interface"
+    label_el: "Κλειδούμενος Απομονωτής Ανελκυστήρα 3Φ (EN 81-20)"
+    ref_ids: ["EN81_20_2020", "BS7671_2018_A2", "IEC60617_USNCS_V4"]
+  ev_sub_db:
+    code: "DB-EV"
+    dxf_block: "CYELEC_DB"
+    dxf_layer: "E-APPL"
+    discipline: "power"
+    label_en: "EPBD EV-Ready Load-Managed Sub-Distribution Board (BS 7671 Sec. 722)"
+    label_el: "Υποπίνακας Φόρτισης EV με Δυναμική Διαχείριση Φορτίου (DB-EV)"
+    ref_ids: ["EU_EPBD_EV_2024", "BS7671_2018_A2", "IEC60617_USNCS_V4"]
+  co_jet_fan:
+    code: "CO-FAN"
+    dxf_block: "CYELEC_PLANT_BOX"
+    dxf_layer: "E-APPL"
+    discipline: "power"
+    label_en: "Underground Garage CO/NO2 Extraction & Smoke Jet-Fan Feeder"
+    label_el: "Σύστημα Απαγωγής CO/Καπνού Υπογείου Γκαράζ (Jet-Fan)"
+    ref_ids: ["BS7671_2018_A2", "BS5839_TODD_2025", "IEC60617_USNCS_V4"]
+  staircase_pushbutton:
+    code: "PB-T"
+    dxf_block: "CYELEC_SWITCH"
+    dxf_layer: "E-SWIT"
+    discipline: "lighting"
+    label_en: "Illuminated Staircase Timer Push-Button Switch"
+    label_el: "Φωτιζόμενο Μπουτόν Χρονοδιακόπτη Κλιμακοστασίου"
+    ref_ids: ["CYPRUS_MOEC_EAC_2026", "IEC60617_USNCS_V4"]
 
 switch_tagging_conventions:
   ref_ids: ["IEC60617_USNCS_V4", "PAIRED_REAL_PLANS_CORPUS"]

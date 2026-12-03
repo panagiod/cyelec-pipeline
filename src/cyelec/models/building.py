@@ -16,6 +16,7 @@ class BuildingType(StrEnum):
     APARTMENT_2BED = "apartment_2bed"
     APARTMENT_3BED_PLUS = "apartment_3bed_plus"
     INDEPENDENT_HOUSE = "independent_house"
+    APARTMENT_BLOCK = "apartment_block"
     OFFICE = "office"
     SHOP = "shop"
     WORKSHOP = "workshop"
@@ -38,6 +39,11 @@ class RoomType(StrEnum):
     UTILITY = "utility"
     VERANDA = "veranda"
     STORAGE = "storage"
+    # Multi-Unit Residential Communal, Parking & EAC Metering Room Types
+    COMMON_LOBBY = "common_lobby"
+    PARKING_PILOTIS = "parking_pilotis"
+    UNDERGROUND_GARAGE = "underground_garage"
+    METER_ROOM = "meter_room"
     # Commercial & Multi-Storey MEP Room Types
     OPEN_OFFICE = "open_office"
     MEETING_ROOM = "meeting_room"
@@ -56,6 +62,7 @@ class BenchmarkTemplate(StrEnum):
     VILLA_PV_EV = "villa_pv_ev"
     VILLA_2STOREY = "villa_2storey"
     COMMERCIAL_OFFICE = "commercial_office"
+    APARTMENT_BLOCK_CYPRUS = "apartment_block_cyprus"
 
 
 class Point2D(BaseModel):

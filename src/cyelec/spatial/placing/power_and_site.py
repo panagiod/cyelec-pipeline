@@ -52,7 +52,8 @@ def _place_room_sockets_hvac_appliances(
     )
 
     # 3. Twin 13A Socket Outlets (DIN 18015-2 / Schneider EIG area+perimeter scaled; bedside snap)
-    if target_sockets > 0 and rt.socket_group != "none":
+    is_lift_pit_sock = room.normalized_type == RoomType.LIFT_SHAFT and target_sockets > 0
+    if target_sockets > 0 and (rt.socket_group != "none" or is_lift_pit_sock):
         bed_furn_s = bed_furn
         furn_sock_pts: list[tuple[Point2D, float]] = []
         if bed_furn_s is not None and room.normalized_type in (
@@ -78,19 +79,33 @@ def _place_room_sockets_hvac_appliances(
             is_commercial=is_comm,
         )
         bedside_h = kb.get_mounting_height_mm("socket_bedside", is_commercial=is_comm)
-        sock_ip = "IP65" if room.is_outdoor else "IP20"
+        is_harsh_ip65 = room.is_outdoor or room.normalized_type in (
+            RoomType.PARKING_PILOTIS,
+            RoomType.UNDERGROUND_GARAGE,
+            RoomType.PLANT_ROOM,
+            RoomType.LIFT_SHAFT,
+        )
+        sock_ip = "IP65" if is_harsh_ip65 else "IP20"
         for idx, (spt, sang) in enumerate(sock_pts, start=1):
             is_bedside = idx <= len(furn_sock_pts)
+            if is_lift_pit_sock:
+                sock_lbl = (
+                    f"Lift Pit / Car-Top 13A Maintenance Socket IP65 (EN 81-20, {room.raw_label})"
+                )
+            elif room.normalized_type == RoomType.COMMON_LOBBY:
+                sock_lbl = f"Cleaner's Twin 13A Socket {idx} ({room.raw_label})"
+            elif is_bedside:
+                sock_lbl = f"Bedside Twin 13A Socket {idx} ({room.raw_label})"
+            elif is_harsh_ip65:
+                sock_lbl = f"IP65 Weatherproof 13A Socket {idx} ({room.raw_label})"
+            else:
+                sock_lbl = f"Twin 13A Socket {idx} ({room.raw_label})"
             devices.append(
                 PlacedDevice(
                     device_id=_next_dev("S"),
                     room_id=room.id,
                     device_type=DeviceType.SOCKET_TWIN,
-                    label=(
-                        f"Bedside Twin 13A Socket {idx} ({room.raw_label})"
-                        if is_bedside
-                        else f"Twin 13A Socket {idx} ({room.raw_label})"
-                    ),
+                    label=sock_lbl,
                     location_mm=spt,
                     mounting_height_mm=bedside_h if is_bedside else mount_h,
                     wall_angle_deg=sang,
@@ -172,7 +187,35 @@ def _place_room_sockets_hvac_appliances(
             )
         )
 
-    # 5. Dedicated Appliance Outlets + Cyprus Control Switches (multi-unit aware per Knowledge DB)
+    _place_room_dedicated_appliances(
+        building=building,
+        room=room,
+        rt=rt,
+        rpoly=rpoly,
+        valid_walls=valid_walls,
+        kitchen_anchor=kitchen_anchor,
+        is_comm=is_comm,
+        emitted_appliance_keys=emitted_appliance_keys,
+        _next_dev=_next_dev,
+        devices=devices,
+    )
+
+
+def _place_room_dedicated_appliances(
+    *,
+    building: BuildingModel,
+    room: Room,
+    rt: RoomTemplate,
+    rpoly: Polygon,
+    valid_walls: list[_WallSegmentCandidate],
+    kitchen_anchor: Point2D | None,
+    is_comm: bool,
+    emitted_appliance_keys: set[str],
+    _next_dev: Callable[[str], str],
+    devices: list[PlacedDevice],
+) -> None:
+    """Place dedicated appliance outlets & paired Cyprus CCU / 20A DP control switches."""
+    kb = load_knowledge_db()
     mu_pol = kb.circuit_rules.multi_unit_appliance_policy
     is_multistorey_bldg = bool(building.sub_boards) or len({r.floor for r in building.rooms}) >= 2
     min_kitchen_m2 = 2.5 if is_multistorey_bldg else mu_pol.min_distinct_kitchen_area_m2
@@ -194,6 +237,14 @@ def _place_room_sockets_hvac_appliances(
             and a.category.value in ("cooker", "oven")
         ):
             continue
+        if (
+            not is_comm
+            and room.normalized_type == RoomType.PLANT_ROOM
+            and a.key == "plant_3p_hvac_chiller"
+        ):
+            continue
+        if room.normalized_type == RoomType.LIFT_SHAFT:
+            continue
         if is_per_unit_res_room:
             unit_limit = (
                 mu_pol.max_residential_kitchen_units
@@ -211,110 +262,107 @@ def _place_room_sockets_hvac_appliances(
                 continue
             room_apps.append((a, a.key))
 
-    if room_apps:
-        app_walls = valid_walls
-        if kitchen_anchor is not None and valid_walls and room.normalized_type in (
-            RoomType.KITCHEN,
-            RoomType.KITCHEN_LIVING,
+    if not room_apps:
+        return
+
+    app_walls = valid_walls
+    if kitchen_anchor is not None and valid_walls and room.normalized_type in (
+        RoomType.KITCHEN,
+        RoomType.KITCHEN_LIVING,
+    ):
+        k_pt = Point(kitchen_anchor.x_mm, kitchen_anchor.y_mm)
+        near_kitchen_walls = sorted(valid_walls, key=lambda c: float(c.line.distance(k_pt)))
+        close_walls = [c for c in near_kitchen_walls if float(c.line.distance(k_pt)) <= 2400.0]
+        if close_walls:
+            app_walls = close_walls
+    app_pts = _place_points_along_candidates(app_walls, len(room_apps), min_spacing_mm=420.0)
+    for idx, (app, emit_key) in enumerate(room_apps):
+        emitted_appliance_keys.add(emit_key)
+        if (
+            kitchen_anchor is not None
+            and app.category.value == "cooker"
+            and app_walls
+            and room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
         ):
             k_pt = Point(kitchen_anchor.x_mm, kitchen_anchor.y_mm)
-            near_kitchen_walls = sorted(
-                valid_walls,
-                key=lambda c: float(c.line.distance(k_pt)),
+            best_kw = min(app_walls, key=lambda c: float(c.line.distance(k_pt)))
+            proj = float(best_kw.line.project(k_pt))
+            clamped = max(140.0, min(best_kw.line.length - 140.0, proj))
+            snapped_p = best_kw.line.interpolate(clamped)
+            loc = Point2D(x_mm=round(float(snapped_p.x), 1), y_mm=round(float(snapped_p.y), 1))
+            ang = best_kw.angle_deg
+        elif idx < len(app_pts):
+            loc, ang = app_pts[idx]
+        else:
+            loc, ang = room.centroid_mm(), 0.0
+
+        if app.category.value == "cooker":
+            dtype = DeviceType.COOKER_OUTLET
+            app_height = kb.get_mounting_height_mm("cooker_outlet", is_commercial=is_comm)
+        elif app.category.value == "oven":
+            dtype = DeviceType.OVEN_OUTLET
+            app_height = kb.get_mounting_height_mm("oven_outlet", is_commercial=is_comm)
+        elif app.category.value == "water_heater":
+            dtype = DeviceType.WATER_HEATER_ISOLATOR
+            app_height = kb.get_mounting_height_mm("water_heater_isolator", is_commercial=is_comm)
+        else:
+            dtype = DeviceType.APPLIANCE_OUTLET
+            app_height = kb.get_mounting_height_mm("appliance_outlet", is_commercial=is_comm)
+
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("APP"),
+                room_id=room.id,
+                device_type=dtype,
+                label=f"{app.label} ({room.raw_label})",
+                location_mm=loc,
+                mounting_height_mm=app_height,
+                wall_angle_deg=ang,
+                ip_rating="IP20",
+                appliance_key=app.key,
             )
-            close_walls = [c for c in near_kitchen_walls if float(c.line.distance(k_pt)) <= 2400.0]
-            if close_walls:
-                app_walls = close_walls
-        app_pts = _place_points_along_candidates(app_walls, len(room_apps), min_spacing_mm=420.0)
-        for idx, (app, emit_key) in enumerate(room_apps):
-            emitted_appliance_keys.add(emit_key)
-            if (
-                kitchen_anchor is not None
-                and app.category.value == "cooker"
-                and app_walls
-                and room.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
-            ):
-                k_pt = Point(kitchen_anchor.x_mm, kitchen_anchor.y_mm)
-                best_kw = min(app_walls, key=lambda c: float(c.line.distance(k_pt)))
-                proj = float(best_kw.line.project(k_pt))
-                clamped = max(140.0, min(best_kw.line.length - 140.0, proj))
-                snapped_p = best_kw.line.interpolate(clamped)
-                loc = Point2D(x_mm=round(float(snapped_p.x), 1), y_mm=round(float(snapped_p.y), 1))
-                ang = best_kw.angle_deg
-            elif idx < len(app_pts):
-                loc, ang = app_pts[idx]
-            else:
-                loc, ang = room.centroid_mm(), 0.0
+        )
 
-            if app.category.value == "cooker":
-                dtype = DeviceType.COOKER_OUTLET
-                app_height = kb.get_mounting_height_mm("cooker_outlet", is_commercial=is_comm)
-            elif app.category.value == "oven":
-                dtype = DeviceType.OVEN_OUTLET
-                app_height = kb.get_mounting_height_mm("oven_outlet", is_commercial=is_comm)
-            elif app.category.value == "water_heater":
-                dtype = DeviceType.WATER_HEATER_ISOLATOR
-                app_height = kb.get_mounting_height_mm(
-                    "water_heater_isolator", is_commercial=is_comm
-                )
-            else:
-                dtype = DeviceType.APPLIANCE_OUTLET
-                app_height = kb.get_mounting_height_mm("appliance_outlet", is_commercial=is_comm)
-
+        # Pair Cyprus 45A DP Cooker Control Unit (H=+1150mm) beside cooker outlet
+        if dtype == DeviceType.COOKER_OUTLET:
+            ccu_loc = _offset_along_wall(loc, ang, 260.0)
+            if not rpoly.buffer(160.0).contains(Point(ccu_loc.x_mm, ccu_loc.y_mm)):
+                ccu_loc = _offset_along_wall(loc, ang, -260.0)
             devices.append(
                 PlacedDevice(
-                    device_id=_next_dev("APP"),
+                    device_id=_next_dev("CCU"),
                     room_id=room.id,
-                    device_type=dtype,
-                    label=f"{app.label} ({room.raw_label})",
-                    location_mm=loc,
-                    mounting_height_mm=app_height,
+                    device_type=DeviceType.COOKER_CONTROL_UNIT,
+                    label=f"45A DP Cooker Control Unit ({room.raw_label})",
+                    location_mm=ccu_loc,
+                    mounting_height_mm=kb.get_mounting_height_mm(
+                        "cooker_control_unit", is_commercial=is_comm
+                    ),
                     wall_angle_deg=ang,
                     ip_rating="IP20",
                     appliance_key=app.key,
                 )
             )
-
-            # Pair Cyprus 45A DP Cooker Control Unit (H=+1150mm) beside cooker outlet
-            if dtype == DeviceType.COOKER_OUTLET:
-                ccu_loc = _offset_along_wall(loc, ang, 260.0)
-                if not rpoly.buffer(160.0).contains(Point(ccu_loc.x_mm, ccu_loc.y_mm)):
-                    ccu_loc = _offset_along_wall(loc, ang, -260.0)
-                devices.append(
-                    PlacedDevice(
-                        device_id=_next_dev("CCU"),
-                        room_id=room.id,
-                        device_type=DeviceType.COOKER_CONTROL_UNIT,
-                        label=f"45A DP Cooker Control Unit ({room.raw_label})",
-                        location_mm=ccu_loc,
-                        mounting_height_mm=kb.get_mounting_height_mm(
-                            "cooker_control_unit", is_commercial=is_comm
-                        ),
-                        wall_angle_deg=ang,
-                        ip_rating="IP20",
-                        appliance_key=app.key,
-                    )
+        # Pair Cyprus 20A DP Switch + Neon (H=+1200mm) beside solar/immersion WH outlet
+        elif dtype == DeviceType.WATER_HEATER_ISOLATOR:
+            dp_loc = _offset_along_wall(loc, ang, 260.0)
+            if not rpoly.buffer(160.0).contains(Point(dp_loc.x_mm, dp_loc.y_mm)):
+                dp_loc = _offset_along_wall(loc, ang, -260.0)
+            devices.append(
+                PlacedDevice(
+                    device_id=_next_dev("WHDP"),
+                    room_id=room.id,
+                    device_type=DeviceType.WATER_HEATER_DP_SWITCH,
+                    label=f"20A DP Water Heater Switch + Neon ({room.raw_label})",
+                    location_mm=dp_loc,
+                    mounting_height_mm=kb.get_mounting_height_mm(
+                        "water_heater_dp_switch", is_commercial=is_comm
+                    ),
+                    wall_angle_deg=ang,
+                    ip_rating="IP20",
+                    appliance_key=app.key,
                 )
-            # Pair Cyprus 20A DP Switch + Neon (H=+1200mm) beside solar/immersion WH outlet
-            elif dtype == DeviceType.WATER_HEATER_ISOLATOR:
-                dp_loc = _offset_along_wall(loc, ang, 260.0)
-                if not rpoly.buffer(160.0).contains(Point(dp_loc.x_mm, dp_loc.y_mm)):
-                    dp_loc = _offset_along_wall(loc, ang, -260.0)
-                devices.append(
-                    PlacedDevice(
-                        device_id=_next_dev("WHDP"),
-                        room_id=room.id,
-                        device_type=DeviceType.WATER_HEATER_DP_SWITCH,
-                        label=f"20A DP Water Heater Switch + Neon ({room.raw_label})",
-                        location_mm=dp_loc,
-                        mounting_height_mm=kb.get_mounting_height_mm(
-                            "water_heater_dp_switch", is_commercial=is_comm
-                        ),
-                        wall_angle_deg=ang,
-                        ip_rating="IP20",
-                        appliance_key=app.key,
-                    )
-                )
+            )
 
 
 def _place_site_meter_and_earth_pit(

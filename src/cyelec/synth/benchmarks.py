@@ -565,6 +565,324 @@ def build_cyprus_2storey_villa_model(
     )
 
 
+def build_cyprus_apartment_block_model(
+    *,
+    project_name: str = (
+        "Cyprus Multi-Unit Apartment Block (GF Pilotis + Communal + Typical 1F Flat)"
+    ),
+    pv_capacity_kva: float = 10.0,
+    ev_charger_kw: float = 0.0,
+) -> BuildingModel:
+    """Build 336 m² Cyprus apartment block (GF Pilotis/Core/Plant/Meter + 1F Core & 2-Bed Flat)."""
+    flat_bath_tub = PlumbingFixture(
+        id="AB-BATH-1",
+        room_id="R13",
+        fixture_type="bathtub",
+        polygon_mm=_rect_poly(32_200.0, 200.0, 33_000.0, 1_900.0),
+    )
+
+    rooms = [
+        # Ground Floor (GF): x = 0..16,000, y = 0..10,500 (168.0 m²)
+        Room(
+            id="R1",
+            raw_label="ΠΥΛΩΤΗ / Covered Parking Pilotis",
+            normalized_type=RoomType.PARKING_PILOTIS,
+            floor="GF",
+            polygon_mm=_rect_poly(0.0, 0.0, 9_500.0, 6_500.0),
+            area_m2=_rect_area_m2(0.0, 0.0, 9_500.0, 6_500.0),  # 61.75 m²
+            is_outdoor=True,
+            ambient_temp_c=45,
+        ),
+        Room(
+            id="R2",
+            raw_label="ΕΙΣΟΔΟΣ ΚΤΙΡΙΟΥ / Common Entrance Lobby",
+            normalized_type=RoomType.COMMON_LOBBY,
+            floor="GF",
+            polygon_mm=_rect_poly(9_500.0, 0.0, 16_000.0, 6_500.0),
+            area_m2=_rect_area_m2(9_500.0, 0.0, 16_000.0, 6_500.0),  # 42.25 m²
+        ),
+        Room(
+            id="R3",
+            raw_label="ΚΛΙΜΑΚΟΣΤΑΣΙΟ / Communal Stairwell (GF)",
+            normalized_type=RoomType.STAIRWELL,
+            floor="GF",
+            polygon_mm=_rect_poly(9_500.0, 6_500.0, 13_000.0, 10_500.0),
+            area_m2=_rect_area_m2(9_500.0, 6_500.0, 13_000.0, 10_500.0),  # 14.00 m²
+        ),
+        Room(
+            id="R4",
+            raw_label="ΑΝΕΛΚΥΣΤΗΡΑΣ / Passenger Lift Shaft (GF)",
+            normalized_type=RoomType.LIFT_SHAFT,
+            floor="GF",
+            polygon_mm=_rect_poly(13_000.0, 6_500.0, 16_000.0, 10_500.0),
+            area_m2=_rect_area_m2(13_000.0, 6_500.0, 16_000.0, 10_500.0),  # 12.00 m²
+        ),
+        Room(
+            id="R5",
+            raw_label="ΧΩΡΟΣ ΜΕΤΡΗΤΩΝ ΑΗΚ / EAC Meter Room",
+            normalized_type=RoomType.METER_ROOM,
+            floor="GF",
+            polygon_mm=_rect_poly(0.0, 6_500.0, 4_500.0, 10_500.0),
+            area_m2=_rect_area_m2(0.0, 6_500.0, 4_500.0, 10_500.0),  # 18.00 m²
+        ),
+        Room(
+            id="R6",
+            raw_label="ΜΗΧΑΝΟΣΤΑΣΙΟ / Water Booster Plant Room",
+            normalized_type=RoomType.PLANT_ROOM,
+            floor="GF",
+            polygon_mm=_rect_poly(4_500.0, 6_500.0, 9_500.0, 10_500.0),
+            area_m2=_rect_area_m2(4_500.0, 6_500.0, 9_500.0, 10_500.0),  # 20.00 m²
+        ),
+        # First Floor (1F): x = 20,000..36,000, y = 0..10,500 (168.0 m²)
+        Room(
+            id="R7",
+            raw_label="ΚΛΙΜΑΚΟΣΤΑΣΙΟ / Communal Stairwell (1F)",
+            normalized_type=RoomType.STAIRWELL,
+            floor="1F",
+            polygon_mm=_rect_poly(29_500.0, 6_500.0, 33_000.0, 10_500.0),
+            area_m2=_rect_area_m2(29_500.0, 6_500.0, 33_000.0, 10_500.0),  # 14.00 m²
+        ),
+        Room(
+            id="R8",
+            raw_label="ΑΝΕΛΚΥΣΤΗΡΑΣ / Passenger Lift Shaft (1F)",
+            normalized_type=RoomType.LIFT_SHAFT,
+            floor="1F",
+            polygon_mm=_rect_poly(33_000.0, 6_500.0, 36_000.0, 10_500.0),
+            area_m2=_rect_area_m2(33_000.0, 6_500.0, 36_000.0, 10_500.0),  # 12.00 m²
+        ),
+        Room(
+            id="R9",
+            raw_label="ΠΛΑΤΥΣΚΑΛΟ / Floor Lift Lobby (1F)",
+            normalized_type=RoomType.COMMON_LOBBY,
+            floor="1F",
+            polygon_mm=_rect_poly(29_500.0, 3_500.0, 36_000.0, 6_500.0),
+            area_m2=_rect_area_m2(29_500.0, 3_500.0, 36_000.0, 6_500.0),  # 19.50 m²
+        ),
+        Room(
+            id="R10",
+            raw_label="ΣΑΛΟΚΟΥΖΙΝΑ / Flat 101 Living & Kitchen",
+            normalized_type=RoomType.KITCHEN_LIVING,
+            floor="1F",
+            polygon_mm=_rect_poly(20_000.0, 5_500.0, 29_500.0, 10_500.0),
+            area_m2=_rect_area_m2(20_000.0, 5_500.0, 29_500.0, 10_500.0),  # 47.50 m²
+        ),
+        Room(
+            id="R11",
+            raw_label="ΚΥΡΙΟ ΥΠΝΟΔΩΜΑΤΙΟ / Flat 101 Master Bedroom",
+            normalized_type=RoomType.MASTER_BEDROOM,
+            floor="1F",
+            polygon_mm=_rect_poly(20_000.0, 0.0, 25_000.0, 5_500.0),
+            area_m2=_rect_area_m2(20_000.0, 0.0, 25_000.0, 5_500.0),  # 27.50 m²
+        ),
+        Room(
+            id="R12",
+            raw_label="ΥΠΝΟΔΩΜΑΤΙΟ 2 / Flat 101 Bedroom 2",
+            normalized_type=RoomType.BEDROOM,
+            floor="1F",
+            polygon_mm=_rect_poly(25_000.0, 0.0, 29_500.0, 5_500.0),
+            area_m2=_rect_area_m2(25_000.0, 0.0, 29_500.0, 5_500.0),  # 24.75 m²
+        ),
+        Room(
+            id="R13",
+            raw_label="ΜΠΑΝΙΟ / Flat 101 Bathroom",
+            normalized_type=RoomType.BATHROOM,
+            floor="1F",
+            polygon_mm=_rect_poly(29_500.0, 0.0, 33_000.0, 3_500.0),
+            area_m2=_rect_area_m2(29_500.0, 0.0, 33_000.0, 3_500.0),  # 12.25 m²
+            is_wet_room=True,
+            fixtures=[flat_bath_tub],
+        ),
+        Room(
+            id="R14",
+            raw_label="ΒΕΡΑΝΤΑ / Flat 101 Veranda",
+            normalized_type=RoomType.VERANDA,
+            floor="1F",
+            polygon_mm=_rect_poly(33_000.0, 0.0, 36_000.0, 3_500.0),
+            area_m2=_rect_area_m2(33_000.0, 0.0, 36_000.0, 3_500.0),  # 10.50 m²
+            is_outdoor=True,
+            ambient_temp_c=45,
+        ),
+    ]
+
+    walls = [
+        # GF perimeter
+        WallSegment(
+            id="AB-GF-S",
+            start=Point2D(x_mm=0.0, y_mm=0.0),
+            end=Point2D(x_mm=16_000.0, y_mm=0.0),
+            is_exterior=True,
+        ),
+        WallSegment(
+            id="AB-GF-E",
+            start=Point2D(x_mm=16_000.0, y_mm=0.0),
+            end=Point2D(x_mm=16_000.0, y_mm=10_500.0),
+            is_exterior=True,
+        ),
+        WallSegment(
+            id="AB-GF-N",
+            start=Point2D(x_mm=16_000.0, y_mm=10_500.0),
+            end=Point2D(x_mm=0.0, y_mm=10_500.0),
+            is_exterior=True,
+        ),
+        WallSegment(
+            id="AB-GF-W",
+            start=Point2D(x_mm=0.0, y_mm=10_500.0),
+            end=Point2D(x_mm=0.0, y_mm=0.0),
+            is_exterior=True,
+        ),
+        # 1F perimeter
+        WallSegment(
+            id="AB-1F-S",
+            start=Point2D(x_mm=20_000.0, y_mm=0.0),
+            end=Point2D(x_mm=36_000.0, y_mm=0.0),
+            is_exterior=True,
+        ),
+        WallSegment(
+            id="AB-1F-E",
+            start=Point2D(x_mm=36_000.0, y_mm=0.0),
+            end=Point2D(x_mm=36_000.0, y_mm=10_500.0),
+            is_exterior=True,
+        ),
+        WallSegment(
+            id="AB-1F-N",
+            start=Point2D(x_mm=36_000.0, y_mm=10_500.0),
+            end=Point2D(x_mm=20_000.0, y_mm=10_500.0),
+            is_exterior=True,
+        ),
+        WallSegment(
+            id="AB-1F-W",
+            start=Point2D(x_mm=20_000.0, y_mm=10_500.0),
+            end=Point2D(x_mm=20_000.0, y_mm=0.0),
+            is_exterior=True,
+        ),
+    ]
+
+    doors = [
+        DoorOpening(
+            id="AB-D1",
+            room_id="R2",
+            hinge=Point2D(x_mm=12_300.0, y_mm=0.0),
+            width_mm=1_100.0,
+            angle_deg=0.0,
+            swing_dir="ccw",
+        ),
+        DoorOpening(
+            id="AB-D2",
+            room_id="R3",
+            hinge=Point2D(x_mm=10_800.0, y_mm=6_500.0),
+            width_mm=900.0,
+            angle_deg=0.0,
+            swing_dir="ccw",
+        ),
+        DoorOpening(
+            id="AB-D3",
+            room_id="R5",
+            hinge=Point2D(x_mm=1_800.0, y_mm=6_500.0),
+            width_mm=900.0,
+            angle_deg=0.0,
+            swing_dir="ccw",
+        ),
+        DoorOpening(
+            id="AB-D4",
+            room_id="R6",
+            hinge=Point2D(x_mm=6_500.0, y_mm=6_500.0),
+            width_mm=900.0,
+            angle_deg=0.0,
+            swing_dir="ccw",
+        ),
+        DoorOpening(
+            id="AB-D5",
+            room_id="R10",
+            hinge=Point2D(x_mm=29_500.0, y_mm=5_600.0),
+            width_mm=950.0,
+            angle_deg=90.0,
+            swing_dir="ccw",
+        ),
+        DoorOpening(
+            id="AB-D6",
+            room_id="R11",
+            hinge=Point2D(x_mm=23_500.0, y_mm=5_500.0),
+            width_mm=900.0,
+            angle_deg=0.0,
+            swing_dir="cw",
+        ),
+        DoorOpening(
+            id="AB-D7",
+            room_id="R12",
+            hinge=Point2D(x_mm=26_800.0, y_mm=5_500.0),
+            width_mm=900.0,
+            angle_deg=0.0,
+            swing_dir="cw",
+        ),
+        DoorOpening(
+            id="AB-D8",
+            room_id="R13",
+            hinge=Point2D(x_mm=30_800.0, y_mm=3_500.0),
+            width_mm=800.0,
+            angle_deg=0.0,
+            swing_dir="cw",
+        ),
+    ]
+
+    windows = [
+        WindowOpening(
+            id="AB-W1",
+            room_id="R10",
+            start=Point2D(x_mm=22_000.0, y_mm=10_500.0),
+            end=Point2D(x_mm=27_000.0, y_mm=10_500.0),
+        ),
+        WindowOpening(
+            id="AB-W2",
+            room_id="R11",
+            start=Point2D(x_mm=21_200.0, y_mm=0.0),
+            end=Point2D(x_mm=23_800.0, y_mm=0.0),
+        ),
+        WindowOpening(
+            id="AB-W3",
+            room_id="R12",
+            start=Point2D(x_mm=26_000.0, y_mm=0.0),
+            end=Point2D(x_mm=28_400.0, y_mm=0.0),
+        ),
+    ]
+
+    sub_boards = [
+        SubBoardSpec(
+            board_id="DB-COM",
+            floor="GF",
+            parent_board_id="MDB",
+            location_mm=Point2D(x_mm=10_200.0, y_mm=3_000.0),
+            submain_length_m=10.0,
+            is_three_phase=True,
+        ),
+        SubBoardSpec(
+            board_id="DB-1F",
+            floor="1F",
+            parent_board_id="MDB",
+            location_mm=Point2D(x_mm=29_000.0, y_mm=6_000.0),
+            submain_length_m=18.0,
+            is_three_phase=True,
+        ),
+    ]
+
+    return BuildingModel(
+        project_name=project_name,
+        building_type=BuildingType.APARTMENT_BLOCK,
+        units="mm",
+        total_floor_area_m2=round(sum(r.area_m2 for r in rooms), 4),
+        rooms=rooms,
+        walls=walls,
+        doors=doors,
+        windows=windows,
+        db_anchor=DistributionBoardAnchor(
+            id="MDB",
+            location_mm=Point2D(x_mm=2_000.0, y_mm=8_500.0),
+        ),
+        sub_boards=sub_boards,
+        pv_capacity_kva=pv_capacity_kva,
+        ev_charger_kw=ev_charger_kw,
+    )
+
+
 def generate_benchmark_dxf(
     template: BenchmarkTemplate,
     out_dxf: Path | None = None,
@@ -579,6 +897,8 @@ def generate_benchmark_dxf(
         model = build_cyprus_villa_pv_ev_model()
     elif template == BenchmarkTemplate.VILLA_2STOREY:
         model = build_cyprus_2storey_villa_model()
+    elif template == BenchmarkTemplate.APARTMENT_BLOCK_CYPRUS:
+        model = build_cyprus_apartment_block_model()
     else:
         model = build_cyprus_commercial_office_model()
 

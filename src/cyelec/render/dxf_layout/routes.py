@@ -389,6 +389,7 @@ _DXF_LAYER_GROUPS: tuple[tuple[frozenset[DeviceType], str, bool], ...] = (
                 DeviceType.WALL_SCONCE,
                 DeviceType.LINEAR_COVE,
                 DeviceType.OUTDOOR_PIR_LIGHT,
+                DeviceType.EXTERIOR_FACADE_LIGHT,
                 DeviceType.GARDEN_BOLLARD,
                 DeviceType.MIRROR_LIGHT,
                 DeviceType.EXHAUST_FAN,
@@ -404,6 +405,7 @@ _DXF_LAYER_GROUPS: tuple[tuple[frozenset[DeviceType], str, bool], ...] = (
             {
                 DeviceType.SWITCH,
                 DeviceType.DIMMER_SWITCH,
+                DeviceType.STAIRCASE_PUSHBUTTON,
                 DeviceType.FAN_ISOLATOR_3P,
                 DeviceType.PIR_OCCUPANCY_SENSOR,
             }
@@ -412,7 +414,14 @@ _DXF_LAYER_GROUPS: tuple[tuple[frozenset[DeviceType], str, bool], ...] = (
         True,
     ),
     (
-        frozenset({DeviceType.SOCKET_TWIN, DeviceType.SHAVER_SOCKET, DeviceType.KITCHEN_FCU}),
+        frozenset(
+            {
+                DeviceType.SOCKET_TWIN,
+                DeviceType.EXTERIOR_SOCKET_IP65,
+                DeviceType.SHAVER_SOCKET,
+                DeviceType.KITCHEN_FCU,
+            }
+        ),
         "E-SOCK",
         True,
     ),
@@ -506,10 +515,18 @@ def _format_dxf_device_tag(dev: PlacedDevice) -> str:
         return f"{cid}:OCC-PIR"
     if dt == DeviceType.DIMMER_SWITCH:
         return f"{cid}:{short_id} DIM"
+    if dt == DeviceType.STAIRCASE_PUSHBUTTON:
+        return f"{cid}:PB-T H+1200"
     if dt == DeviceType.SHUTTER_SWITCH:
         return f"{cid}:SH H+1200"
     if dt == DeviceType.EV_WALLBOX:
         return f"{dev.circuit_id or 'EV'}:EV-WB H+1300"
+    if dt == DeviceType.EV_SUB_DB:
+        return f"{dev.circuit_id or 'EV'}:DB-EV IP65 H+1500"
+    if dt == DeviceType.LIFT_ISOLATOR_3P:
+        return f"{cid}:Q-LIFT 3P-LOCK H+1500"
+    if dt == DeviceType.CO_JET_FAN:
+        return f"{cid}:CO-FAN H+2600"
     if dt == DeviceType.SWITCH:
         st = dev.switch_type or "1G1W"
         grp = dev.switch_group or "a"
@@ -521,11 +538,14 @@ def _format_dxf_device_tag(dev: PlacedDevice) -> str:
         DeviceType.LUMINAIRE,
         DeviceType.PENDANT_LIGHT,
         DeviceType.OUTDOOR_PIR_LIGHT,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
         DeviceType.GARDEN_BOLLARD,
     ):
         grp_s = f"({dev.switch_group})" if dev.switch_group else ""
         ip_s = f" {dev.ip_rating}" if dev.ip_rating != "IP20" else ""
         return f"{cid}:{short_id}{grp_s}{ip_s}"
+    if dt == DeviceType.EXTERIOR_SOCKET_IP65:
+        return f"{cid}:{short_id} IP65 H+{int(dev.mounting_height_mm)}"
     if dt == DeviceType.MIRROR_LIGHT:
         return f"{cid}:{short_id}(b) IP44 H+2000"
     if dt == DeviceType.EXHAUST_FAN:

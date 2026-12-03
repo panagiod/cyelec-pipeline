@@ -71,6 +71,7 @@ def _add_rect_walls(
             ),
         ),
         (BenchmarkTemplate.COMMERCIAL_OFFICE, None),
+        (BenchmarkTemplate.APARTMENT_BLOCK_CYPRUS, None),
     ],
     ids=[
         "apartment_3bed",
@@ -78,6 +79,7 @@ def _add_rect_walls(
         "villa_2storey",
         "villa_2storey_turnkey",
         "commercial_office",
+        "apartment_block_cyprus",
     ],
 )
 def test_benchmark_plans_1to1_architecture_and_full_room_electrical_fidelity(

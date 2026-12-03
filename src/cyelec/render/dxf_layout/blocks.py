@@ -210,6 +210,26 @@ def _ensure_iec_blocks(doc: Drawing, inv_scale: float) -> None:
             end_angle=330.0,
             dxfattribs={"layer": "0"},
         )
+    if "CYELEC_EXT_FACADE" not in doc.blocks:
+        b = doc.blocks.new(name="CYELEC_EXT_FACADE")
+        b.add_circle((0.0, 0.0), radius=_s(105.0), dxfattribs={"layer": "0"})
+        b.add_line((-_s(105.0), 0.0), (_s(105.0), 0.0), dxfattribs={"layer": "0"})
+        b.add_line((0.0, -_s(105.0)), (0.0, _s(105.0)), dxfattribs={"layer": "0"})
+    if "CYELEC_SOCK_IP65" not in doc.blocks:
+        b = doc.blocks.new(name="CYELEC_SOCK_IP65")
+        r = _s(95.0)
+        b.add_lwpolyline(
+            [(-r, -r), (r, -r), (r, r), (-r, r)],
+            close=True,
+            dxfattribs={"layer": "0"},
+        )
+        b.add_arc(
+            (0.0, 0.0),
+            radius=_s(70.0),
+            start_angle=0.0,
+            end_angle=180.0,
+            dxfattribs={"layer": "0"},
+        )
     if "CYELEC_DIMMER" not in doc.blocks:
         b = doc.blocks.new(name="CYELEC_DIMMER")
         b.add_circle((0.0, 0.0), radius=_s(65.0), dxfattribs={"layer": "0"})

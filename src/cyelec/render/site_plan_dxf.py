@@ -29,10 +29,16 @@ class _SiteSummary(TypedDict):
     pv_kva: float
     has_ev: bool
     ev_kw: float
+    has_ev_sub_db: bool
     has_pool: bool
     has_gate: bool
     n_bollards: int
+    n_facade_lights: int
+    n_ext_sockets: int
     n_cams: int
+    is_apt_block: bool
+    apt_count: int
+    apt_tier: str
     lps: LightningRiskAssessment | None
 
 
@@ -45,9 +51,18 @@ def _site_geometry_summary(result: Phase2DesignResult) -> _SiteSummary:
     has_pv = b.pv_capacity_kva > 0.0
     effective_ev = brief.ev_charger_kw if brief.ev_charger_kw is not None else b.ev_charger_kw
     has_ev = effective_ev > 0.0
+    has_ev_sub_db = any(x.device_type == DeviceType.EV_SUB_DB for x in sp.devices) or any(
+        bd.board_role == "secondary_ev" for bd in d.din_rail_boards
+    )
     has_pool = brief.include_pool
     has_gate = any(x.device_type == DeviceType.GATE_MOTOR for x in sp.devices)
     n_bollards = sum(1 for x in sp.devices if x.device_type == DeviceType.GARDEN_BOLLARD)
+    n_facade_lights = sum(
+        1
+        for x in sp.devices
+        if x.device_type in (DeviceType.EXTERIOR_FACADE_LIGHT, DeviceType.OUTDOOR_PIR_LIGHT)
+    )
+    n_ext_sockets = sum(1 for x in sp.devices if x.device_type == DeviceType.EXTERIOR_SOCKET_IP65)
     n_cams = sum(1 for x in sp.devices if x.device_type == DeviceType.CCTV_CAMERA)
     trench_m = round(max(6.0, brief.street_setback_m + 3.0), 1)
     lps = d.lightning_risk
@@ -61,10 +76,16 @@ def _site_geometry_summary(result: Phase2DesignResult) -> _SiteSummary:
         "pv_kva": b.pv_capacity_kva,
         "has_ev": has_ev,
         "ev_kw": effective_ev,
+        "has_ev_sub_db": has_ev_sub_db,
         "has_pool": has_pool,
         "has_gate": has_gate,
         "n_bollards": n_bollards,
+        "n_facade_lights": n_facade_lights,
+        "n_ext_sockets": n_ext_sockets,
         "n_cams": n_cams,
+        "is_apt_block": b.building_type.value == "apartment_block",
+        "apt_count": brief.apartment_count,
+        "apt_tier": brief.apartment_supply_tier,
         "lps": lps,
     }
 
@@ -203,9 +224,18 @@ def render_site_plan_dxf(result: Phase2DesignResult) -> Drawing:
         close=True,
         dxfattribs={"layer": "E-SITE-TRENCH-EAC"},
     )
+    meter_dxf_lbl = (
+        f"EAC METER BANK ({info['apt_count']}x)"
+        if info["is_apt_block"]
+        else "EAC METER"
+    )
     msp.add_text(
-        "EAC METER", dxfattribs={"layer": "E-SITE-TRENCH-EAC", "height": 2.2}
-    ).set_placement((mtr_x - 9.0, mtr_y - 1.0))
+        meter_dxf_lbl,
+        dxfattribs={
+            "layer": "E-SITE-TRENCH-EAC",
+            "height": 2.0 if info["is_apt_block"] else 2.2,
+        },
+    ).set_placement((mtr_x - (16.0 if info["is_apt_block"] else 9.0), mtr_y - 1.0))
     msp.add_line((mtr_x, mtr_y + 5), (mdb_x, mdb_y - 5), dxfattribs={"layer": "E-SITE-TRENCH-EAC"})
     msp.add_text(
         f"2x110mm HDPE EAC DUCT ({info['trench_m']}m, H=-750mm)",
@@ -246,13 +276,21 @@ def render_site_plan_dxf(result: Phase2DesignResult) -> Drawing:
     # Optional Gate, EV, Pool, PV Roof callouts
     if info["has_gate"]:
         msp.add_text(
-            "SLIDING GATE MOTOR + INTERCOM", dxfattribs={"layer": "E-SITE-LIGHT", "height": 2.1}
-        ).set_placement((px1 - 66.0, py0 + 4.0))
+            "BARRIER / GATE MOTOR + INTERCOM"
+            if info["is_apt_block"]
+            else "SLIDING GATE MOTOR + INTERCOM",
+            dxfattribs={"layer": "E-SITE-LIGHT", "height": 2.1},
+        ).set_placement((px1 - 68.0, py0 + 4.0))
     if info["has_ev"]:
         msp.add_text(
             f"EV WALLBOX {info['ev_kw']:g}kW (IP65)",
             dxfattribs={"layer": "E-SITE-TRENCH-EAC", "height": 2.1},
         ).set_placement((bx0 - 44.0, by0 + 36.0))
+    elif info["has_ev_sub_db"]:
+        msp.add_text(
+            "DB-EV PARKING SUB-DB (EPBD DLM)",
+            dxfattribs={"layer": "E-EARTHING", "height": 2.0},
+        ).set_placement((bx0 - 46.0, by0 + 36.0))
     if info["has_pool"]:
         msp.add_lwpolyline(
             [(bx1 + 12, by0 + 25), (px1 - 6, by0 + 25), (px1 - 6, by1 - 12), (bx1 + 12, by1 - 12)],
@@ -293,12 +331,22 @@ def render_site_plan_dxf(result: Phase2DesignResult) -> Drawing:
         f"3. Earthing System: {d.earthing_system.value} ({eth_lbl})",
         "4. Earth Electrode Target: Ra <= 80 Ohm (16mm2 Cu MEC)",
         "5. Main Equipotential Bonding: 10mm2 Cu Water/Gas/MET",
-        f"6. Garden Lighting: {info['n_bollards']}x IP65 Bollards (Photocell/Timer)",
+        (
+            f"6. Exterior Lighting (EN 12464-2 >=20 lx): {info['n_facade_lights']}x Facade + "
+            f"{info['n_bollards']}x Bollards (Astro/Photocell) & "
+            f"{info['n_ext_sockets']}x IP65 Sockets"
+        ),
         f"7. Exterior CCTV: {info['n_cams']}x IP67 PoE Cameras (Cat6 to NVR)",
         f"8. Roof PV: {info['pv_kva']:g} kVA RES Own Consumption AC+DC Riser (EAC 2026)"
         if info["has_pv"]
         else "8. Roof PV: Spare 32mm Conduit Provision to Roof",
     ]
+    if info["is_apt_block"]:
+        spec_lines.append(
+            f"9. EAC Meter Bank: {info['apt_count']}x {info['apt_tier']} + M-COM (Dry Meter Room)"
+        )
+    if info["has_ev_sub_db"]:
+        spec_lines.append("10. EPBD EV Parking: DB-EV Sub-DB + Dynamic Load Manager (Sec. 722)")
     panel_chars = dxf_char_budget(142.0, 2.1)
     for line in spec_lines:
         for k, seg in enumerate(wrap_text_chars(line, panel_chars)):
@@ -527,11 +575,24 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             f"{esc(t_pair('9U RACK', 'ΕΡΜΑΡΙΟ 9U', lang))}</text>"
         ),
         (
-            '  <rect x="190" y="588" width="88" height="34" rx="3" '
+            '  <rect x="176" y="588" width="116" height="34" rx="3" '
+            'fill="#c53030" stroke="#742a2a" stroke-width="1.5" />'
+            if info["is_apt_block"]
+            else '  <rect x="190" y="588" width="88" height="34" rx="3" '
             'fill="#c53030" stroke="#742a2a" stroke-width="1.5" />'
         ),
         (
-            f'  <text x="234" y="609" text-anchor="middle" {w_s}>'
+            f'  <text x="234" y="609" text-anchor="middle" {w_sm}>'
+            + esc(
+                t_pair(
+                    f"METERS ({info['apt_count']}x+COM)",
+                    f"ΜΕΤΡ. ({info['apt_count']}×+ΚΟΙΝ)",
+                    lang,
+                )
+            )
+            + "</text>"
+            if info["is_apt_block"]
+            else f'  <text x="234" y="609" text-anchor="middle" {w_s}>'
             f"{esc(t('e104_eac_mc', lang))}</text>"
         ),
         (
@@ -564,6 +625,12 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
         parts.append(
             f'  <text x="112" y="349" text-anchor="middle" {w_sm}>EV {info["ev_kw"]:g}kW</text>'
         )
+    elif info["has_ev_sub_db"]:
+        parts.append('  <rect x="58" y="328" width="92" height="32" rx="3" fill="#15803d" />')
+        parts.append(
+            f'  <text x="104" y="348" text-anchor="middle" {w_sm}>'
+            f"{esc(t_pair('DB-EV (DLM)', 'DB-EV (DLM)', lang))}</text>"
+        )
     if info["has_pool"]:
         parts.append(
             '  <rect x="546" y="230" width="96" height="150" rx="6" '
@@ -574,10 +641,14 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             f"{esc(t_pair('POOL SEC.702', 'ΠΙΣΙΝΑ ΤΜ.702', lang))}</text>"
         )
     if info["has_gate"]:
-        parts.append('  <rect x="506" y="592" width="136" height="26" rx="3" fill="#805ad5" />')
+        parts.append('  <rect x="492" y="592" width="162" height="26" rx="3" fill="#805ad5" />')
+        gate_lbl = t_pair(
+            "BARRIER / GATE + INTERCOM" if info["is_apt_block"] else "GATE MOTOR + INTERCOM",
+            "ΜΠΑΡΑ / ΠΥΛΗ + ΘΥΡΟΤΗΛ." if info["is_apt_block"] else "ΑΥΛΟΠΟΡΤΑ + ΘΥΡΟΤΗΛ.",
+            lang,
+        )
         parts.append(
-            f'  <text x="574" y="609" text-anchor="middle" {w_sm}>'
-            f"{esc(t_pair('GATE MOTOR + INTERCOM', 'ΑΥΛΟΠΟΡΤΑ + ΘΥΡΟΤΗΛ.', lang))}</text>"
+            f'  <text x="573" y="609" text-anchor="middle" {w_sm}>{esc(gate_lbl)}</text>'
         )
     if info["has_pv"]:
         parts.append(
@@ -604,6 +675,20 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
                 f'style="fill:#975a16;font-size:{pv_fs:.1f}px;">{esc(ln)}</text>'
             )
 
+    # Exterior building facade luminaires & IP65 sockets along building perimeter
+    if info["n_facade_lights"] > 0:
+        for fx, fy in ((245, 210), (435, 210), (245, 450), (435, 450)):
+            parts.append(
+                f'  <circle cx="{fx}" cy="{fy}" r="5.5" '
+                'fill="#fef08a" stroke="#b45309" stroke-width="1.8" />'
+            )
+    if info["n_ext_sockets"] > 0:
+        for sx, sy in ((160, 290), (520, 390)):
+            parts.append(
+                f'  <rect x="{sx - 5}" y="{sy - 5}" width="10" height="10" rx="1.5" '
+                'fill="#dcfce7" stroke="#15803d" stroke-width="1.6" />'
+            )
+
     # Garden bollards
     for bx, by in ((72, 130), (72, 540), (630, 130), (630, 540)):
         parts.append(
@@ -611,13 +696,53 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             'fill="#fefcbf" stroke="#d69e2e" stroke-width="2" />'
         )
 
-    # Right Technical Schedule Panel (every bullet wrapped inside x=700..1072; panel grows)
+    panel_parts, panel_h = _render_site_plan_svg_panel(
+        result=result,
+        info=info,
+        eth_title=eth_title,
+        lps_r1=lps_r1,
+        lps_ad=lps_ad,
+        lps_color=lps_color,
+        verdict_lines=verdict_lines,
+        spd_lines=spd_lines,
+        panel_w=panel_w,
+        lang=lang,
+    )
+    parts.extend(panel_parts)
+    if hdr_extra:
+        parts.append("  </g>")
+    parts.append("</svg>")
+    body_h = max(755.0, 94.0 + panel_h + 41.0)
+    svg_h = int(body_h + hdr_extra)
+    return (
+        "\n".join(p for p in parts if p)
+        .replace("__SVG_H__", str(svg_h))
+        .replace("__FRAME_H__", str(svg_h - 28))
+    )
+
+
+def _render_site_plan_svg_panel(
+    *,
+    result: Phase2DesignResult,
+    info: _SiteSummary,
+    eth_title: str,
+    lps_r1: str,
+    lps_ad: str,
+    lps_color: str,
+    verdict_lines: list[str],
+    spd_lines: list[str],
+    panel_w: float,
+    lang: ReportLanguage,
+) -> tuple[list[str], float]:
+    """Render E-104 right-hand technical schedule panel (Sections A, B & C trench cross-section)."""
+    from cyelec.render.i18n import t, t_pair
+
+    d = result.design
     ng_v = d.residential_brief.lightning_flash_density_ng
     hm_v = d.residential_brief.building_height_m
-    panel_idx = len(parts)
-    parts.append("")  # placeholder for the panel background (height known at the end)
+    panel_parts: list[str] = [""]  # slot 0 filled with final height rect
     ly_cur = 120.0
-    parts.append(
+    panel_parts.append(
         f'  <text x="700" y="{ly_cur:.0f}" class="sec">{esc(t("e104_sec_a", lang))}</text>'
     )
     ly_cur += 4.0
@@ -632,49 +757,80 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
             ):
                 if k:
                     ly_cur += 14.0
-                parts.append(f'  <text x="700" y="{ly_cur:.0f}" class="{cls}"{st}>{esc(ln)}</text>')
+                panel_parts.append(
+                    f'  <text x="700" y="{ly_cur:.0f}" class="{cls}"{st}>{esc(ln)}</text>'
+                )
 
-    bullets(
-        [
-            t_pair(
-                f"• EAC Incoming Duct: 2xØ110mm HDPE ({info['trench_m']}m, -750mm)",
-                f"• Σωλήνες Παροχής ΑΗΚ: 2×Ø110mm HDPE ({info['trench_m']}m, -750mm)",
-                lang,
+    site_bullets: list[str] = [
+        t_pair(
+            f"• EAC Incoming Duct: 2xØ110mm HDPE ({info['trench_m']}m, -750mm)",
+            f"• Σωλήνες Παροχής ΑΗΚ: 2×Ø110mm HDPE ({info['trench_m']}m, -750mm)",
+            lang,
+        ),
+        t_pair(
+            f"• Telecom / Cyta Duct: 2xØ32mm HDPE + draw pit ({info['trench_m']}m)",
+            f"• Σωλήνες Τηλεπικ. / Cyta: 2×Ø32mm HDPE + φρεάτιο ({info['trench_m']}m)",
+            lang,
+        ),
+        t_pair(
+            f"• Earthing Electrode (EP): {d.earthing_system.value} — {eth_title}",
+            f"• Ηλεκτρόδιο Γείωσης (EP): {d.earthing_system.value} — {eth_title}",
+            lang,
+        ),
+        t_pair(
+            "• Main Equipotential Bonding: 10mm² Cu to water, gas & solar metalwork",
+            "• Κύρια Ισοδυναμική Γεφύρωση: 10mm² Cu σε ύδρευση, αέριο & μεταλλικά μέρη",
+            lang,
+        ),
+        t_pair(
+            (
+                f"• Exterior Lighting (EN 12464-2 >=20 lx): {info['n_facade_lights']}x Facade + "
+                f"{info['n_bollards']}x Bollards (Astro/Photocell) & "
+                f"{info['n_ext_sockets']}x IP65 Sockets (30 mA RCBO)"
             ),
-            t_pair(
-                f"• Telecom / Cyta Duct: 2xØ32mm HDPE + draw pit ({info['trench_m']}m)",
-                f"• Σωλήνες Τηλεπικ. / Cyta: 2×Ø32mm HDPE + φρεάτιο ({info['trench_m']}m)",
-                lang,
+            (
+                f"• Εξωτ. Φωτισμός (EN 12464-2 >=20 lx): {info['n_facade_lights']}× Όψης + "
+                f"{info['n_bollards']}× Bollards (Φωτοκύτταρο) & "
+                f"{info['n_ext_sockets']}× Ρευματοδότες IP65 (30 mA RCBO)"
             ),
+            lang,
+        ),
+        t_pair(
+            f"• Exterior Security: {info['n_cams']}x IP67 PoE CCTV Cameras (Cat6)",
+            f"• Εξωτερική Ασφάλεια: {info['n_cams']}× Κάμερες CCTV IP67 PoE (Cat6)",
+            lang,
+        ),
+    ]
+    if info["is_apt_block"]:
+        site_bullets.append(
             t_pair(
-                f"• Earthing Electrode (EP): {d.earthing_system.value} — {eth_title}",
-                f"• Ηλεκτρόδιο Γείωσης (EP): {d.earthing_system.value} — {eth_title}",
+                (
+                    f"• EAC Central Meter Bank: {info['apt_count']}x Flats ({info['apt_tier']}) "
+                    "+ 1x Communal M-COM (Dry Meter Room)"
+                ),
+                (
+                    f"• Κεντρικός Πίνακας Μετρητών ΑΗΚ: {info['apt_count']}× Διαμ. "
+                    f"({info['apt_tier']}) + 1× Κοινόχρηστος M-COM (Ξηρός Χώρος)"
+                ),
                 lang,
-            ),
+            )
+        )
+    if info["has_ev_sub_db"]:
+        site_bullets.append(
             t_pair(
-                "• Main Equipotential Bonding: 10mm² Cu to water, gas & solar metalwork",
-                "• Κύρια Ισοδυναμική Γεφύρωση: 10mm² Cu σε ύδρευση, αέριο & μεταλλικά μέρη",
+                "• EU EPBD EV Parking: IP65 DB-EV Sub-DB + Dynamic Load Manager (BS 7671 Sec. 722)",
+                "• Υποδομή EV Στάθμευσης (ΕΕ EPBD): Υποπίνακας DB-EV IP65 + DLM (Τμ. 722)",
                 lang,
-            ),
-            t_pair(
-                f"• External Lighting: {info['n_bollards']}x IP65 Bollards (Photocell/Timer)",
-                f"• Εξωτερικός Φωτισμός: {info['n_bollards']}× Φωτιστικά IP65 (Φωτοκύτταρο)",
-                lang,
-            ),
-            t_pair(
-                f"• Exterior Security: {info['n_cams']}x IP67 PoE CCTV Cameras (Cat6)",
-                f"• Εξωτερική Ασφάλεια: {info['n_cams']}× Κάμερες CCTV IP67 PoE (Cat6)",
-                lang,
-            ),
-        ]
-    )
+            )
+        )
+    bullets(site_bullets)
     ly_cur += 18.0
-    parts.append(
+    panel_parts.append(
         f'  <line x1="700" y1="{ly_cur:.0f}" x2="1072" y2="{ly_cur:.0f}" '
         'stroke="#cbd5e0" stroke-width="1" />'
     )
     ly_cur += 24.0
-    parts.append(
+    panel_parts.append(
         f'  <text x="700" y="{ly_cur:.0f}" class="sec">{esc(t("e104_sec_b", lang))}</text>'
     )
     ly_cur += 4.0
@@ -701,7 +857,7 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
     for k, vl in enumerate(verdict_lines):
         if k:
             ly_cur += 16.0
-        parts.append(
+        panel_parts.append(
             f'  <text x="700" y="{ly_cur:.0f}" class="lbl" style="fill:{lps_color};">'
             f"{esc(vl)}</text>"
         )
@@ -709,16 +865,16 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
     for k, sl in enumerate(spd_lines):
         if k:
             ly_cur += 15.0
-        parts.append(f'  <text x="700" y="{ly_cur:.0f}" class="txt">{esc(sl)}</text>')
+        panel_parts.append(f'  <text x="700" y="{ly_cur:.0f}" class="txt">{esc(sl)}</text>')
     div_y = int(max(ly_cur + 23, 434))
     sec_c_y = div_y + 24
     tr_y = sec_c_y + 18
     panel_h = max(620.0, tr_y + 190 + 14 - 94.0)
-    parts[panel_idx] = (
+    panel_parts[0] = (
         f'  <rect x="684" y="94" width="404" height="{panel_h:.0f}" rx="6" '
         'fill="#f8fafc" stroke="#cbd5e0" stroke-width="1.5" />'
     )
-    parts.extend(
+    panel_parts.extend(
         [
             (
                 f'  <line x1="700" y1="{div_y}" x2="1072" y2="{div_y}" '
@@ -775,17 +931,9 @@ def render_site_plan_svg(result: Phase2DesignResult) -> str:
                 'fill="#bee3f8" stroke="#2b6cb0" stroke-width="2" />'
             ),
             f'  <text x="938" y="{tr_y + 176}" class="txt">2xØ32mm Cyta</text>',
-            "  </g>" if hdr_extra else "",
-            "</svg>",
         ]
     )
-    body_h = max(755.0, 94.0 + panel_h + 41.0)
-    svg_h = int(body_h + hdr_extra)
-    return (
-        "\n".join(p for p in parts if p)
-        .replace("__SVG_H__", str(svg_h))
-        .replace("__FRAME_H__", str(svg_h - 28))
-    )
+    return panel_parts, panel_h
 
 
 def export_site_plan_deliverables(

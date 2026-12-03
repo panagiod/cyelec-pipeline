@@ -48,6 +48,7 @@ voltage_drop_limits_pct:
 supply_rules:
   mandatory_three_phase_building_types:
     - "independent_house"
+    - "apartment_block"
     - "apartment_2bed"
     - "apartment_3bed_plus"
     - "office"

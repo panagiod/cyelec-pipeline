@@ -190,6 +190,7 @@ def _finalize_board(
         "secondary_floor",
         "secondary_pool",
         "secondary_eps",
+        "secondary_ev",
         "secondary_functional",
     ],
     parent_board_id: str | None,
@@ -293,6 +294,12 @@ def _finalize_board(
 
     if board_role == "secondary_eps":
         std_ref = f"{std_ref} / EAC 2026 Storage EPS"
+    elif board_role == "secondary_ev":
+        std_ref = "IEC 61439-3 / BS 7671 Sec. 722 & EU EPBD EV-Ready"
+        bars = (
+            f"{busbar_a}A 3P+N Comb Busbar + Brass N/PE Bars + "
+            "BS 7671 Sec. 722 Protective Earth & DLM CT Terminal Block"
+        )
     c_by_id = {c.spec.circuit_id: c for c in circuits}
     door_legend = _build_door_legend(rows, c_by_id, legend_copy)
     return DinRailBoardLayout(

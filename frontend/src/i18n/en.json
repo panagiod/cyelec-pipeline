@@ -10,6 +10,7 @@
   "benchApt": "3-Bed Cyprus Apartment (120 m²)",
   "benchVilla": "Detached Villa + 7.5 kVA PV + 7.4 kW EV (216 m²)",
   "benchVilla2": "2-Storey Villa 228 m² (MDB -> DB-GF & DB-1F)",
+  "benchAptBlock": "Cyprus Apartment Block 336 m² (Pilotis, Lift, DB-COM & DB-EV)",
   "benchOffice": "Commercial Office 450 m² (CT Metering & Substation)",
   "uploadLabel": "Upload Architectural Plan(s)",
   "uploadHint": "Accepts layered AutoCAD/BIM (.dxf/.dwg/.ifc), vector PDFs, or scanned architectural PDFs (auto-OCR + interactive review).",

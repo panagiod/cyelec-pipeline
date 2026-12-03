@@ -457,6 +457,7 @@ def build_model_from_ifc_records(
     if building_type is not None:
         resolved_type = building_type
     elif len(active_floors) >= 2 and inferred_type not in (
+        BuildingType.APARTMENT_BLOCK,
         BuildingType.OFFICE,
         BuildingType.SHOP,
         BuildingType.WORKSHOP,

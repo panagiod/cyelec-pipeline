@@ -464,7 +464,9 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
                     )
                 )
 
-    if brief.include_water_pumps:
+    if brief.include_water_pumps and not any(
+        r.normalized_type == RoomType.PLANT_ROOM for r in building.rooms
+    ):
         wp_loc, wp_ang = ctx.wall_point(ctx.utility_room, frac=0.80)
         ctx.new_devices.append(
             PlacedDevice(
@@ -479,24 +481,17 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
             )
         )
 
-    if brief.include_gate_motor and ctx.is_house:
-        gate_loc = Point2D(x_mm=round(ctx.minx + 1200.0, 1), y_mm=round(ctx.miny - 1100.0, 1))
-        ctx.new_devices.append(
-            PlacedDevice(
-                device_id=ctx.next_id("GATE"),
-                room_id=ctx.primary_room.id,
-                device_type=DeviceType.GATE_MOTOR,
-                label="Sliding Yard Gate / Garage Motor + Photocells (IP65)",
-                location_mm=gate_loc,
-                mounting_height_mm=500.0,
-                ip_rating="IP65",
-            )
-        )
-
     effective_ev_kw = (
         brief.ev_charger_kw if brief.ev_charger_kw is not None else building.ev_charger_kw
     )
-    if effective_ev_kw > 0.0:
+    has_ev_sub_db_scope = brief.include_ev_parking_provision and (
+        building.building_type == BuildingType.APARTMENT_BLOCK
+        or any(
+            r.normalized_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE)
+            for r in building.rooms
+        )
+    )
+    if effective_ev_kw > 0.0 and not (has_ev_sub_db_scope and brief.ev_charger_kw is None):
         ev_loc = Point2D(x_mm=round(ctx.minx - 240.0, 1), y_mm=round(ctx.miny + 1500.0, 1))
         ctx.new_devices.append(
             PlacedDevice(
@@ -1003,15 +998,25 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                         )
                     )
 
-        # Commercial BS 5839-1 Grade A field equipment: FACP at primary entrance, MCPs at exits/
-        # stairwells (+1400 mm AFFL), and electronic sounder/beacons along escape routes.
-        if ctx.is_comm:
+        # Commercial & Apartment-Block BS 5839-1 Grade A field equipment: FACP at primary entrance,
+        # MCPs at exits/stairwells/lobbies (+1400 mm AFFL), and sounder/beacons along escape routes.
+        from cyelec.solver.grouping.helpers import is_apartment_block
+
+        is_apt_block = is_apartment_block(building)
+        has_lift_shaft = any(r.normalized_type == RoomType.LIFT_SHAFT for r in building.rooms)
+        has_ug_garage = any(
+            r.normalized_type == RoomType.UNDERGROUND_GARAGE for r in building.rooms
+        )
+        needs_grade_a_fire = ctx.is_comm or is_apt_block or has_lift_shaft or has_ug_garage
+
+        if needs_grade_a_fire:
             facp_room = next(
                 (
                     r
                     for r in building.rooms
                     if r.floor == ctx.distinct_floors[0]
-                    and r.normalized_type in (RoomType.CORRIDOR, RoomType.OPEN_OFFICE)
+                    and r.normalized_type
+                    in (RoomType.COMMON_LOBBY, RoomType.CORRIDOR, RoomType.OPEN_OFFICE)
                 ),
                 ctx.primary_room,
             )
@@ -1021,7 +1026,11 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                     device_id=ctx.next_id("FACP"),
                     room_id=facp_room.id,
                     device_type=DeviceType.FIRE_ALARM_PANEL,
-                    label="Addressable Fire Alarm Control Panel (BS 5839-1 Grade A)",
+                    label=(
+                        "Communal Fire Alarm Panel & Lift Fire Recall (BS 5839-1 Grade A)"
+                        if (is_apt_block or (not ctx.is_comm and has_lift_shaft))
+                        else "Addressable Fire Alarm Control Panel (BS 5839-1 Grade A)"
+                    ),
                     location_mm=facp_loc,
                     mounting_height_mm=kb.get_mounting_height_mm(
                         "fire_alarm_panel", is_commercial=True
@@ -1035,12 +1044,18 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
             for flr in ctx.distinct_floors:
                 flr_rooms = [r for r in building.rooms if r.floor == flr]
                 stairs = [r for r in flr_rooms if r.normalized_type == RoomType.STAIRWELL]
+                lobbies = [r for r in flr_rooms if r.normalized_type == RoomType.COMMON_LOBBY]
+                garages = [
+                    r
+                    for r in flr_rooms
+                    if r.normalized_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE)
+                ]
                 corrs = sorted(
                     [r for r in flr_rooms if r.normalized_type == RoomType.CORRIDOR],
                     key=lambda r: r.area_m2,
                     reverse=True,
                 )
-                mcp_hosts = stairs[:4] + corrs[:2]
+                mcp_hosts = stairs[:4] + lobbies[:2] + garages[:2] + corrs[:2]
                 if not mcp_hosts and flr_rooms:
                     mcp_hosts = [max(flr_rooms, key=lambda r: r.area_m2)]
                 for m_room in mcp_hosts:
@@ -1054,11 +1069,16 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                             location_mm=mcp_loc,
                             mounting_height_mm=mcp_h,
                             wall_angle_deg=mcp_ang,
-                            ip_rating="IP24",
+                            ip_rating="IP65"
+                            if m_room.normalized_type
+                            in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE)
+                            else "IP24",
                         )
                     )
                 snd_hosts = (
-                    corrs[:3]
+                    lobbies[:2]
+                    + garages[:2]
+                    + corrs[:3]
                     + [
                         r
                         for r in flr_rooms
@@ -1080,20 +1100,27 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                             location_mm=snd_loc,
                             mounting_height_mm=snd_h,
                             wall_angle_deg=snd_ang,
-                            ip_rating="IP21",
+                            ip_rating="IP65"
+                            if s_room.normalized_type
+                            in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE)
+                            else "IP21",
                         )
                     )
 
     # 2. BS 5266-1 / EN 1838 Emergency Escape Luminaires & Illuminated Exit Signs
+    from cyelec.solver.grouping.helpers import is_communal_building as _is_comm_bldg
+
+    is_communal_em = _is_comm_bldg(building)
     em_w = kb.circuit_rules.life_safety_circuits.emergency_watts_per_luminaire
     ex_w = kb.circuit_rules.life_safety_circuits.exit_sign_watts_per_unit
-    exit_h = kb.get_mounting_height_mm("exit_sign", is_commercial=ctx.is_comm)
+    exit_h = kb.get_mounting_height_mm("exit_sign", is_commercial=ctx.is_comm or is_communal_em)
     for room in building.rooms:
         needs_em, em_cnt, needs_exit = kb.requires_emergency_lighting(
             room.normalized_type,
             room.area_m2,
             is_commercial=ctx.is_comm,
             is_multistorey=is_multistorey,
+            is_communal=is_communal_em,
         )
         if not needs_em:
             continue
@@ -1110,6 +1137,20 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                 if rpoly.contains(cand):
                     em_loc = Point2D(x_mm=round(float(cand.x), 1), y_mm=round(float(cand.y), 1))
             sfx = f" #{idx}" if em_cnt > 1 else ""
+            em_ip = (
+                "IP65"
+                if (
+                    room.is_wet_room
+                    or room.is_outdoor
+                    or room.normalized_type
+                    in (
+                        RoomType.PARKING_PILOTIS,
+                        RoomType.UNDERGROUND_GARAGE,
+                        RoomType.LIFT_SHAFT,
+                    )
+                )
+                else "IP40"
+            )
             ctx.new_devices.append(
                 PlacedDevice(
                     device_id=ctx.next_id("EM"),
@@ -1118,7 +1159,7 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                     label=f"3h Self-Contained Emergency Luminaire{sfx} ({room.raw_label})",
                     location_mm=em_loc,
                     mounting_height_mm=room.ceiling_height_mm,
-                    ip_rating="IP65" if room.is_wet_room or room.is_outdoor else "IP40",
+                    ip_rating=em_ip,
                     luminaire_wattage_w=em_w,
                     luminaire_fixture_type="3h Self-Contained LED Emergency (BS 5266-1)",
                     lumens=320,
@@ -1135,7 +1176,10 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                     location_mm=ex_loc,
                     mounting_height_mm=exit_h,
                     wall_angle_deg=ex_ang,
-                    ip_rating="IP40",
+                    ip_rating="IP65"
+                    if room.normalized_type
+                    in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE)
+                    else "IP40",
                     luminaire_wattage_w=ex_w,
                     luminaire_fixture_type="Illuminated LED Exit Sign (IEC 60598-2-22)",
                 )
@@ -1158,29 +1202,6 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
                     )
                 )
 
-    if (not ctx.is_comm) and brief.include_site_works and ctx.is_house:
-        bollard_pts = [
-            (ctx.minx - 900.0, ctx.miny - 900.0, "Front-West"),
-            ((ctx.minx + ctx.maxx) * 0.5, ctx.miny - 1200.0, "Driveway"),
-            (ctx.maxx + 900.0, ctx.miny - 900.0, "Front-East"),
-            ((ctx.minx + ctx.maxx) * 0.5, ctx.maxy + 900.0, "Rear Garden"),
-        ]
-        for bx, by, blbl in bollard_pts:
-            ctx.new_devices.append(
-                PlacedDevice(
-                    device_id=ctx.next_id("GB"),
-                    room_id=ctx.primary_room.id,
-                    device_type=DeviceType.GARDEN_BOLLARD,
-                    label=f"IP65 LED Garden Bollard ({blbl})",
-                    location_mm=Point2D(x_mm=round(bx, 1), y_mm=round(by, 1)),
-                    mounting_height_mm=800.0,
-                    ip_rating="IP65",
-                    luminaire_wattage_w=12.0,
-                    luminaire_fixture_type="IP65 LED Bollard",
-                    lumens=1100,
-                )
-            )
-
 
 def place_stage5_residential_systems(
     building: BuildingModel,
@@ -1189,7 +1210,9 @@ def place_stage5_residential_systems(
     *,
     telecom_override: Point2D | None = None,
 ) -> tuple[list[PlacedDevice], list[ReviewFlag]]:
-    """Place Stage 5 Cyprus plant, ELV/security, smoke/heat, KNX & external site devices."""
+    """Place Stage 5 Cyprus plant, ELV/security, smoke/heat, KNX, exterior & communal devices."""
+    from cyelec.spatial.exterior_communal_placement import place_exterior_and_communal_systems
+
     if not building.rooms:
         return [], []
 
@@ -1198,9 +1221,22 @@ def place_stage5_residential_systems(
     primary_union, (minx, miny, maxx, maxy), primary_room = _primary_floor_envelope(building)
     dry_indoor = [r for r in building.rooms if not r.is_wet_room and not r.is_outdoor]
     preferred_tech_types = (
-        (RoomType.SERVER_ROOM, RoomType.PLANT_ROOM, RoomType.UTILITY, RoomType.CORRIDOR)
+        (
+            RoomType.SERVER_ROOM,
+            RoomType.PLANT_ROOM,
+            RoomType.METER_ROOM,
+            RoomType.UTILITY,
+            RoomType.CORRIDOR,
+        )
         if is_comm
-        else (RoomType.UTILITY, RoomType.PLANT_ROOM, RoomType.CORRIDOR, RoomType.STORAGE)
+        else (
+            RoomType.UTILITY,
+            RoomType.PLANT_ROOM,
+            RoomType.METER_ROOM,
+            RoomType.COMMON_LOBBY,
+            RoomType.CORRIDOR,
+            RoomType.STORAGE,
+        )
     )
     utility_room = next(
         (r for t in preferred_tech_types for r in dry_indoor if r.normalized_type == t),
@@ -1226,6 +1262,7 @@ def place_stage5_residential_systems(
     if brief.include_elv:
         _place_elv_and_security_systems(ctx, telecom_override)
     _place_fire_knx_and_garden_systems(ctx)
+    place_exterior_and_communal_systems(ctx)
 
     _ = primary_union  # kept for future boundary-clipped refinement
     _ = existing_devices

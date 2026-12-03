@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from cyelec.models.electrical import (
     BoardModuleSlot,
     CircuitCategory,
@@ -156,6 +158,54 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
                 )
             )
             db_extra[k_code] = ("4M DIN KNX Module", "KNX EIB Bus 2x2x0.8mm", k_desc)
+
+    has_ext_timer = any(
+        "photocell" in c.spec.description.lower() or "astro timer" in c.spec.description.lower()
+        for c in design.circuits
+    )
+    if has_ext_timer:
+        db_aux_slots.append(
+            (
+                "ASTRO / PHOTOCELL TIMER",
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=2,
+                    kind="timer",
+                    code="TWL",
+                    label="ASTRO 2M",
+                    phase="L1",
+                    power_loss_w=_device_power_loss_w("timer", None, False),
+                ),
+            )
+        )
+        db_extra["TWL"] = (
+            "2M DIN Astronomical Timeclock + Twilight Photocell Relay",
+            "1.5 mm² Control Loop",
+            "Automatic Dusk-to-Dawn Exterior Facade & Perimeter Lighting Control (Sec. 714)",
+        )
+    has_stair_timer = any(
+        "staircase timer" in c.spec.description.lower() for c in design.circuits
+    )
+    if has_stair_timer:
+        db_aux_slots.append(
+            (
+                "STAIRCASE TIMER RELAY",
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=1,
+                    kind="timer",
+                    code="KT1",
+                    label="STAIR 1M",
+                    phase="L1",
+                    power_loss_w=_device_power_loss_w("timer", None, False),
+                ),
+            )
+        )
+        db_extra["KT1"] = (
+            "1M DIN Staircase Time-Lag Relay (0.5–10 min + Pre-Off Warning)",
+            "1.5 mm² Push-Button Loop",
+            "Communal Stairwell & Landing Timed Push-Button Lighting Controller",
+        )
 
     max_fin = max((c.breaker_in_a for c in design.circuits), default=32)
     sel_ok = main_in >= max_fin
@@ -443,6 +493,131 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     return layouts
 
 
+def _build_ev_parking_secondary_board(
+    ctx: _DinBoardContext,
+    ev_feeder: SolvedCircuit,
+) -> list[DinRailBoardLayout]:
+    """Build dedicated IP65/IK08 EPBD EV-Ready Load-Managed Sub-DB (DB-EV, BS 7671 Sec. 722)."""
+    ipf_origin = ctx.ipf_origin
+    brief = ctx.brief
+    ev_parent = ev_feeder.spec.board_id
+    ev_in = max(40, ev_feeder.breaker_in_a)
+    n_ways = max(2, min(brief.apartment_count, 6))
+    ev_slots: list[tuple[str, BoardModuleSlot]] = [
+        (
+            f"LOCAL ISOLATOR {ev_in}A 4P",
+            BoardModuleSlot(
+                slot_start_m=1,
+                width_m=4,
+                kind="incomer",
+                code="Q-EV0",
+                label=f"{ev_in}A 4P",
+                phase="3P",
+                rating_a=ev_in,
+                power_loss_w=_device_power_loss_w("incomer", ev_in, True),
+            ),
+        ),
+        (
+            "SPD TYPE 2 40kA 4P",
+            BoardModuleSlot(
+                slot_start_m=1,
+                width_m=4,
+                kind="spd",
+                code="SPD-EV",
+                label="T2 40kA",
+                phase="3P",
+                power_loss_w=_device_power_loss_w("spd", None, True),
+            ),
+        ),
+        (
+            "DYNAMIC LOAD MANAGER (DLM)",
+            BoardModuleSlot(
+                slot_start_m=1,
+                width_m=4,
+                kind="dlm",
+                code="DLM",
+                label="EV DLM",
+                phase="3P",
+                power_loss_w=_device_power_loss_w("dlm", None, True),
+            ),
+        ),
+    ]
+    ev_supply = (
+        f"{ev_feeder.cable_mm2:g}/{ev_feeder.cpc_mm2:g}mm² Cu XLPE/SWA from "
+        f"{ev_parent} ({ev_feeder.spec.circuit_id} {ev_feeder.breaker_in_a}A "
+        f"{ev_feeder.breaker_curve.value}, {ev_feeder.spec.length_m:g}m)"
+    )
+    ev_extra: dict[str, tuple[str, str, str]] = {
+        "Q-EV0": (
+            f"{ev_in}A 4P Lockable Local Main Isolator (IP65)",
+            ev_supply,
+            "EV Parking Sub-DB Main Disconnection (BS 7671 Sec. 722)",
+        ),
+        "SPD-EV": (
+            "Type 2 40kA 4P Surge Protection Device",
+            "16mm² Cu PE (<0.5m)",
+            "EV Sub-Distribution Transient Overvoltage Protection",
+        ),
+        "DLM": (
+            "4M DIN Dynamic Load Management Controller + 3x CT Clamps",
+            "Modbus RTU / RS485 Bus",
+            "Dynamic Load Balancing across Parking EV Bays (EU EPBD 2024/1275)",
+        ),
+    }
+    phases: tuple[Literal["L1", "L2", "L3"], ...] = ("L1", "L2", "L3")
+    for idx in range(1, n_ways + 1):
+        ph = phases[(idx - 1) % 3]
+        code = f"EV{idx}"
+        ev_slots.append(
+            (
+                f"{code} BAY #{idx} 32A TYPE-A+6mA DC RCBO",
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=2,
+                    kind="rcbo",
+                    code=code,
+                    label="32A EV",
+                    phase=ph,
+                    rating_a=32,
+                    power_loss_w=_device_power_loss_w("rcbo", 32, False),
+                ),
+            )
+        )
+        ev_extra[code] = (
+            "32A 1P Type A + 6mA DC RDC-DD EV RCBO (BS 7671 Sec. 722)",
+            "6.0/6.0 mm² Cu XLPE in Conduit / Tray",
+            f"Parking Bay #{idx} Mode 3 EV Charger Point (7.4 kW DLM Controlled)",
+        )
+
+    ev_ipf = round(
+        (ev_feeder.ik1_min_a / 1000.0) if ev_feeder.ik1_min_a else max(1.0, ipf_origin * 0.55),
+        2,
+    )
+    return [
+        _finalize_board(
+            board_id="DB-EV",
+            floor="PARKING / EV CHARGING",
+            board_role="secondary_ev",
+            parent_board_id=ev_parent,
+            raw_slots=ev_slots,
+            circuits=[ev_feeder],
+            extra_legend=ev_extra,
+            incoming_supply_spec=ev_supply,
+            incoming_ipf_ka=max(0.6, ev_ipf),
+            min_device_icu_ka=10.0 if ev_ipf > 6.0 else 6.0,
+            selectivity_pass=True,
+            selectivity_note=(
+                f"Feeder {ev_feeder.spec.circuit_id} ({ev_feeder.breaker_in_a}A 3P) -> "
+                f"DLM Controller + {n_ways}x 32A Type A+6mA DC EV RCBOs (BS 7671 Sec. 722)"
+            ),
+            busbar_req_a=max(63, ev_in),
+            is_outdoor_ip65=True,
+            modules_per_row=18,
+            min_rows=2,
+        )
+    ]
+
+
 def compute_din_rail_layouts(
     design: ElectricalDesignResult,
 ) -> list[DinRailBoardLayout]:
@@ -483,6 +658,18 @@ def compute_din_rail_layouts(
     )
     if ctx.brief.include_pool and pool_feeder is not None:
         layouts.extend(_build_pool_secondary_board(ctx, pool_feeder))
+
+    ev_sub_feeder = next(
+        (
+            c
+            for c in design.circuits
+            if c.spec.category == CircuitCategory.EV_CHARGER
+            and "db-ev" in c.spec.description.lower()
+        ),
+        None,
+    )
+    if ev_sub_feeder is not None:
+        layouts.extend(_build_ev_parking_secondary_board(ctx, ev_sub_feeder))
 
     if ctx.brief.include_eps_backup and ctx.brief.battery_storage_kwh > 0:
         layouts.extend(_build_eps_backup_board(ctx))

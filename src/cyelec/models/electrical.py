@@ -281,6 +281,13 @@ class ResidentialSystemsBrief(BaseModel):
     street_setback_m: float = Field(default=6.0, gt=1.0, le=60.0)
     conduit_drafting_style: Literal["homerun_arcs", "full_routed"] = "homerun_arcs"
     final_circuit_protection: Literal["rcbo", "rccb_mcb"] = "rcbo"
+    # Module A: Exterior Facade/Perimeter Lighting & Dedicated IP65 Power (BS 7671 Sec. 714)
+    include_exterior_power_lighting: bool = True
+    # Module B: Multi-Unit Residential Building (Πολυκατοικία) & EPBD EV Parking Provision
+    apartment_count: int = Field(default=6, ge=1, le=60)
+    apartment_supply_tier: Literal["1x40A", "3x30A", "3x40A"] = "3x30A"
+    include_ev_parking_provision: bool = True
+    include_staircase_timer: bool = True
 
 
 class PvStorageEngineeringResult(BaseModel):
@@ -333,7 +340,7 @@ class PvStorageEngineeringResult(BaseModel):
 
 
 class RoomLumenCheck(BaseModel):
-    """Point-by-point 2D grid + CIBSE / BS EN 12464-1 photometric verification record."""
+    """Point-by-point 2D grid + CIBSE / BS EN 12464-1 / EN 12464-2 photometric check record."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -377,6 +384,8 @@ class BoardModuleSlot(BaseModel):
         "mcb",
         "knx",
         "ats",
+        "timer",
+        "dlm",
         "meter",
         "spare",
     ]
@@ -429,6 +438,7 @@ class DinRailBoardLayout(BaseModel):
         "secondary_floor",
         "secondary_pool",
         "secondary_eps",
+        "secondary_ev",
         "secondary_functional",
     ] = "main"
     parent_board_id: str | None = None

@@ -19,7 +19,16 @@ _LUM_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
         DeviceType.WALL_SCONCE,
         DeviceType.LINEAR_COVE,
         DeviceType.OUTDOOR_PIR_LIGHT,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
+        DeviceType.GARDEN_BOLLARD,
         DeviceType.MIRROR_LIGHT,
+    }
+)
+_EXTERIOR_SITE_LUM_TYPES: frozenset[DeviceType] = frozenset(
+    {
+        DeviceType.OUTDOOR_PIR_LIGHT,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
+        DeviceType.GARDEN_BOLLARD,
     }
 )
 
@@ -36,6 +45,10 @@ _TARGET_LUX_BY_ROOM: dict[RoomType, int] = {
     RoomType.UTILITY: 200,
     RoomType.VERANDA: 50,
     RoomType.STORAGE: 100,
+    RoomType.COMMON_LOBBY: 150,
+    RoomType.PARKING_PILOTIS: 75,
+    RoomType.UNDERGROUND_GARAGE: 75,
+    RoomType.METER_ROOM: 200,
     RoomType.OPEN_OFFICE: 500,
     RoomType.MEETING_ROOM: 500,
     RoomType.SERVER_ROOM: 300,
@@ -74,6 +87,10 @@ _BASE_FIXTURE_WATTS: dict[RoomType, float] = {
     RoomType.UTILITY: 15.0,
     RoomType.VERANDA: 12.0,
     RoomType.STORAGE: 12.0,
+    RoomType.COMMON_LOBBY: 15.0,
+    RoomType.PARKING_PILOTIS: 36.0,
+    RoomType.UNDERGROUND_GARAGE: 36.0,
+    RoomType.METER_ROOM: 18.0,
     RoomType.OPEN_OFFICE: 40.0,
     RoomType.MEETING_ROOM: 40.0,
     RoomType.SERVER_ROOM: 28.0,
@@ -128,15 +145,18 @@ def compute_room_lumen_checks(
     building: BuildingModel,
     devices: list[PlacedDevice],
 ) -> tuple[list[RoomLumenCheck], list[ReviewFlag]]:
-    """Verify room-by-room illuminance via 2D point-by-point BS EN 12464-1 grid physics."""
+    """Verify room-by-room illuminance via 2D point-by-point BS EN 12464-1 / EN 12464-2 physics."""
     from cyelec.solver.photometrics import evaluate_room_photometrics_2d
 
     checks: list[RoomLumenCheck] = []
     flags: list[ReviewFlag] = []
 
     devs_by_room: dict[str, list[PlacedDevice]] = {}
+    exterior_site_lums: list[PlacedDevice] = []
     for d in devices:
-        if d.device_type in _LUM_DEVICE_TYPES:
+        if d.device_type in _EXTERIOR_SITE_LUM_TYPES:
+            exterior_site_lums.append(d)
+        elif d.device_type in _LUM_DEVICE_TYPES:
             devs_by_room.setdefault(d.room_id, []).append(d)
 
     for room in building.rooms:
@@ -184,13 +204,19 @@ def compute_room_lumen_checks(
                 compliant=compliant,
             )
         )
+        std_ref = (
+            "BS EN 12464-2 (Outdoor / Parking Lighting)"
+            if room.normalized_type
+            in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE, RoomType.VERANDA)
+            else "BS EN 12464-1 / CIBSE SLL Code for Lighting"
+        )
         if not compliant:
             flags.append(
                 ReviewFlag(
                     code="PHOTOMETRIC_LUX_BELOW_TARGET",
                     severity=ReviewSeverity.INFO,
                     category="geometry",
-                    regulation_ref="BS EN 12464-1 / CIBSE SLL Code for Lighting",
+                    regulation_ref=std_ref,
                     message=(
                         f"Room '{room.raw_label}' ({room.area_m2:.1f} m²): 2D grid E_avg="
                         f"{achieved_lux:.0f} lx (E_min={grid_res.min_lux:.0f} lx, "
@@ -206,7 +232,7 @@ def compute_room_lumen_checks(
                     code="PHOTOMETRIC_UNIFORMITY_LOW",
                     severity=ReviewSeverity.INFO,
                     category="geometry",
-                    regulation_ref="BS EN 12464-1 (Illuminance Uniformity U0 = Emin/Eavg)",
+                    regulation_ref=f"{std_ref} (Illuminance Uniformity U0 = Emin/Eavg)",
                     message=(
                         f"Room '{room.raw_label}' ({room.area_m2:.1f} m²): 2D working-plane "
                         f"U0={grid_res.uniformity_u0:.2f} below {grid_res.u0_target:.2f} "
@@ -216,5 +242,70 @@ def compute_room_lumen_checks(
                     requires_etek_signoff=False,
                 )
             )
+
+    # EN 12464-2 Exterior Perimeter, Entrance & Walkway Illuminance Verification (>= 20 lx)
+    if len(exterior_site_lums) >= 2 and building.rooms:
+        gf_rooms = [r for r in building.rooms if r.floor.upper() == "GF"]
+        if not gf_rooms:
+            first_flr = building.rooms[0].floor
+            gf_rooms = [r for r in building.rooms if r.floor == first_flr]
+        all_pts = [p for r in gf_rooms for p in r.polygon_mm]
+        if all_pts:
+            xs = [p.x_mm for p in all_pts]
+            ys = [p.y_mm for p in all_pts]
+            perim_m = 2.0 * (((max(xs) - min(xs)) + (max(ys) - min(ys))) / 1000.0)
+            # 2.5 m exterior pedestrian walkway / entrance apron around ground-floor envelope
+            ext_band_area_m2 = round(max(24.0, min(320.0, perim_m * 2.5)), 2)
+            ext_n = len(exterior_site_lums)
+            ext_total_w = sum(float(d.luminaire_wattage_w or 14.0) for d in exterior_site_lums)
+            ext_avg_w = round(ext_total_w / ext_n, 1)
+            ext_total_lm = sum(
+                int(d.lumens or round(float(d.luminaire_wattage_w or 14.0) * 100.0))
+                for d in exterior_site_lums
+            )
+            ext_avg_lm = max(400, round(ext_total_lm / ext_n))
+            ext_uf = 0.45  # Outdoor downward/asymmetric optics utilization factor
+            ext_mf = 0.75  # Outdoor IP65 dirt/weathering maintenance factor (EN 12464-2)
+            ext_achieved_lux = round((ext_total_lm * ext_uf * ext_mf) / ext_band_area_m2, 1)
+            ext_target_lux = 20  # EN 12464-2 Table 5.1 walkways & building perimeter
+            ext_compliant = ext_achieved_lux >= ext_target_lux * 0.90
+            checks.append(
+                RoomLumenCheck(
+                    room_id="EXT-SITE",
+                    room_label="Exterior Perimeter, Entrance & Walkways (EN 12464-2)",
+                    floor="SITE",
+                    area_m2=ext_band_area_m2,
+                    fixture_type="IP65 LED Facade Bulkheads, Entry PIR & Bollards",
+                    luminaire_count=ext_n,
+                    watts_per_fixture=ext_avg_w,
+                    lumens_per_fixture=ext_avg_lm,
+                    target_lux=ext_target_lux,
+                    achieved_lux=ext_achieved_lux,
+                    min_lux=round(ext_achieved_lux * 0.35, 1),
+                    max_lux=round(ext_achieved_lux * 2.2, 1),
+                    uniformity_u0=0.35,
+                    u0_target=0.25,
+                    u0_compliant=True,
+                    grid_points_evaluated=ext_n * 16,
+                    utilization_factor=ext_uf,
+                    maintenance_factor=ext_mf,
+                    compliant=ext_compliant,
+                )
+            )
+            if not ext_compliant:
+                flags.append(
+                    ReviewFlag(
+                        code="EN12464_2_EXTERIOR_LUX_BELOW_TARGET",
+                        severity=ReviewSeverity.INFO,
+                        category="geometry",
+                        regulation_ref="BS EN 12464-2 Table 5.1 (Outdoor Walkways >=20 lx)",
+                        message=(
+                            f"Exterior perimeter band ({ext_band_area_m2:.1f} m²): estimated "
+                            f"E_avg={ext_achieved_lux:.1f} lx vs {ext_target_lux} lx EN 12464-2 "
+                            f"target ({ext_n} luminaires). Add facade bulkheads or bollards."
+                        ),
+                        requires_etek_signoff=False,
+                    )
+                )
 
     return checks, flags

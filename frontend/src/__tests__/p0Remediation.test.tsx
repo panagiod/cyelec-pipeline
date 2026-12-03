@@ -165,10 +165,14 @@ describe('Deep Code Review P0 Frontend Remediations', () => {
     expect(document.getElementById('hdrAccountBtn')?.textContent).toContain('Elena Georgiou')
   })
 
-  it('P0-11: ALL_ROOM_TYPES has 20 canonical types and Greek DEVICE_TYPE_EL covers newly aligned keys', () => {
-    expect(ALL_ROOM_TYPES).toHaveLength(20)
+  it('P0-11: ALL_ROOM_TYPES has 24 canonical types and Greek DEVICE_TYPE_EL covers newly aligned keys', () => {
+    expect(ALL_ROOM_TYPES).toHaveLength(24)
     expect(ALL_ROOM_TYPES).toContain('retail_floor')
     expect(ALL_ROOM_TYPES).toContain('warehouse')
+    expect(ALL_ROOM_TYPES).toContain('common_lobby')
+    expect(ALL_ROOM_TYPES).toContain('parking_pilotis')
+    expect(ALL_ROOM_TYPES).toContain('underground_garage')
+    expect(ALL_ROOM_TYPES).toContain('meter_room')
     for (const key of [
       'fan_isolator_3p',
       'vrv_indoor_isolator',
@@ -177,6 +181,12 @@ describe('Deep Code Review P0 Frontend Remediations', () => {
       'heat_pump_hydrobox',
       'ufh_manifold',
       'alarm_siren',
+      'exterior_facade_light',
+      'exterior_socket_ip65',
+      'staircase_pushbutton',
+      'lift_isolator_3p',
+      'ev_sub_db',
+      'co_jet_fan',
     ]) {
       const el = formatDeviceType(key, true)
       expect(el).toMatch(/[\u0370-\u03ff]/)

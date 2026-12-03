@@ -28,6 +28,10 @@ const ROOM_TYPE_EL: Record<string, string> = {
   plant_room: 'Μηχανοστάσιο',
   stairwell: 'Κλιμακοστάσιο',
   lift_shaft: 'Φρέαρ Ανελκυστήρα',
+  common_lobby: 'Κοινόχρηστη Είσοδος / Λόμπι',
+  parking_pilotis: 'Πυλωτή / Καλυμμένο Πάρκινγκ',
+  underground_garage: 'Υπόγειο Γκαράζ / Πάρκινγκ',
+  meter_room: 'Χώρος Μετρητών ΑΗΚ',
 }
 
 const DEVICE_TYPE_EL: Record<string, string> = {
@@ -37,15 +41,18 @@ const DEVICE_TYPE_EL: Record<string, string> = {
   linear_cove: 'Γραμμικός Κρυφός Φωτισμός LED',
   mirror_light: 'Φωτιστικό Καθρέφτη IP44',
   outdoor_pir_light: 'Εξωτερικός Προβολέας PIR IP65',
+  exterior_facade_light: 'Εξωτερικό Φωτιστικό Όψης IP65',
   garden_bollard: 'Φωτιστικό Κήπου IP65',
   emergency_luminaire: 'Φωτιστικό Ασφαλείας EM',
   exit_sign: 'Πινακίδα Εξόδου EXIT',
   pir_occupancy_sensor: 'Αισθητήρας Παρουσίας PIR',
   switch: 'Διακόπτης Φωτισμού',
   dimmer_switch: 'Ρυθμιστής Έντασης (Dimmer)',
+  staircase_pushbutton: 'Μπουτόν Χρονοδιακόπτη Κλιμακοστασίου (PB-T)',
   fan_isolator_3p: 'Απομονωτής Εξαεριστήρα 3P',
   exhaust_fan: 'Εξαεριστήρας Λουτρού IP44',
   socket_twin: 'Διπλός Ρευματοδότης 13A',
+  exterior_socket_ip65: 'Εξωτερικός Ρευματοδότης IP65 13A',
   shaver_socket: 'Ρευματοδότης Ξυριστικής SHV',
   kitchen_fcu: 'Ασφαλειοδιακόπτης SFCU 13A',
   cooker_control_unit: 'Διακόπτης Κουζίνας 45A (CCU)',
@@ -66,8 +73,11 @@ const DEVICE_TYPE_EL: Record<string, string> = {
   ufh_manifold: 'Συλλέκτης Ενδοδαπέδιας Θέρμανσης (UFH)',
   shutter_switch: 'Διακόπτης Ηλεκτρικού Ρολού',
   water_booster_pump: 'Πιεστικό Νερού / Κυκλοφορητής',
-  gate_motor: 'Μοτέρ Αυλόπορτας',
+  gate_motor: 'Μοτέρ Αυλόπορτας / Μπάρας',
+  lift_isolator_3p: 'Απομονωτής Ανελκυστήρα 3P (Q-LIFT)',
+  co_jet_fan: 'Ανεμιστήρας Εξαερισμού CO Jet-Fan',
   pool_sub_db: 'Υποπίνακας Πισίνας IP65',
+  ev_sub_db: 'Υποπίνακας Φόρτισης EV Στάθμευσης (DB-EV)',
   ev_wallbox: 'Φορτιστής EV',
   telecom_cabinet: 'Ερμάριο Τηλεπικοινωνιών 9U',
   tv_antenna_riser: 'Άνοδος Κεραίας TV/SAT Δώματος',
@@ -96,6 +106,7 @@ const BENCHMARK_NAME_EL: Array<[RegExp, string]> = [
   [/Cyprus 3-Bedroom Apartment/i, 'Διαμέρισμα 3 Υπνοδωματίων Κύπρου (120 m²)'],
   [/Detached.*Villa.*PV.*EV|3-Bed Detached Villa.*216/i, 'Μονοκατοικία + 7.5 kVA Φ/Β + 7.4 kW EV (216 m²)'],
   [/2-Storey.*Villa|Two-Storey.*Villa/i, 'Διώροφη Κατοικία 228 m² (MDB → DB-GF & DB-1F)'],
+  [/Multi-Unit Apartment Block|Apartment Block/i, 'Πολυκατοικία Κύπρου 336 m² (Πυλωτή, Κοινόχρηστα & Τυπικό 1ου)'],
   [/Commercial Office/i, 'Εμπορικό Γραφείο 450 m² (Μετρητές CT & Υποσταθμός)'],
 ]
 
@@ -303,6 +314,14 @@ export function formatReviewFlagMessage(code: string, message: string, isEl: boo
       return 'Η μέση φωτεινότητα (Lux) του χώρου υπολείπεται του στόχου BS EN 12464-1 — εξετάστε αύξηση ισχύος ή αριθμού φωτιστικών.'
     case 'EAC_2026_BESS_STORAGE_ENGINEERED':
       return 'Υπολογίστηκε σύστημα αποθήκευσης ενέργειας (BESS) με προστασία DC και συμμόρφωση ΑΗΚ 2026 Παράρτημα 2.'
+    case 'EAC_MULTI_UNIT_CENTRAL_METER_BANK':
+      return 'Απαιτείται κεντρικός πίνακας μετρητών ΑΗΚ σε προσβάσιμο ισόγειο χώρο (μετρητές διαμερισμάτων + κοινόχρηστος M-COM προς DB-COM).'
+    case 'EAC_METER_ROOM_DRY_SEPARATION':
+      return 'Ο χώρος μετρητών ΑΗΚ πρέπει να είναι ξηρός, αεριζόμενος και απομονωμένος από σωληνώσεις ύδρευσης και αντλιοστάσια.'
+    case 'EN81_20_LIFT_INDEPENDENT_CIRCUITS':
+      return 'Η εγκατάσταση ανελκυστήρα περιλαμβάνει 3 ανεξάρτητα κυκλώματα EN 81-20 (κινητήρας 3Φ Τύπου D με ασφαλιζόμενο απομονωτή Q-LIFT, φωτισμός φρεατίου/πυθμένα & φωτισμός/συναγερμός θαλάμου).'
+    case 'EPBD_EV_PARKING_AND_EN12464_2':
+      return 'Ενεργοποιήθηκε υποδομή φόρτισης EV στάθμευσης (DB-EV με Δυναμική Διαχείριση DLM, ΕΕ EPBD) και εξωτερικός φωτισμός κατά EN 12464-2.'
     default:
       return message
   }
@@ -386,7 +405,57 @@ const CIRCUIT_DESC_EL: Array<[string, string]> = [
   ],
   ['Water Pressure Booster & Hot-Water Recirculation Pumps', 'Πιεστικό Νερού & Κυκλοφορητής Ζεστού Νερού'],
   ['Sliding Yard Gate / Garage Door Motor & Photocells', 'Μοτέρ Αυλόπορτας / Γκαραζόπορτας & Φωτοκύτταρα'],
+  [
+    'External Garden, Facade & Perimeter Lighting (Photocell / Astro Timer)',
+    'Εξωτερικός Φωτισμός Κήπου, Όψης & Περιμέτρου (Φωτοκύτταρο / Αστρον.)',
+  ],
+  [
+    'External Facade, Entrance & Perimeter Lighting (Photocell / Astro Timer, BS 7671 Sec. 714)',
+    'Εξωτερικός Φωτισμός Όψης, Εισόδου & Περιμέτρου (Τμ. 714)',
+  ],
+  [
+    'External Weatherproof IP65 Power Sockets (Dedicated 30 mA RCBO, BS 7671 Reg. 411.3.3)',
+    'Εξωτερικοί Στεγανοί Ρευματοδότες IP65 (Ανεξ. 30 mA RCBO)',
+  ],
   ['External Garden & Perimeter Lighting (Photocell / Astro Timer)', 'Εξωτερικός Φωτισμός Κήπου & Περιμέτρου'],
+  [
+    'Vehicular Parking Barrier / Garage Roller-Shutter Motor & Beacon (IP65)',
+    'Μπάρα / Ρολό Εισόδου Στάθμευσης & Φάρος Ασφαλείας (IP65)',
+  ],
+  [
+    'Underground Garage CO/NO2 Detection & Jet-Fan Smoke Extraction Feeder',
+    'Εξαερισμός Υπόγειου Γκαράζ — Ανίχνευση CO/NO2 & Jet-Fan',
+  ],
+  [
+    'Underground Garage Stormwater / Sewage Sump Pump Set (Duty/Standby)',
+    'Αντλιοστάσιο Ομβρίων / Αποστράγγισης Υπόγειου Γκαράζ',
+  ],
+  ['Communal Duty/Standby Cold-Water Booster Pump Set', 'Κοινόχρηστο Πιεστικό Συγκρότημα Νερού (Duty/Standby)'],
+  ['Domestic Water Booster & Plant Circulation Pump Set', 'Πιεστικό Νερού & Κυκλοφορητής Μηχανοστασίου'],
+  [
+    'Fire-Fighting Booster & Jockey Pump Feeder (FP200 Fire-Rated, ',
+    'Πυροσβεστικό Συγκρότημα & Jockey (Πυράντοχο FP200, ',
+  ],
+  ['EV-Ready Parking Sub-DB Feeder (DB-EV, ', 'Υποπαροχή Πίνακα Φόρτισης EV Στάθμευσης (DB-EV, '],
+  ['Bays Dynamic Load Managed, BS 7671 Sec. 722)', 'Θέσεις Δυναμικής Διαχείρισης DLM, Τμ. 722)'],
+  [
+    'Communal Fire Alarm Panel & Lift Fire Recall Spur (BS 5839-1 — Dedicated RCBO)',
+    'Κοινόχρηστος Πίνακας Πυρανίχνευσης & Ανάκληση Ανελκυστήρα (BS 5839-1)',
+  ],
+  ['Communal Stairwell Lighting', 'Κοινόχρηστος Φωτισμός Κλιμακοστασίου'],
+  ['Staircase Timer / PIR Push-Buttons', 'Χρονοδιακόπτης Κλιμακοστασίου / Μπουτόν PIR'],
+  [
+    '3-Phase Passenger Lift Motor Feeder (EN 81-20, Lockable 3P Isolator, Type D)',
+    'Τριφασική Παροχή Κινητήρα Ανελκυστήρα (EN 81-20, Απομονωτής 3Π, Τύπου D)',
+  ],
+  [
+    'Lift Shaft Lighting & Pit / Car-Top 13A Socket (Independent 1P, EN 81-20 Cl. 5.2.1.4)',
+    'Φωτισμός Φρεατίου & Ρευματοδότης 13A Πυθμένα Ανελκυστήρα (EN 81-20)',
+  ],
+  [
+    'Lift Car Lighting, Ventilation & Emergency Alarm (Independent 1P, EN 81-20 Cl. 5.4.10)',
+    'Φωτισμός, Εξαερισμός & Συναγερμός Θαλάμου Ανελκυστήρα (EN 81-20)',
+  ],
   [
     'Swimming Pool Sub-DB Feeder (BS 7671 Sec. 702, Pump + SELV 12V)',
     'Υποπαροχή Πισίνας DB-POOL (Τμ. 702, Αντλία + SELV 12V)',
@@ -478,6 +547,12 @@ const SPATIAL_LABEL_EL: Array<[RegExp, string]> = [
   [/^Pendant Light\b/, 'Κρεμαστό Φωτιστικό'],
   [/^Wall Sconce\b/, 'Απλίκα Τοίχου'],
   [/^Mirror Light\b/, 'Φωτιστικό Καθρέφτη'],
+  [/^Exterior Facade\b/, 'Φωτιστικό Όψης IP65'],
+  [/^Exterior IP65 Socket\b/, 'Εξωτ. Ρευματοδότης IP65'],
+  [/^Staircase Push-?Button\b/, 'Μπουτόν Κλιμακοστασίου'],
+  [/^Lift 3P Isolator\b/, 'Απομονωτής Ανελκυστήρα Q-LIFT'],
+  [/^EV Parking Sub-DB\b/, 'Υποπίνακας Φόρτισης DB-EV'],
+  [/^CO\/NO2 Jet-Fan\b/, 'Ανεμιστήρας CO Jet-Fan'],
   [/^Emergency Luminaire\b/, 'Φωτιστικό Ασφαλείας'],
   [/^Exit Sign\b/, 'Πινακίδα Εξόδου'],
   [/^Switch\b/, 'Διακόπτης'],

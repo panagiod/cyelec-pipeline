@@ -153,6 +153,13 @@ export function TopMenuBar({
           onClick: () => onSelectDemo('villa_2storey'),
         },
         {
+          label: isEl ? 'Δείγμα: Πολυκατοικία Κύπρου (336 m²)' : 'Demo: Cyprus Apartment Block (336 m²)',
+          desc: isEl
+            ? 'Πυλωτή, Ανελκυστήρας EN 81-20, DB-COM & DB-EV'
+            : 'Pilotis, EN 81-20 Lift, EAC Meter Bank, DB-COM & DB-EV',
+          onClick: () => onSelectDemo('apartment_block_cyprus'),
+        },
+        {
           label: isEl ? 'Δείγμα: Εμπορικό Γραφείο (450 m²)' : 'Demo: Commercial Office (450 m²)',
           desc: isEl ? 'Μετρητές CT 3×200A · BS 5266 / BS 5839' : '3×200A CT metering · Emergency & Fire',
           onClick: () => onSelectDemo('commercial_office'),

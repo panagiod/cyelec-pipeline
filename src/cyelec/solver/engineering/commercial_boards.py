@@ -236,6 +236,30 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
             "Local Isolator for Commercial Lighting, Small Power & IT Board",
         )
     }
+    lp_aux_slots: list[tuple[str, BoardModuleSlot]] = []
+    if any(
+        "photocell" in c.spec.description.lower() or "astro timer" in c.spec.description.lower()
+        for c in lp_circs
+    ):
+        lp_aux_slots.append(
+            (
+                "ASTRO / PHOTOCELL TIMER",
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=2,
+                    kind="timer",
+                    code="TWL",
+                    label="ASTRO 2M",
+                    phase="L1",
+                    power_loss_w=_device_power_loss_w("timer", None, False),
+                ),
+            )
+        )
+        lp_extra["TWL"] = (
+            "2M DIN Astronomical Timeclock + Twilight Photocell Relay",
+            "1.5 mm² Control Loop",
+            "Automatic Dusk-to-Dawn Exterior Facade & Perimeter Lighting Control (Sec. 714)",
+        )
     prot_mode = ctx.brief.final_circuit_protection
     lp_prot_txt = (
         "Per-Phase 30mA RCCBs + 1P MCBs"
@@ -268,6 +292,7 @@ def _build_commercial_panelboards(ctx: _DinBoardContext) -> list[DinRailBoardLay
             busbar_req_a=lp_feeder_a,
             is_commercial=True,
             per_phase_circuits=lp_circs,
+            aux_slots=lp_aux_slots,
             protection_mode=prot_mode,
             is_three_phase_board=True,
         )

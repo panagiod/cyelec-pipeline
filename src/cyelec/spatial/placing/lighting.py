@@ -279,6 +279,7 @@ def _place_room_luminaires(
     flags: list[ReviewFlag],
     *,
     is_commercial: bool = False,
+    is_communal: bool = False,
     stair_link: StairwellFloorLink | None = None,
 ) -> _RoomLightingOutcome:
     """Place ceiling luminaires, uniformity fills, pendants, sconces, mirror lights & fans."""
@@ -303,7 +304,10 @@ def _place_room_luminaires(
 
     for idx, lpt in enumerate(lum_pts, start=1):
         zone = classify_point_wet_zone(lpt, room_wz)
-        if room.is_outdoor:
+        if room.normalized_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE):
+            ip = "IP65"
+            fix_type = "IP65/IK08 Vapour-Proof LED Batten (EN 12464-2)"
+        elif room.is_outdoor:
             ip = "IP65"
             fix_type = "IP65 LED Outdoor Bulkhead"
         elif zone in ("zone_0", "zone_1", "zone_2") or room.is_wet_room:
@@ -576,12 +580,19 @@ def _place_room_luminaires(
             is_commercial=is_commercial,
         )
 
-    # EN 12464 / Part L commercial ceiling PIR occupancy sensor (WCs, corridors, storage, stairs)
-    if kb.requires_pir_occupancy(room.normalized_type, is_commercial=is_commercial):
+    # EN 12464 / Part L ceiling PIR occupancy sensor (commercial WCs/corridors, parking, communal)
+    if kb.requires_pir_occupancy(
+        room.normalized_type, is_commercial=is_commercial, is_communal=is_communal
+    ):
         occ_pt = rpoly.representative_point()
         minx, miny, maxx, maxy = rpoly.bounds
         cand_occ = Point(float(occ_pt.x) + min(350.0, (maxx - minx) * 0.16), float(occ_pt.y))
         final_occ = cand_occ if rpoly.contains(cand_occ) else occ_pt
+        occ_ip = (
+            "IP65"
+            if room.normalized_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE)
+            else ("IP44" if room.is_wet_room else "IP20")
+        )
         devices.append(
             PlacedDevice(
                 device_id=_next_dev("OCC"),
@@ -592,7 +603,7 @@ def _place_room_luminaires(
                     x_mm=round(float(final_occ.x), 1), y_mm=round(float(final_occ.y), 1)
                 ),
                 mounting_height_mm=room.ceiling_height_mm,
-                ip_rating="IP44" if room.is_wet_room else "IP20",
+                ip_rating=occ_ip,
             )
         )
 
@@ -620,6 +631,8 @@ def _place_room_switches(
     stair_link: StairwellFloorLink | None = None,
 ) -> FurnitureItem | None:
     """Place 1G1W / 2G1W / 1G2W / 1G-INT room switches, bedside 2-way & 3P fan isolators."""
+    from cyelec.solver.grouping.helpers import is_communal_building
+
     is_large_split = lighting.is_large_split
     room_lum_ids = lighting.room_lum_ids
     room_lum_group_a = lighting.room_lum_group_a
@@ -659,6 +672,28 @@ def _place_room_switches(
         RoomType.LIVING_ROOM,
         RoomType.KITCHEN_LIVING,
     ) and _has_separated_doors(room_doors, min_sep_mm=1800.0)
+
+    is_communal_stair_timer = is_communal_building(building) and room.normalized_type in (
+        RoomType.STAIRWELL,
+        RoomType.COMMON_LOBBY,
+    )
+    if is_communal_stair_timer:
+        devices.append(
+            PlacedDevice(
+                device_id=_next_dev("PBT"),
+                room_id=room.id,
+                device_type=DeviceType.STAIRCASE_PUSHBUTTON,
+                label=f"Illuminated Staircase Timer Push-Button ({room.raw_label})",
+                location_mm=sw_pt,
+                mounting_height_mm=1200.0,
+                wall_angle_deg=sw_ang,
+                ip_rating="IP20",
+                switch_type="PB-T",
+                switch_group="s" if stair_link is not None else "a",
+                controlled_device_ids=list(room_lum_ids),
+            )
+        )
+        return bed_furn
 
     if stair_link is not None and room.normalized_type == RoomType.STAIRWELL:
         # Cross-floor linked stairwell switching (BS 7671 Reg. 314.1):

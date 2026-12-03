@@ -271,6 +271,50 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 )
                 sb_extra[k_code] = ("4M DIN KNX Module", "KNX EIB Bus 2x2x0.8mm", k_desc)
 
+        if any(
+            "photocell" in c.spec.description.lower() or "astro timer" in c.spec.description.lower()
+            for c in board_circs
+        ):
+            sb_aux_slots.append(
+                (
+                    "ASTRO / PHOTOCELL TIMER",
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=2,
+                        kind="timer",
+                        code="TWL",
+                        label="ASTRO 2M",
+                        phase="L1",
+                        power_loss_w=_device_power_loss_w("timer", None, False),
+                    ),
+                )
+            )
+            sb_extra["TWL"] = (
+                "2M DIN Astronomical Timeclock + Twilight Photocell Relay",
+                "1.5 mm² Control Loop",
+                "Automatic Dusk-to-Dawn Exterior Facade & Perimeter Lighting Control (Sec. 714)",
+            )
+        if any("staircase timer" in c.spec.description.lower() for c in board_circs):
+            sb_aux_slots.append(
+                (
+                    "STAIRCASE TIMER RELAY",
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=1,
+                        kind="timer",
+                        code="KT1",
+                        label="STAIR 1M",
+                        phase="L1",
+                        power_loss_w=_device_power_loss_w("timer", None, False),
+                    ),
+                )
+            )
+            sb_extra["KT1"] = (
+                "1M DIN Staircase Time-Lag Relay (0.5–10 min + Pre-Off Warning)",
+                "1.5 mm² Push-Button Loop",
+                "Communal Stairwell & Landing Timed Push-Button Lighting Controller",
+            )
+
         sb_ipf = (
             sub_m.downstream_ipf_ka
             if (sub_m and sub_m.downstream_ipf_ka)

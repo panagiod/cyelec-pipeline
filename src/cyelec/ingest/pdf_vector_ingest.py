@@ -1511,6 +1511,7 @@ def ingest_vector_pdf(
         and len({r.floor for r in rooms}) >= 2
         and inferred_bt
         not in (
+            BuildingType.APARTMENT_BLOCK,
             BuildingType.OFFICE,
             BuildingType.SHOP,
             BuildingType.WORKSHOP,

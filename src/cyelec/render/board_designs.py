@@ -51,6 +51,7 @@ _ROLE_META: dict[str, tuple[str, str]] = {
     "secondary_floor": ("e204_role_floor", "#3730a3"),
     "secondary_pool": ("e204_role_pool", "#0f766e"),
     "secondary_eps": ("e204_role_eps", "#b45309"),
+    "secondary_ev": ("e204_role_ev", "#15803d"),
     "secondary_functional": ("e204_role_func", "#1e40af"),
 }
 
@@ -64,6 +65,8 @@ _SLOT_STYLE: dict[str, tuple[str, str]] = {
     "pv_isol": ("#fef9c3", "#ca8a04"),
     "feeder": ("#ede9fe", "#7c3aed"),
     "meter": ("#e0f2fe", "#0284c7"),
+    "timer": ("#fef9c3", "#a16207"),
+    "dlm": ("#dcfce7", "#15803d"),
     "knx": ("#ccfbf1", "#0d9488"),
     "rcbo": ("#ffffff", "#334155"),
     "mcb": ("#eff6ff", "#2563eb"),
@@ -315,8 +318,12 @@ def _render_board_elevation_svg(
     )
 
     cy0 = ey + 16.0
-    cab_fill = "#f0fdfa" if brd.board_role == "secondary_pool" else "#f8fafc"
-    cab_stroke = "#0f766e" if brd.board_role == "secondary_pool" else "#475569"
+    if brd.board_role == "secondary_pool":
+        cab_fill, cab_stroke = "#f0fdfa", "#0f766e"
+    elif brd.board_role == "secondary_ev":
+        cab_fill, cab_stroke = "#f0fdf4", "#15803d"
+    else:
+        cab_fill, cab_stroke = "#f8fafc", "#475569"
     parts.append(
         f'  <rect x="{ex:.1f}" y="{cy0:.1f}" width="{ew:.1f}" height="{cab_h:.1f}" rx="4" '
         f'fill="{cab_fill}" stroke="{cab_stroke}" stroke-width="1.8" />'
@@ -331,11 +338,12 @@ def _render_board_elevation_svg(
         f'  <text x="{ex + 137:.1f}" y="{bar_y + 9:.1f}" text-anchor="middle" '
         f'style="font-size:7px;font-weight:700;fill:#1e40af;">{esc(n_bar_lbl)}</text>'
     )
-    pe_lbl = (
-        t_pair("PE + SEC.702 BONDING BAR", "ΜΠΑΡΑ ΓΕΙΩΣΗΣ PE + ΤΜ.702", lang)
-        if brd.board_role == "secondary_pool"
-        else t_pair("EARTH / PROTECTIVE BAR (PE)", "ΜΠΑΡΑ ΓΕΙΩΣΗΣ / ΠΡΟΣΤΑΣΙΑΣ (PE)", lang)
-    )
+    if brd.board_role == "secondary_pool":
+        pe_lbl = t_pair("PE + SEC.702 BONDING BAR", "ΜΠΑΡΑ ΓΕΙΩΣΗΣ PE + ΤΜ.702", lang)
+    elif brd.board_role == "secondary_ev":
+        pe_lbl = t_pair("PE + SEC.722 EV EARTH BAR", "ΜΠΑΡΑ ΓΕΙΩΣΗΣ PE + ΤΜ.722 EV", lang)
+    else:
+        pe_lbl = t_pair("EARTH / PROTECTIVE BAR (PE)", "ΜΠΑΡΑ ΓΕΙΩΣΗΣ / ΠΡΟΣΤΑΣΙΑΣ (PE)", lang)
     parts.append(
         f'  <rect x="{ex + ew - 262:.1f}" y="{bar_y:.1f}" width="250" height="12" rx="2" '
         'fill="#dcfce7" stroke="#16a34a" stroke-width="1" />'
@@ -361,8 +369,13 @@ def _render_board_elevation_svg(
             if pill_lbl == "SP":
                 pill_col = "#94a3b8"
             elif pill_lbl.startswith("KNX"):
-                pill_col = "#0d9488"
-                pill_lbl = "KNX"
+                has_knx_slot = any(sl.kind == "knx" for sl in row.slots)
+                if has_knx_slot:
+                    pill_col = "#0d9488"
+                    pill_lbl = "KNX"
+                else:
+                    pill_col = "#a16207"
+                    pill_lbl = "AUX"
             elif pill_lbl.startswith("3P"):
                 pill_col = "#1b365d"
                 pill_lbl = "3P"
@@ -395,7 +408,7 @@ def _render_board_elevation_svg(
                     f'  <rect x="{sx + 0.6:.1f}" y="{ry + 0.6:.1f}" '
                     f'width="{max(2.0, sw - 1.2):.1f}" height="4.5" fill="{p_col}" />'
                 )
-                if sl.kind not in ("meter", "knx"):
+                if sl.kind not in ("meter", "knx", "timer", "dlm"):
                     tw = min(14.0, max(5.0, sw * 0.42))
                     tx = sx + (sw - tw) / 2.0
                     tgl_col = "#dc2626" if sl.kind in ("incomer", "phase_switch") else "#1e293b"

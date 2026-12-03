@@ -639,12 +639,48 @@ export function BuildingSystemsPage({
       impactEl: 'Προσθέτει κύκλωμα θερμοσίφωνα 20A & πιεστικού.',
     },
     {
+      id: 'briefExteriorPowerLighting',
+      key: 'includeExteriorPowerLighting',
+      titleEn: 'Exterior Facade Lighting & IP65 Power (Sec. 714)',
+      titleEl: 'Εξωτερικός Φωτισμός Όψης & Στεγανοί Ρευματοδότες IP65',
+      descEn: 'Astro/photocell perimeter luminaires, EN 12464-2 lux check, exit emergency light & dedicated 30 mA IP65 sockets.',
+      descEl: 'Φωτιστικά όψης με αστρον. φωτοκύτταρο (TWL), έλεγχος EN 12464-2, φωτ. εξόδου & ρευματοδότες IP65 30 mA.',
+      stdEn: 'BS 7671 Sec 714',
+      stdEl: 'BS 7671 Τμ. 714',
+      impactEn: 'Adds TWL DIN timer, facade/bollard lights, IP65 sockets & E-104 site works.',
+      impactEl: 'Προσθέτει χρονοδιακόπτη TWL, εξωτ. φωτιστικά, πρίζες IP65 & E-104.',
+    },
+    {
+      id: 'briefEvParking',
+      key: 'includeEvParkingProvision',
+      titleEn: 'EU EPBD EV-Ready Parking Sub-DB (DB-EV + DLM)',
+      titleEl: 'Υποπίνακας EV Στάθμευσης (DB-EV + DLM, ΕΕ EPBD)',
+      descEn: 'Dynamic load-managed IP65 parking board (DB-EV) with 32 A Type A + 6 mA DC EV RCBOs & bay pre-wiring ducts.',
+      descEl: 'Στεγανός πίνακας IP65 στάθμευσης (DB-EV) με δυναμική διαχείριση DLM, EV RCBOs & σωληνώσεις ανά θέση.',
+      stdEn: 'EU EPBD · Sec 722',
+      stdEl: 'ΕΕ EPBD · Τμ. 722',
+      impactEn: 'Creates DB-EV sub-board on E-202/E-204, parking bay ducts & BOQ.',
+      impactEl: 'Δημιουργεί υποπίνακα DB-EV σε E-202/E-204, πρόνοιες θέσεων & BOQ.',
+    },
+    {
+      id: 'briefStaircaseTimer',
+      key: 'includeStaircaseTimer',
+      titleEn: 'Communal Staircase Timer (KT1 + Illuminated PB-T)',
+      titleEl: 'Χρονοδιακόπτης Κλιμακοστασίου (KT1 + Μπουτόν PB-T)',
+      descEn: '1M DIN staircase time-lag relay & illuminated push-buttons across communal stairwells & landings.',
+      descEl: 'Χρονοδιακόπτης ράγας DIN 1M & φωτιζόμενα μπουτόν σε κοινόχρηστα κλιμακοστάσια.',
+      stdEn: 'Communal Std',
+      stdEl: 'Κοινόχρηστα',
+      impactEn: 'Adds KT1 DIN module on DB-COM/MDB and PB-T symbols on E-101.',
+      impactEl: 'Προσθέτει KT1 στον DB-COM/MDB και σύμβολα PB-T στο E-101.',
+    },
+    {
       id: 'briefGate',
       key: 'includeGateMotor',
-      titleEn: 'Electric Driveway Gate Motor',
-      titleEl: 'Μοτέρ Ηλεκτρικής Αυλόπορτας',
-      descEn: 'Underground SWA feeder to driveway gate actuator & photocell safety loop.',
-      descEl: 'Υπόγειο καλώδιο SWA προς μηχανισμό αυλόπορτας & φωτοκύτταρα ασφαλείας.',
+      titleEn: 'Electric Driveway Gate / Parking Barrier Motor',
+      titleEl: 'Μοτέρ Αυλόπορτας / Μπάρας Στάθμευσης',
+      descEn: 'Underground SWA feeder to driveway gate or parking barrier actuator & photocell safety loop.',
+      descEl: 'Υπόγειο καλώδιο SWA προς μηχανισμό αυλόπορτας / μπάρας στάθμευσης & φωτοκύτταρα.',
       stdEn: 'E-104 Site',
       stdEl: 'E-104 Χωροταξικό',
       impactEn: 'Adds external armored feeder on E-104 Site Plan & BOQ.',
@@ -748,6 +784,53 @@ export function BuildingSystemsPage({
                 ? 'Και οι δύο επιλογές περιλαμβάνουν 3 διακόπτες φάσης (Q-L1/L2/L3) σύμφωνα με την πρακτική Κύπρου.'
                 : 'Both topologies include dedicated per-phase isolators (Q-L1/L2/L3) per Cyprus practice.'}
             </span>
+          </div>
+
+          <div className="row2" style={{ marginTop: '12px' }}>
+            <div className="setting-field">
+              <label className="field-label field-label-info" htmlFor="briefAptCount">
+                <span>{isEl ? 'Αρ. Διαμερισμάτων (Πολυκατοικία)' : 'Apartment Units (Multi-Unit Block)'}</span>
+                <InfoBadge
+                  title={isEl ? 'Κεντρικός Πίνακας Μετρητών ΑΗΚ & DB-EV' : 'EAC Central Meter Bank & EV Bays'}
+                  badge={isEl ? 'Πολυκατοικία' : 'Apartment Block'}
+                  description={
+                    isEl
+                      ? 'Ορίζει τον αριθμό μετρητών ΑΗΚ στον κεντρικό πίνακα (N× διαμερίσματα + 1× κοινόχρηστος M-COM) και τις θέσεις φόρτισης EV στον υποπίνακα DB-EV (ΕΕ EPBD).'
+                      : 'Sizes the central EAC meter bank (N flat meters + 1 landlord M-COM) and EU EPBD EV-ready bays on DB-EV for multi-unit residential blocks.'
+                  }
+                />
+              </label>
+              <input
+                id="briefAptCount"
+                className="input mono"
+                type="number"
+                step="1"
+                min="2"
+                max="48"
+                value={form.apartmentCount}
+                onChange={(e) => onChange('apartmentCount', e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="field-label" htmlFor="briefAptTier">
+                {isEl ? 'Παροχή ΑΗΚ ανά Διαμέρισμα' : 'EAC Meter Tier per Flat'}
+              </label>
+              <select
+                id="briefAptTier"
+                className="select"
+                value={form.apartmentSupplyTier}
+                onChange={(e) =>
+                  onChange(
+                    'apartmentSupplyTier',
+                    e.target.value as EngineeringFormState['apartmentSupplyTier'],
+                  )
+                }
+              >
+                <option value="3x30A">3×30A (20.7 kVA — {isEl ? 'Πρότυπο Κύπρου' : 'Cyprus Std'})</option>
+                <option value="3x40A">3×40A (27.6 kVA — {isEl ? 'Μεγάλο Διαμ.' : 'Large Flat'})</option>
+                <option value="1x40A">1×40A (9.2 kVA — {isEl ? 'Στούντιο / 1 Υ/Δ' : 'Studio / 1-Bed'})</option>
+              </select>
+            </div>
           </div>
         </section>
 

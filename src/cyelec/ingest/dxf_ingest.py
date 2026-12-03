@@ -454,9 +454,11 @@ def ingest_dxf(
     if building_type is not None:
         resolved_type = building_type
     elif did_auto_split_floors and inferred_type not in (
+        BuildingType.APARTMENT_BLOCK,
         BuildingType.OFFICE,
         BuildingType.SHOP,
         BuildingType.WORKSHOP,
+        BuildingType.INDUSTRIAL,
     ):
         resolved_type = BuildingType.INDEPENDENT_HOUSE
     else:
@@ -640,7 +642,14 @@ def ingest_multi_floor_dxf(
     inferred_mf = _infer_building_type(combined_rooms)
     resolved_type = building_type or (
         inferred_mf
-        if inferred_mf in (BuildingType.OFFICE, BuildingType.SHOP, BuildingType.WORKSHOP)
+        if inferred_mf
+        in (
+            BuildingType.APARTMENT_BLOCK,
+            BuildingType.OFFICE,
+            BuildingType.SHOP,
+            BuildingType.WORKSHOP,
+            BuildingType.INDUSTRIAL,
+        )
         else BuildingType.INDEPENDENT_HOUSE
     )
     total_area = round(sum(r.area_m2 for r in combined_rooms), 4)

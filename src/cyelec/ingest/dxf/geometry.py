@@ -433,22 +433,46 @@ def _classify_fixture_type(
 
 def _infer_building_type(rooms: list[Room]) -> BuildingType:
     types = [r.normalized_type for r in rooms]
+    type_set = set(types)
     bed_count = sum(1 for t in types if t in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM))
+    office_count = sum(
+        1
+        for t in types
+        if t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM)
+    )
+    retail_count = sum(1 for t in types if t == RoomType.RETAIL_FLOOR)
+    warehouse_count = sum(1 for t in types if t == RoomType.WAREHOUSE)
+    plant_count = sum(1 for t in types if t == RoomType.PLANT_ROOM)
+
+    has_commercial_core = (office_count + retail_count + warehouse_count) > 0
+    has_lift = RoomType.LIFT_SHAFT in type_set
+    has_parking = bool(type_set & {RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE})
+    has_communal_core = bool(type_set & {RoomType.COMMON_LOBBY, RoomType.METER_ROOM})
+    has_stair = RoomType.STAIRWELL in type_set
+    distinct_kitchens = sum(
+        1 for r in rooms if r.normalized_type in (RoomType.KITCHEN, RoomType.KITCHEN_LIVING)
+    )
+
+    if not has_commercial_core and (
+        (has_lift and (has_communal_core or has_parking or has_stair or bed_count > 0))
+        or (has_parking and (has_communal_core or has_stair))
+        or (has_communal_core and distinct_kitchens >= 2)
+    ):
+        return BuildingType.APARTMENT_BLOCK
+
     if bed_count == 0:
-        office_count = sum(
-            1
-            for t in types
-            if t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM)
-        )
-        retail_count = sum(1 for t in types if t == RoomType.RETAIL_FLOOR)
-        warehouse_count = sum(1 for t in types if t == RoomType.WAREHOUSE)
-        plant_count = sum(1 for t in types if t == RoomType.PLANT_ROOM)
         if warehouse_count > 0 and warehouse_count >= office_count:
             return BuildingType.WORKSHOP
         if retail_count > 0 and retail_count >= office_count:
             return BuildingType.SHOP
         if office_count > 0:
             return BuildingType.OFFICE
+        if has_communal_core or has_stair:
+            return (
+                BuildingType.APARTMENT_BLOCK
+                if (has_lift or has_parking)
+                else BuildingType.COMMON_AREA_SMALL
+            )
         if plant_count > 0:
             return BuildingType.WORKSHOP
 

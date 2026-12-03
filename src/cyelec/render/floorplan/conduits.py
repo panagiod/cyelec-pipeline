@@ -304,6 +304,7 @@ def _render_homerun_conduits(
         if dev.device_type in (
             DeviceType.SWITCH,
             DeviceType.DIMMER_SWITCH,
+            DeviceType.STAIRCASE_PUSHBUTTON,
             DeviceType.FAN_ISOLATOR_3P,
             DeviceType.EAC_METER_CABINET,
             DeviceType.EARTH_PIT,
@@ -312,6 +313,8 @@ def _render_homerun_conduits(
         is_ext = dev.device_type in (
             DeviceType.GARDEN_BOLLARD,
             DeviceType.OUTDOOR_PIR_LIGHT,
+            DeviceType.EXTERIOR_FACADE_LIGHT,
+            DeviceType.EXTERIOR_SOCKET_IP65,
             DeviceType.GATE_MOTOR,
             DeviceType.POOL_SUB_DB,
             DeviceType.HEAT_PUMP_OUTDOOR,

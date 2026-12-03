@@ -60,6 +60,11 @@ def suggested_eac_tariff(
     """
     is_commercial = btype in _COMMERCIAL_TARIFF_TYPES
     is_industrial = btype in _INDUSTRIAL_TARIFF_TYPES
+    if btype == BuildingType.APARTMENT_BLOCK:
+        return (
+            "Code 01 / 10 — Communal Landlord Supply (M-COM) + Separate Domestic Flat Meters "
+            "(Code 01) / Κοινόχρηστη Παροχή (M-COM) + Ανεξάρτητοι Μετρητές Διαμερισμάτων"
+        )
     if is_commercial or is_industrial:
         over_70kva = (
             ct_metering or main_breaker_a > 100 or (supply_phases == 3 and diversified_kva > 70.0)
@@ -128,7 +133,19 @@ def is_armoured_swa_circuit(
         return True
     desc_l = description.lower()
     is_outdoor = any(
-        tok in desc_l for tok in ("external", "garden", "gate", "ev charger", "pool", "outdoor")
+        tok in desc_l
+        for tok in (
+            "external",
+            "garden",
+            "facade",
+            "gate",
+            "barrier",
+            "ev charger",
+            "ev-ready",
+            "db-ev",
+            "pool",
+            "outdoor",
+        )
     )
     armoured_cats = (
         CircuitCategory.GATE_GARAGE,
@@ -148,7 +165,8 @@ def hmy_circuit_wiring_code(
         return "G"
     desc_l = description.lower()
     if any(
-        tok in desc_l for tok in ("external", "garden", "gate", "pool", "outdoor")
+        tok in desc_l
+        for tok in ("external", "garden", "facade", "gate", "barrier", "pool", "outdoor")
     ) or category in (CircuitCategory.GATE_GARAGE, CircuitCategory.POOL):
         return "F"
     return "C"
@@ -163,6 +181,169 @@ def _select_supply_tier(
             next_tier = ordered[idx + 1] if idx + 1 < len(ordered) else None
             return tier, False, next_tier
     return ordered[-1], True, None
+
+
+def _append_ipf_afdd_and_communal_flags(
+    *,
+    building: BuildingModel,
+    active_profile: EacProfile,
+    ct_metering_required: bool,
+    prospective_fault_current_ka: float | None,
+    substation_warning: bool,
+    substation_consultation_required: bool,
+    total_diversified_kva: float,
+    flags: list[ReviewFlag],
+) -> None:
+    """Append BS 7671 Ipf breaking capacity, AFDD, substation & multi-unit communal flags."""
+    # Prospective Fault Current (Ipf) Breaking Capacity Check (BS 7671 Reg 434.5.1)
+    is_commercial = building.building_type in (
+        BuildingType.OFFICE,
+        BuildingType.SHOP,
+        BuildingType.WORKSHOP,
+        BuildingType.INDUSTRIAL,
+    )
+    eff_ipf_ka = (
+        prospective_fault_current_ka
+        if prospective_fault_current_ka is not None
+        else (10.0 if (ct_metering_required or is_commercial) else 6.0)
+    )
+    if eff_ipf_ka > 10.0:
+        flags.append(
+            ReviewFlag(
+                code="BS7671_IPF_EXCEEDS_10KA",
+                severity=ReviewSeverity.BLOCKER,
+                category="bs7671",
+                regulation_ref="BS 7671 Reg 434.5.1",
+                message=(
+                    f"Prospective fault current Ipf={eff_ipf_ka:.1f} kA exceeds standard 10 kA "
+                    "MCB/RCBO breaking capacity; specify MCCB / BS 88 HRC back-up protection."
+                ),
+            )
+        )
+    elif eff_ipf_ka > 6.0 or ct_metering_required:
+        flags.append(
+            ReviewFlag(
+                code="BS7671_IPF_10KA_SWITCHGEAR_REQUIRED",
+                severity=ReviewSeverity.WARNING,
+                category="bs7671",
+                regulation_ref="BS 7671 Reg 434.5.1 (BS EN 60898 / 61009)",
+                message=(
+                    f"Site Ipf={eff_ipf_ka:.1f} kA (>6 kA domestic rating): specify minimum "
+                    "10 kA breaking-capacity MCB/RCBO switchgear throughout MDB/sub-boards."
+                ),
+            )
+        )
+
+    # BS 7671:2018+A2 Reg 421.1.7 AFDD advisory for residential sleeping accommodation
+    has_sleeping = any(
+        r.normalized_type in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM) for r in building.rooms
+    )
+    if active_profile == EacProfile.EAC_18TH_A2 and has_sleeping:
+        flags.append(
+            ReviewFlag(
+                code="BS7671_AFDD_ADVISORY_421_1_7",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="BS 7671:2018+A2 Reg 421.1.7",
+                message=(
+                    "Sleeping accommodation detected under 18th+A2 profile: AFDDs are mandatory "
+                    "on AC socket final circuits in HRRBs (>=18 m), HMOs, and care homes, and "
+                    "recommended for residential bedroom socket circuits."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
+
+    if substation_consultation_required:
+        flags.append(
+            ReviewFlag(
+                code="EAC_SUBSTATION_CONSULTATION_BLOCKER",
+                severity=ReviewSeverity.BLOCKER,
+                category="eac",
+                regulation_ref="EAC Distribution Network Planning (>=150 kVA)",
+                message=(
+                    f"Diversified demand {total_diversified_kva:.1f} kVA >= 150 kVA; "
+                    "formal EAC substation consultation and dedicated MV/LV transformer room "
+                    "design approval are mandatory prior to plan submission."
+                ),
+            )
+        )
+    elif substation_warning:
+        flags.append(
+            ReviewFlag(
+                code="EAC_SUBSTATION_WARNING",
+                severity=ReviewSeverity.WARNING,
+                category="eac",
+                regulation_ref="EAC Distribution Network Planning (>=100 kVA)",
+                message=(
+                    f"Diversified demand {total_diversified_kva:.1f} kVA >= 100 kVA; "
+                    "early EAC network capacity inquiry and potential substation "
+                    "allocation advised."
+                ),
+            )
+        )
+
+    room_types_present = {r.normalized_type for r in building.rooms}
+    if building.building_type == BuildingType.APARTMENT_BLOCK:
+        flags.append(
+            ReviewFlag(
+                code="EAC_MULTI_UNIT_CENTRAL_METER_BANK",
+                severity=ReviewSeverity.INFO,
+                category="eac",
+                regulation_ref="EAC (ΑΗΚ) Multi-Unit Metering Rules & Κ.Δ.Π. 168/2017",
+                message=(
+                    "Multi-unit residential building: provide dedicated EAC Central Meter Room / "
+                    "Cabinet with separate individual apartment meters (M-101..M-N) in parallel "
+                    "with the dedicated 3-phase Landlord / Communal meter (M-COM -> DB-COM)."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
+    if RoomType.METER_ROOM in room_types_present:
+        flags.append(
+            ReviewFlag(
+                code="EAC_METER_ROOM_DRY_SEPARATION",
+                severity=ReviewSeverity.INFO,
+                category="eac",
+                regulation_ref="EAC (ΑΗΚ) Meter Room & Switchroom Clearance Specification",
+                message=(
+                    "Dedicated EAC Meter / LV Switchroom detected: maintain minimum 1.0 m clear "
+                    "working space in front of meters/switchgear and strictly prohibit water, "
+                    "drainage, or HVAC pipes inside the meter room."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
+    if RoomType.LIFT_SHAFT in room_types_present:
+        flags.append(
+            ReviewFlag(
+                code="EN81_20_LIFT_INDEPENDENT_CIRCUITS",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="EN 81-20:2020 Cl. 5.2.1.4 & 5.4.10 / BS 5839-1",
+                message=(
+                    "Passenger lift electrical package provisioned: 3P lockable Type D feeder "
+                    "(Q-LIFT) plus independent 1P shaft lighting & pit/car-top 13A socket "
+                    "circuit, independent 1P car lighting/alarm circuit, and shaft smoke recall."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
+    if room_types_present & {RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE}:
+        flags.append(
+            ReviewFlag(
+                code="EPBD_EV_PARKING_AND_EN12464_2",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="EU EPBD (2024/1275) / BS 7671 Sec. 722 / EN 12464-2 (75 lx)",
+                message=(
+                    "Parking / garage area detected: provisioned IP65/IK08 vapour-proof 75 lx "
+                    "lighting with PIR control, BS 5266-1 emergency lighting & exit signs, "
+                    "vehicular barrier/shutter circuit, and EV-ready dynamic load-managed DB-EV."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
 
 
 def evaluate_eac_compliance(
@@ -455,93 +636,16 @@ def evaluate_eac_compliance(
             )
         )
 
-    # Prospective Fault Current (Ipf) Breaking Capacity Check (BS 7671 Reg 434.5.1)
-    is_commercial = building.building_type in (
-        BuildingType.OFFICE,
-        BuildingType.SHOP,
-        BuildingType.WORKSHOP,
-        BuildingType.INDUSTRIAL,
+    _append_ipf_afdd_and_communal_flags(
+        building=building,
+        active_profile=active_profile,
+        ct_metering_required=ct_metering_required,
+        prospective_fault_current_ka=prospective_fault_current_ka,
+        substation_warning=substation_warning,
+        substation_consultation_required=substation_consultation_required,
+        total_diversified_kva=total_diversified_kva,
+        flags=flags,
     )
-    eff_ipf_ka = (
-        prospective_fault_current_ka
-        if prospective_fault_current_ka is not None
-        else (10.0 if (ct_metering_required or is_commercial) else 6.0)
-    )
-    if eff_ipf_ka > 10.0:
-        flags.append(
-            ReviewFlag(
-                code="BS7671_IPF_EXCEEDS_10KA",
-                severity=ReviewSeverity.BLOCKER,
-                category="bs7671",
-                regulation_ref="BS 7671 Reg 434.5.1",
-                message=(
-                    f"Prospective fault current Ipf={eff_ipf_ka:.1f} kA exceeds standard 10 kA "
-                    "MCB/RCBO breaking capacity; specify MCCB / BS 88 HRC back-up protection."
-                ),
-            )
-        )
-    elif eff_ipf_ka > 6.0 or ct_metering_required:
-        flags.append(
-            ReviewFlag(
-                code="BS7671_IPF_10KA_SWITCHGEAR_REQUIRED",
-                severity=ReviewSeverity.WARNING,
-                category="bs7671",
-                regulation_ref="BS 7671 Reg 434.5.1 (BS EN 60898 / 61009)",
-                message=(
-                    f"Site Ipf={eff_ipf_ka:.1f} kA (>6 kA domestic rating): specify minimum "
-                    "10 kA breaking-capacity MCB/RCBO switchgear throughout MDB/sub-boards."
-                ),
-            )
-        )
-
-    # BS 7671:2018+A2 Reg 421.1.7 AFDD advisory for residential sleeping accommodation
-    has_sleeping = any(
-        r.normalized_type in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM) for r in building.rooms
-    )
-    if active_profile == EacProfile.EAC_18TH_A2 and has_sleeping:
-        flags.append(
-            ReviewFlag(
-                code="BS7671_AFDD_ADVISORY_421_1_7",
-                severity=ReviewSeverity.INFO,
-                category="bs7671",
-                regulation_ref="BS 7671:2018+A2 Reg 421.1.7",
-                message=(
-                    "Sleeping accommodation detected under 18th+A2 profile: AFDDs are mandatory "
-                    "on AC socket final circuits in HRRBs (>=18 m), HMOs, and care homes, and "
-                    "recommended for residential bedroom socket circuits."
-                ),
-                requires_etek_signoff=False,
-            )
-        )
-
-    if substation_consultation_required:
-        flags.append(
-            ReviewFlag(
-                code="EAC_SUBSTATION_CONSULTATION_BLOCKER",
-                severity=ReviewSeverity.BLOCKER,
-                category="eac",
-                regulation_ref="EAC Distribution Network Planning (>=150 kVA)",
-                message=(
-                    f"Diversified demand {total_diversified_kva:.1f} kVA >= 150 kVA; "
-                    "formal EAC substation consultation and dedicated MV/LV transformer room "
-                    "design approval are mandatory prior to plan submission."
-                ),
-            )
-        )
-    elif substation_warning:
-        flags.append(
-            ReviewFlag(
-                code="EAC_SUBSTATION_WARNING",
-                severity=ReviewSeverity.WARNING,
-                category="eac",
-                regulation_ref="EAC Distribution Network Planning (>=100 kVA)",
-                message=(
-                    f"Diversified demand {total_diversified_kva:.1f} kVA >= 100 kVA; "
-                    "early EAC network capacity inquiry and potential substation "
-                    "allocation advised."
-                ),
-            )
-        )
 
     return EacComplianceResult(
         eac_profile=active_profile,

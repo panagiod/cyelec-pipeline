@@ -96,6 +96,19 @@ const DEMO_CARDS: Array<{
     tipEl: 'Παρουσιάζει κατακόρυφη στήλη E-202 και πολλαπλούς πίνακες DIN E-204.',
   },
   {
+    id: 'apartment_block_cyprus',
+    badgeEn: 'APARTMENT BLOCK',
+    badgeEl: 'ΠΟΛΥΚΑΤΟΙΚΙΑ · ΑΗΚ',
+    area: '336 m²',
+    supply: 'DB-COM + DB-EV',
+    titleEn: 'Cyprus Apartment Block',
+    titleEl: 'Πολυκατοικία Κύπρου 336 m²',
+    descEn: 'Pilotis parking, EN 81-20 lift, EAC central meter bank, plant room, DB-COM & EPBD DB-EV.',
+    descEl: 'Πυλωτή, ανελκυστήρας EN 81-20, πίνακας μετρητών ΑΗΚ, μηχανοστάσιο, DB-COM & DB-EV.',
+    tipEn: 'Full Cyprus multi-unit residential building: communal lighting/staircase timer, 3-circuit lift package, EV-ready DB-EV (DLM), fire recall & exterior lighting.',
+    tipEl: 'Πλήρης πολυκατοικία Κύπρου: κοινόχρηστα, χρονοδιακόπτης κλιμακοστασίου, ανελκυστήρας EN 81-20, DB-EV (DLM), πυρανίχνευση & εξωτερικός φωτισμός.',
+  },
+  {
     id: 'commercial_office',
     badgeEn: 'COMMERCIAL · CT',
     badgeEl: 'ΕΜΠΟΡΙΚΟ · CT',
@@ -790,6 +803,7 @@ export function ProjectSetupStudio({
             <option value="apartment_3bed">{dict.benchApt}</option>
             <option value="villa_pv_ev">{dict.benchVilla}</option>
             <option value="villa_2storey">{dict.benchVilla2}</option>
+            <option value="apartment_block_cyprus">{dict.benchAptBlock}</option>
             <option value="commercial_office">{dict.benchOffice}</option>
           </select>
         </div>

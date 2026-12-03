@@ -218,10 +218,13 @@ def build_conduit_graph(
             DeviceType.CCTV_CAMERA,
             DeviceType.KNX_KEYPAD,
             DeviceType.GARDEN_BOLLARD,
+            DeviceType.EXTERIOR_FACADE_LIGHT,
+            DeviceType.EXTERIOR_SOCKET_IP65,
             DeviceType.HEAT_PUMP_OUTDOOR,
             DeviceType.VRV_OUTDOOR,
             DeviceType.GATE_MOTOR,
             DeviceType.EV_WALLBOX,
+            DeviceType.EV_SUB_DB,
             DeviceType.POOL_SUB_DB,
             DeviceType.OUTDOOR_PIR_LIGHT,
         }
@@ -245,6 +248,256 @@ def build_conduit_graph(
     return graph, db_node, device_nodes
 
 
+_STATIC_ELV_BUS_MAP: dict[DeviceType, str] = {
+    DeviceType.DATA_RJ45: "ELV-DATA",
+    DeviceType.TV_OUTLET: "ELV-TV",
+    DeviceType.TV_ANTENNA_RISER: "ELV-TV",
+    DeviceType.WIFI_AP: "ELV-WIFI",
+    DeviceType.INTERCOM_OUTDOOR: "ELV-INTERCOM",
+    DeviceType.INTERCOM_INDOOR: "ELV-INTERCOM",
+    DeviceType.ALARM_PANEL: "ELV-ALARM",
+    DeviceType.ALARM_PIR: "ELV-ALARM",
+    DeviceType.ALARM_KEYPAD: "ELV-ALARM",
+    DeviceType.ALARM_SIREN: "ELV-ALARM",
+    DeviceType.CCTV_CAMERA: "ELV-CCTV",
+    DeviceType.EAC_METER_CABINET: "EAC-INCOMER",
+    DeviceType.EARTH_PIT: "EARTHING",
+}
+
+_DIRECT_CATEGORY_MAP: dict[DeviceType, CircuitCategory] = {
+    DeviceType.HEAT_PUMP_OUTDOOR: CircuitCategory.HEAT_PUMP,
+    DeviceType.HEAT_PUMP_HYDROBOX: CircuitCategory.HEAT_PUMP,
+    DeviceType.UFH_MANIFOLD: CircuitCategory.HEAT_PUMP,
+    DeviceType.WATER_BOOSTER_PUMP: CircuitCategory.WATER_PUMP,
+    DeviceType.GATE_MOTOR: CircuitCategory.GATE_GARAGE,
+    DeviceType.EV_WALLBOX: CircuitCategory.EV_CHARGER,
+    DeviceType.POOL_SUB_DB: CircuitCategory.POOL,
+}
+
+_LIGHTING_DEVICE_TYPES: frozenset[DeviceType] = frozenset(
+    {
+        DeviceType.LUMINAIRE,
+        DeviceType.PENDANT_LIGHT,
+        DeviceType.WALL_SCONCE,
+        DeviceType.LINEAR_COVE,
+        DeviceType.MIRROR_LIGHT,
+        DeviceType.EXHAUST_FAN,
+        DeviceType.SWITCH,
+        DeviceType.DIMMER_SWITCH,
+        DeviceType.STAIRCASE_PUSHBUTTON,
+        DeviceType.FAN_ISOLATOR_3P,
+        DeviceType.SHAVER_SOCKET,
+        DeviceType.PIR_OCCUPANCY_SENSOR,
+    }
+)
+
+
+class _CircuitLookup:
+    """Indexed lookup maps for binding placed devices to their supplying circuits."""
+
+    def __init__(self, circuits: list[CircuitSpec]) -> None:
+        self.lighting_by_room: dict[str, str] = {}
+        self.socket_by_room: dict[str, str] = {}
+        self.ac_by_room: dict[str, str] = {}
+        self.shutter_by_room: dict[str, str] = {}
+        self.heating_by_room: dict[str, str] = {}
+        self.app_by_category_room: dict[tuple[str, str], str] = {}
+        self.app_by_category: dict[str, str] = {}
+        self.first_by_category: dict[CircuitCategory, str] = {}
+        self.garden_light_cid: str | None = None
+        self.ext_socket_cid: str | None = None
+        self.lift_motor_cid: str | None = None
+        self.lift_pit_cid: str | None = None
+        self.ev_sub_db_cid: str | None = None
+        self.co_fan_cid: str | None = None
+        self.appliance_circuits: list[CircuitSpec] = []
+
+        for c in circuits:
+            self.first_by_category.setdefault(c.category, c.circuit_id)
+            dl = c.description.lower()
+            is_ext_light = c.category == CircuitCategory.LIGHTING and any(
+                tok in dl for tok in ("garden", "facade", "perimeter", "external")
+            )
+            if is_ext_light and self.garden_light_cid is None:
+                self.garden_light_cid = c.circuit_id
+            if (
+                c.category == CircuitCategory.SOCKET_RADIAL
+                and self.ext_socket_cid is None
+                and any(tok in dl for tok in ("external", "outdoor", "veranda", "ip65"))
+            ):
+                self.ext_socket_cid = c.circuit_id
+            if c.category == CircuitCategory.LIFT:
+                if c.is_three_phase and self.lift_motor_cid is None:
+                    self.lift_motor_cid = c.circuit_id
+                elif ("pit" in dl or "shaft" in dl) and self.lift_pit_cid is None:
+                    self.lift_pit_cid = c.circuit_id
+            if (
+                c.category == CircuitCategory.EV_CHARGER
+                and "db-ev" in dl
+                and self.ev_sub_db_cid is None
+            ):
+                self.ev_sub_db_cid = c.circuit_id
+            if c.category == CircuitCategory.HVAC_3P and ("co/no2" in dl or "jet-fan" in dl):
+                self.co_fan_cid = c.circuit_id
+            self._index_rooms(c, is_ext_light=is_ext_light)
+            if c.category in (
+                CircuitCategory.COOKER,
+                CircuitCategory.OVEN,
+                CircuitCategory.APPLIANCE,
+                CircuitCategory.WATER_HEATER,
+            ):
+                self.app_by_category.setdefault(c.category.value, c.circuit_id)
+            if c.category in (
+                CircuitCategory.APPLIANCE,
+                CircuitCategory.UPS_SERVER,
+                CircuitCategory.HVAC_3P,
+                CircuitCategory.LIFT,
+                CircuitCategory.SOCKET_RADIAL,
+            ):
+                self.appliance_circuits.append(c)
+
+    def _index_rooms(self, c: CircuitSpec, *, is_ext_light: bool) -> None:
+        for rid in c.room_ids:
+            if c.category == CircuitCategory.LIGHTING and not is_ext_light:
+                self.lighting_by_room[rid] = c.circuit_id
+            elif c.category in (CircuitCategory.SOCKET_RING, CircuitCategory.SOCKET_RADIAL):
+                self.socket_by_room[rid] = c.circuit_id
+            elif c.category == CircuitCategory.SPLIT_AC:
+                self.ac_by_room[rid] = c.circuit_id
+            elif c.category == CircuitCategory.SHUTTERS:
+                self.shutter_by_room[rid] = c.circuit_id
+            elif c.category == CircuitCategory.SPACE_HEATING:
+                self.heating_by_room[rid] = c.circuit_id
+            elif c.category in (
+                CircuitCategory.COOKER,
+                CircuitCategory.OVEN,
+                CircuitCategory.APPLIANCE,
+                CircuitCategory.WATER_HEATER,
+            ):
+                self.app_by_category_room[(c.category.value, rid)] = c.circuit_id
+
+
+def _resolve_device_circuit(dev: PlacedDevice, lk: _CircuitLookup) -> str | None:
+    """Resolve the supplying circuit ID or ELV bus tag for a single placed device."""
+    dt = dev.device_type
+    if dt in _STATIC_ELV_BUS_MAP:
+        return _STATIC_ELV_BUS_MAP[dt]
+    if dt in _DIRECT_CATEGORY_MAP:
+        return lk.first_by_category.get(_DIRECT_CATEGORY_MAP[dt])
+    if dt in _LIGHTING_DEVICE_TYPES:
+        return lk.lighting_by_room.get(dev.room_id) or lk.first_by_category.get(
+            CircuitCategory.LIGHTING
+        )
+    if dt in (DeviceType.EMERGENCY_LUMINAIRE, DeviceType.EXIT_SIGN):
+        return (
+            lk.first_by_category.get(CircuitCategory.EMERGENCY_LIGHTING)
+            or lk.lighting_by_room.get(dev.room_id)
+            or lk.first_by_category.get(CircuitCategory.LIGHTING)
+        )
+    if dt in (
+        DeviceType.OUTDOOR_PIR_LIGHT,
+        DeviceType.GARDEN_BOLLARD,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
+    ):
+        return (
+            lk.garden_light_cid
+            or lk.lighting_by_room.get(dev.room_id)
+            or lk.first_by_category.get(CircuitCategory.LIGHTING)
+            or "SITE-LIGHT"
+        )
+    if dt == DeviceType.EXTERIOR_SOCKET_IP65:
+        return (
+            lk.ext_socket_cid
+            or lk.socket_by_room.get(dev.room_id)
+            or lk.first_by_category.get(CircuitCategory.SOCKET_RADIAL)
+            or lk.first_by_category.get(CircuitCategory.SOCKET_RING)
+        )
+    if dt in (DeviceType.SOCKET_TWIN, DeviceType.KITCHEN_FCU):
+        if "lift pit" in dev.label.lower() and lk.lift_pit_cid is not None:
+            return lk.lift_pit_cid
+        return (
+            lk.socket_by_room.get(dev.room_id)
+            or lk.first_by_category.get(CircuitCategory.SOCKET_RING)
+            or lk.first_by_category.get(CircuitCategory.SOCKET_RADIAL)
+        )
+    if dt in (DeviceType.SPLIT_AC, DeviceType.VRV_INDOOR_ISOLATOR):
+        return lk.ac_by_room.get(dev.room_id) or lk.first_by_category.get(CircuitCategory.SPLIT_AC)
+    if dt == DeviceType.SHUTTER_SWITCH:
+        return lk.shutter_by_room.get(dev.room_id) or lk.first_by_category.get(
+            CircuitCategory.SHUTTERS
+        )
+    if dt in (DeviceType.HEATER_DP_SWITCH, DeviceType.BOILER_ISOLATOR, DeviceType.TOWEL_RAIL_FCU):
+        return lk.heating_by_room.get(dev.room_id) or lk.first_by_category.get(
+            CircuitCategory.SPACE_HEATING
+        )
+    return _resolve_specialist_or_appliance_circuit(dev, lk)
+
+
+def _resolve_specialist_or_appliance_circuit(dev: PlacedDevice, lk: _CircuitLookup) -> str | None:
+    """Resolve plant, fire/ELV-power, KNX, cooker/oven/WH & dedicated appliance circuit binding."""
+    dt = dev.device_type
+    if dt == DeviceType.VRV_OUTDOOR:
+        return lk.first_by_category.get(CircuitCategory.HVAC_3P) or lk.first_by_category.get(
+            CircuitCategory.SPLIT_AC
+        )
+    if dt == DeviceType.CO_JET_FAN:
+        return lk.co_fan_cid or lk.first_by_category.get(CircuitCategory.HVAC_3P)
+    if dt == DeviceType.LIFT_ISOLATOR_3P:
+        return lk.lift_motor_cid or lk.first_by_category.get(CircuitCategory.LIFT)
+    if dt == DeviceType.ROOM_THERMOSTAT:
+        return (
+            lk.first_by_category.get(CircuitCategory.HEAT_PUMP)
+            or lk.first_by_category.get(CircuitCategory.SPACE_HEATING)
+            or lk.first_by_category.get(CircuitCategory.SPLIT_AC)
+            or "HVAC-CTRL"
+        )
+    if dt == DeviceType.EV_SUB_DB:
+        return lk.ev_sub_db_cid or lk.first_by_category.get(CircuitCategory.EV_CHARGER)
+    if dt in (
+        DeviceType.SMOKE_DETECTOR,
+        DeviceType.HEAT_DETECTOR,
+        DeviceType.FIRE_ALARM_PANEL,
+        DeviceType.FIRE_CALL_POINT,
+        DeviceType.FIRE_SOUNDER,
+    ):
+        return (
+            lk.first_by_category.get(CircuitCategory.FIRE_ALARM)
+            or lk.first_by_category.get(CircuitCategory.SMOKE_DETECTION)
+            or "ELV-SMOKE"
+        )
+    if dt == DeviceType.TELECOM_CABINET:
+        return lk.first_by_category.get(CircuitCategory.ELV_POWER) or "ELV-RACK"
+    if dt == DeviceType.KNX_KEYPAD:
+        return lk.first_by_category.get(CircuitCategory.KNX_BUS) or "KNX-BUS"
+    if dt in (DeviceType.COOKER_OUTLET, DeviceType.COOKER_CONTROL_UNIT):
+        return lk.app_by_category_room.get(("cooker", dev.room_id)) or lk.app_by_category.get(
+            "cooker"
+        )
+    if dt == DeviceType.OVEN_OUTLET:
+        return lk.app_by_category_room.get(("oven", dev.room_id)) or lk.app_by_category.get("oven")
+    if dt in (DeviceType.WATER_HEATER_ISOLATOR, DeviceType.WATER_HEATER_DP_SWITCH):
+        return lk.app_by_category_room.get(("water_heater", dev.room_id)) or lk.app_by_category.get(
+            "water_heater"
+        )
+    if dt == DeviceType.APPLIANCE_OUTLET:
+        for ac in lk.appliance_circuits:
+            key_match = bool(
+                dev.appliance_key and dev.appliance_key.replace("_", " ") in ac.description.lower()
+            )
+            word_match = any(w in ac.description.lower() for w in dev.label.lower().split()[:1])
+            if dev.room_id in ac.room_ids and (key_match or word_match):
+                return ac.circuit_id
+        return (
+            lk.app_by_category_room.get(("appliance", dev.room_id))
+            or lk.app_by_category.get("appliance")
+            or next(
+                (ac.circuit_id for ac in lk.appliance_circuits if dev.room_id in ac.room_ids),
+                None,
+            )
+        )
+    return None
+
+
 def assign_devices_to_circuits(
     circuits: list[CircuitSpec],
     devices: list[PlacedDevice],
@@ -254,60 +507,7 @@ def assign_devices_to_circuits(
     """Deterministically bind each placed device to its supplying CircuitSpec or ELV bus."""
     updated_devices: list[PlacedDevice] = []
     by_circuit: dict[str, list[PlacedDevice]] = {c.circuit_id: [] for c in circuits}
-
-    lighting_by_room: dict[str, str] = {}
-    socket_by_room: dict[str, str] = {}
-    ac_by_room: dict[str, str] = {}
-    shutter_by_room: dict[str, str] = {}
-    heating_by_room: dict[str, str] = {}
-    app_by_category_room: dict[tuple[str, str], str] = {}
-    app_by_category: dict[str, str] = {}
-    first_by_category: dict[CircuitCategory, str] = {}
-    garden_light_cid: str | None = None
-
-    for c in circuits:
-        first_by_category.setdefault(c.category, c.circuit_id)
-        if c.category == CircuitCategory.LIGHTING and "garden" in c.description.lower():
-            garden_light_cid = c.circuit_id
-        for rid in c.room_ids:
-            if c.category == CircuitCategory.LIGHTING and "garden" not in c.description.lower():
-                lighting_by_room[rid] = c.circuit_id
-            elif c.category in (CircuitCategory.SOCKET_RING, CircuitCategory.SOCKET_RADIAL):
-                socket_by_room[rid] = c.circuit_id
-            elif c.category == CircuitCategory.SPLIT_AC:
-                ac_by_room[rid] = c.circuit_id
-            elif c.category == CircuitCategory.SHUTTERS:
-                shutter_by_room[rid] = c.circuit_id
-            elif c.category == CircuitCategory.SPACE_HEATING:
-                heating_by_room[rid] = c.circuit_id
-            elif c.category in (
-                CircuitCategory.COOKER,
-                CircuitCategory.OVEN,
-                CircuitCategory.APPLIANCE,
-                CircuitCategory.WATER_HEATER,
-            ):
-                app_by_category_room[(c.category.value, rid)] = c.circuit_id
-        if c.category in (
-            CircuitCategory.COOKER,
-            CircuitCategory.OVEN,
-            CircuitCategory.APPLIANCE,
-            CircuitCategory.WATER_HEATER,
-        ):
-            app_by_category.setdefault(c.category.value, c.circuit_id)
-
-    # Distinguish dedicated appliance / commercial plant / UPS / lift outlets
-    appliance_circuits = [
-        c
-        for c in circuits
-        if c.category
-        in (
-            CircuitCategory.APPLIANCE,
-            CircuitCategory.UPS_SERVER,
-            CircuitCategory.HVAC_3P,
-            CircuitCategory.LIFT,
-            CircuitCategory.SOCKET_RADIAL,
-        )
-    ]
+    lk = _CircuitLookup(circuits)
 
     for dev in devices:
         cid: str | None = None
@@ -315,151 +515,8 @@ def assign_devices_to_circuits(
             requested_cid = explicit_circuit_map[dev.device_id]
             if requested_cid in by_circuit:
                 cid = requested_cid
-        if cid is not None:
-            bound = dev.model_copy(update={"circuit_id": cid})
-            updated_devices.append(bound)
-            by_circuit[cid].append(bound)
-            continue
-        if dev.device_type in (
-            DeviceType.LUMINAIRE,
-            DeviceType.PENDANT_LIGHT,
-            DeviceType.WALL_SCONCE,
-            DeviceType.LINEAR_COVE,
-            DeviceType.MIRROR_LIGHT,
-            DeviceType.EXHAUST_FAN,
-            DeviceType.SWITCH,
-            DeviceType.DIMMER_SWITCH,
-            DeviceType.FAN_ISOLATOR_3P,
-            DeviceType.SHAVER_SOCKET,
-            DeviceType.PIR_OCCUPANCY_SENSOR,
-        ):
-            cid = lighting_by_room.get(dev.room_id) or first_by_category.get(
-                CircuitCategory.LIGHTING
-            )
-        elif dev.device_type in (DeviceType.EMERGENCY_LUMINAIRE, DeviceType.EXIT_SIGN):
-            cid = (
-                first_by_category.get(CircuitCategory.EMERGENCY_LIGHTING)
-                or lighting_by_room.get(dev.room_id)
-                or first_by_category.get(CircuitCategory.LIGHTING)
-            )
-        elif dev.device_type in (DeviceType.OUTDOOR_PIR_LIGHT, DeviceType.GARDEN_BOLLARD):
-            cid = (
-                garden_light_cid
-                or lighting_by_room.get(dev.room_id)
-                or first_by_category.get(CircuitCategory.LIGHTING)
-                or "SITE-LIGHT"
-            )
-        elif dev.device_type in (DeviceType.SOCKET_TWIN, DeviceType.KITCHEN_FCU):
-            cid = socket_by_room.get(dev.room_id) or first_by_category.get(
-                CircuitCategory.SOCKET_RING
-            )
-        elif dev.device_type in (DeviceType.SPLIT_AC, DeviceType.VRV_INDOOR_ISOLATOR):
-            cid = ac_by_room.get(dev.room_id) or first_by_category.get(CircuitCategory.SPLIT_AC)
-        elif dev.device_type == DeviceType.SHUTTER_SWITCH:
-            cid = shutter_by_room.get(dev.room_id) or first_by_category.get(
-                CircuitCategory.SHUTTERS
-            )
-        elif dev.device_type in (
-            DeviceType.HEATER_DP_SWITCH,
-            DeviceType.BOILER_ISOLATOR,
-            DeviceType.TOWEL_RAIL_FCU,
-        ):
-            cid = heating_by_room.get(dev.room_id) or first_by_category.get(
-                CircuitCategory.SPACE_HEATING
-            )
-        elif dev.device_type in (
-            DeviceType.HEAT_PUMP_OUTDOOR,
-            DeviceType.HEAT_PUMP_HYDROBOX,
-            DeviceType.UFH_MANIFOLD,
-        ):
-            cid = first_by_category.get(CircuitCategory.HEAT_PUMP)
-        elif dev.device_type == DeviceType.VRV_OUTDOOR:
-            cid = first_by_category.get(CircuitCategory.HVAC_3P) or first_by_category.get(
-                CircuitCategory.SPLIT_AC
-            )
-        elif dev.device_type == DeviceType.ROOM_THERMOSTAT:
-            cid = (
-                first_by_category.get(CircuitCategory.HEAT_PUMP)
-                or first_by_category.get(CircuitCategory.SPACE_HEATING)
-                or first_by_category.get(CircuitCategory.SPLIT_AC)
-                or "HVAC-CTRL"
-            )
-        elif dev.device_type == DeviceType.WATER_BOOSTER_PUMP:
-            cid = first_by_category.get(CircuitCategory.WATER_PUMP)
-        elif dev.device_type == DeviceType.GATE_MOTOR:
-            cid = first_by_category.get(CircuitCategory.GATE_GARAGE)
-        elif dev.device_type == DeviceType.EV_WALLBOX:
-            cid = first_by_category.get(CircuitCategory.EV_CHARGER)
-        elif dev.device_type == DeviceType.POOL_SUB_DB:
-            cid = first_by_category.get(CircuitCategory.POOL)
-        elif dev.device_type in (
-            DeviceType.SMOKE_DETECTOR,
-            DeviceType.HEAT_DETECTOR,
-            DeviceType.FIRE_ALARM_PANEL,
-            DeviceType.FIRE_CALL_POINT,
-            DeviceType.FIRE_SOUNDER,
-        ):
-            cid = (
-                first_by_category.get(CircuitCategory.FIRE_ALARM)
-                or first_by_category.get(CircuitCategory.SMOKE_DETECTION)
-                or "ELV-SMOKE"
-            )
-        elif dev.device_type == DeviceType.TELECOM_CABINET:
-            cid = first_by_category.get(CircuitCategory.ELV_POWER) or "ELV-RACK"
-        elif dev.device_type == DeviceType.DATA_RJ45:
-            cid = "ELV-DATA"
-        elif dev.device_type in (DeviceType.TV_OUTLET, DeviceType.TV_ANTENNA_RISER):
-            cid = "ELV-TV"
-        elif dev.device_type == DeviceType.WIFI_AP:
-            cid = "ELV-WIFI"
-        elif dev.device_type in (DeviceType.INTERCOM_OUTDOOR, DeviceType.INTERCOM_INDOOR):
-            cid = "ELV-INTERCOM"
-        elif dev.device_type in (
-            DeviceType.ALARM_PANEL,
-            DeviceType.ALARM_PIR,
-            DeviceType.ALARM_KEYPAD,
-            DeviceType.ALARM_SIREN,
-        ):
-            cid = "ELV-ALARM"
-        elif dev.device_type == DeviceType.CCTV_CAMERA:
-            cid = "ELV-CCTV"
-        elif dev.device_type == DeviceType.KNX_KEYPAD:
-            cid = first_by_category.get(CircuitCategory.KNX_BUS) or "KNX-BUS"
-        elif dev.device_type in (DeviceType.COOKER_OUTLET, DeviceType.COOKER_CONTROL_UNIT):
-            cid = app_by_category_room.get(("cooker", dev.room_id)) or app_by_category.get("cooker")
-        elif dev.device_type == DeviceType.OVEN_OUTLET:
-            cid = app_by_category_room.get(("oven", dev.room_id)) or app_by_category.get("oven")
-        elif dev.device_type in (
-            DeviceType.WATER_HEATER_ISOLATOR,
-            DeviceType.WATER_HEATER_DP_SWITCH,
-        ):
-            cid = app_by_category_room.get(("water_heater", dev.room_id)) or app_by_category.get(
-                "water_heater"
-            )
-        elif dev.device_type == DeviceType.EAC_METER_CABINET:
-            cid = "EAC-INCOMER"
-        elif dev.device_type == DeviceType.EARTH_PIT:
-            cid = "EARTHING"
-        elif dev.device_type == DeviceType.APPLIANCE_OUTLET:
-            # Match by appliance key/label or room
-            for ac in appliance_circuits:
-                key_match = bool(
-                    dev.appliance_key
-                    and dev.appliance_key.replace("_", " ") in ac.description.lower()
-                )
-                word_match = any(w in ac.description.lower() for w in dev.label.lower().split()[:1])
-                if dev.room_id in ac.room_ids and (key_match or word_match):
-                    cid = ac.circuit_id
-                    break
-            if cid is None:
-                cid = app_by_category_room.get(("appliance", dev.room_id)) or app_by_category.get(
-                    "appliance"
-                )
-            if cid is None:
-                cid = next(
-                    (ac.circuit_id for ac in appliance_circuits if dev.room_id in ac.room_ids),
-                    None,
-                )
+        if cid is None:
+            cid = _resolve_device_circuit(dev, lk)
 
         bound = dev.model_copy(update={"circuit_id": cid})
         updated_devices.append(bound)

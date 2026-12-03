@@ -4,6 +4,7 @@ export type BenchmarkId =
   | 'apartment_3bed'
   | 'villa_pv_ev'
   | 'villa_2storey'
+  | 'apartment_block_cyprus'
   | 'commercial_office'
 
 export type RoomType =
@@ -27,6 +28,10 @@ export type RoomType =
   | 'plant_room'
   | 'stairwell'
   | 'lift_shaft'
+  | 'common_lobby'
+  | 'parking_pilotis'
+  | 'underground_garage'
+  | 'meter_room'
 
 export const ALL_ROOM_TYPES: RoomType[] = [
   'living_room',
@@ -38,10 +43,14 @@ export const ALL_ROOM_TYPES: RoomType[] = [
   'ensuite',
   'wc',
   'corridor',
+  'common_lobby',
   'stairwell',
   'utility',
   'veranda',
   'storage',
+  'parking_pilotis',
+  'underground_garage',
+  'meter_room',
   'plant_room',
   'lift_shaft',
   'open_office',
@@ -612,6 +621,11 @@ export interface EngineeringFormState {
   includeWaterPumps: boolean
   includeGateMotor: boolean
   includeSiteWorks: boolean
+  includeExteriorPowerLighting: boolean
+  includeEvParkingProvision: boolean
+  includeStaircaseTimer: boolean
+  apartmentCount: string
+  apartmentSupplyTier: '1x40A' | '3x30A' | '3x40A'
   includeWallSconces: boolean
   buildingHeightM: string
   plotWidthM: string

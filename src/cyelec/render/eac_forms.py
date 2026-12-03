@@ -257,6 +257,23 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
             "Ερμάριο / Θάλαμος Μετρητών CT",
             "REQUIRED (EAC CT Chamber)" if eac.ct_metering_required else "Not Required (Direct)",
         ),
+        *(
+            [
+                (
+                    "C. EAC Supply & Metering / Παροχή ΑΗΚ",
+                    "Multi-Unit EAC Central Meter Bank",
+                    "Κεντρικός Πίνακας Μετρητών ΑΗΚ Πολυκατοικίας",
+                    (
+                        f"{d.residential_brief.apartment_count}× Flat Meters "
+                        f"({d.residential_brief.apartment_supply_tier}) + "
+                        f"1× Communal Landlord Meter M-COM ({eac.recommended_supply_tier}) "
+                        "-> DB-COM (Dry Meter Room, Separate from Water/Pump Plant)"
+                    ),
+                )
+            ]
+            if b.building_type == BuildingType.APARTMENT_BLOCK
+            else []
+        ),
         (
             "C. EAC Supply & Metering / Παροχή ΑΗΚ",
             "Dedicated EAC Substation (>=150 kVA)",

@@ -17,6 +17,7 @@ _RESIDENTIAL_BUILDING_TYPES = frozenset(
         BuildingType.APARTMENT_2BED,
         BuildingType.APARTMENT_3BED_PLUS,
         BuildingType.INDEPENDENT_HOUSE,
+        BuildingType.APARTMENT_BLOCK,
     }
 )
 _COMMERCIAL_BUILDING_TYPES = frozenset(
@@ -25,6 +26,34 @@ _COMMERCIAL_BUILDING_TYPES = frozenset(
         BuildingType.SHOP,
         BuildingType.WORKSHOP,
         BuildingType.INDUSTRIAL,
+    }
+)
+_WHOLE_BUILDING_EXTERIOR_TYPES = frozenset(
+    {
+        BuildingType.INDEPENDENT_HOUSE,
+        BuildingType.APARTMENT_BLOCK,
+        BuildingType.COMMON_AREA_SMALL,
+        BuildingType.OFFICE,
+        BuildingType.SHOP,
+        BuildingType.WORKSHOP,
+        BuildingType.INDUSTRIAL,
+    }
+)
+COMMUNAL_ROOM_TYPES = frozenset(
+    {
+        RoomType.COMMON_LOBBY,
+        RoomType.STAIRWELL,
+        RoomType.LIFT_SHAFT,
+        RoomType.PARKING_PILOTIS,
+        RoomType.UNDERGROUND_GARAGE,
+        RoomType.PLANT_ROOM,
+        RoomType.METER_ROOM,
+    }
+)
+PARKING_ROOM_TYPES = frozenset(
+    {
+        RoomType.PARKING_PILOTIS,
+        RoomType.UNDERGROUND_GARAGE,
     }
 )
 _COMMERCIAL_ROOM_TYPES = frozenset(
@@ -48,6 +77,35 @@ def is_commercial_building(building: BuildingModel) -> bool:
     if building.building_type in _RESIDENTIAL_BUILDING_TYPES:
         return False
     return any(r.normalized_type in _COMMERCIAL_ROOM_TYPES for r in building.rooms)
+
+
+def is_apartment_block(building: BuildingModel) -> bool:
+    """Return True when the building is a multi-unit residential apartment block (Πολυκατοικία)."""
+    if building.building_type == BuildingType.APARTMENT_BLOCK:
+        return True
+    if building.building_type == BuildingType.COMMON_AREA_SMALL:
+        return any(
+            r.normalized_type in (RoomType.LIFT_SHAFT, *PARKING_ROOM_TYPES) for r in building.rooms
+        )
+    return False
+
+
+def is_communal_building(building: BuildingModel) -> bool:
+    """Return True when communal life-safety & landlord services apply (BS 5266-1 / BS 5839-1)."""
+    if building.building_type in (BuildingType.APARTMENT_BLOCK, BuildingType.COMMON_AREA_SMALL):
+        return True
+    if is_commercial_building(building):
+        return False
+    types = {r.normalized_type for r in building.rooms}
+    return bool(
+        (types & {RoomType.COMMON_LOBBY, RoomType.METER_ROOM, *PARKING_ROOM_TYPES})
+        and (types & {RoomType.STAIRWELL, RoomType.LIFT_SHAFT, RoomType.COMMON_LOBBY})
+    )
+
+
+def is_whole_building_exterior_scope(building: BuildingModel) -> bool:
+    """Return True when building owns exterior perimeter/facade lighting & IP65 power scope."""
+    return building.building_type in _WHOLE_BUILDING_EXTERIOR_TYPES
 
 
 def _manhattan_m(a: Point2D, b: Point2D) -> float:

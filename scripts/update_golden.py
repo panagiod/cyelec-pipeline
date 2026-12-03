@@ -49,6 +49,7 @@ SCENARIOS: tuple[tuple[str, BenchmarkTemplate, DesignOverrides | None], ...] = (
         ),
     ),
     ("commercial_office", BenchmarkTemplate.COMMERCIAL_OFFICE, None),
+    ("apartment_block_cyprus", BenchmarkTemplate.APARTMENT_BLOCK_CYPRUS, None),
 )
 
 

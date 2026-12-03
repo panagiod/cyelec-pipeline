@@ -35,6 +35,8 @@ _SlotKind = Literal[
     "mcb",
     "knx",
     "ats",
+    "timer",
+    "dlm",
     "meter",
     "spare",
 ]
@@ -48,8 +50,10 @@ def _device_power_loss_w(kind: _SlotKind, rating_a: int | None, is_3p: bool) -> 
         return 0.0
     if kind == "spd":
         return 0.5
-    if kind == "meter":
-        return 3.0
+    if kind in ("meter", "timer"):
+        return 2.0
+    if kind == "dlm":
+        return 4.0
     if kind == "knx":
         return 4.5
     if kind == "ats":

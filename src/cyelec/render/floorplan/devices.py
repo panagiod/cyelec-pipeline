@@ -29,6 +29,60 @@ def _device_layer_name(dt: DeviceType) -> str:
     return "power"
 
 
+# (label, fill, stroke, fg, width, height, anchor)
+_DEVICE_BADGE_SPECS: dict[DeviceType, tuple[str, str, str, str, float, float, str | None]] = {
+    DeviceType.OUTDOOR_PIR_LIGHT: ("PIR-L", "#fef3c7", "#d97706", "#92400e", 24.0, 12.0, None),
+    DeviceType.EXTERIOR_FACADE_LIGHT: ("EXT-L", "#fef3c7", "#b45309", "#78350f", 25.0, 12.0, None),
+    DeviceType.EXHAUST_FAN: ("EF", "#e0f2fe", "#0369a1", "#0369a1", 15.0, 11.0, None),
+    DeviceType.STAIRCASE_PUSHBUTTON: ("PB-T", "#dcfce7", "#15803d", "#14532d", 22.0, 11.0, None),
+    DeviceType.EXTERIOR_SOCKET_IP65: ("EXT-S", "#e0f2fe", "#0284c7", "#0c4a6e", 25.0, 11.5, None),
+    DeviceType.COOKER_CONTROL_UNIT: ("CCU", "#fee2e2", "#b91c1c", "#991b1b", 20.0, 12.0, None),
+    DeviceType.WATER_HEATER_DP_SWITCH: ("WH", "#ffedd5", "#c2410c", "#9a3412", 17.0, 12.0, None),
+    DeviceType.HEATER_DP_SWITCH: ("HTR", "#fff7ed", "#ea580c", "#9a3412", 20.0, 12.0, None),
+    DeviceType.BOILER_ISOLATOR: ("BLR", "#fef2f2", "#dc2626", "#991b1b", 20.0, 12.0, None),
+    DeviceType.TOWEL_RAIL_FCU: ("TR", "#fff1f2", "#e11d48", "#9f1239", 16.0, 12.0, None),
+    DeviceType.SHUTTER_SWITCH: ("SH", "#e0e7ff", "#4338ca", "#312e81", 16.0, 12.0, None),
+    DeviceType.KITCHEN_FCU: ("SFCU", "#fce7f3", "#be185d", "#831843", 22.0, 12.0, None),
+    DeviceType.ROOM_THERMOSTAT: ("T", "#fff7ed", "#ea580c", "#9a3412", 12.0, 11.0, None),
+    DeviceType.HEAT_PUMP_OUTDOOR: ("HP-3P", "#dbeafe", "#1d4ed8", "#1e3a8a", 26.0, 13.0, None),
+    DeviceType.VRV_OUTDOOR: ("VRV", "#dbeafe", "#1d4ed8", "#1e3a8a", 26.0, 13.0, None),
+    DeviceType.HEAT_PUMP_HYDROBOX: ("HYDRO", "#e0f2fe", "#0284c7", "#075985", 22.0, 11.5, None),
+    DeviceType.UFH_MANIFOLD: ("UFH", "#e0f2fe", "#0284c7", "#075985", 22.0, 11.5, None),
+    DeviceType.VRV_INDOOR_ISOLATOR: ("FCU", "#e0f2fe", "#0284c7", "#075985", 22.0, 11.5, None),
+    DeviceType.WATER_BOOSTER_PUMP: ("WP", "#cffafe", "#0891b2", "#155e75", 18.0, 12.0, None),
+    DeviceType.GATE_MOTOR: ("GATE", "#f3e8ff", "#7e22ce", "#581c87", 24.0, 12.0, None),
+    DeviceType.EV_WALLBOX: ("EV", "#dcfce7", "#15803d", "#14532d", 22.0, 12.0, None),
+    DeviceType.EV_SUB_DB: ("DB-EV", "#dcfce7", "#15803d", "#14532d", 28.0, 13.0, None),
+    DeviceType.LIFT_ISOLATOR_3P: ("Q-LIFT", "#ede9fe", "#6d28d9", "#4c1d95", 30.0, 12.5, None),
+    DeviceType.CO_JET_FAN: ("CO-FAN", "#ffedd5", "#c2410c", "#7c2d12", 30.0, 12.0, None),
+    DeviceType.POOL_SUB_DB: ("POOL", "#bae6fd", "#0369a1", "#0c4a6e", 24.0, 12.0, None),
+    DeviceType.EAC_METER_CABINET: ("EAC-MC", "#dbeafe", "#1e40af", "#1e3a8a", 30.0, 14.0, "meter"),
+    DeviceType.EARTH_PIT: ("EP", "#dcfce7", "#15803d", "#14532d", 16.0, 13.0, "earth_pit"),
+    DeviceType.TELECOM_CABINET: ("9U-IT", "#dbeafe", "#1d4ed8", "#1e3a8a", 28.0, 14.0, "telecom"),
+    DeviceType.DATA_RJ45: ("RJ45", "#eff6ff", "#2563eb", "#1d4ed8", 22.0, 12.0, None),
+    DeviceType.TV_OUTLET: ("TV", "#f0fdf4", "#16a34a", "#166534", 16.0, 12.0, None),
+    DeviceType.TV_ANTENNA_RISER: ("ANT↑", "#dcfce7", "#15803d", "#14532d", 24.0, 12.0, None),
+    DeviceType.WIFI_AP: ("AP", "#e0f2fe", "#0284c7", "#0369a1", 16.0, 11.0, None),
+    DeviceType.INTERCOM_OUTDOOR: ("V-OUT", "#eef2ff", "#4f46e5", "#3730a3", 26.0, 12.0, None),
+    DeviceType.INTERCOM_INDOOR: ("V-MON", "#eef2ff", "#4f46e5", "#3730a3", 26.0, 12.0, None),
+    DeviceType.ALARM_PANEL: ("ALM", "#fef2f2", "#dc2626", "#991b1b", 20.0, 12.0, None),
+    DeviceType.ALARM_KEYPAD: ("KP", "#fef2f2", "#dc2626", "#991b1b", 20.0, 12.0, None),
+    DeviceType.ALARM_PIR: ("PIR", "#fef2f2", "#dc2626", "#991b1b", 20.0, 12.0, None),
+    DeviceType.ALARM_SIREN: ("SIR", "#fef2f2", "#dc2626", "#991b1b", 20.0, 12.0, None),
+    DeviceType.CCTV_CAMERA: ("CAM", "#f1f5f9", "#334155", "#0f172a", 22.0, 12.0, None),
+    DeviceType.SMOKE_DETECTOR: ("SD", "#fee2e2", "#dc2626", "#991b1b", 16.0, 11.0, None),
+    DeviceType.HEAT_DETECTOR: ("HD", "#fee2e2", "#dc2626", "#991b1b", 16.0, 11.0, None),
+    DeviceType.EMERGENCY_LUMINAIRE: ("EM", "#dcfce7", "#15803d", "#14532d", 17.0, 11.0, None),
+    DeviceType.EXIT_SIGN: ("EXIT", "#16a34a", "#14532d", "#ffffff", 23.0, 11.5, None),
+    DeviceType.FIRE_ALARM_PANEL: ("FACP", "#dc2626", "#7f1d1d", "#ffffff", 26.0, 12.5, None),
+    DeviceType.FIRE_CALL_POINT: ("MCP", "#fee2e2", "#b91c1c", "#7f1d1d", 20.0, 11.0, None),
+    DeviceType.FIRE_SOUNDER: ("SND", "#fecaca", "#dc2626", "#7f1d1d", 20.0, 11.0, None),
+    DeviceType.SHAVER_SOCKET: ("SHV", "#ccfbf1", "#0f766e", "#115e59", 20.0, 11.0, None),
+    DeviceType.PIR_OCCUPANCY_SENSOR: ("OCC", "#fef9c3", "#854d0e", "#713f12", 20.0, 10.5, None),
+    DeviceType.KNX_KEYPAD: ("KNX", "#dcfce7", "#15803d", "#14532d", 20.0, 12.0, None),
+}
+
+
 def _render_placed_devices_and_tags(
     ctx: _FloorplanCanvas,
     active_devices: list[PlacedDevice],
@@ -50,7 +104,21 @@ def _render_placed_devices_and_tags(
         cid_attr = dev.circuit_id or ""
         dt = dev.device_type
         s_dev = len(parts)
-        if dt == DeviceType.LUMINAIRE:
+        badge_spec = _DEVICE_BADGE_SPECS.get(dt)
+        if badge_spec is not None:
+            b_lbl, b_fill, b_stroke, b_fg, b_w, b_h, b_anchor = badge_spec
+            _badge(
+                dx,
+                dy,
+                b_lbl,
+                fill=b_fill,
+                stroke=b_stroke,
+                fg=b_fg,
+                w=b_w,
+                h=b_h,
+                anchor=b_anchor,
+            )
+        elif dt == DeviceType.LUMINAIRE:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
                 f'  <circle cx="{dx:.1f}" cy="{dy:.1f}" r="5.6" '
@@ -78,8 +146,6 @@ def _render_placed_devices_and_tags(
             )
             if discipline == "lighting":
                 deferred_tags.append((dx, dy, "PD", "#78350f", cid_attr))
-        elif dt == DeviceType.OUTDOOR_PIR_LIGHT:
-            _badge(dx, dy, "PIR-L", fill="#fef3c7", stroke="#d97706", fg="#92400e", w=24.0)
         elif dt == DeviceType.GARDEN_BOLLARD:
             layout.register_obstacle((dx - 6.0, dy - 6.0, dx + 6.0, dy + 6.0))
             parts.append(
@@ -108,8 +174,6 @@ def _render_placed_devices_and_tags(
                 deferred_tags.append(
                     (dx, dy, f"WS({dev.switch_group or 'b'})", "#92400e", cid_attr)
                 )
-        elif dt == DeviceType.EXHAUST_FAN:
-            _badge(dx, dy, "EF", fill="#e0f2fe", stroke="#0369a1", fg="#0369a1", w=15.0, h=11.0)
         elif dt in (DeviceType.SWITCH, DeviceType.DIMMER_SWITCH):
             layout.register_obstacle((dx - 7.0, dy - 8.5, dx + 8.5, dy + 7.5))
             st = dev.switch_type or ("DIM" if dt == DeviceType.DIMMER_SWITCH else "1G1W")
@@ -141,125 +205,6 @@ def _render_placed_devices_and_tags(
         elif dt == DeviceType.SPLIT_AC:
             fx, fy = _badge(dx, dy, "AC", fill="#ebf8ff", stroke="#2b6cb0", fg="#2b6cb0", w=18.0)
             deferred_tags.append((fx, fy, cid, "#1d4ed8", cid_attr))
-        elif dt == DeviceType.COOKER_CONTROL_UNIT:
-            _badge(dx, dy, "CCU", fill="#fee2e2", stroke="#b91c1c", fg="#991b1b", w=20.0)
-        elif dt == DeviceType.WATER_HEATER_DP_SWITCH:
-            _badge(dx, dy, "WH", fill="#ffedd5", stroke="#c2410c", fg="#9a3412", w=17.0)
-        elif dt == DeviceType.HEATER_DP_SWITCH:
-            _badge(dx, dy, "HTR", fill="#fff7ed", stroke="#ea580c", fg="#9a3412", w=20.0)
-        elif dt == DeviceType.BOILER_ISOLATOR:
-            _badge(dx, dy, "BLR", fill="#fef2f2", stroke="#dc2626", fg="#991b1b", w=20.0)
-        elif dt == DeviceType.TOWEL_RAIL_FCU:
-            _badge(dx, dy, "TR", fill="#fff1f2", stroke="#e11d48", fg="#9f1239", w=16.0)
-        elif dt == DeviceType.SHUTTER_SWITCH:
-            _badge(dx, dy, "SH", fill="#e0e7ff", stroke="#4338ca", fg="#312e81", w=16.0)
-        elif dt == DeviceType.KITCHEN_FCU:
-            _badge(dx, dy, "SFCU", fill="#fce7f3", stroke="#be185d", fg="#831843", w=22.0)
-        elif dt == DeviceType.ROOM_THERMOSTAT:
-            _badge(dx, dy, "T", fill="#fff7ed", stroke="#ea580c", fg="#9a3412", w=12.0, h=11.0)
-        elif dt in (DeviceType.HEAT_PUMP_OUTDOOR, DeviceType.VRV_OUTDOOR):
-            lbl = "HP-3P" if dt == DeviceType.HEAT_PUMP_OUTDOOR else "VRV"
-            _badge(dx, dy, lbl, fill="#dbeafe", stroke="#1d4ed8", fg="#1e3a8a", w=26.0, h=13.0)
-        elif dt in (
-            DeviceType.HEAT_PUMP_HYDROBOX,
-            DeviceType.UFH_MANIFOLD,
-            DeviceType.VRV_INDOOR_ISOLATOR,
-        ):
-            lbl = (
-                "HYDRO"
-                if dt == DeviceType.HEAT_PUMP_HYDROBOX
-                else ("UFH" if dt == DeviceType.UFH_MANIFOLD else "FCU")
-            )
-            _badge(dx, dy, lbl, fill="#e0f2fe", stroke="#0284c7", fg="#075985", w=22.0, h=11.5)
-        elif dt == DeviceType.WATER_BOOSTER_PUMP:
-            _badge(dx, dy, "WP", fill="#cffafe", stroke="#0891b2", fg="#155e75", w=18.0)
-        elif dt == DeviceType.GATE_MOTOR:
-            _badge(dx, dy, "GATE", fill="#f3e8ff", stroke="#7e22ce", fg="#581c87", w=24.0)
-        elif dt == DeviceType.EV_WALLBOX:
-            _badge(dx, dy, "EV", fill="#dcfce7", stroke="#15803d", fg="#14532d", w=22.0, h=12.0)
-        elif dt == DeviceType.POOL_SUB_DB:
-            _badge(dx, dy, "POOL", fill="#bae6fd", stroke="#0369a1", fg="#0c4a6e", w=24.0, h=12.0)
-        elif dt == DeviceType.EAC_METER_CABINET:
-            _badge(
-                dx,
-                dy,
-                "EAC-MC",
-                fill="#dbeafe",
-                stroke="#1e40af",
-                fg="#1e3a8a",
-                w=30.0,
-                h=14.0,
-                anchor="meter",
-            )
-        elif dt == DeviceType.EARTH_PIT:
-            _badge(
-                dx,
-                dy,
-                "EP",
-                fill="#dcfce7",
-                stroke="#15803d",
-                fg="#14532d",
-                w=16.0,
-                h=13.0,
-                anchor="earth_pit",
-            )
-        elif dt == DeviceType.TELECOM_CABINET:
-            _badge(
-                dx,
-                dy,
-                "9U-IT",
-                fill="#dbeafe",
-                stroke="#1d4ed8",
-                fg="#1e3a8a",
-                w=28.0,
-                h=14.0,
-                anchor="telecom",
-            )
-        elif dt == DeviceType.DATA_RJ45:
-            _badge(dx, dy, "RJ45", fill="#eff6ff", stroke="#2563eb", fg="#1d4ed8", w=22.0)
-        elif dt == DeviceType.TV_OUTLET:
-            _badge(dx, dy, "TV", fill="#f0fdf4", stroke="#16a34a", fg="#166534", w=16.0)
-        elif dt == DeviceType.TV_ANTENNA_RISER:
-            _badge(dx, dy, "ANT↑", fill="#dcfce7", stroke="#15803d", fg="#14532d", w=24.0)
-        elif dt == DeviceType.WIFI_AP:
-            _badge(dx, dy, "AP", fill="#e0f2fe", stroke="#0284c7", fg="#0369a1", w=16.0, h=11.0)
-        elif dt in (DeviceType.INTERCOM_OUTDOOR, DeviceType.INTERCOM_INDOOR):
-            lbl = "V-OUT" if dt == DeviceType.INTERCOM_OUTDOOR else "V-MON"
-            _badge(dx, dy, lbl, fill="#eef2ff", stroke="#4f46e5", fg="#3730a3", w=26.0)
-        elif dt in (
-            DeviceType.ALARM_PANEL,
-            DeviceType.ALARM_KEYPAD,
-            DeviceType.ALARM_PIR,
-            DeviceType.ALARM_SIREN,
-        ):
-            lbl_map = {
-                DeviceType.ALARM_PANEL: "ALM",
-                DeviceType.ALARM_KEYPAD: "KP",
-                DeviceType.ALARM_PIR: "PIR",
-                DeviceType.ALARM_SIREN: "SIR",
-            }
-            _badge(dx, dy, lbl_map[dt], fill="#fef2f2", stroke="#dc2626", fg="#991b1b", w=20.0)
-        elif dt == DeviceType.CCTV_CAMERA:
-            _badge(dx, dy, "CAM", fill="#f1f5f9", stroke="#334155", fg="#0f172a", w=22.0)
-        elif dt in (DeviceType.SMOKE_DETECTOR, DeviceType.HEAT_DETECTOR):
-            lbl = "SD" if dt == DeviceType.SMOKE_DETECTOR else "HD"
-            _badge(dx, dy, lbl, fill="#fee2e2", stroke="#dc2626", fg="#991b1b", w=16.0, h=11.0)
-        elif dt == DeviceType.EMERGENCY_LUMINAIRE:
-            _badge(dx, dy, "EM", fill="#dcfce7", stroke="#15803d", fg="#14532d", w=17.0, h=11.0)
-        elif dt == DeviceType.EXIT_SIGN:
-            _badge(dx, dy, "EXIT", fill="#16a34a", stroke="#14532d", fg="#ffffff", w=23.0, h=11.5)
-        elif dt == DeviceType.FIRE_ALARM_PANEL:
-            _badge(dx, dy, "FACP", fill="#dc2626", stroke="#7f1d1d", fg="#ffffff", w=26.0, h=12.5)
-        elif dt == DeviceType.FIRE_CALL_POINT:
-            _badge(dx, dy, "MCP", fill="#fee2e2", stroke="#b91c1c", fg="#7f1d1d", w=20.0, h=11.0)
-        elif dt == DeviceType.FIRE_SOUNDER:
-            _badge(dx, dy, "SND", fill="#fecaca", stroke="#dc2626", fg="#7f1d1d", w=20.0, h=11.0)
-        elif dt == DeviceType.SHAVER_SOCKET:
-            _badge(dx, dy, "SHV", fill="#ccfbf1", stroke="#0f766e", fg="#115e59", w=20.0, h=11.0)
-        elif dt == DeviceType.PIR_OCCUPANCY_SENSOR:
-            _badge(dx, dy, "OCC", fill="#fef9c3", stroke="#854d0e", fg="#713f12", w=20.0, h=10.5)
-        elif dt == DeviceType.KNX_KEYPAD:
-            _badge(dx, dy, "KNX", fill="#dcfce7", stroke="#15803d", fg="#14532d", w=20.0)
         else:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(

@@ -50,6 +50,10 @@ switchgear_eur:
   rcd_type_s_100ma_4p: 135.00
   rcd_type_s_100ma_2p: 85.00
   ct_metering_enclosure: 650.00
+  eac_central_meter_bank_per_unit: 320.00
+  ev_sub_db_dlm_kit: 1450.00
+  photocell_astro_timer_din: 115.00
+  staircase_timer_din: 85.00
 
 accessories_eur:
   luminaire_point: 35.00
@@ -71,6 +75,8 @@ accessories_eur:
   # Stage 5: Turnkey Residential ELV, Plant, Site, KNX & Testing Rates (Cyprus 2026 EUR)
   dimmer_switch: 48.00
   outdoor_pir_light_ip65: 68.00
+  exterior_facade_light_ip65: 74.00
+  exterior_socket_ip65: 46.00
   pendant_light_point: 55.00
   shutter_switch_dp: 34.00
   kitchen_fcu_13a: 32.00
@@ -79,6 +85,9 @@ accessories_eur:
   vrv_3p_isolator_kit: 195.00
   water_pump_isolator_kit: 72.00
   gate_motor_supply_kit: 110.00
+  lift_3p_lockable_isolator_kit: 210.00
+  co_jet_fan_control_kit: 480.00
+  staircase_pushbutton_illuminated: 26.00
   pool_sub_db_sec702_kit: 680.00
   telecom_cabinet_9u_patch: 390.00
   cat6_dual_rj45_point: 68.00
@@ -95,8 +104,10 @@ accessories_eur:
   underground_trench_eac_duct_per_m: 48.00
   underground_telecom_duct_per_m: 18.00
   garden_bollard_ip65_point: 95.00
+  ev_bay_prewiring_duct_per_bay: 140.00
   knx_psu_640ma_din: 240.00
   knx_actuator_8ch_din: 340.00
   knx_scene_keypad: 145.00
   testing_commissioning_hmy58_asbuilt: 450.00
+
 

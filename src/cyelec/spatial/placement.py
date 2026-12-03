@@ -171,6 +171,8 @@ def place_electrical_devices(
         room_stair_link = (
             stair_links.get(room.floor) if room.normalized_type == RoomType.STAIRWELL else None
         )
+        from cyelec.solver.grouping.helpers import is_communal_building
+
         lighting_out = _place_room_luminaires(
             room,
             rpoly,
@@ -185,6 +187,7 @@ def place_electrical_devices(
             devices,
             flags,
             is_commercial=is_comm,
+            is_communal=is_communal_building(building),
             stair_link=room_stair_link,
         )
         bed_furn = _place_room_switches(

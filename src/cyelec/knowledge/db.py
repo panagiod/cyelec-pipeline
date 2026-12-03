@@ -281,6 +281,7 @@ class EngineeringKnowledgeDB:
         *,
         is_commercial: bool,
         is_multistorey: bool = False,
+        is_communal: bool = False,
     ) -> tuple[bool, int, bool]:
         """Return (needs_emergency_luminaire, luminaire_count, needs_exit_sign) per BS 5266-1."""
         prov = self.get_room_provision(room_type)
@@ -289,15 +290,18 @@ class EngineeringKnowledgeDB:
         if mode == "always":
             needs_em = True
         elif mode == "commercial_always":
-            needs_em = is_commercial
+            needs_em = is_commercial or is_communal
         elif mode == "commercial_large":
-            needs_em = is_commercial and area_m2 >= prov.emergency_area_threshold_m2
+            needs_em = (
+                is_commercial or is_communal
+            ) and area_m2 >= prov.emergency_area_threshold_m2
 
         # Residential multi-storey stairwell escape lighting (BS 5266-1 / Schneider EIG)
         ls_rules = self.circuit_rules.life_safety_circuits
         allow_res_stair = ls_rules.emergency_lighting_residential_multistorey_stairwell
         if (
             not is_commercial
+            and not is_communal
             and room_type == RoomType.STAIRWELL
             and not is_multistorey
             and not allow_res_stair
@@ -307,20 +311,40 @@ class EngineeringKnowledgeDB:
         if not needs_em:
             return False, 0, False
 
-        # BS 5266-1 escape route redundancy (>=2 luminaires on long corridors / large open areas)
-        if is_commercial and room_type in (
+        # BS 5266-1 escape route redundancy (>=2 luminaires on long corridors / open areas)
+        if (is_commercial or is_communal) and room_type in (
             RoomType.CORRIDOR,
+            RoomType.COMMON_LOBBY,
+            RoomType.PARKING_PILOTIS,
+            RoomType.UNDERGROUND_GARAGE,
             RoomType.OPEN_OFFICE,
             RoomType.RETAIL_FLOOR,
             RoomType.WAREHOUSE,
         ):
             count = max(1, min(6, math.ceil(area_m2 / 55.0)))
-            if room_type == RoomType.CORRIDOR and area_m2 >= 18.0:
+            if (
+                room_type
+                in (
+                    RoomType.CORRIDOR,
+                    RoomType.PARKING_PILOTIS,
+                    RoomType.UNDERGROUND_GARAGE,
+                )
+                and area_m2 >= 18.0
+            ):
                 count = max(2, count)
+        elif room_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE):
+            count = max(2, min(6, math.ceil(area_m2 / 60.0)))
         else:
             count = 1
 
-        needs_exit = bool(is_commercial and prov.exit_sign_commercial)
+        needs_exit = bool(
+            (
+                is_commercial
+                or is_communal
+                or room_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE)
+            )
+            and prov.exit_sign_commercial
+        )
         return True, count, needs_exit
 
     def compute_fire_detector_plan(
@@ -348,8 +372,18 @@ class EngineeringKnowledgeDB:
             return False
         return self.get_room_provision(room_type).shaver_socket_required
 
-    def requires_pir_occupancy(self, room_type: RoomType, *, is_commercial: bool) -> bool:
-        """Return True if a commercial lighting PIR occupancy sensor should be placed."""
+    def requires_pir_occupancy(
+        self,
+        room_type: RoomType,
+        *,
+        is_commercial: bool,
+        is_communal: bool = False,
+    ) -> bool:
+        """Return True if a lighting PIR occupancy sensor should be placed."""
+        if room_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE):
+            return True
+        if is_communal and room_type in (RoomType.COMMON_LOBBY, RoomType.STAIRWELL):
+            return True
         if not is_commercial:
             return False
         return self.get_room_provision(room_type).pir_occupancy_commercial

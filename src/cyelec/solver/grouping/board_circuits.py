@@ -15,6 +15,7 @@ from cyelec.models.electrical import (
     ResidentialSystemsBrief,
 )
 from cyelec.solver.grouping.helpers import (
+    COMMUNAL_ROOM_TYPES,
     _alloc_cid,
     _chunk_by_max_area,
     _chunk_by_max_watts,
@@ -70,12 +71,16 @@ def _build_board_lighting_circuits(
         day_rooms = light_rooms[:midpoint]
         night_rooms = light_rooms[midpoint:]
 
+    is_communal_board = "COM" in board_id.upper() or all(
+        r.normalized_type in COMMUNAL_ROOM_TYPES for r in light_rooms
+    )
+    use_general_labels = is_commercial or is_communal_board
     primary_light_lbl = (
-        "Lighting - General / Task Zone" if is_commercial else "Lighting - Day / Living Zone"
+        "Lighting - General / Task Zone" if use_general_labels else "Lighting - Day / Living Zone"
     )
     secondary_light_lbl = (
         "Lighting - Circulation / Perimeter Zone"
-        if is_commercial
+        if use_general_labels
         else "Lighting - Night / Sleeping Zone"
     )
 
