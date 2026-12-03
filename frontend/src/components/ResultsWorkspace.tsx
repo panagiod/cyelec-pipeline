@@ -1369,8 +1369,8 @@ export function ResultsWorkspace({
                     badge="H / Space"
                     description={
                       isEl
-                        ? 'Σύρετε την κάτοψη με το ποντίκι (ή κρατήστε πατημένο το Space σε οποιοδήποτε εργαλείο).'
-                        : 'Drag smoothly across the zoomed floorplan (or hold Space + drag anytime).'
+                        ? 'Κυλίστε τον τροχό του ποντικιού για μεγέθυνση/σμίκρυνση (50%–600%) και σύρετε για μετακίνηση.'
+                        : 'Scroll the mouse wheel anywhere on the plan to zoom (50%–600%), and drag to pan when zoomed.'
                     }
                     side="bottom"
                   >

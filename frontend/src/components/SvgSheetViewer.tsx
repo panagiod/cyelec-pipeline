@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { formatDeviceType } from '../i18n/labels'
 import { measureDistanceMm } from '../state/useCadOverrides'
 import { escapeCssAttrValue, sanitizeSvgMarkup } from '../utils/sanitize'
+import {
+  applyZoomAnchor,
+  captureViewportCenterAnchor,
+  captureZoomAnchor,
+  computeWheelZoomPct,
+  type ZoomAnchor,
+} from '../utils/zoomMath'
 import type {
   CadLayerKey,
   CadSelection,
@@ -106,8 +113,11 @@ export function SvgSheetViewer({
   const [isPanning, setIsPanning] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
   const panOriginRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
+  const dragCandidateRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
   const didDragRef = useRef<boolean>(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const pendingAnchorRef = useRef<ZoomAnchor | null>(null)
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -153,13 +163,13 @@ export function SvgSheetViewer({
     const el = containerRef.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
+      const stage = stageRef.current
+      if (stage) {
+        pendingAnchorRef.current = captureZoomAnchor(el, stage, e.clientX, e.clientY)
+      }
       setFitToViewport(false)
-      setZoomPct((z) => {
-        const delta = e.deltaY < 0 ? 20 : -20
-        return Math.min(350, Math.max(50, z + delta))
-      })
+      setZoomPct((z) => computeWheelZoomPct(z, e, 50, 600))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
@@ -302,6 +312,19 @@ export function SvgSheetViewer({
   }
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (dragCandidateRef.current && containerRef.current && !isPanning) {
+      const dx = e.clientX - dragCandidateRef.current.x
+      const dy = e.clientY - dragCandidateRef.current.y
+      if (Math.hypot(dx, dy) > 4) {
+        panOriginRef.current = dragCandidateRef.current
+        dragCandidateRef.current = null
+        didDragRef.current = true
+        setIsPanning(true)
+        containerRef.current.scrollLeft = panOriginRef.current.sl - dx
+        containerRef.current.scrollTop = panOriginRef.current.st - dy
+        return
+      }
+    }
     if (isPanning && panOriginRef.current && containerRef.current) {
       const dx = e.clientX - panOriginRef.current.x
       const dy = e.clientY - panOriginRef.current.y
@@ -319,18 +342,33 @@ export function SvgSheetViewer({
   }
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    const wantPan =
+    const el = containerRef.current
+    if (!el) return
+    const wantExplicitPan =
       e.button === 1 || (e.button === 0 && (activeTool === 'pan' || spaceHeld || e.altKey))
-    if (wantPan) {
-      if (!containerRef.current) return
+    if (wantExplicitPan) {
       e.preventDefault()
       didDragRef.current = false
+      dragCandidateRef.current = null
       setIsPanning(true)
       panOriginRef.current = {
         x: e.clientX,
         y: e.clientY,
-        sl: containerRef.current.scrollLeft,
-        st: containerRef.current.scrollTop,
+        sl: el.scrollLeft,
+        st: el.scrollTop,
+      }
+      return
+    }
+    // Effortless drag-to-pan when zoomed in during normal Select mode (short clicks still select)
+    const isScrollable =
+      el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2
+    if (e.button === 0 && activeTool === 'select' && !relocateActive && isScrollable) {
+      didDragRef.current = false
+      dragCandidateRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        sl: el.scrollLeft,
+        st: el.scrollTop,
       }
     }
   }
@@ -338,6 +376,7 @@ export function SvgSheetViewer({
   const stopPan = () => {
     setIsPanning(false)
     panOriginRef.current = null
+    dragCandidateRef.current = null
   }
 
   const scopedDynamicCss = useMemo(() => {
@@ -509,12 +548,42 @@ export function SvgSheetViewer({
       hasFixedStageSize: false,
       stageStyle: {
         width: `${zoomPct}%`,
-        minWidth: '100%',
+        margin: '0 auto',
         position: 'relative' as const,
         transformOrigin: 'top left',
       },
     }
   }, [activeVb.h, activeVb.w, fitToViewport, isFloorplan, vpSize.h, vpSize.w, zoomPct])
+
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current
+    const vp = containerRef.current
+    const stage = stageRef.current
+    if (!anchor || !vp || !stage) return
+    pendingAnchorRef.current = null
+    applyZoomAnchor(vp, stage, anchor)
+  }, [zoomPct, fitToViewport, effectiveViewMode])
+
+  const zoomByDelta = (delta: number) => {
+    if (containerRef.current && stageRef.current) {
+      pendingAnchorRef.current = captureViewportCenterAnchor(
+        containerRef.current,
+        stageRef.current,
+      )
+    }
+    setFitToViewport(false)
+    setZoomPct((z) => Math.min(600, Math.max(50, z + delta)))
+  }
+
+  const resetFit = () => {
+    pendingAnchorRef.current = null
+    setZoomPct(100)
+    setFitToViewport(true)
+    if (containerRef.current) {
+      containerRef.current.scrollLeft = 0
+      containerRef.current.scrollTop = 0
+    }
+  }
 
   const rulerMeasurement =
     rulerStart && rulerEnd ? measureDistanceMm(rulerStart, rulerEnd) : null
@@ -525,7 +594,9 @@ export function SvgSheetViewer({
       ? 'grab'
       : relocateActive || activeTool === 'place' || activeTool === 'move' || activeTool === 'measure'
         ? 'crosshair'
-        : 'default'
+        : !fitToViewport && zoomPct > 100
+          ? 'grab'
+          : 'default'
 
   const toPct = (xMm: number, yMm: number) => {
     if (!svgGeom.archMeta) return { leftPct: 0, topPct: 0 }
@@ -602,8 +673,7 @@ export function SvgSheetViewer({
                 }
                 onClick={() => {
                   setSheetViewMode('plan')
-                  setZoomPct(100)
-                  setFitToViewport(true)
+                  resetFit()
                 }}
               >
                 ⤢ {isEl ? 'Κάτοψη' : 'Plan'}
@@ -619,8 +689,7 @@ export function SvgSheetViewer({
                 }
                 onClick={() => {
                   setSheetViewMode('sheet')
-                  setZoomPct(100)
-                  setFitToViewport(true)
+                  resetFit()
                 }}
               >
                 📄 {isEl ? 'Φύλλο ISO' : 'ISO Sheet'}
@@ -631,11 +700,8 @@ export function SvgSheetViewer({
             type="button"
             className="btn btn-secondary btn-xs"
             data-zoom="out"
-            title={isEl ? 'Σμίκρυνση' : 'Zoom Out'}
-            onClick={() => {
-              setFitToViewport(false)
-              setZoomPct((z) => Math.max(50, z - 25))
-            }}
+            title={isEl ? 'Σμίκρυνση (ή κύλιση τροχού κάτω)' : 'Zoom Out (or scroll wheel down)'}
+            onClick={() => zoomByDelta(-25)}
           >
             −
           </button>
@@ -643,6 +709,11 @@ export function SvgSheetViewer({
             id={`zoomLbl_${id}`}
             className="mono"
             style={{ fontSize: '11px', minWidth: '38px', textAlign: 'center' }}
+            title={
+              isEl
+                ? 'Κύλιση τροχού πάνω στο σχέδιο για ζουμ (50%–600%) · Σύρετε για μετακίνηση'
+                : 'Scroll wheel on plan to zoom (50%–600%) · Drag to pan when zoomed'
+            }
           >
             {zoomPct}%
           </span>
@@ -650,11 +721,8 @@ export function SvgSheetViewer({
             type="button"
             className="btn btn-secondary btn-xs"
             data-zoom="in"
-            title={isEl ? 'Μεγέθυνση' : 'Zoom In'}
-            onClick={() => {
-              setFitToViewport(false)
-              setZoomPct((z) => Math.min(350, z + 25))
-            }}
+            title={isEl ? 'Μεγέθυνση (ή κύλιση τροχού πάνω)' : 'Zoom In (or scroll wheel up)'}
+            onClick={() => zoomByDelta(25)}
           >
             +
           </button>
@@ -663,10 +731,7 @@ export function SvgSheetViewer({
             className={`btn btn-xs ${fitToViewport ? 'btn-accent' : 'btn-secondary'}`}
             data-zoom="fit"
             title={isEl ? 'Προσαρμογή σχεδίου στην οθόνη' : 'Fit drawing to viewport'}
-            onClick={() => {
-              setZoomPct(100)
-              setFitToViewport(true)
-            }}
+            onClick={resetFit}
           >
             {isEl ? 'Προσαρμογή' : 'Fit'}
           </button>
@@ -717,6 +782,7 @@ export function SvgSheetViewer({
         )}
 
         <div
+          ref={stageRef}
           className={`svg-canvas-stage ${fitToViewport ? 'is-fit' : ''} ${hasFixedStageSize ? 'has-fixed-size' : ''}`}
           style={stageStyle}
         >

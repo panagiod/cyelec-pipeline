@@ -1,6 +1,7 @@
 import { fireEvent, render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { SvgSheetViewer } from '../components/SvgSheetViewer'
+import { applyZoomAnchor, captureZoomAnchor, computeWheelZoomPct } from '../utils/zoomMath'
 
 const SAMPLE_FLOORPLAN_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" class="cy-plan" ' +
@@ -9,10 +10,10 @@ const SAMPLE_FLOORPLAN_SVG =
   'data-pad-left="200.00" data-pad-top="150.00" ' +
   'data-plan-x0="166.00" data-plan-y0="116.00" ' +
   'data-plan-w="668.00" data-plan-h="548.00">' +
-  '<rect x="200" y="150" width="600" height="480" fill="#fff" />' +
+  '<rect class="room-poly" data-room-id="R1" x="200" y="150" width="600" height="480" fill="#fff" />' +
   '</svg>'
 
-describe('SvgSheetViewer Plan Focus vs ISO Sheet framing', () => {
+describe('SvgSheetViewer Plan Focus, Scroll-to-Zoom & Drag-Pan', () => {
   it('defaults floorplans to cropped Plan Focus, switches cleanly to full ISO Sheet, preserves full ISO markup for Fullscreen, and projects ghost pins accurately', () => {
     const onOpenFullscreen = vi.fn()
     render(
@@ -64,5 +65,69 @@ describe('SvgSheetViewer Plan Focus vs ISO Sheet framing', () => {
     const pinSheet = document.querySelector('.cad-ghost-pin') as HTMLElement | null
     expect(Number.parseFloat(pinSheet?.style.left ?? '0')).toBeCloseTo((500 / 1260) * 100, 1)
     expect(Number.parseFloat(pinSheet?.style.top ?? '0')).toBeCloseTo((390 / 891) * 100, 1)
+  })
+
+  it('zooms directly with plain mouse wheel (no Ctrl required) up to 600% and resets cleanly on Fit', () => {
+    render(
+      <SvgSheetViewer
+        id="wheelPlan"
+        title="E-100"
+        svgMarkup={SAMPLE_FLOORPLAN_SVG}
+        isFloorplan
+        onOpenFullscreen={vi.fn()}
+      />,
+    )
+
+    const vp = document.getElementById('wheelPlan') as HTMLElement
+    const zoomLbl = document.getElementById('zoomLbl_wheelPlan') as HTMLElement
+    expect(zoomLbl.textContent).toBe('100%')
+
+    // Plain scroll UP zooms IN immediately without holding Ctrl/Meta
+    fireEvent.wheel(vp, { deltaY: -100, clientX: 400, clientY: 300 })
+    const afterOne = Number.parseInt(zoomLbl.textContent ?? '0', 10)
+    expect(afterOne).toBeGreaterThan(110)
+    expect(vp.classList.contains('is-fit')).toBe(false)
+
+    // Repeated wheel scroll reaches 600% ceiling (past legacy 350% cap)
+    for (let i = 0; i < 16; i += 1) {
+      fireEvent.wheel(vp, { deltaY: -120, clientX: 400, clientY: 300 })
+    }
+    expect(zoomLbl.textContent).toBe('600%')
+
+    // Scrolling DOWN zooms back out
+    fireEvent.wheel(vp, { deltaY: 120, clientX: 400, clientY: 300 })
+    expect(Number.parseInt(zoomLbl.textContent ?? '0', 10)).toBeLessThan(600)
+
+    // Fit restores 100% and fit mode
+    fireEvent.click(document.querySelector('button[data-zoom="fit"]') as HTMLButtonElement)
+    expect(zoomLbl.textContent).toBe('100%')
+    expect(vp.classList.contains('is-fit')).toBe(true)
+  })
+
+  it('anchors cursor position accurately during zoom and scales trackpad/pinch deltas smoothly', () => {
+    expect(computeWheelZoomPct(100, { deltaY: -100, deltaMode: 0, ctrlKey: false })).toBe(120)
+    expect(computeWheelZoomPct(100, { deltaY: -6, deltaMode: 0, ctrlKey: false })).toBe(101)
+    expect(computeWheelZoomPct(100, { deltaY: -10, deltaMode: 0, ctrlKey: true })).toBe(108)
+    expect(computeWheelZoomPct(600, { deltaY: -100, deltaMode: 0, ctrlKey: false })).toBe(600)
+    expect(computeWheelZoomPct(50, { deltaY: 100, deltaMode: 0, ctrlKey: false })).toBe(50)
+
+    const vp = document.createElement('div')
+    const stage = document.createElement('div')
+    vp.scrollLeft = 0
+    vp.scrollTop = 0
+    vp.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 700)
+    // Before zoom: 800x600 stage centered at (100, 50)
+    stage.getBoundingClientRect = () => new DOMRect(100, 50, 800, 600)
+    const anchor = captureZoomAnchor(vp, stage, 700, 350)
+    expect(anchor.fx).toBeCloseTo(0.75, 4)
+    expect(anchor.fy).toBeCloseTo(0.5, 4)
+
+    // After 200% zoom: 1600x1200 stage starting at (2, 2)
+    stage.getBoundingClientRect = () => new DOMRect(2, 2, 1600, 1200)
+    applyZoomAnchor(vp, stage, anchor)
+    // targetX = 2 + 0.75 * 1600 = 1202; cursorX = 700 -> scrollLeft = 502
+    expect(vp.scrollLeft).toBe(502)
+    // targetY = 2 + 0.50 * 1200 = 602; cursorY = 350 -> scrollTop = 252
+    expect(vp.scrollTop).toBe(252)
   })
 })

@@ -387,8 +387,10 @@
   border-radius: var(--radius-md);
   background: #ffffff;
   overflow: auto;
-  max-height: 70vh;
+  max-height: calc(100vh - 208px);
   padding: 10px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .svg-viewport svg {
@@ -476,6 +478,8 @@
   overflow: auto;
   padding: 14px;
   background: #f8fafc;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* ==========================================================================

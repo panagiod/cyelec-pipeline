@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { pdfAutoDetectApi, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import { formatRoomType } from '../i18n/labels'
 import { countTracedRooms } from '../state/inputPipeline'
+import {
+  applyZoomAnchor,
+  captureViewportCenterAnchor,
+  captureZoomAnchor,
+  computeWheelZoomPct,
+} from '../utils/zoomMath'
 import {
   ALL_ROOM_TYPES,
   type AuthSession,
@@ -161,6 +167,7 @@ export function BlueprintReviewModal({
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const pageImageCache = useRef<Map<number, { url: string; w: number; h: number }>>(new Map())
+  const pendingZoomAnchorRef = useRef<{ fx: number; fy: number; cursorX: number; cursorY: number } | null>(null)
 
   const [mode, setMode] = useState<ToolMode>('select')
   const [zoom, setZoom] = useState<number>(0.65)
@@ -261,6 +268,33 @@ export function BlueprintReviewModal({
 
   const canvasW = imgDims.w > 0 ? Math.max(300, Math.round(imgDims.w * zoom)) : 0
   const canvasH = imgDims.h > 0 ? Math.max(200, Math.round(imgDims.h * zoom)) : 0
+
+  useEffect(() => {
+    const wrap = wrapRef.current
+    if (!open || !wrap) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const canvas = canvasRef.current
+      if (canvas) {
+        pendingZoomAnchorRef.current = captureZoomAnchor(wrap, canvas, e.clientX, e.clientY)
+      }
+      setZoom((z) => {
+        const nextPct = computeWheelZoomPct(Math.round(z * 100), e, 25, 400)
+        return Number((nextPct / 100).toFixed(2))
+      })
+    }
+    wrap.addEventListener('wheel', onWheel, { passive: false })
+    return () => wrap.removeEventListener('wheel', onWheel)
+  }, [open])
+
+  useLayoutEffect(() => {
+    const anchor = pendingZoomAnchorRef.current
+    const wrap = wrapRef.current
+    const canvas = canvasRef.current
+    if (!anchor || !wrap || !canvas) return
+    pendingZoomAnchorRef.current = null
+    applyZoomAnchor(wrap, canvas, anchor)
+  }, [zoom, canvasW, canvasH])
 
   // Redraw canvas whenever image, zoom, activeFloor, drag, or selection changes
   useEffect(() => {
@@ -678,17 +712,43 @@ export function BlueprintReviewModal({
             <button
               type="button"
               className="btn btn-secondary btn-xs"
-              onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.15).toFixed(2))))}
+              title={isEl ? 'Σμίκρυνση (ή κύλιση τροχού κάτω)' : 'Zoom Out (or scroll wheel down)'}
+              onClick={() => {
+                if (wrapRef.current && canvasRef.current) {
+                  pendingZoomAnchorRef.current = captureViewportCenterAnchor(
+                    wrapRef.current,
+                    canvasRef.current,
+                  )
+                }
+                setZoom((z) => Math.max(0.25, Number((z - 0.15).toFixed(2))))
+              }}
             >
               −
             </button>
-            <span style={{ fontSize: '11.5px', minWidth: '38px', textAlign: 'center' }}>
+            <span
+              className="mono"
+              style={{ fontSize: '11.5px', minWidth: '38px', textAlign: 'center' }}
+              title={
+                isEl
+                  ? 'Κύλιση τροχού πάνω στο σχέδιο για ζουμ (25%–400%)'
+                  : 'Scroll wheel on blueprint to zoom (25%–400%)'
+              }
+            >
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
               className="btn btn-secondary btn-xs"
-              onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
+              title={isEl ? 'Μεγέθυνση (ή κύλιση τροχού πάνω)' : 'Zoom In (or scroll wheel up)'}
+              onClick={() => {
+                if (wrapRef.current && canvasRef.current) {
+                  pendingZoomAnchorRef.current = captureViewportCenterAnchor(
+                    wrapRef.current,
+                    canvasRef.current,
+                  )
+                }
+                setZoom((z) => Math.min(4.0, Number((z + 0.15).toFixed(2))))
+              }}
             >
               +
             </button>

@@ -262,11 +262,37 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert page.locator("#floorBtn_GF").get_attribute("aria-selected") == "true"
         page.click("button[data-zoom='in']")
         assert (page.locator("#zoomLbl_floorplanSvg").text_content() or "") == "125%"
+        # Real mouse-wheel scroll zooms directly into hovered plan coordinates (no Ctrl required)
+        fp_box = page.locator("#floorplanSvg").bounding_box()
+        assert fp_box is not None
+        page.mouse.move(fp_box["x"] + fp_box["width"] * 0.72, fp_box["y"] + fp_box["height"] * 0.65)
+        page.mouse.wheel(0, -120)
+        page.mouse.wheel(0, -120)
+        page.mouse.wheel(0, -120)
+        wheel_zoom = int(
+            (page.locator("#zoomLbl_floorplanSvg").text_content() or "0%").rstrip("%")
+        )
+        assert wheel_zoom >= 190, f"Expected wheel zoom >= 190%, got {wheel_zoom}%"
+        sl_after_zoom = page.evaluate("document.getElementById('floorplanSvg').scrollLeft")
+        assert sl_after_zoom > 20, f"Expected cursor-anchored scrollLeft > 20, got {sl_after_zoom}"
+        # Effortless left-drag pans smoothly when zoomed in
+        page.mouse.down()
+        page.mouse.move(fp_box["x"] + fp_box["width"] * 0.50, fp_box["y"] + fp_box["height"] * 0.50)
+        page.mouse.up()
+        sl_after_pan = page.evaluate("document.getElementById('floorplanSvg').scrollLeft")
+        assert sl_after_pan != sl_after_zoom
+        page.click("button[data-zoom='fit']")
+        assert (page.locator("#zoomLbl_floorplanSvg").text_content() or "") == "100%"
         page.click("button:has-text('Fullscreen')")
         assert page.locator("#fsModal").is_visible()
         assert (page.locator("#fsModal .fs-hdr strong").text_content() or "").strip() == (
             "E-100-GF Combined Layout"
         )
+        fs_box = page.locator("#fsModal .fs-body").bounding_box()
+        assert fs_box is not None
+        page.mouse.move(fs_box["x"] + fs_box["width"] * 0.5, fs_box["y"] + fs_box["height"] * 0.5)
+        page.mouse.wheel(0, -120)
+        assert (page.locator("#fsModal .fs-hdr .mono").text_content() or "") != "100%"
         page.keyboard.press("Escape")
         assert page.locator("#fsModal").count() == 0
         with page.expect_download(timeout=15000) as svg_dl:
