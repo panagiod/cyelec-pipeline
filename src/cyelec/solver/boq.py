@@ -81,6 +81,7 @@ def _add_boq_cables_and_containment(
     conduit_32_m = 0.0
     conduit_hdpe_m = 0.0
     cable_tray_m = 0.0
+    cable_trunking_m = 0.0
 
     for circ in design.circuits:
         s = circ.spec
@@ -115,6 +116,26 @@ def _add_boq_cables_and_containment(
             conduit_25_m += s.length_m
         elif circ.recommended_containment == "32mm PVC" or sub_mains_only:
             conduit_32_m += s.length_m
+        elif s.grouping_count > 1 and "Trunking" in circ.recommended_containment:
+            # Grouped corridor circuits share one physical trunking spine (~40% of run)
+            # and branch to room accessories in individual 20/25mm PVC drops (~60%).
+            cable_trunking_m += (s.length_m * 0.40) / float(s.grouping_count)
+            if circ.cable_mm2 <= 1.5 and not s.is_three_phase:
+                conduit_20_m += s.length_m * 0.60
+            else:
+                conduit_25_m += s.length_m * 0.60
+        elif s.grouping_count > 1 and (
+            "Tray" in circ.recommended_containment or "Ladder" in circ.recommended_containment
+        ):
+            # Grouped corridor circuits share one physical perforated cable tray (~40% of run)
+            # and branch to ceiling/wall accessories in individual 20/25mm PVC drops (~60%).
+            cable_tray_m += (s.length_m * 0.40) / float(s.grouping_count)
+            if circ.cable_mm2 <= 1.5 and not s.is_three_phase:
+                conduit_20_m += s.length_m * 0.60
+            else:
+                conduit_25_m += s.length_m * 0.60
+        elif "Trunking" in circ.recommended_containment:
+            cable_trunking_m += s.length_m
         else:
             cable_tray_m += s.length_m
 
@@ -216,6 +237,16 @@ def _add_boq_cables_and_containment(
         cable_tray_m,
         rates.conduit_eur_per_m.get("cable_tray", 24.00),
     )
+    if cable_trunking_m > 0.0:
+        _add(
+            "Conduits",
+            "Galvanized Steel Enclosed Cable Trunking (100×50–150×50 mm, Method B) "
+            "incl. lid & bends",
+            "Γαλβανισμένο Μεταλλικό Κανάλι Καλωδίων (100×50–150×50 mm, Μέθοδος B) με καπάκι",
+            "m",
+            cable_trunking_m,
+            rates.conduit_eur_per_m.get("cable_trunking", 22.00),
+        )
 
 
 def _add_boq_boards_and_switchgear(
@@ -498,10 +529,7 @@ def _add_boq_boards_and_switchgear(
     )
 
     has_astro_timer = any(
-        sl.code == "TWL"
-        for brd in design.din_rail_boards
-        for row in brd.rows
-        for sl in row.slots
+        sl.code == "TWL" for brd in design.din_rail_boards for row in brd.rows for sl in row.slots
     )
     if has_astro_timer:
         _add(
@@ -513,10 +541,7 @@ def _add_boq_boards_and_switchgear(
             sw.get("photocell_astro_timer_din", 115.0),
         )
     has_stair_timer = any(
-        sl.code == "KT1"
-        for brd in design.din_rail_boards
-        for row in brd.rows
-        for sl in row.slots
+        sl.code == "KT1" for brd in design.din_rail_boards for row in brd.rows for sl in row.slots
     )
     if has_stair_timer:
         _add(
@@ -1234,10 +1259,7 @@ def _add_boq_stage5_elv_site_and_knx(
     if design.lightning_risk is not None and design.lightning_risk.lps_required:
         _add(
             "Earthing",
-            (
-                "IEC 62305 External Lightning Protection System "
-                "(Class IV Air Term, Down Conductors)"
-            ),
+            ("IEC 62305 External Lightning Protection System (Class IV Air Term, Down Conductors)"),
             "Σύστημα Εξωτερικής Αντικεραυνικής Προστασίας (IEC 62305 Κατηγορία IV)",
             "set",
             1,

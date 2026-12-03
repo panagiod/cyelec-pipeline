@@ -1021,6 +1021,7 @@ export function ResultsWorkspace({
               dict={dict}
               uiLang={uiLang}
               form={form}
+              buildingType={data?.result?.design?.building?.building_type}
               isDirty={isDirty}
               awaitingUploadGenerate={stage.kind !== 'benchmark' && !hasSolvedUpload}
               primaryActionLabel={primaryButtonText}

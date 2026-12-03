@@ -20,7 +20,7 @@ function sampleForm(): EngineeringFormState {
     drawingScale: 'auto',
     pvKva: '0',
     supplyHeadroomPct: '0',
-    applyCorridorCg: false,
+    containmentGroupingMode: 'auto',
     finalCircuitProtection: 'rcbo',
     hvacMode: 'split_ac',
     heatingProvision: 'electric_heaters',
@@ -107,11 +107,13 @@ describe('cadOverridesReducer & Undo/Redo history', () => {
 
     // Serialize into backend DesignOverrides payload
     const payload = buildOverridesPayload(
-      { ...sampleForm(), paperSize: 'A3', drawingScale: '1:50' },
+      { ...sampleForm(), paperSize: 'A3', drawingScale: '1:50', containmentGroupingMode: 'perforated_tray' },
       h.present,
     )
     expect(payload.paper_size).toBe('A3')
     expect(payload.drawing_scale).toBe('1:50')
+    expect(payload.containment_grouping_mode).toBe('perforated_tray')
+    expect(payload.apply_corridor_grouping).toBe(false)
     expect(payload.room_type_overrides).toEqual({ R1: 'kitchen' })
     expect(payload.room_ceiling_overrides_mm).toEqual({ R1: 3200 })
     expect(payload.deleted_device_ids).toEqual(['D2'])
@@ -126,6 +128,13 @@ describe('cadOverridesReducer & Undo/Redo history', () => {
         cable_mm2: 2.5,
       },
     })
+
+    const trunkPayload = buildOverridesPayload(
+      { ...sampleForm(), containmentGroupingMode: 'enclosed_trunking' },
+      h.present,
+    )
+    expect(trunkPayload.containment_grouping_mode).toBe('enclosed_trunking')
+    expect(trunkPayload.apply_corridor_grouping).toBe(true)
   })
   it('supports custom sub-boards, custom/deleted circuits, extended BS 7671 overrides & switch groups', () => {
     let h = INITIAL_CAD_HISTORY

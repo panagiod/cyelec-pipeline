@@ -42,7 +42,7 @@
   "reportLangLabel": "Drawing & Report Language",
   "pvLabel": "Solar PV / RES Capacity (kVA)",
   "headroomLabel": "EAC Supply Headroom Target (%)",
-  "corridorCgLabel": "Apply Corridor Cg Grouping (Table 4C1)",
+  "containmentGroupingLabel": "Main Containment & Grouping (BS 7671 Table 4C1)",
   "secBrief": "3. Building Systems & Board Architecture",
   "boardProtLabel": "Board Architecture (Per-Phase Rails · RCBO or MCB)",
   "protRcbo": "Per-Phase Switch (Q-L1/L2/L3) + Individual 30mA RCBOs",

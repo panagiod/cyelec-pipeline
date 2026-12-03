@@ -25,6 +25,7 @@ from cyelec.solver.fault_selectivity import (
 from cyelec.standards_loader import (
     CableEntry,
     ConductorMaterial,
+    GroupingArrangement,
     InstallationMethod,
     InsulationType,
     StandardsBundle,
@@ -145,21 +146,24 @@ def size_conduit_or_tray(
     *,
     is_three_phase: bool,
     grouping_count: int = 1,
+    grouping_arrangement: GroupingArrangement = "bunched_enclosed",
     installation_method: InstallationMethod = "B",
     insulation_type: InsulationType = "pvc_70c",
     parallel_runs: int = 1,
 ) -> str:
-    """Size PVC conduit (20/25/32 mm), buried HDPE duct, fire-clips, or cable tray/ladder."""
+    """Size PVC conduit (20/25/32 mm), HDPE duct, fire-clips, trunking, or cable tray/ladder."""
     if installation_method == "D":
         if cable_mm2 >= 50.0 or parallel_runs > 1:
             return "Ø110mm HDPE Duct / Direct Buried SWA"
         return "Ø63mm HDPE Duct / Direct Buried SWA"
-    if installation_method in ("E", "F"):
+    if insulation_type == "fp_cwz" and installation_method == "C":
+        return "Metal Fire-Rated Clips (Reg 521.10.202)"
+    if installation_method in ("E", "F") or (
+        grouping_arrangement == "perforated_tray" and grouping_count > 1
+    ):
         if cable_mm2 >= 70.0 or parallel_runs > 1:
             return "Galv. Cable Ladder"
         return "Galv. Perforated Cable Tray"
-    if insulation_type == "fp_cwz" and installation_method == "C":
-        return "Metal Fire-Rated Clips (Reg 521.10.202)"
     if cable_mm2 >= 25.0 or (is_three_phase and cable_mm2 >= 16.0) or parallel_runs > 1:
         return "Galv. Cable Tray"
     cores = 5 if is_three_phase else 3
@@ -172,6 +176,8 @@ def size_conduit_or_tray(
         return "25mm PVC"
     if total_fill_mm2 <= 265.0:
         return "32mm PVC"
+    if grouping_count > 1:
+        return "Galv. Cable Trunking"
     return "Galv. Cable Tray"
 
 
@@ -243,7 +249,7 @@ def _resolve_derating_factors(
         ca = cables_std.get_ca(spec.ambient_temp_c, spec.insulation_type)
         cs = 1.0
     effective_group = spec.grouping_count + max(0, parallel_runs - 1)
-    cg, cg_exceeded = cables_std.get_cg(effective_group)
+    cg, cg_exceeded = cables_std.get_cg(effective_group, arrangement=spec.grouping_arrangement)
     ci = cables_std.get_ci(spec.thermal_insulation_mm)
     return ca, cg, ci, cs, cg_exceeded
 
@@ -270,7 +276,7 @@ def _evaluate_cable(
     material = spec.conductor_material
 
     eff_group = spec.grouping_count + max(0, parallel_runs - 1)
-    cg_eff, _ = cables_std.get_cg(eff_group)
+    cg_eff, _ = cables_std.get_cg(eff_group, arrangement=spec.grouping_arrangement)
     effective_derating = ca * cg_eff * ci * cs * ch_harmonic
 
     it_a = _tabulated_current(
@@ -1040,6 +1046,7 @@ def solve_circuit(
         chosen.cable_mm2,
         is_three_phase=eff_spec.is_three_phase,
         grouping_count=eff_spec.grouping_count,
+        grouping_arrangement=eff_spec.grouping_arrangement,
         installation_method=eff_spec.installation_method,
         insulation_type=eff_spec.insulation_type,
         parallel_runs=chosen.parallel_runs,

@@ -44,6 +44,7 @@ from cyelec.models.spatial import (
     DeviceType,
     Phase2DesignResult,
     PlacedDevice,
+    RoutedCircuit,
     SpatialLayoutResult,
 )
 from cyelec.render.board_designs import export_board_designs_deliverables
@@ -233,9 +234,7 @@ def _balance_apartment_block_per_meter(
 ) -> PhaseBalanceResult:
     """Balance each independent EAC meter (M-COM and each flat DB) separately across L1/L2/L3."""
     com_specs = [
-        s
-        for s in effective_specs
-        if s.board_id in ("DB-COM", "DB-EV", building.db_anchor.id)
+        s for s in effective_specs if s.board_id in ("DB-COM", "DB-EV", building.db_anchor.id)
     ]
     flat_boards = sorted(
         {
@@ -455,10 +454,14 @@ def run_phase1_pipeline(
 
         circuit_spec_for_solve = raw_spec
         board_ze_ra = ze_or_ra_ohm
-        board_ik3_ka = origin_ipf_ka if active_sub_boards else (
-            overrides.prospective_fault_current_ka
-            if (overrides is not None and overrides.prospective_fault_current_ka is not None)
-            else 6.0
+        board_ik3_ka = (
+            origin_ipf_ka
+            if active_sub_boards
+            else (
+                overrides.prospective_fault_current_ka
+                if (overrides is not None and overrides.prospective_fault_current_ka is not None)
+                else 6.0
+            )
         )
         sub_m = prelim_sub_mains.get(raw_spec.board_id)
         if sub_m is not None:
@@ -1016,6 +1019,146 @@ def _apply_device_overrides(
     return out, explicit_circuit_map, flags
 
 
+def resolve_containment_grouping_mode(
+    building_type: BuildingType,
+    overrides: DesignOverrides | None,
+) -> Literal["separate_conduits", "perforated_tray", "enclosed_trunking"]:
+    """Resolve effective BS 7671 Table 4C1 main containment grouping mode.
+
+    When mode is 'auto':
+    - Commercial/non-residential buildings default to 'perforated_tray'
+      (Table 4C1 Item 4, single layer on perforated cable tray, Method E).
+    - Residential buildings default to 'separate_conduits'
+      (chased Cyprus masonry/slab PVC conduits >= 2xD spacing, Cg = 1.00).
+    - Legacy callers setting `apply_corridor_grouping=True` resolve to
+      'enclosed_trunking' (Table 4C1 Item 1, Cg = 0.57 for 6 loaded circuits).
+    """
+    if overrides is not None:
+        if overrides.containment_grouping_mode != "auto":
+            return overrides.containment_grouping_mode
+        if overrides.apply_corridor_grouping:
+            return "enclosed_trunking"
+    if building_type in _COMMERCIAL_BUILDING_TYPES:
+        return "perforated_tray"
+    return "separate_conduits"
+
+
+def _apply_corridor_containment_grouping(
+    building: BuildingModel,
+    specs: list[CircuitSpec],
+    routed_circuits: list[RoutedCircuit],
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+) -> tuple[list[CircuitSpec], list[ReviewFlag]]:
+    """Apply BS 7671 Table 4C1 grouping (conduits / Item 4 tray / Item 1 trunking)."""
+    flags: list[ReviewFlag] = []
+    trunk_counts = {rc.circuit_id: rc.max_parallel_circuits_on_trunk for rc in routed_circuits}
+    peak_corridor = max(trunk_counts.values(), default=1)
+    mode = resolve_containment_grouping_mode(building.building_type, overrides)
+    explicit_ov = overrides.circuit_overrides if overrides is not None else {}
+
+    if mode == "perforated_tray" and peak_corridor > 1:
+        updated_specs: list[CircuitSpec] = []
+        affected = 0
+        for sp in specs:
+            par = trunk_counts.get(sp.circuit_id, 1)
+            ov = explicit_ov.get(sp.circuit_id)
+            has_manual_cg = ov is not None and ov.grouping_count is not None
+            has_manual_method = ov is not None and ov.installation_method is not None
+            if par > 1 and sp.installation_method != "D":
+                updates: dict[str, object] = {}
+                if not has_manual_cg:
+                    # BS 7671 Table 4C1 Item 4 (perforated tray) asymptotes at Cg=0.72 (>=8 ckts)
+                    updates["grouping_count"] = min(par, 9)
+                    updates["grouping_arrangement"] = "perforated_tray"
+                if (
+                    not has_manual_method
+                    and sp.installation_method == "B"
+                    and not sp.fire_resistant_cwz
+                ):
+                    # BS 7671 Table 4A2 Item 31: multicore on perforated tray = Method E
+                    updates["installation_method"] = "E"
+                if updates:
+                    updated_specs.append(sp.model_copy(update=updates))
+                    affected += 1
+                    continue
+            updated_specs.append(sp)
+        ref_cg, _ = standards.cables.get_cg(min(peak_corridor, 9), arrangement="perforated_tray")
+        flags.append(
+            ReviewFlag(
+                code="CORRIDOR_CG_GROUPING_APPLIED",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="BS 7671 Table 4C1 Item 4 (Perforated Cable Tray Cg)",
+                message=(
+                    f"Perforated cable tray mode active (BS 7671 Table 4C1 Item 4, Method E): "
+                    f"applied single-layer tray Cg={ref_cg:.2f} derating to {affected} co-routed "
+                    f"circuit(s) (peak corridor density: {peak_corridor})."
+                ),
+            )
+        )
+        return updated_specs, flags
+
+    if mode == "enclosed_trunking" and peak_corridor > 1:
+        updated_specs = []
+        affected = 0
+        for sp in specs:
+            par = trunk_counts.get(sp.circuit_id, 1)
+            ov = explicit_ov.get(sp.circuit_id)
+            has_manual_cg = ov is not None and ov.grouping_count is not None
+            if par > 1 and not has_manual_cg and sp.installation_method != "D":
+                # Practical enclosed trunking bundle: up to 6 loaded circuits (Item 1, Cg=0.57)
+                eff_grp = min(par, 6)
+                updated_specs.append(
+                    sp.model_copy(
+                        update={
+                            "grouping_count": eff_grp,
+                            "grouping_arrangement": "bunched_enclosed",
+                        }
+                    )
+                )
+                affected += 1
+            else:
+                updated_specs.append(sp)
+        ref_cg, _ = standards.cables.get_cg(min(peak_corridor, 6), arrangement="bunched_enclosed")
+        flags.append(
+            ReviewFlag(
+                code="CORRIDOR_CG_GROUPING_APPLIED",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="BS 7671 Table 4C1 Item 1 (Enclosed Trunking Cg)",
+                message=(
+                    f"Enclosed trunking/bundled conduit mode active (BS 7671 Table 4C1 Item 1): "
+                    f"applied Cg={ref_cg:.2f} derating to {affected} co-routed circuit(s) "
+                    f"(peak corridor density: {peak_corridor})."
+                ),
+            )
+        )
+        return updated_specs, flags
+
+    if peak_corridor >= 4:
+        tray_cg, _ = standards.cables.get_cg(min(peak_corridor, 9), arrangement="perforated_tray")
+        trunk_cg, _ = standards.cables.get_cg(min(peak_corridor, 6), arrangement="bunched_enclosed")
+        flags.append(
+            ReviewFlag(
+                code="CONDUIT_CORRIDOR_GROUPING_CHECK",
+                severity=ReviewSeverity.WARNING,
+                category="bs7671",
+                regulation_ref="BS 7671 Table 4C1 (Grouping Factor Cg)",
+                message=(
+                    f"Peak {peak_corridor} circuits share a main corridor/DB departure route. "
+                    "Separate recessed Cyprus masonry PVC conduits (>=2xD spacing) retain Cg=1.00; "
+                    f"if routed on a shared perforated cable tray "
+                    f"(Table 4C1 Item 4, Cg={tray_cg:.2f}) "
+                    f"or enclosed trunking (Item 1, Cg={trunk_cg:.2f}), select the matching "
+                    "'Main Containment & Grouping' mode in Standards & Supply."
+                ),
+                requires_etek_signoff=True,
+            )
+        )
+    return specs, flags
+
+
 def run_phase2_pipeline(
     source: Path | BuildingModel,
     *,
@@ -1193,57 +1336,11 @@ def run_phase2_pipeline(
     lumen_checks, lux_flags = compute_room_lumen_checks(building, bound_devices)
     spatial_flags.extend(lux_flags)
 
-    # 4b. BS 7671 Table 4C1 corridor conduit grouping check / optional trunking Cg propagation
-    trunk_counts = {rc.circuit_id: rc.max_parallel_circuits_on_trunk for rc in routed_circuits}
-    peak_corridor = max(trunk_counts.values(), default=1)
-    apply_cg = bool(overrides is not None and overrides.apply_corridor_grouping)
-    if apply_cg and peak_corridor > 1:
-        updated_specs = []
-        affected = 0
-        explicit_ov = overrides.circuit_overrides if overrides is not None else {}
-        for sp in specs:
-            par = trunk_counts.get(sp.circuit_id, 1)
-            has_manual_cg = (
-                sp.circuit_id in explicit_ov
-                and explicit_ov[sp.circuit_id].grouping_count is not None
-            )
-            if par > 1 and not has_manual_cg:
-                # Cap practical shared trunking bundle at 6 (BS 7671 Table 4C1 Cg=0.57)
-                eff_grp = min(par, 6)
-                updated_specs.append(sp.model_copy(update={"grouping_count": eff_grp}))
-                affected += 1
-            else:
-                updated_specs.append(sp)
-        specs = updated_specs
-        spatial_flags.append(
-            ReviewFlag(
-                code="CORRIDOR_CG_GROUPING_APPLIED",
-                severity=ReviewSeverity.INFO,
-                category="bs7671",
-                regulation_ref="BS 7671 Table 4C1 (Grouping Factor Cg)",
-                message=(
-                    f"Trunking/tray grouping mode enabled: applied BS 7671 Table 4C1 Cg derating "
-                    f"to {affected} co-routed circuit(s) (peak corridor density: {peak_corridor})."
-                ),
-            )
-        )
-    elif peak_corridor >= 4:
-        ref_cg, _ = standards.cables.get_cg(min(peak_corridor, 6))
-        spatial_flags.append(
-            ReviewFlag(
-                code="CONDUIT_CORRIDOR_GROUPING_CHECK",
-                severity=ReviewSeverity.WARNING,
-                category="bs7671",
-                regulation_ref="BS 7671 Table 4C1 (Grouping Factor Cg)",
-                message=(
-                    f"Peak {peak_corridor} circuits share a main corridor/DB departure route. "
-                    "Separate recessed Cyprus masonry PVC conduits (>=2xD spacing) retain Cg=1.00; "
-                    f"if installed in shared trunking/cable tray, enable 'Apply Corridor Cg "
-                    f"Grouping' (Table 4C1 Cg={ref_cg:.2f} for 6 grouped circuits)."
-                ),
-                requires_etek_signoff=True,
-            )
-        )
+    # 4b. BS 7671 Table 4C1 containment & grouping (conduits / Item 4 tray / Item 1 trunking)
+    specs, grouping_flags = _apply_corridor_containment_grouping(
+        building, specs, routed_circuits, overrides, standards
+    )
+    spatial_flags.extend(grouping_flags)
 
     # 4c. Solve distributed multi-node radial tree & Kirchhoff ring final network metrics
     specs = enrich_specs_with_distributed_network(building, specs, bound_devices, routed_circuits)

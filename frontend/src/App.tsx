@@ -104,7 +104,7 @@ function defaultForm(uiLang: 'en' | 'el'): EngineeringFormState {
     drawingScale: 'auto',
     pvKva: '0',
     supplyHeadroomPct: '0',
-    applyCorridorCg: false,
+    containmentGroupingMode: 'auto',
     finalCircuitProtection: 'rcbo',
     hvacMode: 'split_ac',
     heatingProvision: 'electric_heaters',

@@ -1441,11 +1441,11 @@
     "circuit_count": 20,
     "all_circuits_pass": true,
     "device_count": 189,
-    "boq_subtotal_eur": 22400.9,
-    "boq_grand_total_eur": 26657.07,
+    "boq_subtotal_eur": 23288.11,
+    "boq_grand_total_eur": 27712.85,
     "lps_required": false,
     "blocker_count": 0,
-    "warning_count": 3,
+    "warning_count": 2,
     "invariants": {
       "lumen_checks_count": 7,
       "lumen_non_compliant": 0,
@@ -1543,10 +1543,10 @@
         "phase": "L1",
         "breaker_in_a": 32,
         "breaker_curve": "B",
-        "cable_mm2": 2.5,
-        "cpc_mm2": 2.5,
+        "cable_mm2": 4.0,
+        "cpc_mm2": 4.0,
         "length_m": 70.0,
-        "voltage_drop_pct": 3.2,
+        "voltage_drop_pct": 1.95,
         "overall_pass": true
       },
       {
@@ -1556,10 +1556,10 @@
         "phase": "L3",
         "breaker_in_a": 32,
         "breaker_curve": "B",
-        "cable_mm2": 2.5,
-        "cpc_mm2": 2.5,
+        "cable_mm2": 4.0,
+        "cpc_mm2": 4.0,
         "length_m": 109.92,
-        "voltage_drop_pct": 1.94,
+        "voltage_drop_pct": 1.18,
         "overall_pass": true
       },
       {
@@ -1569,10 +1569,10 @@
         "phase": "L3",
         "breaker_in_a": 32,
         "breaker_curve": "B",
-        "cable_mm2": 2.5,
-        "cpc_mm2": 2.5,
+        "cable_mm2": 4.0,
+        "cpc_mm2": 4.0,
         "length_m": 82.14,
-        "voltage_drop_pct": 2.08,
+        "voltage_drop_pct": 1.27,
         "overall_pass": true
       },
       {
@@ -1582,10 +1582,10 @@
         "phase": "L2",
         "breaker_in_a": 32,
         "breaker_curve": "B",
-        "cable_mm2": 2.5,
-        "cpc_mm2": 2.5,
+        "cable_mm2": 4.0,
+        "cpc_mm2": 4.0,
         "length_m": 71.7,
-        "voltage_drop_pct": 1.65,
+        "voltage_drop_pct": 1.0,
         "overall_pass": true
       },
       {
@@ -1660,10 +1660,10 @@
         "phase": "L2",
         "breaker_in_a": 32,
         "breaker_curve": "C",
-        "cable_mm2": 6.0,
-        "cpc_mm2": 4.0,
+        "cable_mm2": 10.0,
+        "cpc_mm2": 6.0,
         "length_m": 32.85,
-        "voltage_drop_pct": 2.36,
+        "voltage_drop_pct": 1.42,
         "overall_pass": true
       },
       {

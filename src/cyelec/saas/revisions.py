@@ -340,10 +340,20 @@ def carry_forward_overrides(
             prev_overrides.boq_rate_overrides,
             defaults.boq_rate_overrides,
         ),
+        boq_pricing_mode=_pick(
+            new_overrides.boq_pricing_mode,
+            prev_overrides.boq_pricing_mode,
+            defaults.boq_pricing_mode,
+        ),
         tender_boq_blank_rates=_pick(
             new_overrides.tender_boq_blank_rates,
             prev_overrides.tender_boq_blank_rates,
             defaults.tender_boq_blank_rates,
+        ),
+        containment_grouping_mode=_pick(
+            new_overrides.containment_grouping_mode,
+            prev_overrides.containment_grouping_mode,
+            defaults.containment_grouping_mode,
         ),
         apply_corridor_grouping=_pick(
             new_overrides.apply_corridor_grouping,

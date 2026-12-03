@@ -28,6 +28,7 @@ conduit_eur_per_m:
   "25mm": 3.60
   "32mm": 5.40
   "cable_tray": 24.00
+  "cable_trunking": 22.00
 
 switchgear_eur:
   main_board_1p: 190.00

@@ -145,9 +145,7 @@ class ReportLanguage(StrEnum):
     BILINGUAL = "bilingual"
 
 
-_LOGO_DATA_URI_RE = re.compile(
-    r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$"
-)
+_LOGO_DATA_URI_RE = re.compile(r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$")
 _MAX_LOGO_DECODED_BYTES = 256 * 1024
 
 
@@ -568,6 +566,14 @@ class CustomCircuitSpec(BaseModel):
     room_ids: list[str] = Field(default_factory=list)
 
 
+ContainmentGroupingMode = Literal[
+    "auto",
+    "separate_conduits",
+    "perforated_tray",
+    "enclosed_trunking",
+]
+
+
 class DesignOverrides(BaseModel):
     """Structured stateless engineer overrides accepted by every pipeline run."""
 
@@ -605,6 +611,7 @@ class DesignOverrides(BaseModel):
     boq_rate_overrides: BoqRateOverrides | None = None
     boq_pricing_mode: Literal["itemized", "cyprus_per_point"] = "itemized"
     tender_boq_blank_rates: bool = False
+    containment_grouping_mode: ContainmentGroupingMode = "auto"
     apply_corridor_grouping: bool = False
     include_tt_main_rcd_s: bool = True
     mv_lv_transformer_kva: int | None = Field(default=None, ge=160, le=2500)
@@ -646,6 +653,7 @@ class CircuitSpec(BaseModel):
     harmonic_3rd_pct: float = Field(default=0.0, ge=0.0, le=100.0)
     ambient_temp_c: int = Field(default=40, ge=10, le=70)
     grouping_count: int = Field(default=1, ge=1)
+    grouping_arrangement: Literal["bunched_enclosed", "perforated_tray"] = "bunched_enclosed"
     thermal_insulation_mm: int = Field(default=0, ge=0)
     preferred_curve: BreakerCurve = BreakerCurve.B
     min_breaker_in_a: int | None = Field(default=None, gt=0)

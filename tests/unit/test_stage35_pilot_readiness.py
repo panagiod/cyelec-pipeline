@@ -548,3 +548,139 @@ def test_ws5_corridor_cg_grouping_warning_and_derating_propagation() -> None:
     for cid, g_circ in grp_by_id.items():
         assert g_circ.overall_pass is True
         assert g_circ.cable_mm2 >= base_by_id[cid].cable_mm2
+
+
+def test_bs7671_table_4c1_item1_and_item4_lookup_and_smart_defaults() -> None:
+    from cyelec.models.building import BuildingType
+    from cyelec.pipeline import resolve_containment_grouping_mode
+    from cyelec.standards_loader import load_standards
+
+    cables = load_standards().cables
+    # Table 4C1 Item 1 (bunched / enclosed trunking)
+    assert cables.get_cg(1, arrangement="bunched_enclosed") == (1.00, False)
+    assert cables.get_cg(6, arrangement="bunched_enclosed") == (0.57, False)
+    assert cables.get_cg(9, arrangement="bunched_enclosed") == (0.50, False)
+    assert cables.get_cg(20, arrangement="bunched_enclosed") == (0.38, False)
+    assert cables.get_cg(24, arrangement="bunched_enclosed") == (0.38, True)
+
+    # Table 4C1 Item 4 (single layer on perforated cable tray, touching)
+    assert cables.get_cg(1, arrangement="perforated_tray") == (1.00, False)
+    assert cables.get_cg(2, arrangement="perforated_tray") == (0.88, False)
+    assert cables.get_cg(3, arrangement="perforated_tray") == (0.82, False)
+    assert cables.get_cg(4, arrangement="perforated_tray") == (0.77, False)
+    assert cables.get_cg(6, arrangement="perforated_tray") == (0.73, False)
+    assert cables.get_cg(8, arrangement="perforated_tray") == (0.72, False)
+    assert cables.get_cg(9, arrangement="perforated_tray") == (0.72, False)
+    assert cables.get_cg(20, arrangement="perforated_tray") == (0.72, False)
+
+    # Smart building-type defaults under mode='auto'
+    assert (
+        resolve_containment_grouping_mode(BuildingType.INDEPENDENT_HOUSE, None)
+        == "separate_conduits"
+    )
+    assert (
+        resolve_containment_grouping_mode(BuildingType.APARTMENT_3BED_PLUS, None)
+        == "separate_conduits"
+    )
+    assert (
+        resolve_containment_grouping_mode(BuildingType.APARTMENT_BLOCK, None) == "separate_conduits"
+    )
+    assert resolve_containment_grouping_mode(BuildingType.OFFICE, None) == "perforated_tray"
+    assert resolve_containment_grouping_mode(BuildingType.SHOP, None) == "perforated_tray"
+    assert resolve_containment_grouping_mode(BuildingType.INDUSTRIAL, None) == "perforated_tray"
+
+    # Legacy apply_corridor_grouping=True maps to enclosed_trunking when mode is 'auto'
+    assert (
+        resolve_containment_grouping_mode(
+            BuildingType.INDEPENDENT_HOUSE,
+            DesignOverrides(apply_corridor_grouping=True),
+        )
+        == "enclosed_trunking"
+    )
+    # Explicit containment_grouping_mode always wins over building default and legacy bool
+    assert (
+        resolve_containment_grouping_mode(
+            BuildingType.OFFICE,
+            DesignOverrides(
+                containment_grouping_mode="separate_conduits", apply_corridor_grouping=True
+            ),
+        )
+        == "separate_conduits"
+    )
+
+
+def test_three_mode_containment_grouping_physics_commercial_and_overrides() -> None:
+    from cyelec.models.electrical import CircuitOverride
+    from cyelec.saas.revisions import carry_forward_overrides
+
+    office = generate_benchmark_dxf(BenchmarkTemplate.COMMERCIAL_OFFICE)
+    auto_res = run_phase2_pipeline(office)
+    sep_res = run_phase2_pipeline(
+        office,
+        overrides=DesignOverrides(containment_grouping_mode="separate_conduits"),
+    )
+    tray_res = run_phase2_pipeline(
+        office,
+        overrides=DesignOverrides(containment_grouping_mode="perforated_tray"),
+    )
+    trunk_res = run_phase2_pipeline(
+        office,
+        overrides=DesignOverrides(containment_grouping_mode="enclosed_trunking"),
+    )
+
+    # Commercial office auto defaults to perforated_tray (Table 4C1 Item 4, Method E, Cg=0.72)
+    assert auto_res.design.boq.subtotal_eur == tray_res.design.boq.subtotal_eur
+    assert any(c.spec.installation_method == "E" and c.cg == 0.72 for c in auto_res.design.circuits)
+    assert any(
+        c.recommended_containment == "Galv. Perforated Cable Tray" for c in auto_res.design.circuits
+    )
+    assert any(
+        f.code == "CORRIDOR_CG_GROUPING_APPLIED" and "Item 4" in f.message
+        for f in auto_res.design.review_flags
+    )
+    assert not any(
+        f.code == "CONDUIT_CORRIDOR_GROUPING_CHECK" for f in auto_res.design.review_flags
+    )
+
+    # Separate conduits reverts commercial office to Method B, Cg=1.00 with ETEK warning
+    assert all(c.cg == 1.0 for c in sep_res.design.circuits)
+    assert any(f.code == "CONDUIT_CORRIDOR_GROUPING_CHECK" for f in sep_res.design.review_flags)
+
+    # Enclosed trunking (Table 4C1 Item 1) applies Cg=0.57 and adds galvanized trunking BOQ line
+    assert any(c.cg == 0.57 for c in trunk_res.design.circuits)
+    assert any("Trunking" in item.description_en for item in trunk_res.design.boq.items)
+    assert (
+        sep_res.design.boq.subtotal_eur
+        < tray_res.design.boq.subtotal_eur
+        < trunk_res.design.boq.subtotal_eur
+    )
+    assert all(c.overall_pass for c in tray_res.design.circuits)
+    assert all(c.overall_pass for c in trunk_res.design.circuits)
+
+    # Manual per-circuit grouping_count & installation_method overrides are respected
+    first_cid = office_cid = auto_res.design.circuits[0].spec.circuit_id
+    manual_res = run_phase2_pipeline(
+        office,
+        overrides=DesignOverrides(
+            containment_grouping_mode="perforated_tray",
+            circuit_overrides={
+                first_cid: CircuitOverride(
+                    circuit_id=first_cid,
+                    grouping_count=2,
+                    installation_method="B",
+                )
+            },
+        ),
+    )
+    manual_circ = next(c for c in manual_res.design.circuits if c.spec.circuit_id == office_cid)
+    assert manual_circ.spec.installation_method == "B"
+    assert manual_circ.spec.grouping_count == 2
+    assert manual_circ.cg == 0.80  # Table 4C1 Item 1 for manual Method B override
+
+    # Revision carry-forward preserves containment_grouping_mode
+    merged = carry_forward_overrides(
+        DesignOverrides(containment_grouping_mode="perforated_tray"),
+        DesignOverrides(notes="rev2"),
+    )
+    assert merged is not None
+    assert merged.containment_grouping_mode == "perforated_tray"

@@ -17,6 +17,7 @@ from cyelec.models.electrical import BreakerCurve, CircuitCategory, EacProfile, 
 InstallationMethod = Literal["A", "B", "C", "D", "E", "F"]
 InsulationType = Literal["pvc_70c", "xlpe_90c", "fp_cwz"]
 ConductorMaterial = Literal["copper", "aluminium"]
+GroupingArrangement = Literal["bunched_enclosed", "perforated_tray"]
 
 
 class CableConstants(BaseModel):
@@ -90,6 +91,7 @@ class CableStandards(BaseModel):
     ca_ground: dict[Literal["pvc_70c", "xlpe_90c"], dict[int, float]] = Field(default_factory=dict)
     cs_soil_resistivity: dict[float, float] = Field(default_factory=dict)
     cg_grouping: dict[int, float]
+    cg_grouping_perforated_tray: dict[int, float] = Field(default_factory=dict)
     ci_thermal_insulation: dict[int, float]
 
     def _table_for_material(self, material: ConductorMaterial = "copper") -> list[CableEntry]:
@@ -103,18 +105,14 @@ class CableStandards(BaseModel):
         """Return cable entries ordered ascending by size_mm2 for copper or aluminium."""
         return sorted(self._table_for_material(material), key=lambda c: c.size_mm2)
 
-    def get_cable(
-        self, size_mm2: float, material: ConductorMaterial = "copper"
-    ) -> CableEntry:
+    def get_cable(self, size_mm2: float, material: ConductorMaterial = "copper") -> CableEntry:
         """Look up a cable entry by exact cross-sectional area and conductor material."""
         for entry in self._table_for_material(material):
             if abs(entry.size_mm2 - size_mm2) < 1e-6:
                 return entry
         raise KeyError(f"Unsupported {material} cable size: {size_mm2} mm²")
 
-    def get_r20_mohm_per_m(
-        self, size_mm2: float, material: ConductorMaterial = "copper"
-    ) -> float:
+    def get_r20_mohm_per_m(self, size_mm2: float, material: ConductorMaterial = "copper") -> float:
         """Return 20°C resistance in mΩ/m for a line or CPC conductor size."""
         for entry in self._table_for_material(material):
             if abs(entry.size_mm2 - size_mm2) < 1e-6:
@@ -127,13 +125,9 @@ class CableStandards(BaseModel):
         for entry in self.cables:
             if abs(entry.size_mm2 - size_mm2) < 1e-6:
                 return entry.r20_mohm_per_m * (1.64 if material == "aluminium" else 1.0)
-        raise KeyError(
-            f"No 20°C resistance value for {material} conductor size: {size_mm2} mm²"
-        )
+        raise KeyError(f"No 20°C resistance value for {material} conductor size: {size_mm2} mm²")
 
-    def get_x_mohm_per_m(
-        self, size_mm2: float, material: ConductorMaterial = "copper"
-    ) -> float:
+    def get_x_mohm_per_m(self, size_mm2: float, material: ConductorMaterial = "copper") -> float:
         """Return 50 Hz AC inductive reactance in mΩ/m for a conductor size."""
         for entry in self._table_for_material(material):
             if abs(entry.size_mm2 - size_mm2) < 1e-6:
@@ -194,17 +188,26 @@ class CableStandards(BaseModel):
                 return self.cs_soil_resistivity[res]
         return self.cs_soil_resistivity[sorted_res[-1]]
 
-    def get_cg(self, grouping_count: int) -> tuple[float, bool]:
-        """Look up Table 4C1 grouping factor. Returns (cg, exceeded_table_max)."""
+    def get_cg(
+        self,
+        grouping_count: int,
+        arrangement: GroupingArrangement = "bunched_enclosed",
+    ) -> tuple[float, bool]:
+        """Look up Table 4C1 grouping factor (Item 1 or 4). Returns (cg, exceeded_table_max)."""
         if grouping_count < 1:
             raise ValueError(f"grouping_count must be >= 1, got {grouping_count}")
-        if grouping_count in self.cg_grouping:
-            return self.cg_grouping[grouping_count], False
-        sorted_counts = sorted(self.cg_grouping)
+        table = (
+            self.cg_grouping_perforated_tray
+            if arrangement == "perforated_tray" and self.cg_grouping_perforated_tray
+            else self.cg_grouping
+        )
+        if grouping_count in table:
+            return table[grouping_count], False
+        sorted_counts = sorted(table)
         for count in sorted_counts:
             if count >= grouping_count:
-                return self.cg_grouping[count], False
-        return self.cg_grouping[sorted_counts[-1]], True
+                return table[count], False
+        return table[sorted_counts[-1]], True
 
     def get_ci(self, thermal_insulation_mm: int) -> float:
         """Look up Table 52.2 thermal insulation rating factor."""

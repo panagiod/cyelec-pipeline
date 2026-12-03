@@ -6,6 +6,7 @@ interface SharedSettingsProps {
   dict: I18nDict
   uiLang: 'en' | 'el'
   form: EngineeringFormState
+  buildingType?: string
   isDirty: boolean
   awaitingUploadGenerate?: boolean
   primaryActionLabel?: string
@@ -15,6 +16,8 @@ interface SharedSettingsProps {
   onNavigate: (tab: WorkbenchTabId) => void
 }
 
+const COMMERCIAL_BUILDING_TYPES = new Set(['office', 'shop', 'workshop', 'industrial'])
+
 /* ============================================================================
    PAGE 1B — SUPPLY & REGULATORY STANDARDS
    ============================================================================ */
@@ -23,6 +26,7 @@ export function SupplyStandardsPage({
   dict,
   uiLang,
   form,
+  buildingType,
   isDirty,
   awaitingUploadGenerate = false,
   primaryActionLabel,
@@ -32,6 +36,7 @@ export function SupplyStandardsPage({
   onNavigate,
 }: SharedSettingsProps) {
   const isEl = uiLang === 'el'
+  const autoResolvesCommercial = Boolean(buildingType && COMMERCIAL_BUILDING_TYPES.has(buildingType))
 
   return (
     <div className="settings-page" id="supplyStandardsPage">
@@ -401,39 +406,70 @@ export function SupplyStandardsPage({
             </div>
           </div>
 
-          <div className="settings-toggle-row">
-            <RichTooltip
-              title={isEl ? 'Ομαδοποίηση Καλωδίων Διαδρόμου (Cg)' : 'Corridor Cable Grouping (Table 4C1)'}
-              badge="Cg = 0.57"
-              description={
-                isEl
-                  ? 'Ενεργοποιήστε το αν τα καλώδια οδεύουν σε κοινή σχάρα ή κανάλι διαδρόμου. Για ξεχωριστές χωνευτές σωληνώσεις PVC στην τοιχοποιία (απόσταση ≥ 2×D), το Cg παραμένει 1.00.'
-                  : 'Enable when circuits share a single corridor cable tray or trunking (applies Table 4C1 Cg = 0.57 derating). Keep off for separate chased Cyprus masonry PVC conduits.'
-              }
-              impact={
-                isEl
-                  ? 'Μπορεί να αυξήσει τη διατομή καλωδίων από 1.5/2.5 mm² σε 2.5/4 mm².'
-                  : 'Automatically upsizes grouped cables where derated Iz falls below breaker In.'
+          <div className="setting-field">
+            <label className="field-label field-label-info" htmlFor="containmentGroupingSel">
+              <span>{dict.containmentGroupingLabel}</span>
+              <InfoBadge
+                title={isEl ? 'Κύρια Όδευση & Ομαδοποίηση Cg (Πίν. 4C1)' : 'Main Containment & Grouping (BS 7671 Table 4C1)'}
+                badge={isEl ? 'Πίν. 4C1' : 'Table 4C1'}
+                description={
+                  isEl
+                    ? 'Καθορίζει τον τρόπο όδευσης των κύριων κυκλωμάτων και τον αντίστοιχο συντελεστή ομαδοποίησης Cg κατά BS 7671 Πίνακα 4C1. Στη λειτουργία «Αυτόματα», οι κατοικίες χρησιμοποιούν ξεχωριστές εντοιχισμένες σωλήνες PVC (Cg = 1.00) και τα εμπορικά/γραφεία διάτρητη σχάρα καλωδίων (Περίπτ. 4, Μέθοδος E, Cg = 0.72–0.88). Μεμονωμένα κυκλώματα μπορούν πάντα να ρυθμιστούν στον Επιθεωρητή.'
+                    : 'Sets the main corridor containment arrangement and corresponding BS 7671 Table 4C1 grouping factor Cg. In Auto mode, residential buildings use separate recessed Cyprus masonry PVC conduits (Cg = 1.00) while commercial offices/shops default to single-layer perforated cable tray (Item 4, Method E, Cg = 0.72–0.88). Individual circuits can still override grouping in the Circuit Inspector.'
+                }
+                impact={
+                  isEl
+                    ? 'Προσαρμόζει Cg, Μέθοδο Εγκατάστασης (B/E), διατομές καλωδίων και σχάρες/κανάλια στο BOQ.'
+                    : 'Updates Table 4C1 Cg derating, installation method (B/E), cable sizing, and BOQ containment.'
+                }
+              />
+            </label>
+            <select
+              id="containmentGroupingSel"
+              className="select"
+              value={form.containmentGroupingMode}
+              onChange={(e) =>
+                onChange(
+                  'containmentGroupingMode',
+                  e.target.value as EngineeringFormState['containmentGroupingMode'],
+                )
               }
             >
-              <label className="toggle-card">
-                <input
-                  id="corridorCgChk"
-                  type="checkbox"
-                  checked={form.applyCorridorCg}
-                  onChange={(e) => onChange('applyCorridorCg', e.target.checked)}
-                />
-                <div>
-                  <strong>{dict.corridorCgLabel}</strong>
-                  <span>
-                    {isEl
-                      ? 'Εφαρμογή μειωτικού συντελεστή Cg για κοινό κανάλι/σχάρα διαδρόμου.'
-                      : 'Apply shared trunking/cable-tray Cg derating along main corridor departures.'}
-                  </span>
-                </div>
-              </label>
-            </RichTooltip>
+              <option value="auto">
+                {isEl
+                  ? 'Αυτόματα ανά Τύπο Κτιρίου (Κατοικίες: PVC Cg=1.00 · Εμπορικά: Σχάρα Περίπτ. 4)'
+                  : 'Auto by Building Type (Residential: Separate PVC Cg=1.00 · Commercial: Perforated Tray Item 4)'}
+              </option>
+              <option value="separate_conduits">
+                {isEl
+                  ? 'Ξεχωριστές Χωνευτές Σωλήνες PVC (Μέθοδος B · απόσταση ≥ 2×D · Cg = 1.00)'
+                  : 'Separate Recessed PVC Conduits (Method B · ≥ 2×D spacing · Cg = 1.00)'}
+              </option>
+              <option value="perforated_tray">
+                {isEl
+                  ? 'Διάτρητη Σχάρα Καλωδίων — Μονή Στρώση (Πίν. 4C1 Περίπτ. 4 · Μέθοδος E · Cg = 0.72–0.88)'
+                  : 'Perforated Cable Tray — Single Layer (Table 4C1 Item 4 · Method E · Cg = 0.72–0.88)'}
+              </option>
+              <option value="enclosed_trunking">
+                {isEl
+                  ? 'Κλειστό Κανάλι / Ομαδοποιημένοι Σωλήνες (Πίν. 4C1 Περίπτ. 1 · Μέθοδος B · Cg = 0.57–0.80)'
+                  : 'Enclosed Trunking / Bundled Conduit (Table 4C1 Item 1 · Method B · Cg = 0.57–0.80)'}
+              </option>
+            </select>
+            {form.containmentGroupingMode === 'auto' && buildingType && (
+              <div className="field-hint" id="containmentAutoResolvedHint" style={{ marginTop: 4, fontSize: '11.5px', color: 'var(--text-muted, #475569)' }}>
+                {autoResolvesCommercial
+                  ? isEl
+                    ? 'Ενεργή προεπιλογή για εμπορικό κτίριο: Διάτρητη Σχάρα Καλωδίων (Πίν. 4C1 Περίπτ. 4 · Μέθοδος E · Cg ≥ 0.72).'
+                    : 'Active default for commercial building: Perforated Cable Tray (Table 4C1 Item 4 · Method E · Cg ≥ 0.72).'
+                  : isEl
+                    ? 'Ενεργή προεπιλογή για κατοικία: Ξεχωριστές Χωνευτές Σωλήνες PVC στην τοιχοποιία (Μέθοδος B · Cg = 1.00).'
+                    : 'Active default for residential building: Separate Recessed Masonry PVC Conduits (Method B · Cg = 1.00).'}
+              </div>
+            )}
+          </div>
 
+          <div className="settings-toggle-row">
             <RichTooltip
               title={isEl ? 'Γενικός Επιλεκτικός ΔΔΕ 100 mA Τύπου S' : '100 mA Type S Time-Delayed Main TT RCD'}
               badge={isEl ? 'Καν. 536.4' : 'Reg 536.4'}

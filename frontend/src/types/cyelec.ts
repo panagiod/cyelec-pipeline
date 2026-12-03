@@ -684,7 +684,7 @@ export interface EngineeringFormState {
   drawingScale: 'auto' | '1:50' | '1:100' | '1:200'
   pvKva: string
   supplyHeadroomPct: string
-  applyCorridorCg: boolean
+  containmentGroupingMode: 'auto' | 'separate_conduits' | 'perforated_tray' | 'enclosed_trunking'
   finalCircuitProtection: 'rcbo' | 'rccb_mcb'
   hvacMode: 'split_ac' | 'vrv' | 'heat_pump_ufh'
   heatingProvision: 'electric_heaters' | 'central_boiler' | 'none'

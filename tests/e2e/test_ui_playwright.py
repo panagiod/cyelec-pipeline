@@ -206,6 +206,11 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             return r2 ? getComputedStyle(r2).display : 'missing';
         }""")
         assert row2_disp == "grid"
+        assert page.locator("#containmentGroupingSel").input_value() == "auto"
+        assert page.locator("#containmentGroupingSel option").count() == 4
+        assert "Separate Recessed" in (
+            page.locator("#containmentAutoResolvedHint").text_content() or ""
+        )
         page.fill("#pvKvaInput", "6")
         page.screenshot(path=str(shot_dir / "v4_03_supply_standards.png"), full_page=False)
 
