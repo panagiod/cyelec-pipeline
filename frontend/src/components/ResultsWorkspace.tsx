@@ -2134,6 +2134,7 @@ export function ResultsWorkspace({
                       <button
                         type="button"
                         className={`btn btn-xs ${effBoard === 'ALL' ? 'btn-primary' : 'btn-secondary'}`}
+                        style={{ width: 'auto' }}
                         onClick={() => setSelectedSldBoard('ALL')}
                       >
                         {isEl ? 'Γενικό (Όλοι)' : 'Master (All Boards)'}
@@ -2143,6 +2144,7 @@ export function ResultsWorkspace({
                           key={bid}
                           type="button"
                           className={`btn btn-xs ${effBoard === bid ? 'btn-primary' : 'btn-secondary'}`}
+                          style={{ width: 'auto' }}
                           onClick={() => setSelectedSldBoard(bid)}
                         >
                           {bid}

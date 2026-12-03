@@ -1323,7 +1323,7 @@ export function PropertyInspector({
                   <span className={`badge ${fl.severity === 'blocker' ? 'b-fail' : 'b-warn'}`}>
                     {formatSeverity(fl.severity, isEl)}
                   </span>
-                  <strong style={{ fontSize: '11px' }}>{fl.code}</strong>
+                  <strong style={{ fontSize: '11px', overflowWrap: 'anywhere' }}>{fl.code}</strong>
                 </div>
                 <p>{formatReviewFlagMessage(fl.code, fl.message, isEl)}</p>
                 <div style={{ display: 'flex', gap: '6px' }}>

@@ -77,7 +77,7 @@ const DEMO_CARDS: Array<{
     supply: '3×60A / 80A',
     titleEn: 'Detached Villa + PV & EV',
     titleEl: 'Μονοκατοικία + Φ/Β & EV',
-    descEn: '7.5 kVA Solar PV net-metering, 7.4 kW EV wallbox (Type A + 6 mA DC) & SPD.',
+    descEn: '7.5 kVA Solar PV (RES own-consumption), 7.4 kW EV wallbox (Type A + 6 mA DC) & SPD.',
     descEl: 'Φ/Β 7.5 kVA, φορτιστής EV 7.4 kW (Τύπου A + 6 mA DC) & προστασία υπερτάσεων SPD.',
     tipEn: 'Demonstrates BS 7671 Section 712 (Solar PV) and Section 722 (EV Charger RDC-DD protection).',
     tipEl: 'Περιλαμβάνει προστασίες Φ/Β (Τμ. 712) και φορτιστή EV (Τμ. 722).',

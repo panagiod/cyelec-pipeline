@@ -82,17 +82,25 @@ export function TopMenuBar({
 }: TopMenuBarProps) {
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null)
   const barRef = useRef<HTMLDivElement | null>(null)
+  const hoverOpenedRef = useRef<{ key: MenuKey; ts: number } | null>(null)
   const isEl = config.uiLang === 'el'
 
   useEffect(() => {
-    if (!openMenu) return
+    if (!openMenu) {
+      hoverOpenedRef.current = null
+      return
+    }
     const onDocDown = (e: MouseEvent) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        hoverOpenedRef.current = null
         setOpenMenu(null)
       }
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null)
+      if (e.key === 'Escape') {
+        hoverOpenedRef.current = null
+        setOpenMenu(null)
+      }
     }
     document.addEventListener('mousedown', onDocDown)
     window.addEventListener('keydown', onKey)
@@ -103,6 +111,7 @@ export function TopMenuBar({
   }, [openMenu])
 
   const runAndClose = (fn?: () => void) => {
+    hoverOpenedRef.current = null
     setOpenMenu(null)
     fn?.()
   }
@@ -456,9 +465,20 @@ export function TopMenuBar({
                   aria-haspopup="menu"
                   aria-expanded={isOpen}
                   className={`menubar-trigger ${isOpen ? 'open' : ''}`}
-                  onClick={() => setOpenMenu(isOpen ? null : m.key)}
+                  onClick={() => {
+                    const hovered = hoverOpenedRef.current
+                    if (isOpen && hovered && hovered.key === m.key && Date.now() - hovered.ts < 500) {
+                      hoverOpenedRef.current = null
+                      return
+                    }
+                    hoverOpenedRef.current = null
+                    setOpenMenu(isOpen ? null : m.key)
+                  }}
                   onMouseEnter={() => {
-                    if (openMenu && openMenu !== m.key) setOpenMenu(m.key)
+                    if (openMenu && openMenu !== m.key) {
+                      hoverOpenedRef.current = { key: m.key, ts: Date.now() }
+                      setOpenMenu(m.key)
+                    }
                   }}
                 >
                   {m.label}
