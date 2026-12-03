@@ -22,13 +22,22 @@ from cyelec.solver.fault_selectivity import (
     compute_circuit_fault_currents,
     lookup_vendor_catalog_ref,
 )
-from cyelec.standards_loader import CableEntry, StandardsBundle
+from cyelec.standards_loader import (
+    CableEntry,
+    ConductorMaterial,
+    InstallationMethod,
+    InsulationType,
+    StandardsBundle,
+)
 
 
 @dataclass(frozen=True)
 class _CandidateEval:
     cable_mm2: float
     cpc_mm2: float
+    parallel_runs: int
+    effective_cg: float
+    effective_derating: float
     it_a: float
     iz_a: float
     thermal_pass: bool
@@ -76,14 +85,51 @@ _CONDUCTOR_OUTER_AREA_MM2: dict[float, float] = {
 }
 
 
+def format_cable_spec_label(
+    cable_mm2: float,
+    cpc_mm2: float,
+    *,
+    material: ConductorMaterial = "copper",
+    insulation_type: InsulationType = "pvc_70c",
+    parallel_runs: int = 1,
+    is_three_phase: bool = False,
+) -> str:
+    """Format a concise BS 7671 / EAC cable specification string for schedules & drawings."""
+    mat = "Al" if material == "aluminium" else "Cu"
+    if insulation_type == "fp_cwz":
+        ins = "FP200 CWZ"
+    elif insulation_type == "xlpe_90c" or material == "aluminium":
+        ins = "XLPE/SWA"
+    else:
+        ins = "PVC"
+    core_prefix = "4C+PE " if (is_three_phase and (ins == "XLPE/SWA" or parallel_runs > 1)) else ""
+    base = f"{core_prefix}{cable_mm2:g}/{cpc_mm2:g} mm² {mat} {ins}"
+    if parallel_runs > 1:
+        return f"{parallel_runs}×({base})"
+    return base
+
+
 def size_conduit_or_tray(
     cable_mm2: float,
     *,
     is_three_phase: bool,
     grouping_count: int = 1,
+    installation_method: InstallationMethod = "B",
+    insulation_type: InsulationType = "pvc_70c",
+    parallel_runs: int = 1,
 ) -> str:
-    """Size PVC conduit (20/25/32 mm) or galvanized cable tray per BS 7671 45% space factor."""
-    if cable_mm2 >= 25.0 or (is_three_phase and cable_mm2 >= 16.0):
+    """Size PVC conduit (20/25/32 mm), buried HDPE duct, fire-clips, or cable tray/ladder."""
+    if installation_method == "D":
+        if cable_mm2 >= 50.0 or parallel_runs > 1:
+            return "Ø110mm HDPE Duct / Direct Buried SWA"
+        return "Ø63mm HDPE Duct / Direct Buried SWA"
+    if installation_method in ("E", "F"):
+        if cable_mm2 >= 70.0 or parallel_runs > 1:
+            return "Galv. Cable Ladder"
+        return "Galv. Perforated Cable Tray"
+    if insulation_type == "fp_cwz" and installation_method == "C":
+        return "Metal Fire-Rated Clips (Reg 521.10.202)"
+    if cable_mm2 >= 25.0 or (is_three_phase and cable_mm2 >= 16.0) or parallel_runs > 1:
         return "Galv. Cable Tray"
     cores = 5 if is_three_phase else 3
     per_core = _CONDUCTOR_OUTER_AREA_MM2.get(cable_mm2, cable_mm2 * 3.2)
@@ -100,23 +146,22 @@ def size_conduit_or_tray(
 
 def tabulated_current(
     entry: CableEntry,
-    method: Literal["B", "C"],
+    method: InstallationMethod,
     is_three_phase: bool,
-    insulation_type: Literal["pvc_70c", "xlpe_90c"] = "pvc_70c",
+    insulation_type: InsulationType = "pvc_70c",
 ) -> float:
-    """Return BS 7671 Table 4D2A/4E4A tabulated current-carrying capacity It (A)."""
+    """Return BS 7671 Appendix 4 (Tables 4D/4E/4J) tabulated current-carrying capacity It (A)."""
+    phase_tag = "3p" if is_three_phase else "1p"
+    m_lower = method.lower()
     if insulation_type == "xlpe_90c":
-        if method == "B":
-            val = entry.xlpe_method_b_3p_a if is_three_phase else entry.xlpe_method_b_1p_a
-            if val is not None:
-                return val
-        else:
-            val = entry.xlpe_method_c_3p_a if is_three_phase else entry.xlpe_method_c_1p_a
-            if val is not None:
-                return val
-    if method == "B":
-        return entry.method_b_3p_a if is_three_phase else entry.method_b_1p_a
-    return entry.method_c_3p_a if is_three_phase else entry.method_c_1p_a
+        xlpe_val = getattr(entry, f"xlpe_method_{m_lower}_{phase_tag}_a", None)
+        if isinstance(xlpe_val, (int, float)):
+            return float(xlpe_val)
+    pvc_val = getattr(entry, f"method_{m_lower}_{phase_tag}_a", None)
+    if isinstance(pvc_val, (int, float)):
+        return float(pvc_val)
+    # Safe fallback to Method B if a legacy custom YAML omitted an extended method column
+    return entry.method_b_3p_a if is_three_phase else entry.method_b_1p_a
 
 
 _tabulated_current = tabulated_current
@@ -126,6 +171,52 @@ def _mv_per_a_per_m(entry: CableEntry, is_three_phase: bool) -> float:
     return entry.mv_per_a_per_m_3p if is_three_phase else entry.mv_per_a_per_m_1p
 
 
+def _adiabatic_k(
+    standards: StandardsBundle,
+    *,
+    material: ConductorMaterial,
+    insulation_type: InsulationType,
+) -> float:
+    const = standards.cables.constants
+    if material == "aluminium":
+        return (
+            const.adiabatic_k_xlpe_aluminium
+            if insulation_type == "xlpe_90c"
+            else const.adiabatic_k_pvc_aluminium
+        )
+    if insulation_type == "xlpe_90c":
+        return const.adiabatic_k_xlpe_copper
+    if insulation_type == "fp_cwz":
+        return const.adiabatic_k_fp_cwz_copper
+    return const.adiabatic_k_pvc_copper
+
+
+def _resolve_derating_factors(
+    spec: CircuitSpec,
+    standards: StandardsBundle,
+    *,
+    parallel_runs: int,
+) -> tuple[float, float, float, float, bool]:
+    """Compute BS 7671 Ca (air or ground), Cg (incl. parallel runs), Ci, and Cs."""
+    cables_std = standards.cables
+    if spec.installation_method == "D":
+        # Cyprus ground temperature default 25°C if caller left indoor 40°C default untouched
+        g_temp = (
+            spec.ground_temp_c
+            if spec.ground_temp_c is not None
+            else (25 if spec.ambient_temp_c == 40 else min(spec.ambient_temp_c, 45))
+        )
+        ca = cables_std.get_ca_ground(g_temp, spec.insulation_type)
+        cs = cables_std.get_cs(spec.soil_thermal_resistivity_k_m_w)
+    else:
+        ca = cables_std.get_ca(spec.ambient_temp_c, spec.insulation_type)
+        cs = 1.0
+    effective_group = spec.grouping_count + max(0, parallel_runs - 1)
+    cg, cg_exceeded = cables_std.get_cg(effective_group)
+    ci = cables_std.get_ci(spec.thermal_insulation_mm)
+    return ca, cg, ci, cs, cg_exceeded
+
+
 def _evaluate_cable(
     *,
     entry: CableEntry,
@@ -133,7 +224,10 @@ def _evaluate_cable(
     spec: CircuitSpec,
     standards: StandardsBundle,
     required_iz_a: float,
-    effective_derating: float,
+    ca: float,
+    ci: float,
+    cs: float,
+    parallel_runs: int,
     earthing_system: EarthingSystem,
     ze_or_ra_ohm: float,
     zs_max_ohm: float,
@@ -141,14 +235,19 @@ def _evaluate_cable(
 ) -> _CandidateEval:
     cables_std = standards.cables
     eac_std = standards.eac_rules
+    material = spec.conductor_material
+
+    eff_group = spec.grouping_count + max(0, parallel_runs - 1)
+    cg_eff, _ = cables_std.get_cg(eff_group)
+    effective_derating = ca * cg_eff * ci * cs
 
     it_a = _tabulated_current(
         entry, spec.installation_method, spec.is_three_phase, spec.insulation_type
     )
-    iz_a = it_a * effective_derating
+    iz_a = it_a * effective_derating * parallel_runs
     thermal_pass = iz_a >= required_iz_a - 1e-9
 
-    mv_a_m = _mv_per_a_per_m(entry, spec.is_three_phase)
+    mv_a_m = _mv_per_a_per_m(entry, spec.is_three_phase) / float(parallel_runs)
     if spec.electrical_path_length_m is not None:
         effective_length_m = spec.electrical_path_length_m
     else:
@@ -166,8 +265,8 @@ def _evaluate_cable(
         if is_xlpe
         else cables_std.constants.temp_resistance_multiplier_70c
     )
-    r1_mohm_m = entry.r20_mohm_per_m
-    r2_mohm_m = cables_std.get_r20_mohm_per_m(cpc_mm2)
+    r1_mohm_m = entry.r20_mohm_per_m / float(parallel_runs)
+    r2_mohm_m = cables_std.get_r20_mohm_per_m(cpc_mm2, material) / float(parallel_runs)
     r1_plus_r2_ohm = ((r1_mohm_m + r2_mohm_m) * effective_length_m / 1000.0) * temp_mult
     r2_ohm = (r2_mohm_m * effective_length_m / 1000.0) * temp_mult
     zs_ohm = ze_or_ra_ohm + r1_plus_r2_ohm
@@ -183,12 +282,9 @@ def _evaluate_cable(
     else:
         earth_fault_pass = zs_ohm <= zs_max_ohm + 1e-9
 
-    k_val = (
-        cables_std.constants.adiabatic_k_xlpe_copper
-        if is_xlpe
-        else cables_std.constants.adiabatic_k_pvc_copper
-    )
-    cpc_min_mm2 = math.sqrt(i2t_a2s) / k_val
+    k_val = _adiabatic_k(standards, material=material, insulation_type=spec.insulation_type)
+    # Identical parallel runs share fault current equally -> per-run S_min = sqrt(I²t) / (k * Np)
+    cpc_min_mm2 = math.sqrt(i2t_a2s) / (k_val * float(parallel_runs))
     cpc_adiabatic_pass = cpc_mm2 >= cpc_min_mm2 - 1e-9
     # BS 7671 Reg 434.5.2: live phase conductor short-circuit adiabatic withstand (k²·S² >= I²t)
     live_adiabatic_pass = entry.size_mm2 >= cpc_min_mm2 - 1e-9
@@ -196,6 +292,9 @@ def _evaluate_cable(
     return _CandidateEval(
         cable_mm2=entry.size_mm2,
         cpc_mm2=cpc_mm2,
+        parallel_runs=parallel_runs,
+        effective_cg=cg_eff,
+        effective_derating=effective_derating,
         it_a=it_a,
         iz_a=iz_a,
         thermal_pass=thermal_pass,
@@ -230,6 +329,18 @@ def _apply_circuit_override(
         updates["length_m"] = override.length_m
         updates["electrical_path_length_m"] = None
         updates["distributed_vd_factor"] = None
+    if override.installation_method is not None:
+        updates["installation_method"] = override.installation_method
+    if override.insulation_type is not None:
+        updates["insulation_type"] = override.insulation_type
+        if override.insulation_type == "fp_cwz":
+            updates["fire_resistant_cwz"] = True
+    if override.conductor_material is not None:
+        updates["conductor_material"] = override.conductor_material
+    if override.parallel_runs is not None:
+        updates["parallel_runs"] = override.parallel_runs
+    if override.soil_thermal_resistivity_k_m_w is not None:
+        updates["soil_thermal_resistivity_k_m_w"] = override.soil_thermal_resistivity_k_m_w
     if override.grouping_count is not None:
         updates["grouping_count"] = override.grouping_count
     if override.ambient_temp_c is not None:
@@ -369,72 +480,113 @@ def _select_cable_candidate(
     *,
     override: CircuitOverride | None,
     required_iz_a: float,
-    effective_derating: float,
+    ca: float,
+    ci: float,
+    cs: float,
     earthing_system: EarthingSystem,
     resolved_ze_ra: float,
     zs_max_ohm: float,
     i2t_a2s: float,
+    flags: list[ReviewFlag],
 ) -> tuple[_CandidateEval, list[str]]:
-    """Select smallest compliant conductor CSA (or explicit override) and upsize reasons."""
+    """Select smallest compliant conductor CSA (and parallel runs if required)."""
     cables_std = standards.cables
-    all_cables = cables_std.sorted_cables()
+    material = eff_spec.conductor_material
+    all_cables = cables_std.sorted_cables(material)
     floor_cable_mm2 = eff_spec.min_cable_mm2
     if eff_spec.topology == CircuitTopology.RING_FINAL:
         floor_cable_mm2 = max(floor_cable_mm2, cables_std.constants.ring_final_min_cable_mm2)
+    if material == "aluminium" and floor_cable_mm2 < 16.0:
+        floor_cable_mm2 = 16.0
 
     fixed_cable = override.cable_mm2 if override is not None else None
     fixed_cpc = override.cpc_mm2 if override is not None else None
+    fixed_parallel = override.parallel_runs if override is not None else None
 
     if fixed_cable is not None:
-        candidates = [cables_std.get_cable(fixed_cable)]
+        if material == "aluminium" and fixed_cable < 16.0:
+            flags.append(
+                ReviewFlag(
+                    code="ALUMINIUM_MIN_16MM2_ENFORCED",
+                    severity=ReviewSeverity.WARNING,
+                    category="bs7671",
+                    circuit_id=eff_spec.circuit_id,
+                    regulation_ref="BS 7671 Table 52.3",
+                    message=(
+                        f"Circuit {eff_spec.circuit_id} aluminium override ({fixed_cable:g} mm²) "
+                        "raised to mandatory 16 mm² minimum per BS 7671 Table 52.3."
+                    ),
+                )
+            )
+            fixed_cable = 16.0
+        candidates = [cables_std.get_cable(fixed_cable, material)]
     else:
         candidates = [c for c in all_cables if c.size_mm2 >= floor_cable_mm2 - 1e-9]
         if not candidates:
             candidates = [all_cables[-1]]
 
+    start_runs = fixed_parallel if fixed_parallel is not None else eff_spec.parallel_runs
+    run_options = (
+        [start_runs]
+        if (fixed_parallel is not None or fixed_cable is not None)
+        else list(range(start_runs, 5))
+    )
+
     upsize_reasons: list[str] = []
     chosen: _CandidateEval | None = None
-    for idx, entry in enumerate(candidates):
-        cpc_mm2 = fixed_cpc if fixed_cpc is not None else entry.default_cpc_mm2
-        ev = _evaluate_cable(
-            entry=entry,
-            cpc_mm2=cpc_mm2,
-            spec=eff_spec,
-            standards=standards,
-            required_iz_a=required_iz_a,
-            effective_derating=effective_derating,
-            earthing_system=earthing_system,
-            ze_or_ra_ohm=resolved_ze_ra,
-            zs_max_ohm=zs_max_ohm,
-            i2t_a2s=i2t_a2s,
+
+    for n_runs in run_options:
+        run_candidates = (
+            candidates
+            if n_runs == start_runs
+            else [c for c in candidates if c.size_mm2 >= 35.0] or candidates
         )
-        chosen = ev
-        if ev.all_pass:
-            break
-        if idx < len(candidates) - 1:
-            if not ev.thermal_pass and "thermal" not in upsize_reasons:
-                upsize_reasons.append("thermal")
-            if not ev.vd_pass and "voltage_drop" not in upsize_reasons:
-                upsize_reasons.append("voltage_drop")
-            if (
-                earthing_system != EarthingSystem.TT
-                and not ev.earth_fault_pass
-                and "zs_impedance" not in upsize_reasons
-            ):
-                upsize_reasons.append("zs_impedance")
-            if not ev.cpc_adiabatic_pass and "cpc_adiabatic" not in upsize_reasons:
-                upsize_reasons.append("cpc_adiabatic")
-            if not ev.live_adiabatic_pass and "live_adiabatic" not in upsize_reasons:
-                upsize_reasons.append("live_adiabatic")
-            if (
-                earthing_system == EarthingSystem.TT
-                and ev.thermal_pass
-                and ev.vd_pass
-                and ev.cpc_adiabatic_pass
-                and ev.live_adiabatic_pass
-                and not ev.earth_fault_pass
-            ):
-                break
+        for idx, entry in enumerate(run_candidates):
+            cpc_mm2 = fixed_cpc if fixed_cpc is not None else entry.default_cpc_mm2
+            ev = _evaluate_cable(
+                entry=entry,
+                cpc_mm2=cpc_mm2,
+                spec=eff_spec,
+                standards=standards,
+                required_iz_a=required_iz_a,
+                ca=ca,
+                ci=ci,
+                cs=cs,
+                parallel_runs=n_runs,
+                earthing_system=earthing_system,
+                ze_or_ra_ohm=resolved_ze_ra,
+                zs_max_ohm=zs_max_ohm,
+                i2t_a2s=i2t_a2s,
+            )
+            chosen = ev
+            if ev.all_pass:
+                if n_runs > start_runs and "parallel_runs" not in upsize_reasons:
+                    upsize_reasons.append("parallel_runs")
+                return chosen, upsize_reasons
+            if idx < len(run_candidates) - 1 or n_runs < run_options[-1]:
+                if not ev.thermal_pass and "thermal" not in upsize_reasons:
+                    upsize_reasons.append("thermal")
+                if not ev.vd_pass and "voltage_drop" not in upsize_reasons:
+                    upsize_reasons.append("voltage_drop")
+                if (
+                    earthing_system != EarthingSystem.TT
+                    and not ev.earth_fault_pass
+                    and "zs_impedance" not in upsize_reasons
+                ):
+                    upsize_reasons.append("zs_impedance")
+                if not ev.cpc_adiabatic_pass and "cpc_adiabatic" not in upsize_reasons:
+                    upsize_reasons.append("cpc_adiabatic")
+                if not ev.live_adiabatic_pass and "live_adiabatic" not in upsize_reasons:
+                    upsize_reasons.append("live_adiabatic")
+                if (
+                    earthing_system == EarthingSystem.TT
+                    and ev.thermal_pass
+                    and ev.vd_pass
+                    and ev.cpc_adiabatic_pass
+                    and ev.live_adiabatic_pass
+                    and not ev.earth_fault_pass
+                ):
+                    return chosen, upsize_reasons
 
     if chosen is None:
         raise RuntimeError(f"No cable candidate available for circuit '{eff_spec.circuit_id}'.")
@@ -451,6 +603,7 @@ def _append_circuit_compliance_flags(
     ca: float,
     cg: float,
     ci: float,
+    cs: float,
     earthing_system: EarthingSystem,
     resolved_ze_ra: float,
     standards: StandardsBundle,
@@ -459,8 +612,39 @@ def _append_circuit_compliance_flags(
     breaker_in_a: int,
     i2t_a2s: float,
 ) -> None:
-    """Append BS 7671 upsize, thermal, VD, earth-fault, and adiabatic review flags."""
+    """Append BS 7671 upsize, thermal, VD, earth-fault, parallel, CWZ, and adiabatic flags."""
     eac_std = standards.eac_rules
+    if chosen.parallel_runs > 1:
+        flags.append(
+            ReviewFlag(
+                code="PARALLEL_CONDUCTORS_SELECTED",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                circuit_id=eff_spec.circuit_id,
+                regulation_ref="BS 7671 Reg 523.7 / Reg 433.4",
+                message=(
+                    f"Circuit {eff_spec.circuit_id} uses {chosen.parallel_runs}× parallel "
+                    f"{chosen.cable_mm2:g} mm² {eff_spec.conductor_material} runs "
+                    f"(Iz={chosen.iz_a:.1f} A, Cg={chosen.effective_cg:.2f}); ensure equal length, "
+                    "material, and symmetrical phase arrangement."
+                ),
+            )
+        )
+    if eff_spec.insulation_type == "fp_cwz" or eff_spec.fire_resistant_cwz:
+        flags.append(
+            ReviewFlag(
+                code="FIRE_RESISTANT_CWZ_CABLE",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                circuit_id=eff_spec.circuit_id,
+                regulation_ref="BS 6387 CWZ / BS 5839-1 / BS 7671 Reg 521.10.202",
+                message=(
+                    f"Circuit {eff_spec.circuit_id} specified with BS 6387 CWZ fire-resistant "
+                    "cable (FP200); install with metallic fire-rated fixings "
+                    "to prevent premature collapse."
+                ),
+            )
+        )
     if upsize_reasons:
         if eff_spec.topology == CircuitTopology.RING_FINAL:
             flags.append(
@@ -503,7 +687,8 @@ def _append_circuit_compliance_flags(
                 message=(
                     f"Circuit {eff_spec.circuit_id} fails thermal capacity: "
                     f"Iz={chosen.iz_a:.2f} A < required {required_iz_a:.2f} A "
-                    f"({chosen.cable_mm2:g} mm², Ca={ca}, Cg={cg}, Ci={ci})."
+                    f"({chosen.parallel_runs}×{chosen.cable_mm2:g} mm², "
+                    f"Ca={ca}, Cg={cg}, Ci={ci}, Cs={cs})."
                 ),
             )
         )
@@ -637,10 +822,9 @@ def solve_circuit(
     )
     flags: list[ReviewFlag] = []
 
-    ca = cables_std.get_ca(eff_spec.ambient_temp_c, eff_spec.insulation_type)
-    cg, cg_exceeded = cables_std.get_cg(eff_spec.grouping_count)
-    ci = cables_std.get_ci(eff_spec.thermal_insulation_mm)
-    effective_derating = ca * cg * ci
+    ca, base_cg, ci, cs, cg_exceeded = _resolve_derating_factors(
+        eff_spec, standards, parallel_runs=eff_spec.parallel_runs
+    )
 
     if cg_exceeded:
         flags.append(
@@ -677,11 +861,14 @@ def solve_circuit(
         standards,
         override=override,
         required_iz_a=required_iz_a,
-        effective_derating=effective_derating,
+        ca=ca,
+        ci=ci,
+        cs=cs,
         earthing_system=earthing_system,
         resolved_ze_ra=resolved_ze_ra,
         zs_max_ohm=zs_max_ohm,
         i2t_a2s=i2t_a2s,
+        flags=flags,
     )
 
     _append_circuit_compliance_flags(
@@ -691,8 +878,9 @@ def solve_circuit(
         upsize_reasons=upsize_reasons,
         required_iz_a=required_iz_a,
         ca=ca,
-        cg=cg,
+        cg=chosen.effective_cg,
         ci=ci,
+        cs=cs,
         earthing_system=earthing_system,
         resolved_ze_ra=resolved_ze_ra,
         standards=standards,
@@ -712,9 +900,13 @@ def solve_circuit(
         chosen.cable_mm2,
         is_three_phase=eff_spec.is_three_phase,
         grouping_count=eff_spec.grouping_count,
+        installation_method=eff_spec.installation_method,
+        insulation_type=eff_spec.insulation_type,
+        parallel_runs=chosen.parallel_runs,
     )
 
-    chosen_entry = cables_std.get_cable(chosen.cable_mm2)
+    material = eff_spec.conductor_material
+    chosen_entry = cables_std.get_cable(chosen.cable_mm2, material)
     is_xlpe_final = eff_spec.insulation_type == "xlpe_90c"
     temp_mult_final = (
         cables_std.constants.temp_resistance_multiplier_90c
@@ -734,8 +926,10 @@ def solve_circuit(
         u0_v=eac_std.system_nominal.u0_v,
         ze_or_ra_ohm=resolved_ze_ra,
         earthing_system=earthing_system,
-        r1_mohm_m=chosen_entry.r20_mohm_per_m,
-        r2_mohm_m=cables_std.get_r20_mohm_per_m(chosen.cpc_mm2),
+        r1_mohm_m=chosen_entry.r20_mohm_per_m / float(chosen.parallel_runs),
+        r2_mohm_m=(
+            cables_std.get_r20_mohm_per_m(chosen.cpc_mm2, material) / float(chosen.parallel_runs)
+        ),
         effective_length_m=eff_path_m,
         temp_mult=temp_mult_final,
         breaker_in_a=breaker_in_a,
@@ -748,6 +942,14 @@ def solve_circuit(
         rcd_idn_ma=eff_spec.rcd_idn_ma,
         is_three_phase=eff_spec.is_three_phase,
     )
+    cable_label = format_cable_spec_label(
+        chosen.cable_mm2,
+        chosen.cpc_mm2,
+        material=material,
+        insulation_type=eff_spec.insulation_type,
+        parallel_runs=chosen.parallel_runs,
+        is_three_phase=eff_spec.is_three_phase,
+    )
 
     return SolvedCircuit(
         spec=eff_spec,
@@ -758,12 +960,17 @@ def solve_circuit(
         vendor_catalog_ref=vendor_ref,
         cable_mm2=chosen.cable_mm2,
         cpc_mm2=chosen.cpc_mm2,
+        conductor_material=material,
+        insulation_type=eff_spec.insulation_type,
+        parallel_runs=chosen.parallel_runs,
+        cable_spec_label=cable_label,
         electrical_path_length_m=round(eff_path_m, 2),
         worst_case_node_id=eff_spec.worst_case_node_id,
         ca=round(ca, 4),
-        cg=round(cg, 4),
+        cg=round(chosen.effective_cg, 4),
         ci=round(ci, 4),
-        effective_derating=round(effective_derating, 4),
+        cs=round(cs, 4),
+        effective_derating=round(chosen.effective_derating, 4),
         it_tabulated_a=round(chosen.it_a, 2),
         iz_derated_a=round(chosen.iz_a, 2),
         required_iz_a=round(required_iz_a, 2),

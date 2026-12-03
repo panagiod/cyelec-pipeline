@@ -1,190 +1,756 @@
-# BS 7671:2018+A2 Appendix 4 Cable Tables (Copper, 70°C PVC & 90°C XLPE rating factors)
-# Primary reference for Cyprus domestic/commercial installations:
-#   - Method B: Enclosed in conduit on/in a masonry wall (Cyprus default, Table 4D1A/4D1B)
-#   - Method C: Clipped direct (Table 4D2A/4D5)
+# BS 7671:2018+A2 Appendix 4 Cable Tables (Copper & Aluminium, 70°C PVC, 90°C XLPE/SWA & BS 6387 CWZ)
+# Installation Methods supported:
+#   - Method A: Enclosed in conduit in a thermally insulating wall (Tables 4D1A / 4D2A / 4E2A)
+#   - Method B: Enclosed in conduit on/in masonry wall (Cyprus default, Tables 4D1A / 4D1B)
+#   - Method C: Clipped direct (Tables 4D2A / 4D4A / 4E4A)
+#   - Method D: Direct buried in ground or underground duct (Tables 4D4A / 4E4A / 4J4A, 20°C / 2.5 K·m/W)
+#   - Method E: Multicore in free air / perforated cable tray (Tables 4D4A / 4E4A / 4J4A)
+#   - Method F: Single-core touching on perforated cable tray / ladder (Tables 4D1A / 4E1A)
 
 schema_version: "1.0"
-standards_version: "BS7671-2018-A2-CABLES-2024.1"
-source_reference: "BS 7671:2018+A2:2022 Appendix 4 (Tables 4D1A, 4D1B, 4D2A, 4D2B, 4B1, 4C1, 52.2, 54.3) & OSG Tables I1/I3"
+standards_version: "BS7671-2018-A2-CABLES-2026.2"
+source_reference: "BS 7671:2018+A2:2022 Appendix 4 (Tables 4D1A-4D4B, 4E1A-4E4B, 4J4A-4J4B, 4B1-4B3, 4C1, 52.2, 54.3) & BS 6387 CWZ"
 
 constants:
   reference_ambient_c: 30
+  reference_ground_ambient_c: 20
   temp_resistance_multiplier_70c: 1.20
   temp_resistance_multiplier_90c: 1.28
   adiabatic_k_pvc_copper: 115.0
   adiabatic_k_xlpe_copper: 143.0
+  adiabatic_k_pvc_aluminium: 76.0
+  adiabatic_k_xlpe_aluminium: 94.0
+  adiabatic_k_fp_cwz_copper: 115.0
   ring_final_min_iz_a: 20.0
   ring_final_min_cable_mm2: 2.5
 
-# Copper conductor properties (70°C PVC insulated, 1.5 - 35 mm² plus 1.0 mm² resistance for CPC calculations)
+# Copper conductor properties (1.5 - 240 mm² across Methods A/B/C/D/E/F + 50Hz reactance x)
 cables:
   - size_mm2: 1.5
     default_cpc_mm2: 1.5
+    method_a_1p_a: 14.5
+    method_a_3p_a: 13.5
     method_b_1p_a: 17.5
     method_b_3p_a: 15.5
     method_c_1p_a: 20.0
     method_c_3p_a: 17.5
+    method_d_1p_a: 22.0
+    method_d_3p_a: 18.0
+    method_e_1p_a: 22.0
+    method_e_3p_a: 18.5
+    method_f_1p_a: 22.0
+    method_f_3p_a: 19.0
+    xlpe_method_a_1p_a: 19.0
+    xlpe_method_a_3p_a: 17.0
+    xlpe_method_d_1p_a: 26.0
+    xlpe_method_d_3p_a: 22.0
+    xlpe_method_e_1p_a: 26.0
+    xlpe_method_e_3p_a: 23.0
+    xlpe_method_f_1p_a: 26.0
+    xlpe_method_f_3p_a: 23.0
     mv_per_a_per_m_1p: 29.0
     mv_per_a_per_m_3p: 25.0
     r20_mohm_per_m: 12.10
+    x_mohm_per_m: 0.0
   - size_mm2: 2.5
     default_cpc_mm2: 2.5
+    method_a_1p_a: 19.5
+    method_a_3p_a: 18.0
     method_b_1p_a: 24.0
     method_b_3p_a: 21.0
     method_c_1p_a: 27.0
     method_c_3p_a: 24.0
+    method_d_1p_a: 29.0
+    method_d_3p_a: 24.0
+    method_e_1p_a: 30.0
+    method_e_3p_a: 25.0
+    method_f_1p_a: 30.0
+    method_f_3p_a: 26.0
+    xlpe_method_a_1p_a: 25.0
+    xlpe_method_a_3p_a: 23.0
+    xlpe_method_d_1p_a: 34.0
+    xlpe_method_d_3p_a: 29.0
+    xlpe_method_e_1p_a: 36.0
+    xlpe_method_e_3p_a: 31.0
+    xlpe_method_f_1p_a: 36.0
+    xlpe_method_f_3p_a: 32.0
     mv_per_a_per_m_1p: 18.0
     mv_per_a_per_m_3p: 15.0
     r20_mohm_per_m: 7.41
+    x_mohm_per_m: 0.0
   - size_mm2: 4.0
     default_cpc_mm2: 4.0
+    method_a_1p_a: 26.0
+    method_a_3p_a: 24.0
     method_b_1p_a: 32.0
     method_b_3p_a: 28.0
     method_c_1p_a: 37.0
     method_c_3p_a: 32.0
+    method_d_1p_a: 37.0
+    method_d_3p_a: 31.0
+    method_e_1p_a: 40.0
+    method_e_3p_a: 34.0
+    method_f_1p_a: 40.0
+    method_f_3p_a: 35.0
+    xlpe_method_a_1p_a: 33.0
+    xlpe_method_a_3p_a: 30.0
+    xlpe_method_d_1p_a: 44.0
+    xlpe_method_d_3p_a: 37.0
+    xlpe_method_e_1p_a: 49.0
+    xlpe_method_e_3p_a: 42.0
+    xlpe_method_f_1p_a: 49.0
+    xlpe_method_f_3p_a: 43.0
     mv_per_a_per_m_1p: 11.0
     mv_per_a_per_m_3p: 9.5
     r20_mohm_per_m: 4.61
+    x_mohm_per_m: 0.0
   - size_mm2: 6.0
     default_cpc_mm2: 4.0
+    method_a_1p_a: 34.0
+    method_a_3p_a: 31.0
     method_b_1p_a: 41.0
     method_b_3p_a: 36.0
     method_c_1p_a: 47.0
     method_c_3p_a: 41.0
+    method_d_1p_a: 46.0
+    method_d_3p_a: 39.0
+    method_e_1p_a: 51.0
+    method_e_3p_a: 43.0
+    method_f_1p_a: 51.0
+    method_f_3p_a: 45.0
+    xlpe_method_a_1p_a: 43.0
+    xlpe_method_a_3p_a: 39.0
+    xlpe_method_d_1p_a: 56.0
+    xlpe_method_d_3p_a: 46.0
+    xlpe_method_e_1p_a: 62.0
+    xlpe_method_e_3p_a: 53.0
+    xlpe_method_f_1p_a: 63.0
+    xlpe_method_f_3p_a: 55.0
     mv_per_a_per_m_1p: 7.3
     mv_per_a_per_m_3p: 6.4
     r20_mohm_per_m: 3.08
+    x_mohm_per_m: 0.0
   - size_mm2: 10.0
     default_cpc_mm2: 6.0
+    method_a_1p_a: 46.0
+    method_a_3p_a: 42.0
     method_b_1p_a: 57.0
     method_b_3p_a: 50.0
     method_c_1p_a: 64.0
     method_c_3p_a: 57.0
+    method_d_1p_a: 61.0
+    method_d_3p_a: 52.0
+    method_e_1p_a: 70.0
+    method_e_3p_a: 60.0
+    method_f_1p_a: 71.0
+    method_f_3p_a: 62.0
+    xlpe_method_a_1p_a: 58.0
+    xlpe_method_a_3p_a: 52.0
+    xlpe_method_d_1p_a: 73.0
+    xlpe_method_d_3p_a: 61.0
+    xlpe_method_e_1p_a: 85.0
+    xlpe_method_e_3p_a: 73.0
+    xlpe_method_f_1p_a: 86.0
+    xlpe_method_f_3p_a: 75.0
     mv_per_a_per_m_1p: 4.4
     mv_per_a_per_m_3p: 3.8
     r20_mohm_per_m: 1.83
+    x_mohm_per_m: 0.0
   - size_mm2: 16.0
     default_cpc_mm2: 10.0
+    method_a_1p_a: 61.0
+    method_a_3p_a: 56.0
     method_b_1p_a: 76.0
     method_b_3p_a: 68.0
     method_c_1p_a: 85.0
     method_c_3p_a: 76.0
+    method_d_1p_a: 79.0
+    method_d_3p_a: 67.0
+    method_e_1p_a: 94.0
+    method_e_3p_a: 80.0
+    method_f_1p_a: 95.0
+    method_f_3p_a: 83.0
+    xlpe_method_a_1p_a: 77.0
+    xlpe_method_a_3p_a: 70.0
+    xlpe_method_d_1p_a: 95.0
+    xlpe_method_d_3p_a: 79.0
+    xlpe_method_e_1p_a: 115.0
+    xlpe_method_e_3p_a: 99.0
+    xlpe_method_f_1p_a: 116.0
+    xlpe_method_f_3p_a: 101.0
     mv_per_a_per_m_1p: 2.8
     mv_per_a_per_m_3p: 2.4
     r20_mohm_per_m: 1.15
+    x_mohm_per_m: 0.095
   - size_mm2: 25.0
     default_cpc_mm2: 16.0
+    method_a_1p_a: 80.0
+    method_a_3p_a: 73.0
     method_b_1p_a: 101.0
     method_b_3p_a: 89.0
     method_c_1p_a: 110.0
     method_c_3p_a: 96.0
+    method_d_1p_a: 101.0
+    method_d_3p_a: 86.0
+    method_e_1p_a: 119.0
+    method_e_3p_a: 101.0
+    method_f_1p_a: 125.0
+    method_f_3p_a: 110.0
+    xlpe_method_a_1p_a: 101.0
+    xlpe_method_a_3p_a: 90.0
+    xlpe_method_d_1p_a: 121.0
+    xlpe_method_d_3p_a: 101.0
+    xlpe_method_e_1p_a: 146.0
+    xlpe_method_e_3p_a: 127.0
+    xlpe_method_f_1p_a: 152.0
+    xlpe_method_f_3p_a: 135.0
     mv_per_a_per_m_1p: 1.75
     mv_per_a_per_m_3p: 1.50
     r20_mohm_per_m: 0.727
+    x_mohm_per_m: 0.085
   - size_mm2: 35.0
     default_cpc_mm2: 16.0
+    method_a_1p_a: 99.0
+    method_a_3p_a: 89.0
     method_b_1p_a: 125.0
     method_b_3p_a: 110.0
     method_c_1p_a: 137.0
     method_c_3p_a: 119.0
+    method_d_1p_a: 122.0
+    method_d_3p_a: 103.0
+    method_e_1p_a: 148.0
+    method_e_3p_a: 126.0
+    method_f_1p_a: 156.0
+    method_f_3p_a: 137.0
+    xlpe_method_a_1p_a: 125.0
+    xlpe_method_a_3p_a: 111.0
     xlpe_method_b_1p_a: 158.0
     xlpe_method_b_3p_a: 141.0
     xlpe_method_c_1p_a: 178.0
     xlpe_method_c_3p_a: 154.0
+    xlpe_method_d_1p_a: 146.0
+    xlpe_method_d_3p_a: 122.0
+    xlpe_method_e_1p_a: 180.0
+    xlpe_method_e_3p_a: 158.0
+    xlpe_method_f_1p_a: 188.0
+    xlpe_method_f_3p_a: 169.0
     mv_per_a_per_m_1p: 1.25
     mv_per_a_per_m_3p: 1.10
     r20_mohm_per_m: 0.524
+    x_mohm_per_m: 0.082
   - size_mm2: 50.0
     default_cpc_mm2: 25.0
+    method_a_1p_a: 119.0
+    method_a_3p_a: 108.0
     method_b_1p_a: 151.0
     method_b_3p_a: 134.0
     method_c_1p_a: 168.0
     method_c_3p_a: 147.0
+    method_d_1p_a: 144.0
+    method_d_3p_a: 122.0
+    method_e_1p_a: 180.0
+    method_e_3p_a: 153.0
+    method_f_1p_a: 191.0
+    method_f_3p_a: 167.0
+    xlpe_method_a_1p_a: 151.0
+    xlpe_method_a_3p_a: 134.0
     xlpe_method_b_1p_a: 192.0
     xlpe_method_b_3p_a: 171.0
     xlpe_method_c_1p_a: 219.0
     xlpe_method_c_3p_a: 192.0
+    xlpe_method_d_1p_a: 173.0
+    xlpe_method_d_3p_a: 144.0
+    xlpe_method_e_1p_a: 219.0
+    xlpe_method_e_3p_a: 192.0
+    xlpe_method_f_1p_a: 232.0
+    xlpe_method_f_3p_a: 207.0
     mv_per_a_per_m_1p: 0.93
     mv_per_a_per_m_3p: 0.81
     r20_mohm_per_m: 0.387
+    x_mohm_per_m: 0.080
   - size_mm2: 70.0
     default_cpc_mm2: 35.0
+    method_a_1p_a: 151.0
+    method_a_3p_a: 136.0
     method_b_1p_a: 192.0
     method_b_3p_a: 171.0
     method_c_1p_a: 213.0
     method_c_3p_a: 188.0
+    method_d_1p_a: 178.0
+    method_d_3p_a: 151.0
+    method_e_1p_a: 232.0
+    method_e_3p_a: 196.0
+    method_f_1p_a: 246.0
+    method_f_3p_a: 216.0
+    xlpe_method_a_1p_a: 192.0
+    xlpe_method_a_3p_a: 171.0
     xlpe_method_b_1p_a: 246.0
     xlpe_method_b_3p_a: 218.0
     xlpe_method_c_1p_a: 277.0
     xlpe_method_c_3p_a: 244.0
+    xlpe_method_d_1p_a: 213.0
+    xlpe_method_d_3p_a: 178.0
+    xlpe_method_e_1p_a: 281.0
+    xlpe_method_e_3p_a: 246.0
+    xlpe_method_f_1p_a: 300.0
+    xlpe_method_f_3p_a: 268.0
     mv_per_a_per_m_1p: 0.65
     mv_per_a_per_m_3p: 0.57
     r20_mohm_per_m: 0.268
+    x_mohm_per_m: 0.078
   - size_mm2: 95.0
     default_cpc_mm2: 50.0
+    method_a_1p_a: 182.0
+    method_a_3p_a: 164.0
     method_b_1p_a: 232.0
     method_b_3p_a: 207.0
     method_c_1p_a: 258.0
     method_c_3p_a: 229.0
+    method_d_1p_a: 211.0
+    method_d_3p_a: 179.0
+    method_e_1p_a: 282.0
+    method_e_3p_a: 238.0
+    method_f_1p_a: 300.0
+    method_f_3p_a: 264.0
+    xlpe_method_a_1p_a: 232.0
+    xlpe_method_a_3p_a: 207.0
     xlpe_method_b_1p_a: 298.0
     xlpe_method_b_3p_a: 264.0
     xlpe_method_c_1p_a: 334.0
     xlpe_method_c_3p_a: 296.0
+    xlpe_method_d_1p_a: 252.0
+    xlpe_method_d_3p_a: 211.0
+    xlpe_method_e_1p_a: 341.0
+    xlpe_method_e_3p_a: 298.0
+    xlpe_method_f_1p_a: 366.0
+    xlpe_method_f_3p_a: 328.0
     mv_per_a_per_m_1p: 0.49
     mv_per_a_per_m_3p: 0.43
     r20_mohm_per_m: 0.193
+    x_mohm_per_m: 0.076
   - size_mm2: 120.0
     default_cpc_mm2: 70.0
+    method_a_1p_a: 210.0
+    method_a_3p_a: 188.0
     method_b_1p_a: 269.0
     method_b_3p_a: 239.0
     method_c_1p_a: 299.0
     method_c_3p_a: 266.0
+    method_d_1p_a: 240.0
+    method_d_3p_a: 203.0
+    method_e_1p_a: 328.0
+    method_e_3p_a: 276.0
+    method_f_1p_a: 349.0
+    method_f_3p_a: 308.0
+    xlpe_method_a_1p_a: 269.0
+    xlpe_method_a_3p_a: 239.0
     xlpe_method_b_1p_a: 346.0
     xlpe_method_b_3p_a: 306.0
     xlpe_method_c_1p_a: 385.0
     xlpe_method_c_3p_a: 343.0
+    xlpe_method_d_1p_a: 287.0
+    xlpe_method_d_3p_a: 240.0
+    xlpe_method_e_1p_a: 396.0
+    xlpe_method_e_3p_a: 346.0
+    xlpe_method_f_1p_a: 425.0
+    xlpe_method_f_3p_a: 383.0
     mv_per_a_per_m_1p: 0.41
     mv_per_a_per_m_3p: 0.36
     r20_mohm_per_m: 0.153
+    x_mohm_per_m: 0.075
   - size_mm2: 150.0
     default_cpc_mm2: 70.0
+    method_a_1p_a: 240.0
+    method_a_3p_a: 216.0
     method_b_1p_a: 300.0
     method_b_3p_a: 268.0
     method_c_1p_a: 344.0
     method_c_3p_a: 306.0
+    method_d_1p_a: 271.0
+    method_d_3p_a: 230.0
+    method_e_1p_a: 379.0
+    method_e_3p_a: 319.0
+    method_f_1p_a: 404.0
+    method_f_3p_a: 356.0
+    xlpe_method_a_1p_a: 309.0
+    xlpe_method_a_3p_a: 273.0
     xlpe_method_b_1p_a: 395.0
     xlpe_method_b_3p_a: 350.0
     xlpe_method_c_1p_a: 441.0
     xlpe_method_c_3p_a: 395.0
+    xlpe_method_d_1p_a: 324.0
+    xlpe_method_d_3p_a: 271.0
+    xlpe_method_e_1p_a: 456.0
+    xlpe_method_e_3p_a: 399.0
+    xlpe_method_f_1p_a: 491.0
+    xlpe_method_f_3p_a: 444.0
     mv_per_a_per_m_1p: 0.35
     mv_per_a_per_m_3p: 0.30
     r20_mohm_per_m: 0.124
+    x_mohm_per_m: 0.074
   - size_mm2: 185.0
     default_cpc_mm2: 95.0
+    method_a_1p_a: 273.0
+    method_a_3p_a: 245.0
     method_b_1p_a: 341.0
     method_b_3p_a: 304.0
     method_c_1p_a: 392.0
     method_c_3p_a: 349.0
+    method_d_1p_a: 304.0
+    method_d_3p_a: 258.0
+    method_e_1p_a: 436.0
+    method_e_3p_a: 364.0
+    method_f_1p_a: 463.0
+    method_f_3p_a: 409.0
+    xlpe_method_a_1p_a: 351.0
+    xlpe_method_a_3p_a: 310.0
     xlpe_method_b_1p_a: 450.0
     xlpe_method_b_3p_a: 398.0
     xlpe_method_c_1p_a: 502.0
     xlpe_method_c_3p_a: 450.0
+    xlpe_method_d_1p_a: 364.0
+    xlpe_method_d_3p_a: 304.0
+    xlpe_method_e_1p_a: 521.0
+    xlpe_method_e_3p_a: 456.0
+    xlpe_method_f_1p_a: 562.0
+    xlpe_method_f_3p_a: 510.0
     mv_per_a_per_m_1p: 0.31
     mv_per_a_per_m_3p: 0.27
     r20_mohm_per_m: 0.0991
+    x_mohm_per_m: 0.073
   - size_mm2: 240.0
     default_cpc_mm2: 120.0
+    method_a_1p_a: 321.0
+    method_a_3p_a: 286.0
     method_b_1p_a: 400.0
     method_b_3p_a: 356.0
     method_c_1p_a: 461.0
     method_c_3p_a: 410.0
+    method_d_1p_a: 351.0
+    method_d_3p_a: 297.0
+    method_e_1p_a: 515.0
+    method_e_3p_a: 430.0
+    method_f_1p_a: 549.0
+    method_f_3p_a: 485.0
+    xlpe_method_a_1p_a: 412.0
+    xlpe_method_a_3p_a: 364.0
     xlpe_method_b_1p_a: 528.0
     xlpe_method_b_3p_a: 468.0
     xlpe_method_c_1p_a: 590.0
     xlpe_method_c_3p_a: 530.0
+    xlpe_method_d_1p_a: 419.0
+    xlpe_method_d_3p_a: 351.0
+    xlpe_method_e_1p_a: 615.0
+    xlpe_method_e_3p_a: 538.0
+    xlpe_method_f_1p_a: 664.0
+    xlpe_method_f_3p_a: 607.0
     mv_per_a_per_m_1p: 0.27
     mv_per_a_per_m_3p: 0.24
     r20_mohm_per_m: 0.0754
+    x_mohm_per_m: 0.072
+
+# BS 7671 Tables 4J4A & 4J4B: Aluminium 90°C XLPE/SWA armoured cables (>= 16 mm² per Table 52.3)
+aluminium_cables:
+  - size_mm2: 16.0
+    default_cpc_mm2: 16.0
+    method_a_1p_a: 60.0
+    method_a_3p_a: 54.0
+    method_b_1p_a: 74.0
+    method_b_3p_a: 66.0
+    method_c_1p_a: 84.0
+    method_c_3p_a: 74.0
+    method_d_1p_a: 74.0
+    method_d_3p_a: 62.0
+    method_e_1p_a: 89.0
+    method_e_3p_a: 77.0
+    method_f_1p_a: 90.0
+    method_f_3p_a: 79.0
+    xlpe_method_a_1p_a: 60.0
+    xlpe_method_a_3p_a: 54.0
+    xlpe_method_b_1p_a: 74.0
+    xlpe_method_b_3p_a: 66.0
+    xlpe_method_c_1p_a: 84.0
+    xlpe_method_c_3p_a: 74.0
+    xlpe_method_d_1p_a: 74.0
+    xlpe_method_d_3p_a: 62.0
+    xlpe_method_e_1p_a: 89.0
+    xlpe_method_e_3p_a: 77.0
+    xlpe_method_f_1p_a: 90.0
+    xlpe_method_f_3p_a: 79.0
+    mv_per_a_per_m_1p: 4.8
+    mv_per_a_per_m_3p: 4.2
+    r20_mohm_per_m: 1.91
+    x_mohm_per_m: 0.095
+  - size_mm2: 25.0
+    default_cpc_mm2: 25.0
+    method_a_1p_a: 78.0
+    method_a_3p_a: 70.0
+    method_b_1p_a: 96.0
+    method_b_3p_a: 86.0
+    method_c_1p_a: 112.0
+    method_c_3p_a: 98.0
+    method_d_1p_a: 95.0
+    method_d_3p_a: 79.0
+    method_e_1p_a: 118.0
+    method_e_3p_a: 102.0
+    method_f_1p_a: 121.0
+    method_f_3p_a: 105.0
+    xlpe_method_a_1p_a: 78.0
+    xlpe_method_a_3p_a: 70.0
+    xlpe_method_b_1p_a: 96.0
+    xlpe_method_b_3p_a: 86.0
+    xlpe_method_c_1p_a: 112.0
+    xlpe_method_c_3p_a: 98.0
+    xlpe_method_d_1p_a: 95.0
+    xlpe_method_d_3p_a: 79.0
+    xlpe_method_e_1p_a: 118.0
+    xlpe_method_e_3p_a: 102.0
+    xlpe_method_f_1p_a: 121.0
+    xlpe_method_f_3p_a: 105.0
+    mv_per_a_per_m_1p: 3.1
+    mv_per_a_per_m_3p: 2.7
+    r20_mohm_per_m: 1.20
+    x_mohm_per_m: 0.085
+  - size_mm2: 35.0
+    default_cpc_mm2: 25.0
+    method_a_1p_a: 96.0
+    method_a_3p_a: 86.0
+    method_b_1p_a: 119.0
+    method_b_3p_a: 106.0
+    method_c_1p_a: 138.0
+    method_c_3p_a: 120.0
+    method_d_1p_a: 114.0
+    method_d_3p_a: 96.0
+    method_e_1p_a: 145.0
+    method_e_3p_a: 126.0
+    method_f_1p_a: 150.0
+    method_f_3p_a: 131.0
+    xlpe_method_a_1p_a: 96.0
+    xlpe_method_a_3p_a: 86.0
+    xlpe_method_b_1p_a: 119.0
+    xlpe_method_b_3p_a: 106.0
+    xlpe_method_c_1p_a: 138.0
+    xlpe_method_c_3p_a: 120.0
+    xlpe_method_d_1p_a: 114.0
+    xlpe_method_d_3p_a: 96.0
+    xlpe_method_e_1p_a: 145.0
+    xlpe_method_e_3p_a: 126.0
+    xlpe_method_f_1p_a: 150.0
+    xlpe_method_f_3p_a: 131.0
+    mv_per_a_per_m_1p: 2.2
+    mv_per_a_per_m_3p: 1.9
+    r20_mohm_per_m: 0.868
+    x_mohm_per_m: 0.082
+  - size_mm2: 50.0
+    default_cpc_mm2: 25.0
+    method_a_1p_a: 117.0
+    method_a_3p_a: 104.0
+    method_b_1p_a: 145.0
+    method_b_3p_a: 129.0
+    method_c_1p_a: 169.0
+    method_c_3p_a: 147.0
+    method_d_1p_a: 135.0
+    method_d_3p_a: 113.0
+    method_e_1p_a: 176.0
+    method_e_3p_a: 153.0
+    method_f_1p_a: 184.0
+    method_f_3p_a: 160.0
+    xlpe_method_a_1p_a: 117.0
+    xlpe_method_a_3p_a: 104.0
+    xlpe_method_b_1p_a: 145.0
+    xlpe_method_b_3p_a: 129.0
+    xlpe_method_c_1p_a: 169.0
+    xlpe_method_c_3p_a: 147.0
+    xlpe_method_d_1p_a: 135.0
+    xlpe_method_d_3p_a: 113.0
+    xlpe_method_e_1p_a: 176.0
+    xlpe_method_e_3p_a: 153.0
+    xlpe_method_f_1p_a: 184.0
+    xlpe_method_f_3p_a: 160.0
+    mv_per_a_per_m_1p: 1.65
+    mv_per_a_per_m_3p: 1.45
+    r20_mohm_per_m: 0.641
+    x_mohm_per_m: 0.080
+  - size_mm2: 70.0
+    default_cpc_mm2: 35.0
+    method_a_1p_a: 149.0
+    method_a_3p_a: 133.0
+    method_b_1p_a: 186.0
+    method_b_3p_a: 165.0
+    method_c_1p_a: 215.0
+    method_c_3p_a: 187.0
+    method_d_1p_a: 166.0
+    method_d_3p_a: 139.0
+    method_e_1p_a: 224.0
+    method_e_3p_a: 195.0
+    method_f_1p_a: 237.0
+    method_f_3p_a: 206.0
+    xlpe_method_a_1p_a: 149.0
+    xlpe_method_a_3p_a: 133.0
+    xlpe_method_b_1p_a: 186.0
+    xlpe_method_b_3p_a: 165.0
+    xlpe_method_c_1p_a: 215.0
+    xlpe_method_c_3p_a: 187.0
+    xlpe_method_d_1p_a: 166.0
+    xlpe_method_d_3p_a: 139.0
+    xlpe_method_e_1p_a: 224.0
+    xlpe_method_e_3p_a: 195.0
+    xlpe_method_f_1p_a: 237.0
+    xlpe_method_f_3p_a: 206.0
+    mv_per_a_per_m_1p: 1.15
+    mv_per_a_per_m_3p: 1.00
+    r20_mohm_per_m: 0.443
+    x_mohm_per_m: 0.078
+  - size_mm2: 95.0
+    default_cpc_mm2: 50.0
+    method_a_1p_a: 180.0
+    method_a_3p_a: 160.0
+    method_b_1p_a: 226.0
+    method_b_3p_a: 201.0
+    method_c_1p_a: 261.0
+    method_c_3p_a: 227.0
+    method_d_1p_a: 198.0
+    method_d_3p_a: 165.0
+    method_e_1p_a: 271.0
+    method_e_3p_a: 236.0
+    method_f_1p_a: 289.0
+    method_f_3p_a: 253.0
+    xlpe_method_a_1p_a: 180.0
+    xlpe_method_a_3p_a: 160.0
+    xlpe_method_b_1p_a: 226.0
+    xlpe_method_b_3p_a: 201.0
+    xlpe_method_c_1p_a: 261.0
+    xlpe_method_c_3p_a: 227.0
+    xlpe_method_d_1p_a: 198.0
+    xlpe_method_d_3p_a: 165.0
+    xlpe_method_e_1p_a: 271.0
+    xlpe_method_e_3p_a: 236.0
+    xlpe_method_f_1p_a: 289.0
+    xlpe_method_f_3p_a: 253.0
+    mv_per_a_per_m_1p: 0.85
+    mv_per_a_per_m_3p: 0.74
+    r20_mohm_per_m: 0.320
+    x_mohm_per_m: 0.076
+  - size_mm2: 120.0
+    default_cpc_mm2: 70.0
+    method_a_1p_a: 208.0
+    method_a_3p_a: 185.0
+    method_b_1p_a: 263.0
+    method_b_3p_a: 233.0
+    method_c_1p_a: 303.0
+    method_c_3p_a: 263.0
+    method_d_1p_a: 225.0
+    method_d_3p_a: 188.0
+    method_e_1p_a: 314.0
+    method_e_3p_a: 274.0
+    method_f_1p_a: 336.0
+    method_f_3p_a: 296.0
+    xlpe_method_a_1p_a: 208.0
+    xlpe_method_a_3p_a: 185.0
+    xlpe_method_b_1p_a: 263.0
+    xlpe_method_b_3p_a: 233.0
+    xlpe_method_c_1p_a: 303.0
+    xlpe_method_c_3p_a: 263.0
+    xlpe_method_d_1p_a: 225.0
+    xlpe_method_d_3p_a: 188.0
+    xlpe_method_e_1p_a: 314.0
+    xlpe_method_e_3p_a: 274.0
+    xlpe_method_f_1p_a: 336.0
+    xlpe_method_f_3p_a: 296.0
+    mv_per_a_per_m_1p: 0.68
+    mv_per_a_per_m_3p: 0.59
+    r20_mohm_per_m: 0.253
+    x_mohm_per_m: 0.075
+  - size_mm2: 150.0
+    default_cpc_mm2: 70.0
+    method_a_1p_a: 239.0
+    method_a_3p_a: 213.0
+    method_b_1p_a: 301.0
+    method_b_3p_a: 267.0
+    method_c_1p_a: 348.0
+    method_c_3p_a: 302.0
+    method_d_1p_a: 254.0
+    method_d_3p_a: 212.0
+    method_e_1p_a: 361.0
+    method_e_3p_a: 315.0
+    method_f_1p_a: 389.0
+    method_f_3p_a: 343.0
+    xlpe_method_a_1p_a: 239.0
+    xlpe_method_a_3p_a: 213.0
+    xlpe_method_b_1p_a: 301.0
+    xlpe_method_b_3p_a: 267.0
+    xlpe_method_c_1p_a: 348.0
+    xlpe_method_c_3p_a: 302.0
+    xlpe_method_d_1p_a: 254.0
+    xlpe_method_d_3p_a: 212.0
+    xlpe_method_e_1p_a: 361.0
+    xlpe_method_e_3p_a: 315.0
+    xlpe_method_f_1p_a: 389.0
+    xlpe_method_f_3p_a: 343.0
+    mv_per_a_per_m_1p: 0.57
+    mv_per_a_per_m_3p: 0.49
+    r20_mohm_per_m: 0.206
+    x_mohm_per_m: 0.074
+  - size_mm2: 185.0
+    default_cpc_mm2: 95.0
+    method_a_1p_a: 273.0
+    method_a_3p_a: 243.0
+    method_b_1p_a: 344.0
+    method_b_3p_a: 305.0
+    method_c_1p_a: 398.0
+    method_c_3p_a: 345.0
+    method_d_1p_a: 286.0
+    method_d_3p_a: 239.0
+    method_e_1p_a: 412.0
+    method_e_3p_a: 359.0
+    method_f_1p_a: 446.0
+    method_f_3p_a: 394.0
+    xlpe_method_a_1p_a: 273.0
+    xlpe_method_a_3p_a: 243.0
+    xlpe_method_b_1p_a: 344.0
+    xlpe_method_b_3p_a: 305.0
+    xlpe_method_c_1p_a: 398.0
+    xlpe_method_c_3p_a: 345.0
+    xlpe_method_d_1p_a: 286.0
+    xlpe_method_d_3p_a: 239.0
+    xlpe_method_e_1p_a: 412.0
+    xlpe_method_e_3p_a: 359.0
+    xlpe_method_f_1p_a: 446.0
+    xlpe_method_f_3p_a: 394.0
+    mv_per_a_per_m_1p: 0.47
+    mv_per_a_per_m_3p: 0.41
+    r20_mohm_per_m: 0.164
+    x_mohm_per_m: 0.073
+  - size_mm2: 240.0
+    default_cpc_mm2: 120.0
+    method_a_1p_a: 321.0
+    method_a_3p_a: 286.0
+    method_b_1p_a: 405.0
+    method_b_3p_a: 360.0
+    method_c_1p_a: 468.0
+    method_c_3p_a: 406.0
+    method_d_1p_a: 329.0
+    method_d_3p_a: 275.0
+    method_e_1p_a: 484.0
+    method_e_3p_a: 422.0
+    method_f_1p_a: 527.0
+    method_f_3p_a: 468.0
+    xlpe_method_a_1p_a: 321.0
+    xlpe_method_a_3p_a: 286.0
+    xlpe_method_b_1p_a: 405.0
+    xlpe_method_b_3p_a: 360.0
+    xlpe_method_c_1p_a: 468.0
+    xlpe_method_c_3p_a: 406.0
+    xlpe_method_d_1p_a: 329.0
+    xlpe_method_d_3p_a: 275.0
+    xlpe_method_e_1p_a: 484.0
+    xlpe_method_e_3p_a: 422.0
+    xlpe_method_f_1p_a: 527.0
+    xlpe_method_f_3p_a: 468.0
+    mv_per_a_per_m_1p: 0.39
+    mv_per_a_per_m_3p: 0.34
+    r20_mohm_per_m: 0.125
+    x_mohm_per_m: 0.072
 
 # Supplementary resistance values for smaller CPC conductors (mΩ/m at 20°C)
 extra_cpc_r20_mohm_per_m:
@@ -212,6 +778,37 @@ ca_ambient:
     60: 0.71
     65: 0.65
     70: 0.58
+
+# BS 7671 Table 4B2: Rating factors for ambient ground temperature (Method D, reference 20°C)
+ca_ground:
+  pvc_70c:
+    10: 1.10
+    15: 1.05
+    20: 1.00
+    25: 0.95
+    30: 0.89
+    35: 0.84
+    40: 0.77
+    45: 0.71
+  xlpe_90c:
+    10: 1.07
+    15: 1.04
+    20: 1.00
+    25: 0.96
+    30: 0.93
+    35: 0.89
+    40: 0.85
+    45: 0.80
+
+# BS 7671 Table 4B3: Rating factors for soil thermal resistivity (Method D, ref 2.5 K·m/W)
+cs_soil_resistivity:
+  0.5: 1.28
+  0.7: 1.20
+  1.0: 1.18
+  1.5: 1.10
+  2.0: 1.05
+  2.5: 1.00
+  3.0: 0.90
 
 # BS 7671 Table 4C1 (Item 1): Rating factors for grouping of circuits/multicore cables
 cg_grouping:

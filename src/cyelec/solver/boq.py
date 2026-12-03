@@ -70,19 +70,30 @@ def _add_boq_cables_and_containment(
     design: ElectricalDesignResult,
     rates: CyprusBoqRates,
 ) -> None:
-    """Append BOQ Sections 1-2: copper cables, PVC conduits & galvanized cable tray."""
-    cable_m: dict[tuple[float, bool, bool], float] = defaultdict(float)
+    """Append BOQ Sections 1-2: Cu/Al/FP-CWZ cables, PVC/HDPE conduits & galvanized cable tray."""
+    cable_m: dict[tuple[float, bool, bool, str, str], float] = defaultdict(float)
     conduit_20_m = 0.0
     conduit_25_m = 0.0
     conduit_32_m = 0.0
+    conduit_hdpe_m = 0.0
     cable_tray_m = 0.0
 
     for circ in design.circuits:
         s = circ.spec
-        is_swa = is_armoured_swa_circuit(s.category, s.description, circ.cable_mm2)
-        key = (circ.cable_mm2, s.is_three_phase, is_swa)
-        cable_m[key] += s.length_m * rates.wastage_factor
-        if circ.recommended_containment == "20mm PVC":
+        is_swa = is_armoured_swa_circuit(s.category, s.description, circ.cable_mm2) or (
+            circ.conductor_material == "aluminium"
+        )
+        key = (
+            circ.cable_mm2,
+            s.is_three_phase,
+            is_swa,
+            circ.conductor_material,
+            circ.insulation_type,
+        )
+        cable_m[key] += s.length_m * max(1, circ.parallel_runs) * rates.wastage_factor
+        if "HDPE" in circ.recommended_containment:
+            conduit_hdpe_m += s.length_m * max(1, circ.parallel_runs)
+        elif circ.recommended_containment == "20mm PVC":
             conduit_20_m += s.length_m
         elif circ.recommended_containment == "25mm PVC":
             conduit_25_m += s.length_m
@@ -92,21 +103,48 @@ def _add_boq_cables_and_containment(
             cable_tray_m += s.length_m
 
     for sm in design.sub_mains:
-        is_swa_sm = sm.cable_mm2 >= 16.0
-        key = (sm.cable_mm2, sm.is_three_phase, is_swa_sm)
-        cable_m[key] += sm.length_m * rates.wastage_factor
-        if sm.cable_mm2 >= 25.0 or (sm.is_three_phase and sm.cable_mm2 >= 16.0):
+        is_swa_sm = sm.cable_mm2 >= 16.0 or sm.conductor_material == "aluminium"
+        key = (
+            sm.cable_mm2,
+            sm.is_three_phase,
+            is_swa_sm,
+            sm.conductor_material,
+            sm.insulation_type,
+        )
+        cable_m[key] += sm.length_m * max(1, sm.parallel_runs) * rates.wastage_factor
+        if sm.installation_method == "D":
+            conduit_hdpe_m += sm.length_m * max(1, sm.parallel_runs)
+        elif (
+            sm.installation_method in ("E", "F")
+            or sm.cable_mm2 >= 25.0
+            or (sm.is_three_phase and sm.cable_mm2 >= 16.0)
+            or sm.parallel_runs > 1
+        ):
             cable_tray_m += sm.length_m
         else:
             conduit_25_m += sm.length_m
 
-    for (size_mm2, is_3p, is_swa), length_m in sorted(cable_m.items()):
+    for (size_mm2, is_3p, is_swa, material, ins_type), length_m in sorted(cable_m.items()):
         base_rate = rates.get_cable_rate(size_mm2)
+        if material == "aluminium":
+            base_rate = round(base_rate * 0.62, 2)
+        elif ins_type == "fp_cwz":
+            base_rate = round(base_rate * 1.45, 2)
         unit_rate = round(base_rate * rates.three_phase_cable_multiplier, 2) if is_3p else base_rate
         cores = "5-core (3P+N+PE)" if is_3p else "3-core (L+N+PE)"
         cores_el = "5-αγωγο (3Φ+N+PE)" if is_3p else "3-αγωγο (L+N+PE)"
-        insul_en = "Cu XLPE/SWA Cable" if is_swa else "Cu PVC Cable (H07V-U)"
-        insul_el = "Καλώδιο Χαλκού XLPE/SWA" if is_swa else "Καλώδιο Χαλκού PVC (H07V-U)"
+        if material == "aluminium":
+            insul_en = "Al XLPE/SWA Armoured Cable"
+            insul_el = "Καλώδιο Αλουμινίου XLPE/SWA"
+        elif ins_type == "fp_cwz":
+            insul_en = "BS 6387 CWZ Fire-Resistant Cu Cable (FP200)"
+            insul_el = "Πυράντοχο Καλώδιο Χαλκού BS 6387 CWZ (FP200)"
+        elif is_swa:
+            insul_en = "Cu XLPE/SWA Cable"
+            insul_el = "Καλώδιο Χαλκού XLPE/SWA"
+        else:
+            insul_en = "Cu PVC Cable (H07V-U)"
+            insul_el = "Καλώδιο Χαλκού PVC (H07V-U)"
         _add(
             "Cables",
             f"{insul_en} {size_mm2:g} mm² {cores}, incl. 10% termination wastage",
@@ -117,7 +155,7 @@ def _add_boq_cables_and_containment(
         )
 
     # ------------------------------------------------------------------
-    # 2. PVC Conduits & Galvanized Cable Tray (BS 7671 45% fill sizing)
+    # 2. PVC Conduits, Buried HDPE Ducts & Galvanized Cable Tray (BS 7671 45% fill sizing)
     # ------------------------------------------------------------------
     _add(
         "Conduits",
@@ -143,6 +181,15 @@ def _add_boq_cables_and_containment(
         conduit_32_m,
         rates.conduit_eur_per_m.get("32mm", 5.40),
     )
+    if conduit_hdpe_m > 0.0:
+        _add(
+            "Conduits",
+            "Underground Corrugated HDPE Duct (Ø63–110 mm, Method D) incl. warning tape & sand bed",
+            "Υπόγειος Διπλού Τοιχώματος Σωλήνας HDPE (Ø63–110 mm, Μέθοδος D) με ταινία σήμανσης",
+            "m",
+            conduit_hdpe_m,
+            rates.conduit_eur_per_m.get("hdpe_duct", 11.50),
+        )
     _add(
         "Conduits",
         "Perforated Galvanized Steel Cable Tray (150–300 mm) for heavy feeders/sub-mains",

@@ -48,6 +48,7 @@ from cyelec.render.text_fit import (
 
 _ROLE_META: dict[str, tuple[str, str]] = {
     "main": ("e204_role_main", "#1b365d"),
+    "meter_bank": ("e204_role_meter_bank", "#0f4c81"),
     "secondary_floor": ("e204_role_floor", "#3730a3"),
     "secondary_pool": ("e204_role_pool", "#0f766e"),
     "secondary_eps": ("e204_role_eps", "#b45309"),
@@ -154,15 +155,20 @@ def _compute_board_card_layout(
     """Pre-compute collision-free E-204 board card layout with full unwrapped text."""
     role_key, role_col = _ROLE_META.get(brd.board_role, ("e204_role_main", "#1b365d"))
     role_lbl = t(role_key, lang)
-    parent_txt = (
-        t_pair(
+    if brd.eac_meter_id:
+        parent_txt = t_pair(
+            f"Direct from EAC Meter {brd.eac_meter_id} ({brd.parent_board_id or 'EAC-MB'})",
+            f"Απευθείας από Μετρητή ΑΗΚ {brd.eac_meter_id} ({brd.parent_board_id or 'EAC-MB'})",
+            lang,
+        )
+    elif brd.parent_board_id:
+        parent_txt = t_pair(
             f"Fed from {brd.parent_board_id}",
             f"Τροφοδοσία από {brd.parent_board_id}",
             lang,
         )
-        if brd.parent_board_id
-        else t_pair("EAC Service Origin", "Αφετηρία Παροχής ΑΗΚ", lang)
-    )
+    else:
+        parent_txt = t_pair("EAC Service Origin", "Αφετηρία Παροχής ΑΗΚ", lang)
     r1 = (
         f"{brd.total_modules_used}/{brd.total_modules_capacity}M "
         f"({brd.spare_pct:.0f}% {t_pair('spare', 'εφεδρ.', lang)})"
@@ -544,9 +550,11 @@ def render_board_designs_svg(
     left_x, left_w = 24.0, 590.0
     right_x, right_w = 630.0, 586.0
 
-    main_cnt = sum(1 for bd in all_boards if bd.board_role == "main")
+    main_cnt = sum(1 for bd in all_boards if bd.board_role in ("main", "meter_bank"))
     sec_cnt = len(all_boards) - main_cnt
-    sec_names = ", ".join(bd.board_id for bd in all_boards if bd.board_role != "main") or t_pair(
+    sec_names = ", ".join(
+        bd.board_id for bd in all_boards if bd.board_role not in ("main", "meter_bank")
+    ) or t_pair(
         "None needed", "Δεν απαιτούνται", lang
     )
 

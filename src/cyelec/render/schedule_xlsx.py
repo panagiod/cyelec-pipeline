@@ -43,11 +43,16 @@ def _compute_circuit_r2_ohm(
     r1_plus_r2_ohm: float,
     cable_mm2: float,
     cpc_mm2: float,
+    material: str = "copper",
 ) -> float:
     """Derive CPC conductor resistance R2 (Ohm) matching bs7671.py Reg 411.5.3 exactly."""
     cables_std = load_standards().cables
-    r1_20 = cables_std.get_r20_mohm_per_m(cable_mm2)
-    r2_20 = cables_std.get_r20_mohm_per_m(cpc_mm2)
+    if material == "aluminium":
+        r1_20 = cables_std.get_r20_mohm_per_m(cable_mm2, "aluminium")
+        r2_20 = cables_std.get_r20_mohm_per_m(cpc_mm2, "aluminium")
+    else:
+        r1_20 = cables_std.get_r20_mohm_per_m(cable_mm2, "copper")
+        r2_20 = cables_std.get_r20_mohm_per_m(cpc_mm2, "copper")
     denom = r1_20 + r2_20
     if denom <= 0.0:
         return 0.0

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from typing import Literal
 
 from cyelec.models.building import SubBoardSpec
 from cyelec.models.electrical import (
@@ -16,8 +15,8 @@ from cyelec.models.electrical import (
     SolvedCircuit,
     SolvedSubMain,
 )
-from cyelec.solver.bs7671 import tabulated_current
-from cyelec.standards_loader import CableEntry, StandardsBundle
+from cyelec.solver.bs7671 import format_cable_spec_label, tabulated_current
+from cyelec.standards_loader import CableEntry, InsulationType, StandardsBundle
 
 _SUBMAIN_STANDARD_RATINGS_A: tuple[int, ...] = (
     16,
@@ -55,12 +54,14 @@ def _submain_cpc_mm2(phase_mm2: float, entry: CableEntry) -> float:
     return entry.default_cpc_mm2
 
 
-def _tabulated_current(entry: CableEntry, sub_board: SubBoardSpec, *, use_xlpe: bool) -> float:
+def _tabulated_current(
+    entry: CableEntry, sub_board: SubBoardSpec, *, insulation: InsulationType
+) -> float:
     return tabulated_current(
         entry,
         sub_board.installation_method,
         sub_board.is_three_phase,
-        "xlpe_90c" if use_xlpe else "pvc_70c",
+        insulation,
     )
 
 
@@ -74,7 +75,7 @@ def solve_submain(
     target_submain_vd_pct: float = 1.0,
     origin_ipf_ka: float = 10.0,
 ) -> SolvedSubMain:
-    """Size and verify a BS 7671 sub-main feeder from MDB to a floor sub-distribution board."""
+    """Size and verify a BS 7671 sub-main feeder (Cu/Al, Methods A–F, parallel runs)."""
     cables_std = standards.cables
     devices_std = standards.devices
     eac_std = standards.eac_rules
@@ -145,67 +146,130 @@ def solve_submain(
     rcd_idn_ma: int | None = 100 if rcd_selective_type_s else None
     poles = "4P" if sub_board.is_three_phase else "2P"
     breaker_kind = "MCCB" if use_mccb else f"Type {curve.value} MCB/MCCB"
+    meter_suffix = (
+        f" [EAC Meter {sub_board.eac_meter_id}]"
+        if (sub_board.independent_eac_meter and sub_board.eac_meter_id)
+        else ""
+    )
     if rcd_selective_type_s:
         device_label = (
-            f"{breaker_in_a}A {poles} {breaker_kind} + {rcd_idn_ma}mA Type S Selective RCD"
+            f"{breaker_in_a}A {poles} {breaker_kind} + "
+            f"{rcd_idn_ma}mA Type S Selective RCD{meter_suffix}"
         )
     else:
-        device_label = f"{breaker_in_a}A {poles} {breaker_kind}"
+        device_label = f"{breaker_in_a}A {poles} {breaker_kind}{meter_suffix}"
 
-    insulation: Literal["pvc_70c", "xlpe_90c"] = "xlpe_90c" if use_mccb else "pvc_70c"
-    ca = cables_std.get_ca(sub_board.ambient_temp_c, insulation)
-    cg = 1.0
+    material = sub_board.conductor_material
+    insulation: InsulationType = (
+        sub_board.insulation_type
+        if sub_board.insulation_type is not None
+        else (
+            "xlpe_90c"
+            if (use_mccb or material == "aluminium" or sub_board.installation_method == "D")
+            else "pvc_70c"
+        )
+    )
+    is_xlpe = insulation == "xlpe_90c"
+    if sub_board.installation_method == "D":
+        g_temp = (
+            sub_board.ground_temp_c
+            if sub_board.ground_temp_c is not None
+            else (25 if sub_board.ambient_temp_c == 40 else min(sub_board.ambient_temp_c, 45))
+        )
+        ca = cables_std.get_ca_ground(g_temp, insulation)
+        cs = cables_std.get_cs(sub_board.soil_thermal_resistivity_k_m_w)
+    else:
+        ca = cables_std.get_ca(sub_board.ambient_temp_c, insulation)
+        cs = 1.0
     ci = 1.0
-    eff_derating = ca * cg * ci
     temp_mult = (
         cables_std.constants.temp_resistance_multiplier_90c
-        if use_mccb
+        if is_xlpe
         else cables_std.constants.temp_resistance_multiplier_70c
     )
 
-    candidates = [c for c in cables_std.sorted_cables() if c.size_mm2 >= 6.0]
+    min_size = 16.0 if material == "aluminium" else 6.0
+    candidates = [c for c in cables_std.sorted_cables(material) if c.size_mm2 >= min_size - 1e-9]
+    run_options = (
+        [sub_board.parallel_runs] if sub_board.parallel_runs is not None else [1, 2, 3, 4]
+    )
+
     chosen: CableEntry | None = None
-    best_eval: tuple[float, float, bool, float, float, float, float, bool] | None = None
+    best_eval: tuple[int, float, float, float, bool, float, float, float, float, bool] | None = None
+    found = False
 
-    for entry in candidates:
-        it_a = _tabulated_current(entry, sub_board, use_xlpe=use_mccb)
-        iz_a = it_a * eff_derating
-        thermal_ok = iz_a >= breaker_in_a - 1e-9
-
-        mv_a_m = entry.mv_per_a_per_m_3p if sub_board.is_three_phase else entry.mv_per_a_per_m_1p
-        vd_v = (mv_a_m * ib_a * sub_board.submain_length_m) / 1000.0
-        vd_pct = (vd_v / v_nom) * 100.0
-        vd_ok = vd_pct <= target_submain_vd_pct + 1e-9
-
-        cpc_mm2 = _submain_cpc_mm2(entry.size_mm2, entry)
-        r1 = entry.r20_mohm_per_m
-        r2 = cables_std.get_r20_mohm_per_m(cpc_mm2)
-        r1_r2 = ((r1 + r2) * sub_board.submain_length_m / 1000.0) * temp_mult
-        r2_ohm = (r2 * sub_board.submain_length_m / 1000.0) * temp_mult
-        zs_ohm = resolved_ze_ra + r1_r2
-
-        if earthing_system == EarthingSystem.TT:
-            if rcd_idn_ma is None:
-                raise RuntimeError("TT sub-main requires a non-null selective RCD rating.")
-            touch_v = (resolved_ze_ra + r2_ohm) * (rcd_idn_ma / 1000.0)
-            ef_ok = touch_v <= eac_std.earthing.tt_touch_voltage_limit_v + 1e-9
+    for n_runs in run_options:
+        cg, _ = cables_std.get_cg(n_runs)
+        eff_derating = ca * cg * ci * cs
+        if n_runs == run_options[0]:
+            run_cands = candidates
         else:
-            ef_ok = zs_ohm <= zs_max_ohm + 1e-9
+            run_cands = [c for c in candidates if c.size_mm2 >= 35.0] or candidates
+        for entry in run_cands:
+            it_a = _tabulated_current(entry, sub_board, insulation=insulation)
+            iz_a = it_a * eff_derating * n_runs
+            thermal_ok = iz_a >= breaker_in_a - 1e-9
 
-        best_eval = (it_a, iz_a, thermal_ok, vd_v, vd_pct, r1_r2, zs_ohm, ef_ok)
-        chosen = entry
-        if thermal_ok and vd_ok and ef_ok:
+            mv_a_m = (
+                entry.mv_per_a_per_m_3p if sub_board.is_three_phase else entry.mv_per_a_per_m_1p
+            ) / float(n_runs)
+            vd_v = (mv_a_m * ib_a * sub_board.submain_length_m) / 1000.0
+            vd_pct = (vd_v / v_nom) * 100.0
+            vd_ok = vd_pct <= target_submain_vd_pct + 1e-9
+
+            cpc_mm2 = _submain_cpc_mm2(entry.size_mm2, entry)
+            r1 = entry.r20_mohm_per_m / float(n_runs)
+            r2 = cables_std.get_r20_mohm_per_m(cpc_mm2, material) / float(n_runs)
+            r1_r2 = ((r1 + r2) * sub_board.submain_length_m / 1000.0) * temp_mult
+            r2_ohm = (r2 * sub_board.submain_length_m / 1000.0) * temp_mult
+            zs_ohm = resolved_ze_ra + r1_r2
+
+            if earthing_system == EarthingSystem.TT:
+                if rcd_idn_ma is None:
+                    raise RuntimeError("TT sub-main requires a non-null selective RCD rating.")
+                touch_v = (resolved_ze_ra + r2_ohm) * (rcd_idn_ma / 1000.0)
+                ef_ok = touch_v <= eac_std.earthing.tt_touch_voltage_limit_v + 1e-9
+            else:
+                ef_ok = zs_ohm <= zs_max_ohm + 1e-9
+
+            best_eval = (n_runs, cg, it_a, iz_a, thermal_ok, vd_v, vd_pct, r1_r2, zs_ohm, ef_ok)
+            chosen = entry
+            if thermal_ok and vd_ok and ef_ok:
+                found = True
+                break
+        if found:
             break
 
     if chosen is None or best_eval is None:
         raise RuntimeError(f"No sub-main cable candidate evaluated for '{sub_board.board_id}'.")
-    it_a, iz_a, thermal_ok, vd_v, vd_pct, r1_r2, zs_ohm, ef_ok = best_eval
+    parallel_runs, cg, it_a, iz_a, thermal_ok, vd_v, vd_pct, r1_r2, zs_ohm, ef_ok = best_eval
     cpc_mm2 = _submain_cpc_mm2(chosen.size_mm2, chosen)
 
     # Conservative 20°C attenuated downstream prospective short-circuit current Ipf at sub-board
     z_origin_ohm = u0 / max(origin_ipf_ka * 1000.0, 1.0)
-    z_sub_pn_ohm = (2.0 * chosen.r20_mohm_per_m * sub_board.submain_length_m) / 1000.0
+    r_sub_pn_ohm = (
+        2.0 * (chosen.r20_mohm_per_m / float(parallel_runs)) * sub_board.submain_length_m
+    ) / 1000.0
+    x_sub_pn_ohm = (
+        2.0 * (chosen.x_mohm_per_m / float(parallel_runs)) * sub_board.submain_length_m
+    ) / 1000.0
+    z_sub_pn_ohm = math.hypot(r_sub_pn_ohm, x_sub_pn_ohm) if x_sub_pn_ohm > 0 else r_sub_pn_ohm
     downstream_ipf_ka = round(u0 / ((z_origin_ohm + z_sub_pn_ohm) * 1000.0), 2)
+
+    if parallel_runs > 1:
+        flags.append(
+            ReviewFlag(
+                code="SUBMAIN_PARALLEL_FEEDERS",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="BS 7671 Reg 523.7 / Reg 433.4",
+                message=(
+                    f"Sub-main {sub_board.parent_board_id}->{sub_board.board_id} sized as "
+                    f"{parallel_runs}×{chosen.size_mm2:g} mm² {material} parallel feeders "
+                    f"(Iz={iz_a:.1f} A, Cg={cg:.2f}, ΔV={vd_pct:.2f}%)."
+                ),
+            )
+        )
 
     if rcd_selective_type_s:
         if ef_ok:
@@ -247,8 +311,8 @@ def solve_submain(
                 regulation_ref="BS 7671 Appendix 4",
                 message=(
                     f"Sub-main {sub_board.board_id} ({breaker_in_a} A) exceeds max standard "
-                    f"cable table size ({chosen.size_mm2:g} mm², Iz={iz_a:.1f} A); use parallel "
-                    "XLPE/SWA feeders or busbar trunking."
+                    f"cable table size ({parallel_runs}×{chosen.size_mm2:g} mm², Iz={iz_a:.1f} A); "
+                    "use busbar trunking or split distribution feeders."
                 ),
             )
         )
@@ -267,10 +331,21 @@ def solve_submain(
             )
         )
 
+    cable_label = format_cable_spec_label(
+        chosen.size_mm2,
+        cpc_mm2,
+        material=material,
+        insulation_type=insulation,
+        parallel_runs=parallel_runs,
+        is_three_phase=sub_board.is_three_phase,
+    )
+
     return SolvedSubMain(
         board_id=sub_board.board_id,
         parent_board_id=sub_board.parent_board_id,
         floor=sub_board.floor,
+        independent_eac_meter=sub_board.independent_eac_meter,
+        eac_meter_id=sub_board.eac_meter_id,
         circuit_ids=[s.circuit_id for s in board_specs],
         connected_kva=connected_kva,
         diversified_kva=diversified_kva,
@@ -283,11 +358,16 @@ def solve_submain(
         device_label=device_label,
         cable_mm2=chosen.size_mm2,
         cpc_mm2=cpc_mm2,
+        conductor_material=material,
+        insulation_type=insulation,
+        parallel_runs=parallel_runs,
+        cable_spec_label=cable_label,
         length_m=sub_board.submain_length_m,
         installation_method=sub_board.installation_method,
         ca=round(ca, 3),
-        cg=cg,
+        cg=round(cg, 3),
         ci=ci,
+        cs=round(cs, 3),
         it_tabulated_a=round(it_a, 2),
         iz_derated_a=round(iz_a, 2),
         thermal_pass=thermal_ok,

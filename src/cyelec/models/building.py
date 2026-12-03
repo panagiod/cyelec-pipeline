@@ -192,8 +192,15 @@ class SubBoardSpec(BaseModel):
     location_mm: Point2D
     submain_length_m: float = Field(gt=0.0)
     is_three_phase: bool = True
-    installation_method: Literal["B", "C"] = "B"
+    installation_method: Literal["A", "B", "C", "D", "E", "F"] = "B"
+    conductor_material: Literal["copper", "aluminium"] = "copper"
+    insulation_type: Literal["pvc_70c", "xlpe_90c", "fp_cwz"] | None = None
+    parallel_runs: int | None = Field(default=None, ge=1, le=4)
+    soil_thermal_resistivity_k_m_w: float = Field(default=2.5, ge=0.5, le=3.5)
+    ground_temp_c: int | None = Field(default=None, ge=10, le=45)
     ambient_temp_c: int = Field(default=40, ge=10, le=70)
+    independent_eac_meter: bool = False
+    eac_meter_id: str | None = None
 
 
 class FloorUnderlayRef(BaseModel):

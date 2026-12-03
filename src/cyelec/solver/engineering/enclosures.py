@@ -145,7 +145,14 @@ def _build_door_legend(
                 else:
                     rcd_tag = f" / {c.spec.rcd_idn_ma}mA" if c.spec.rcd_protected else ""
                     dev_spec = f"{c.breaker_in_a}A {c.breaker_curve.value} RCBO{rcd_tag}"
-                cable_spec = f"{c.cable_mm2:g}/{c.cpc_mm2:g} mm² Cu"
+                mat_lbl = "Al" if c.conductor_material == "aluminium" else "Cu"
+                ins_lbl = (
+                    " FP200"
+                    if c.insulation_type == "fp_cwz"
+                    else (" XLPE" if c.insulation_type == "xlpe_90c" else "")
+                )
+                run_pfx = f"{c.parallel_runs}×" if c.parallel_runs > 1 else ""
+                cable_spec = f"{run_pfx}{c.cable_mm2:g}/{c.cpc_mm2:g} mm² {mat_lbl}{ins_lbl}"
                 desc = c.spec.description
                 way_ref = c.board_way_ref
             elif sl.code in extra_entries:
@@ -187,6 +194,7 @@ def _finalize_board(
     floor: str,
     board_role: Literal[
         "main",
+        "meter_bank",
         "secondary_floor",
         "secondary_pool",
         "secondary_eps",
@@ -212,6 +220,7 @@ def _finalize_board(
     aux_slots: list[tuple[str, BoardModuleSlot]] | None = None,
     protection_mode: Literal["rcbo", "rccb_mcb"] = "rcbo",
     is_three_phase_board: bool = True,
+    eac_meter_id: str | None = None,
 ) -> DinRailBoardLayout:
     legend_copy = dict(extra_legend)
     use_per_phase = bool(
@@ -292,7 +301,13 @@ def _finalize_board(
             protection_mode=protection_mode,
         )
 
-    if board_role == "secondary_eps":
+    if board_role == "meter_bank":
+        std_ref = "Cyprus EAC Central Multi-Meter Bank & Busbar Chamber (IEC 61439-2)"
+        enc = (
+            f"EAC Sealable Central Multi-Unit Metering Panel & {busbar_a}A Cu Busbar Chamber "
+            f"(IEC 61439-2 Form 2b, {len(rows)}×{mpr}M equiv, {spare_pct:.0f}% spare), IP41"
+        )
+    elif board_role == "secondary_eps":
         std_ref = f"{std_ref} / EAC 2026 Storage EPS"
     elif board_role == "secondary_ev":
         std_ref = "IEC 61439-3 / BS 7671 Sec. 722 & EU EPBD EV-Ready"
@@ -307,6 +322,7 @@ def _finalize_board(
         floor=floor,
         board_role=board_role,
         parent_board_id=parent_board_id,
+        eac_meter_id=eac_meter_id,
         standard_ref=std_ref,
         ip_rating=ip,
         busbar_rating_a=busbar_a,

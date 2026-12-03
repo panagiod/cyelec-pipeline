@@ -14,6 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from cyelec.models.building import BuildingType, RoomType
 from cyelec.models.electrical import BreakerCurve, CircuitCategory, EacProfile, EarthingSystem
 
+InstallationMethod = Literal["A", "B", "C", "D", "E", "F"]
+InsulationType = Literal["pvc_70c", "xlpe_90c", "fp_cwz"]
+ConductorMaterial = Literal["copper", "aluminium"]
+
 
 class CableConstants(BaseModel):
     """Physical and regulatory cable calculation constants."""
@@ -21,36 +25,57 @@ class CableConstants(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reference_ambient_c: int
+    reference_ground_ambient_c: int = 20
     temp_resistance_multiplier_70c: float
     temp_resistance_multiplier_90c: float = 1.28
     adiabatic_k_pvc_copper: float
     adiabatic_k_xlpe_copper: float = 143.0
+    adiabatic_k_pvc_aluminium: float = 76.0
+    adiabatic_k_xlpe_aluminium: float = 94.0
+    adiabatic_k_fp_cwz_copper: float = 115.0
     ring_final_min_iz_a: float
     ring_final_min_cable_mm2: float
 
 
 class CableEntry(BaseModel):
-    """Tabulated Appendix 4 copper cable properties for a single cross-sectional area."""
+    """Tabulated Appendix 4 copper/aluminium cable properties for a single cross-sectional area."""
 
     model_config = ConfigDict(extra="forbid")
 
     size_mm2: float = Field(gt=0.0)
     default_cpc_mm2: float = Field(gt=0.0)
+    method_a_1p_a: float | None = Field(default=None, gt=0.0)
+    method_a_3p_a: float | None = Field(default=None, gt=0.0)
     method_b_1p_a: float = Field(gt=0.0)
     method_b_3p_a: float = Field(gt=0.0)
     method_c_1p_a: float = Field(gt=0.0)
     method_c_3p_a: float = Field(gt=0.0)
+    method_d_1p_a: float | None = Field(default=None, gt=0.0)
+    method_d_3p_a: float | None = Field(default=None, gt=0.0)
+    method_e_1p_a: float | None = Field(default=None, gt=0.0)
+    method_e_3p_a: float | None = Field(default=None, gt=0.0)
+    method_f_1p_a: float | None = Field(default=None, gt=0.0)
+    method_f_3p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_a_1p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_a_3p_a: float | None = Field(default=None, gt=0.0)
     xlpe_method_b_1p_a: float | None = Field(default=None, gt=0.0)
     xlpe_method_b_3p_a: float | None = Field(default=None, gt=0.0)
     xlpe_method_c_1p_a: float | None = Field(default=None, gt=0.0)
     xlpe_method_c_3p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_d_1p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_d_3p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_e_1p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_e_3p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_f_1p_a: float | None = Field(default=None, gt=0.0)
+    xlpe_method_f_3p_a: float | None = Field(default=None, gt=0.0)
     mv_per_a_per_m_1p: float = Field(gt=0.0)
     mv_per_a_per_m_3p: float = Field(gt=0.0)
     r20_mohm_per_m: float = Field(gt=0.0)
+    x_mohm_per_m: float = Field(default=0.0, ge=0.0)
 
 
 class CableStandards(BaseModel):
-    """Validated BS 7671 Appendix 4 cable table."""
+    """Validated BS 7671 Appendix 4 cable table (Copper & Aluminium, Methods A–F)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -59,35 +84,71 @@ class CableStandards(BaseModel):
     source_reference: str
     constants: CableConstants
     cables: list[CableEntry] = Field(min_length=1)
+    aluminium_cables: list[CableEntry] = Field(default_factory=list)
     extra_cpc_r20_mohm_per_m: dict[float, float] = Field(default_factory=dict)
     ca_ambient: dict[Literal["pvc_70c", "xlpe_90c"], dict[int, float]]
+    ca_ground: dict[Literal["pvc_70c", "xlpe_90c"], dict[int, float]] = Field(default_factory=dict)
+    cs_soil_resistivity: dict[float, float] = Field(default_factory=dict)
     cg_grouping: dict[int, float]
     ci_thermal_insulation: dict[int, float]
 
-    def sorted_cables(self) -> list[CableEntry]:
-        """Return cable entries ordered ascending by size_mm2."""
-        return sorted(self.cables, key=lambda c: c.size_mm2)
+    def _table_for_material(self, material: ConductorMaterial = "copper") -> list[CableEntry]:
+        if material == "aluminium":
+            if not self.aluminium_cables:
+                raise KeyError("Aluminium cable table is not populated in bs7671_cables.yaml")
+            return self.aluminium_cables
+        return self.cables
 
-    def get_cable(self, size_mm2: float) -> CableEntry:
-        """Look up a cable entry by exact cross-sectional area."""
-        for entry in self.cables:
+    def sorted_cables(self, material: ConductorMaterial = "copper") -> list[CableEntry]:
+        """Return cable entries ordered ascending by size_mm2 for copper or aluminium."""
+        return sorted(self._table_for_material(material), key=lambda c: c.size_mm2)
+
+    def get_cable(
+        self, size_mm2: float, material: ConductorMaterial = "copper"
+    ) -> CableEntry:
+        """Look up a cable entry by exact cross-sectional area and conductor material."""
+        for entry in self._table_for_material(material):
             if abs(entry.size_mm2 - size_mm2) < 1e-6:
                 return entry
-        raise KeyError(f"Unsupported cable size: {size_mm2} mm²")
+        raise KeyError(f"Unsupported {material} cable size: {size_mm2} mm²")
 
-    def get_r20_mohm_per_m(self, size_mm2: float) -> float:
-        """Return 20°C copper resistance in mΩ/m for a line or CPC conductor size."""
-        for entry in self.cables:
+    def get_r20_mohm_per_m(
+        self, size_mm2: float, material: ConductorMaterial = "copper"
+    ) -> float:
+        """Return 20°C resistance in mΩ/m for a line or CPC conductor size."""
+        for entry in self._table_for_material(material):
             if abs(entry.size_mm2 - size_mm2) < 1e-6:
                 return entry.r20_mohm_per_m
-        for extra_size, r20 in self.extra_cpc_r20_mohm_per_m.items():
-            if abs(extra_size - size_mm2) < 1e-6:
-                return r20
-        raise KeyError(f"No 20°C resistance value for conductor size: {size_mm2} mm²")
+        if material == "copper":
+            for extra_size, r20 in self.extra_cpc_r20_mohm_per_m.items():
+                if abs(extra_size - size_mm2) < 1e-6:
+                    return r20
+        # Aluminium CPC fallback: if smaller copper CPC or intermediate size is requested
+        for entry in self.cables:
+            if abs(entry.size_mm2 - size_mm2) < 1e-6:
+                return entry.r20_mohm_per_m * (1.64 if material == "aluminium" else 1.0)
+        raise KeyError(
+            f"No 20°C resistance value for {material} conductor size: {size_mm2} mm²"
+        )
 
-    def get_ca(self, ambient_temp_c: int, insulation: Literal["pvc_70c", "xlpe_90c"]) -> float:
+    def get_x_mohm_per_m(
+        self, size_mm2: float, material: ConductorMaterial = "copper"
+    ) -> float:
+        """Return 50 Hz AC inductive reactance in mΩ/m for a conductor size."""
+        for entry in self._table_for_material(material):
+            if abs(entry.size_mm2 - size_mm2) < 1e-6:
+                return entry.x_mohm_per_m
+        for entry in self.cables:
+            if abs(entry.size_mm2 - size_mm2) < 1e-6:
+                return entry.x_mohm_per_m
+        return 0.0
+
+    def get_ca(self, ambient_temp_c: int, insulation: InsulationType) -> float:
         """Look up Table 4B1 ambient rating factor (conservatively stepping up if intermediate)."""
-        table = self.ca_ambient[insulation]
+        table_key: Literal["pvc_70c", "xlpe_90c"] = (
+            "xlpe_90c" if insulation == "xlpe_90c" else "pvc_70c"
+        )
+        table = self.ca_ambient[table_key]
         if ambient_temp_c in table:
             return table[ambient_temp_c]
         sorted_temps = sorted(table)
@@ -100,6 +161,38 @@ class CableStandards(BaseModel):
             f"Ambient temperature {ambient_temp_c}°C exceeds maximum tabulated "
             f"{sorted_temps[-1]}°C for {insulation}"
         )
+
+    def get_ca_ground(self, ground_temp_c: int, insulation: InsulationType) -> float:
+        """Look up Table 4B2 ambient ground temperature rating factor (Method D, ref 20°C)."""
+        table_key: Literal["pvc_70c", "xlpe_90c"] = (
+            "xlpe_90c" if insulation == "xlpe_90c" else "pvc_70c"
+        )
+        table = self.ca_ground.get(table_key) or self.ca_ambient[table_key]
+        if ground_temp_c in table:
+            return table[ground_temp_c]
+        sorted_temps = sorted(table)
+        if ground_temp_c < sorted_temps[0]:
+            return table[sorted_temps[0]]
+        for temp in sorted_temps:
+            if temp >= ground_temp_c:
+                return table[temp]
+        return table[sorted_temps[-1]]
+
+    def get_cs(self, soil_resistivity_k_m_w: float) -> float:
+        """Look up Table 4B3 soil thermal resistivity rating factor (Method D, ref 2.5 K·m/W)."""
+        if not self.cs_soil_resistivity:
+            return 1.0
+        for key, factor in self.cs_soil_resistivity.items():
+            if abs(key - soil_resistivity_k_m_w) < 1e-6:
+                return factor
+        sorted_res = sorted(self.cs_soil_resistivity)
+        if soil_resistivity_k_m_w <= sorted_res[0]:
+            return self.cs_soil_resistivity[sorted_res[0]]
+        # Higher soil thermal resistivity = drier soil = lower Cs (step up conservatively)
+        for res in sorted_res:
+            if res >= soil_resistivity_k_m_w:
+                return self.cs_soil_resistivity[res]
+        return self.cs_soil_resistivity[sorted_res[-1]]
 
     def get_cg(self, grouping_count: int) -> tuple[float, bool]:
         """Look up Table 4C1 grouping factor. Returns (cg, exceeded_table_max)."""
@@ -210,7 +303,7 @@ class AmbientDefaults(BaseModel):
 
     indoor_conduit_c: int
     roof_outdoor_c: int
-    default_installation_method: Literal["B", "C"]
+    default_installation_method: InstallationMethod
 
 
 class EarthingRules(BaseModel):

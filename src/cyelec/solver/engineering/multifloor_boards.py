@@ -5,6 +5,7 @@ from __future__ import annotations
 from cyelec.models.electrical import (
     BoardModuleSlot,
     DinRailBoardLayout,
+    EacMultiMeterBankSummary,
 )
 from cyelec.solver.engineering.din_packing import _device_power_loss_w
 from cyelec.solver.engineering.enclosures import (
@@ -14,8 +15,180 @@ from cyelec.solver.engineering.enclosures import (
 )
 
 
-def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
-    """Build Main Distribution Board (MDB) plus each floor Secondary Board (DB-GF, DB-1F...)."""
+def _build_eac_meter_bank_board(
+    ctx: _DinBoardContext,
+    bank: EacMultiMeterBankSummary,
+) -> DinRailBoardLayout:
+    """Build Cyprus EAC Central Multi-Meter Bank & Busbar Chamber (M-COM + M-101..M-10N)."""
+    design = ctx.design
+    sm_by_board = {sm.board_id: sm for sm in design.sub_mains}
+    slots: list[tuple[str, BoardModuleSlot]] = []
+    extra: dict[str, tuple[str, str, str]] = {}
+
+    bus_a = bank.incoming_busbar_rating_a
+    slots.append(
+        (
+            f"EAC SERVICE BUSBAR CHAMBER {bus_a}A 4P",
+            BoardModuleSlot(
+                slot_start_m=1,
+                width_m=6,
+                kind="incomer",
+                code="EAC-BUS",
+                label=f"{bus_a}A BUS",
+                phase="3P",
+                rating_a=bus_a,
+                power_loss_w=_device_power_loss_w("incomer", bus_a, True),
+            ),
+        )
+    )
+    extra["EAC-BUS"] = (
+        f"EAC Sealed Cut-Out & {bus_a}A 3P+N Copper Busbar Chamber",
+        f"4×{150 if bus_a >= 250 else 95} mm² Cu XLPE/SWA EAC Incoming Service",
+        f"EAC Service Incoming Busbar Chamber (Coincident Block Demand "
+        f"{bank.building_coincident_demand_kva:.1f} kVA, ks={bank.flat_coincidence_factor:.2f})",
+    )
+
+    com_entry = next(
+        (e for e in bank.entries if e.service_role == "communal_landlord"), bank.entries[0]
+    )
+    com_sm = sm_by_board.get("DB-COM")
+    com_mode = "CT Meter" if com_entry.ct_metering else "Direct kWh Meter"
+    slots.append(
+        (
+            f"EAC METER {com_entry.meter_id} ({com_entry.supply_tier})",
+            BoardModuleSlot(
+                slot_start_m=1,
+                width_m=4,
+                kind="meter",
+                code=com_entry.meter_id,
+                label=f"3x{com_entry.breaker_in_a}A",
+                phase="3P",
+                rating_a=com_entry.breaker_in_a,
+                power_loss_w=_device_power_loss_w("meter", None, True),
+            ),
+        )
+    )
+    extra[com_entry.meter_id] = (
+        f"EAC {com_mode} — Communal Landlord ({com_entry.supply_tier})",
+        _meter_tails_spec(com_entry.breaker_in_a, True),
+        f"Independent Communal Landlord EAC Supply ({com_entry.diversified_kva:.1f} kVA) -> DB-COM",
+    )
+
+    com_brk = com_sm.breaker_in_a if com_sm else com_entry.breaker_in_a
+    slots.append(
+        (
+            f"FEEDER Q-COM -> DB-COM {com_brk}A",
+            BoardModuleSlot(
+                slot_start_m=1,
+                width_m=4,
+                kind="feeder",
+                code="Q-COM",
+                label=f"DB-COM {com_brk}A",
+                phase="3P",
+                rating_a=com_brk,
+                power_loss_w=_device_power_loss_w("feeder", com_brk, True),
+            ),
+        )
+    )
+    extra["Q-COM"] = (
+        com_sm.device_label if com_sm else f"{com_brk}A 4P Isolator + 100mA Type-S RCD",
+        com_entry.submain_cable_spec,
+        "Independent Communal Rising Feeder from M-COM -> Secondary Board DB-COM (GF)",
+    )
+
+    flat_entries = [e for e in bank.entries if e.service_role == "residential_flat"]
+    max_individual = 6
+    shown_flats = flat_entries[:max_individual]
+    for fe in shown_flats:
+        slots.append(
+            (
+                f"FLAT METER {fe.meter_id} ({fe.supply_tier}) -> {fe.target_board_id}",
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=3 if fe.supply_phases == 3 else 2,
+                    kind="meter",
+                    code=fe.meter_id,
+                    label=f"{fe.supply_phases}x{fe.breaker_in_a}A",
+                    phase="3P" if fe.supply_phases == 3 else "L1",
+                    rating_a=fe.breaker_in_a,
+                    power_loss_w=_device_power_loss_w("meter", None, fe.supply_phases == 3),
+                ),
+            )
+        )
+        sm_f = sm_by_board.get(fe.target_board_id)
+        f_dev = (
+            sm_f.device_label
+            if sm_f is not None
+            else (
+                f"EAC Flat Meter {fe.meter_id} ({fe.supply_tier}) + "
+                f"{fe.breaker_in_a}A {'4P' if fe.supply_phases == 3 else '2P'} "
+                "Rising Sub-Main Switch + 100mA Type-S RCD"
+            )
+        )
+        extra[fe.meter_id] = (
+            f_dev,
+            fe.submain_cable_spec,
+            f"Independent Flat EAC Meter {fe.meter_id} -> Direct Rising Sub-Main to "
+            f"{fe.target_board_id} (Not sub-metered via landlord MDB)",
+        )
+    if len(flat_entries) > max_individual:
+        rem = len(flat_entries) - max_individual
+        last_m = flat_entries[-1].meter_id
+        first_rem = flat_entries[max_individual].meter_id
+        slots.append(
+            (
+                f"ADDITIONAL {rem} FLAT METERS ({first_rem}..{last_m})",
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=4,
+                    kind="meter",
+                    code=f"+{rem} FLATS",
+                    label=f"{first_rem}..{last_m}",
+                    phase="3P",
+                    power_loss_w=float(rem) * 1.5,
+                ),
+            )
+        )
+        extra[f"+{rem} FLATS"] = (
+            f"{rem}× Additional Independent EAC Flat Meters ({bank.flat_supply_tier})",
+            flat_entries[0].submain_cable_spec,
+            f"Additional Independent Flat Rising Sub-Mains ({first_rem}..{last_m})",
+        )
+
+    sel_note = (
+        f"EAC Multi-Meter Bank: M-COM ({bank.communal_supply_tier}, "
+        f"{'CT' if bank.communal_ct_metering else 'Direct'}) -> DB-COM | "
+        f"{bank.flat_count}× Independent Flat Meters ({bank.flat_supply_tier}) -> Flat DBs "
+        f"[Direct EAC Metering — Zero Flats Behind Landlord MDB]"
+    )
+    return _finalize_board(
+        board_id=design.building.db_anchor.id,
+        floor="GF / EAC METER ROOM",
+        board_role="meter_bank",
+        parent_board_id=None,
+        raw_slots=slots,
+        circuits=[],
+        extra_legend=extra,
+        incoming_supply_spec=(
+            f"EAC Service Incoming Feeder -> {bus_a}A Cu Busbar Chamber | "
+            f"Coincident Demand {bank.building_coincident_demand_kva:.1f} kVA "
+            f"(M-COM {bank.communal_supply_tier} + {bank.flat_count}× {bank.flat_supply_tier})"
+        ),
+        incoming_ipf_ka=ctx.ipf_origin,
+        min_device_icu_ka=max(10.0, ctx.min_icu),
+        selectivity_pass=True,
+        selectivity_note=sel_note,
+        busbar_req_a=bus_a,
+        is_panelboard_61439_2=True,
+        is_commercial=ctx.is_commercial,
+        per_phase_circuits=[],
+        protection_mode=ctx.brief.final_circuit_protection,
+        is_three_phase_board=True,
+    )
+
+
+def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
+    """Build standard Main Distribution Board (MDB) feeding floor sub-mains."""
     design = ctx.design
     is_3p = ctx.is_3p
     brief = ctx.brief
@@ -29,8 +202,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
     incomer_ph = ctx.incomer_ph
     poles_lbl = ctx.poles_lbl
     w_main = ctx.w_main
-    layouts: list[DinRailBoardLayout] = []
-    # 1. Main Distribution Board (MDB) feeding all floor sub-mains
+
     is_pb = supply_in > 100
     mdb_slots: list[tuple[str, BoardModuleSlot]] = []
     mdb_extra: dict[str, tuple[str, str, str]] = {}
@@ -151,7 +323,9 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                     label=f"{sm.board_id} {sm.breaker_in_a}A",
                     phase="3P" if sm.is_three_phase else "L1",
                     rating_a=sm.breaker_in_a,
-                    power_loss_w=_device_power_loss_w("feeder", sm.breaker_in_a, sm.is_three_phase),
+                    power_loss_w=_device_power_loss_w(
+                        "feeder", sm.breaker_in_a, sm.is_three_phase
+                    ),
                 ),
             )
         )
@@ -173,30 +347,47 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
         f"Sub-mains <= {max_sm_in}A -> {final_prot_lbl}: "
         f"{'PASS (Time+Current Selective)' if sel_pass else 'VERIFY DISCRIMINATION'}"
     )
-    layouts.append(
-        _finalize_board(
-            board_id=design.building.db_anchor.id,
-            floor="GF / MAIN",
-            board_role="main",
-            parent_board_id=None,
-            raw_slots=mdb_slots,
-            circuits=design.circuits,
-            extra_legend=mdb_extra,
-            incoming_supply_spec=_meter_tails_spec(supply_in, is_3p),
-            incoming_ipf_ka=ipf_origin,
-            min_device_icu_ka=min_icu,
-            selectivity_pass=sel_pass,
-            selectivity_note=sel_note,
-            busbar_req_a=main_in,
-            is_panelboard_61439_2=is_pb,
-            is_commercial=is_commercial,
-            per_phase_circuits=mdb_direct,
-            protection_mode=prot_mode,
-            is_three_phase_board=is_3p,
-        )
+    return _finalize_board(
+        board_id=design.building.db_anchor.id,
+        floor="GF / MAIN",
+        board_role="main",
+        parent_board_id=None,
+        raw_slots=mdb_slots,
+        circuits=design.circuits,
+        extra_legend=mdb_extra,
+        incoming_supply_spec=_meter_tails_spec(supply_in, is_3p),
+        incoming_ipf_ka=ipf_origin,
+        min_device_icu_ka=min_icu,
+        selectivity_pass=sel_pass,
+        selectivity_note=sel_note,
+        busbar_req_a=main_in,
+        is_panelboard_61439_2=is_pb,
+        is_commercial=is_commercial,
+        per_phase_circuits=mdb_direct,
+        protection_mode=prot_mode,
+        is_three_phase_board=is_3p,
     )
 
-    # 2. Each Floor Secondary Distribution Board (DB-GF, DB-1F, ...)
+
+def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
+    """Build Main Distribution Board (or EAC Multi-Meter Bank) plus Secondary Boards."""
+    design = ctx.design
+    brief = ctx.brief
+    ipf_origin = ctx.ipf_origin
+    is_commercial = ctx.is_commercial
+    main_in = ctx.main_in
+    spd_txt = ctx.spd_txt
+    spd_lbl = ctx.spd_lbl
+    layouts: list[DinRailBoardLayout] = []
+    meter_bank = design.eac_compliance.eac_meter_bank
+
+    if meter_bank is not None:
+        layouts.append(_build_eac_meter_bank_board(ctx, meter_bank))
+    else:
+        layouts.append(_build_standard_mdb_board(ctx))
+
+    # 2. Each Floor / Communal / Independent Flat Secondary Distribution Board
+    prot_mode = brief.final_circuit_protection
     sm_by_board = {sm.board_id: sm for sm in design.sub_mains}
     knx_floor = (
         "GF"
@@ -223,20 +414,82 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 ),
             )
         ]
-        sub_supply = (
-            f"{sub_m.cable_mm2:g}/{sub_m.cpc_mm2:g}mm² Cu Sub-Main from "
-            f"{sub_m.parent_board_id} ({sub_m.breaker_in_a}A {sub_m.breaker_curve.value}, "
-            f"{sub_m.length_m:g}m)"
-            if sub_m
-            else f"Sub-Main Feeder from {sb.parent_board_id}"
-        )
+        if sb.independent_eac_meter and sb.eac_meter_id:
+            if sub_m is not None:
+                sub_supply = (
+                    f"Independent EAC Meter {sb.eac_meter_id} -> "
+                    f"{sub_m.cable_mm2:g}/{sub_m.cpc_mm2:g}mm² Cu Rising Sub-Main "
+                    f"({sub_m.breaker_in_a}A {sub_m.breaker_curve.value}, {sub_m.length_m:g}m)"
+                )
+            else:
+                sub_supply = f"Independent EAC Meter {sb.eac_meter_id} ({sb.parent_board_id})"
+        else:
+            sub_supply = (
+                f"{sub_m.cable_mm2:g}/{sub_m.cpc_mm2:g}mm² Cu Sub-Main from "
+                f"{sub_m.parent_board_id} ({sub_m.breaker_in_a}A {sub_m.breaker_curve.value}, "
+                f"{sub_m.length_m:g}m)"
+                if sub_m
+                else f"Sub-Main Feeder from {sb.parent_board_id}"
+            )
         sb_extra: dict[str, tuple[str, str, str]] = {
             "Q0": (
                 f"{sb_in}A {sb_poles} Local Main Isolator",
                 sub_supply,
-                f"Local Disconnection for Secondary Board {sb.board_id} ({sb.floor})",
+                (
+                    f"Local Main Isolator — Independent EAC Meter {sb.eac_meter_id} ({sb.floor})"
+                    if (sb.independent_eac_meter and sb.eac_meter_id)
+                    else f"Local Disconnection for Secondary Board {sb.board_id} ({sb.floor})"
+                ),
             )
         }
+        # Independently metered boards require their own local Type 2 SPD (Reg 443)
+        if sb.independent_eac_meter and meter_bank is not None:
+            sb_slots.append(
+                (
+                    spd_txt,
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=sb_w,
+                        kind="spd",
+                        code="SPD",
+                        label=spd_lbl,
+                        phase="3P" if sb.is_three_phase else "L1",
+                        power_loss_w=_device_power_loss_w("spd", None, sb.is_three_phase),
+                    ),
+                )
+            )
+            sb_extra["SPD"] = (
+                spd_txt,
+                "16mm² Cu PE (<0.5m)",
+                f"Local Transient Surge Protection on {sb.eac_meter_id} Service (Reg 443)",
+            )
+        # Apartment block communal PV ties strictly to DB-COM (M-COM), never to a mixed MDB
+        if (
+            meter_bank is not None
+            and sb.board_id == "DB-COM"
+            and design.building.pv_capacity_kva > 0
+        ):
+            sb_slots.append(
+                (
+                    "COMMUNAL PV AC RCBO/ISOL",
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=sb_w,
+                        kind="pv_isol",
+                        code="Q-PV",
+                        label=f"PV {design.building.pv_capacity_kva:g}kVA",
+                        phase="3P" if sb.is_three_phase else "L1",
+                        rating_a=32,
+                        power_loss_w=_device_power_loss_w("pv_isol", 32, sb.is_three_phase),
+                    ),
+                )
+            )
+            sb_extra["Q-PV"] = (
+                f"Lockable AC Isolator + Bidirectional RCBO "
+                f"({design.building.pv_capacity_kva:g} kVA on M-COM)",
+                "6/6 mm² Cu",
+                "Communal Own-Consumption PV Tied Strictly to M-COM (EAC 2026 Annex 1)",
+            )
         board_circs = [c for c in design.circuits if c.spec.board_id == sb.board_id]
         sb_aux_slots: list[tuple[str, BoardModuleSlot]] = []
         if brief.include_knx and sb.floor == knx_floor:
@@ -352,6 +605,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 aux_slots=sb_aux_slots,
                 protection_mode=prot_mode,
                 is_three_phase_board=sb.is_three_phase,
+                eac_meter_id=sb.eac_meter_id,
             )
         )
     return layouts

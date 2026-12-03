@@ -248,14 +248,36 @@ def test_module_b_apartment_block_full_pipeline_en_and_el() -> None:
     d = res.design
     sp = res.spatial
 
-    # 1. Mandatory 3-phase supply & multi-board architecture including DB-COM, DB-1F & DB-EV
+    # 1. Mandatory 3-phase supply & Cyprus EAC Multi-Meter Bank architecture
     assert d.building.building_type == BuildingType.APARTMENT_BLOCK
     assert d.eac_compliance.supply_phases == 3
     board_roles = {b.board_id: b.board_role for b in d.din_rail_boards}
-    assert board_roles["MDB"] == "main"
+    assert board_roles["MDB"] == "meter_bank"
     assert board_roles["DB-COM"] == "secondary_floor"
     assert board_roles["DB-1F"] == "secondary_floor"
     assert board_roles["DB-EV"] == "secondary_ev"
+
+    # 1b. Independent EAC multi-meter bank: M-COM sized strictly from communal load (no CT
+    # landlord sub-metering of flats), flats independently metered M-101..M-106, PV on DB-COM
+    bank = d.eac_compliance.eac_meter_bank
+    assert bank is not None
+    assert bank.communal_meter_id == "M-COM"
+    assert not bank.communal_ct_metering
+    assert not d.eac_compliance.ct_metering_required
+    assert bank.flat_count == 6
+    assert bank.pv_tied_meter_id == "M-COM"
+    assert bank.building_coincident_demand_kva > bank.communal_diversified_kva
+    sm_by_id = {sm.board_id: sm for sm in d.sub_mains}
+    assert sm_by_id["DB-COM"].independent_eac_meter and sm_by_id["DB-COM"].eac_meter_id == "M-COM"
+    assert sm_by_id["DB-1F"].independent_eac_meter and sm_by_id["DB-1F"].eac_meter_id == "M-101"
+    mdb_board = next(b for b in d.din_rail_boards if b.board_id == "MDB")
+    mdb_slots = [sl for row in mdb_board.rows for sl in row.slots]
+    assert any(sl.code == "EAC-BUS" for sl in mdb_slots)
+    assert any(sl.code == "M-COM" for sl in mdb_slots)
+    assert any(sl.code == "M-101" for sl in mdb_slots)
+    assert not any(sl.code == "Q-PV" for sl in mdb_slots)
+    db_com_board = next(b for b in d.din_rail_boards if b.board_id == "DB-COM")
+    assert any(sl.code == "Q-PV" for row in db_com_board.rows for sl in row.slots)
 
     # 2. Communal rooms across GF & 1F route to DB-COM; Flat 101 & immersion route to DB-1F
     db_com_rooms = {
@@ -483,3 +505,34 @@ def test_module_b_underground_garage_co_jetfan_sump_and_4storey_fire_pump() -> N
 
     # 4. BOQ contains CO/NO2 Jet-Fan kit
     assert any("CO/NO2" in it.description_en for it in d.boq.items)
+
+
+def test_apartment_block_12_flats_substation_escalation_with_direct_communal_meter() -> None:
+    """12-flat block triggers >=150 kVA substation check while keeping M-COM direct-metered."""
+    model = generate_benchmark_dxf(BenchmarkTemplate.APARTMENT_BLOCK_CYPRUS)
+    res = run_phase2_pipeline(
+        model,
+        overrides=DesignOverrides(
+            residential_brief=ResidentialSystemsBrief(
+                apartment_count=12,
+                apartment_supply_tier="3x40A",
+            )
+        ),
+    )
+    eac = res.design.eac_compliance
+    bank = eac.eac_meter_bank
+    assert bank is not None
+    assert bank.flat_count == 12
+    assert len(bank.entries) == 13  # 1x M-COM + 12x M-101..M-112
+    assert bank.building_coincident_demand_kva >= 150.0
+    assert eac.substation_consultation_required is True
+    assert not bank.communal_ct_metering
+    assert not eac.ct_metering_required
+    assert bank.incoming_busbar_rating_a >= 250
+    from cyelec.render.sld import render_sld_svg
+
+    sld_svg = render_sld_svg(res.design)
+    assert "EAC MULTI-METER BANK" in sld_svg
+    assert "EAC METER M-101" in sld_svg
+    assert "EAC METER M-COM" in sld_svg
+

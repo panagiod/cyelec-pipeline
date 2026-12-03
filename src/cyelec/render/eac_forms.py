@@ -264,10 +264,22 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
                     "Multi-Unit EAC Central Meter Bank",
                     "Κεντρικός Πίνακας Μετρητών ΑΗΚ Πολυκατοικίας",
                     (
-                        f"{d.residential_brief.apartment_count}× Flat Meters "
-                        f"({d.residential_brief.apartment_supply_tier}) + "
-                        f"1× Communal Landlord Meter M-COM ({eac.recommended_supply_tier}) "
-                        "-> DB-COM (Dry Meter Room, Separate from Water/Pump Plant)"
+                        f"{eac.eac_meter_bank.flat_count}× Independent Flat Meters "
+                        f"M-101..M-{100 + eac.eac_meter_bank.flat_count} "
+                        f"({eac.eac_meter_bank.flat_supply_tier}) + "
+                        f"1× Communal Landlord Meter M-COM "
+                        f"({eac.eac_meter_bank.communal_supply_tier}) -> DB-COM | "
+                        f"Busbar: {eac.eac_meter_bank.incoming_busbar_rating_a}A Cu | "
+                        f"Coincident Block Demand: "
+                        f"{eac.eac_meter_bank.building_coincident_demand_kva:.2f} kVA "
+                        f"(ks={eac.eac_meter_bank.flat_coincidence_factor:.2f})"
+                        if eac.eac_meter_bank is not None
+                        else (
+                            f"{d.residential_brief.apartment_count}× Flat Meters "
+                            f"({d.residential_brief.apartment_supply_tier}) + "
+                            f"1× Communal Landlord Meter M-COM ({eac.recommended_supply_tier}) "
+                            "-> DB-COM (Dry Meter Room, Separate from Water/Pump Plant)"
+                        )
                     ),
                 )
             ]

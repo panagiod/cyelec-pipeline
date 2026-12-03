@@ -7,6 +7,7 @@ import math
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from cyelec import __version__
 from cyelec.ingest.dwg_bridge import convert_dwg_to_dxf
@@ -219,6 +220,95 @@ def _assign_board_way_refs(
     return out
 
 
+def _balance_apartment_block_per_meter(
+    building: BuildingModel,
+    effective_specs: list[CircuitSpec],
+    *,
+    imbalance_target_pct: float,
+) -> PhaseBalanceResult:
+    """Balance each independent EAC meter (M-COM and each flat DB) separately across L1/L2/L3."""
+    com_specs = [
+        s
+        for s in effective_specs
+        if s.board_id in ("DB-COM", "DB-EV", building.db_anchor.id)
+    ]
+    flat_boards = sorted(
+        {
+            s.board_id
+            for s in effective_specs
+            if s.board_id not in ("DB-COM", "DB-EV", building.db_anchor.id)
+        }
+    )
+    merged_assign: dict[str, PhaseAssignment] = {}
+    tot_a: dict[Literal["L1", "L2", "L3"], float] = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
+    tot_kw: dict[Literal["L1", "L2", "L3"], float] = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
+    bal_flags: list[ReviewFlag] = []
+    groups = ([com_specs] if com_specs else []) + [
+        [s for s in effective_specs if s.board_id == fb] for fb in flat_boards
+    ]
+    for grp in groups:
+        if not grp:
+            continue
+        gb = balance_three_phase_loads(grp, imbalance_target_pct=imbalance_target_pct)
+        merged_assign.update(gb.assignments)
+        for ph_k in ("L1", "L2", "L3"):
+            tot_a[ph_k] = round(tot_a[ph_k] + gb.phase_currents_a[ph_k], 2)
+            tot_kw[ph_k] = round(tot_kw[ph_k] + gb.phase_power_kw[ph_k], 3)
+        bal_flags.extend(gb.flags)
+    vals = list(tot_a.values())
+    max_a, min_a = max(vals), min(vals)
+    mean_a = sum(vals) / 3.0 if vals else 0.0
+    imb_a = round(max_a - min_a, 2)
+    imb_pct = round((imb_a / mean_a) * 100.0, 2) if mean_a > 1e-6 else 0.0
+    return PhaseBalanceResult(
+        assignments=merged_assign,
+        phase_currents_a=tot_a,
+        phase_power_kw=tot_kw,
+        max_phase_current_a=round(max_a, 2),
+        min_phase_current_a=round(min_a, 2),
+        mean_phase_current_a=round(mean_a, 2),
+        imbalance_a=imb_a,
+        imbalance_pct=imb_pct,
+        within_target=imb_pct <= imbalance_target_pct + 1e-9,
+        solver_status="optimal_per_meter_milp",
+        flags=bal_flags,
+    )
+
+
+def _tag_apartment_block_independent_meters(
+    building: BuildingModel,
+    active_sub_boards: list[SubBoardSpec],
+) -> tuple[BuildingModel, list[SubBoardSpec]]:
+    """Assign independent EAC meter IDs (M-COM & M-101..N) to apartment block sub-boards."""
+    if building.building_type != BuildingType.APARTMENT_BLOCK or not active_sub_boards:
+        return building, active_sub_boards
+    tagged_sbs: list[SubBoardSpec] = []
+    flat_idx = 0
+    for sb in active_sub_boards:
+        if sb.board_id == "DB-COM":
+            tagged_sbs.append(
+                sb.model_copy(
+                    update={
+                        "independent_eac_meter": True,
+                        "eac_meter_id": sb.eac_meter_id or "M-COM",
+                    }
+                )
+            )
+        elif sb.board_id in ("DB-EV", "DB-POOL", "DB-EPS"):
+            tagged_sbs.append(sb)
+        else:
+            flat_idx += 1
+            tagged_sbs.append(
+                sb.model_copy(
+                    update={
+                        "independent_eac_meter": True,
+                        "eac_meter_id": sb.eac_meter_id or f"M-{100 + flat_idx}",
+                    }
+                )
+            )
+    return building.model_copy(update={"sub_boards": tagged_sbs}), tagged_sbs
+
+
 def run_phase1_pipeline(
     building: BuildingModel,
     *,
@@ -290,20 +380,33 @@ def run_phase1_pipeline(
         _apply_circuit_override(spec, circuit_overrides.get(spec.circuit_id)) for spec in raw_specs
     ]
 
-    # 2. Exact MILP 3-phase balancing (when supply is 3-phase)
+    # 2. Exact MILP 3-phase balancing (per independent EAC meter on apartment blocks)
     is_three_phase_supply = _requires_three_phase_supply(
         effective_building, effective_specs, standards, pv_kva
     )
     phase_balance: PhaseBalanceResult | None = None
     if is_three_phase_supply:
-        phase_balance = balance_three_phase_loads(
-            effective_specs,
-            imbalance_target_pct=eac_rules.supply_rules.phase_imbalance_target_pct,
-        )
+        if (
+            effective_building.building_type == BuildingType.APARTMENT_BLOCK
+            and effective_building.sub_boards
+        ):
+            phase_balance = _balance_apartment_block_per_meter(
+                effective_building,
+                effective_specs,
+                imbalance_target_pct=eac_rules.supply_rules.phase_imbalance_target_pct,
+            )
+        else:
+            phase_balance = balance_three_phase_loads(
+                effective_specs,
+                imbalance_target_pct=eac_rules.supply_rules.phase_imbalance_target_pct,
+            )
 
     # 2b. Solve sub-mains (multi-floor sub-boards OR >100A commercial functional SDB-LP / SDB-HVAC)
     active_sub_boards, raw_specs, effective_specs = _resolve_commercial_functional_subboards(
         effective_building, raw_specs, effective_specs, phase_balance, overrides
+    )
+    effective_building, active_sub_boards = _tag_apartment_block_independent_meters(
+        effective_building, active_sub_boards
     )
     prelim_sub_mains: dict[str, SolvedSubMain] = {}
     if active_sub_boards:
@@ -428,6 +531,8 @@ def run_phase1_pipeline(
         ),
         min_main_breaker_a=(overrides.min_main_breaker_a if overrides is not None else None),
         earthing_system=earthing_system,
+        residential_brief=residential_brief,
+        sub_mains=solved_sub_mains,
     )
 
     # 5. Aggregate statutory ETEK Human Review Flags Register

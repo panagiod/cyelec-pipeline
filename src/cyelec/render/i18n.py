@@ -123,6 +123,7 @@ _STRINGS: dict[str, tuple[str, str]] = {
     ),
     # E-204 Board Designs
     "e204_role_main": ("MAIN BOARD", "ΚΥΡΙΟΣ ΠΙΝΑΚΑΣ"),
+    "e204_role_meter_bank": ("EAC MULTI-METER BANK", "ΚΕΝΤΡΙΚΟ ΠΕΔΙΟ ΜΕΤΡΗΤΩΝ ΑΗΚ"),
     "e204_role_floor": ("SECONDARY FLOOR DB", "ΥΠΟΠΙΝΑΚΑΣ ΟΡΟΦΟΥ"),
     "e204_role_pool": ("SECONDARY IP65 POOL DB", "ΥΠΟΠΙΝΑΚΑΣ ΠΙΣΙΝΑΣ IP65"),
     "e204_role_eps": ("SECONDARY EPS BACKUP DB", "ΥΠΟΠΙΝΑΚΑΣ ΕΦΕΔΡΕΙΑΣ EPS"),

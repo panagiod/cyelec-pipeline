@@ -264,3 +264,229 @@ def test_adiabatic_cpc_check_flags_undersized_override() -> None:
         f.code == "CPC_ADIABATIC_FAIL" and f.severity == ReviewSeverity.BLOCKER
         for f in solved.flags
     )
+
+
+def test_method_a_insulated_wall_upsizes_vs_method_b() -> None:
+    """Method A (conduit in insulated wall) has lower It than Method B, forcing 4.0 mm²."""
+    standards = load_standards()
+    spec = CircuitSpec(
+        circuit_id="C15",
+        description="Socket Ring Final - Insulated Timber/Drywall (Method A)",
+        category=CircuitCategory.SOCKET_RING,
+        topology=CircuitTopology.RING_FINAL,
+        connected_load_w=4600.0,
+        diversity_factor=0.85,
+        diversified_load_w=3910.0,
+        power_factor=0.95,
+        design_current_ib_a=17.89,
+        length_m=40.0,
+        installation_method="A",
+        ambient_temp_c=40,
+        grouping_count=1,
+        preferred_curve=BreakerCurve.B,
+        min_breaker_in_a=32,
+        min_cable_mm2=2.5,
+    )
+    solved = solve_circuit(spec, standards, earthing_system=EarthingSystem.TT)
+    # 2.5mm² Method A It=19.5A * 0.87 = 16.97A < 20A -> upsizes to 4.0mm² (26 * 0.87 = 22.62A)
+    assert solved.cable_mm2 == pytest.approx(4.0)
+    assert solved.iz_derated_a == pytest.approx(26.0 * 0.87, abs=0.02)
+    assert solved.overall_pass is True
+
+
+def test_method_d_buried_swa_cyprus_soil_cs_and_hdpe_duct() -> None:
+    """Method D uses Table 4B2 ground Ca (25°C -> 0.96) & Table 4B3 dry soil Cs (3.0 -> 0.90)."""
+    standards = load_standards()
+    spec = CircuitSpec(
+        circuit_id="C16",
+        description="Buried Garden / Pool Feeder (Method D)",
+        category=CircuitCategory.POOL,
+        topology=CircuitTopology.RADIAL,
+        connected_load_w=28000.0,
+        diversity_factor=1.0,
+        diversified_load_w=28000.0,
+        power_factor=0.9,
+        design_current_ib_a=44.9,
+        nominal_voltage_v=400.0,
+        is_three_phase=True,
+        length_m=30.0,
+        installation_method="D",
+        insulation_type="xlpe_90c",
+        soil_thermal_resistivity_k_m_w=3.0,
+        ground_temp_c=25,
+        preferred_curve=BreakerCurve.C,
+        min_breaker_in_a=50,
+        min_cable_mm2=6.0,
+    )
+    solved = solve_circuit(spec, standards, earthing_system=EarthingSystem.TT)
+    assert solved.ca == pytest.approx(0.96, abs=0.005)
+    assert solved.cs == pytest.approx(0.90, abs=0.005)
+    assert "HDPE Duct" in solved.recommended_containment
+    assert solved.overall_pass is True
+    # Verify drier soil (Cs=0.90) requires >= size than moist soil (Cs=1.10)
+    moist = solve_circuit(
+        spec.model_copy(update={"soil_thermal_resistivity_k_m_w": 1.5}),
+        standards,
+        earthing_system=EarthingSystem.TT,
+    )
+    assert moist.cs == pytest.approx(1.10, abs=0.005)
+    assert solved.cable_mm2 >= moist.cable_mm2
+
+
+def test_methods_e_and_f_cable_tray_and_ladder_higher_ampacity() -> None:
+    """Methods E/F on perforated tray/ladder yield higher It and tray/ladder containment."""
+    standards = load_standards()
+    base = CircuitSpec(
+        circuit_id="C17",
+        description="3P Plant Feeder on Cable Tray",
+        category=CircuitCategory.HVAC_3P,
+        topology=CircuitTopology.RADIAL,
+        connected_load_w=45000.0,
+        diversity_factor=1.0,
+        diversified_load_w=45000.0,
+        power_factor=0.9,
+        design_current_ib_a=72.2,
+        nominal_voltage_v=400.0,
+        is_three_phase=True,
+        length_m=20.0,
+        installation_method="E",
+        insulation_type="xlpe_90c",
+        ambient_temp_c=40,
+        preferred_curve=BreakerCurve.MCCB,
+        min_breaker_in_a=80,
+        min_cable_mm2=10.0,
+    )
+    solved_e = solve_circuit(base, standards, earthing_system=EarthingSystem.TT)
+    solved_f = solve_circuit(
+        base.model_copy(update={"installation_method": "F"}),
+        standards,
+        earthing_system=EarthingSystem.TT,
+    )
+    solved_b = solve_circuit(
+        base.model_copy(update={"installation_method": "B"}),
+        standards,
+        earthing_system=EarthingSystem.TT,
+    )
+    assert solved_e.overall_pass is True
+    assert solved_f.overall_pass is True
+    assert solved_e.cable_mm2 <= solved_b.cable_mm2
+    assert any(
+        tag in solved_e.recommended_containment for tag in ("Cable Tray", "Cable Ladder")
+    )
+
+
+def test_aluminium_xlpe_swa_enforces_16mm2_floor_and_k94_adiabatic() -> None:
+    """BS 7671 Table 52.3 enforces >=16 mm² Al, uses k=94 XLPE, and formats Al XLPE/SWA."""
+    standards = load_standards()
+    spec = CircuitSpec(
+        circuit_id="C18",
+        description="Main Aluminium Underground Feeder",
+        category=CircuitCategory.OTHER,
+        topology=CircuitTopology.RADIAL,
+        connected_load_w=80000.0,
+        diversity_factor=1.0,
+        diversified_load_w=80000.0,
+        power_factor=0.92,
+        design_current_ib_a=125.5,
+        nominal_voltage_v=400.0,
+        is_three_phase=True,
+        length_m=45.0,
+        installation_method="D",
+        insulation_type="xlpe_90c",
+        conductor_material="aluminium",
+        ground_temp_c=25,
+        soil_thermal_resistivity_k_m_w=2.5,
+        preferred_curve=BreakerCurve.MCCB,
+        min_breaker_in_a=160,
+        min_cable_mm2=10.0,
+    )
+    solved = solve_circuit(spec, standards, earthing_system=EarthingSystem.TT)
+    assert solved.conductor_material == "aluminium"
+    assert solved.cable_mm2 >= 16.0
+    assert "Al XLPE/SWA" in solved.cable_spec_label
+    assert solved.overall_pass is True
+    # Copper comparison: Al must pick >= copper CSA due to lower conductivity
+    cu_solved = solve_circuit(
+        spec.model_copy(update={"conductor_material": "copper"}),
+        standards,
+        earthing_system=EarthingSystem.TT,
+    )
+    assert solved.cable_mm2 >= cu_solved.cable_mm2
+
+
+def test_bs6387_fp200_cwz_fire_resistant_circuit() -> None:
+    """BS 6387 CWZ fire-resistant cable sets flag, label, and metal fire-rated clips."""
+    standards = load_standards()
+    spec = CircuitSpec(
+        circuit_id="C19",
+        description="Fire Alarm Panel & Detection Loop",
+        category=CircuitCategory.FIRE_ALARM,
+        topology=CircuitTopology.RADIAL,
+        connected_load_w=350.0,
+        diversity_factor=1.0,
+        diversified_load_w=350.0,
+        power_factor=0.95,
+        design_current_ib_a=1.6,
+        length_m=28.0,
+        installation_method="C",
+        insulation_type="fp_cwz",
+        fire_resistant_cwz=True,
+        ambient_temp_c=40,
+        preferred_curve=BreakerCurve.B,
+        min_breaker_in_a=6,
+        min_cable_mm2=1.5,
+    )
+    solved = solve_circuit(spec, standards, earthing_system=EarthingSystem.TT)
+    assert solved.insulation_type == "fp_cwz"
+    assert "FP200 CWZ" in solved.cable_spec_label
+    assert "Metal Fire-Rated Clips" in solved.recommended_containment
+    assert any(f.code == "FIRE_RESISTANT_CWZ_CABLE" for f in solved.flags)
+    assert solved.overall_pass is True
+
+
+def test_parallel_conductors_auto_selected_for_high_current_submain() -> None:
+    """A 400A 3P sub-main in Cyprus 40°C Method B automatically scales to parallel XLPE feeders."""
+    from cyelec.models.building import Point2D, SubBoardSpec
+    from cyelec.solver.submain import solve_submain
+
+    standards = load_standards()
+    heavy_spec = CircuitSpec(
+        circuit_id="C1",
+        board_id="DB-PLANT",
+        description="Central Chiller Plant",
+        category=CircuitCategory.HVAC_3P,
+        topology=CircuitTopology.RADIAL,
+        connected_load_w=230000.0,
+        diversity_factor=1.0,
+        diversified_load_w=230000.0,
+        power_factor=0.92,
+        design_current_ib_a=360.9,
+        nominal_voltage_v=400.0,
+        is_three_phase=True,
+        length_m=25.0,
+        installation_method="E",
+        insulation_type="xlpe_90c",
+        preferred_curve=BreakerCurve.MCCB,
+        min_breaker_in_a=400,
+        min_cable_mm2=50.0,
+    )
+    sb = SubBoardSpec(
+        board_id="DB-PLANT",
+        floor="GF",
+        parent_board_id="MDB",
+        location_mm=Point2D(x_mm=1000.0, y_mm=1000.0),
+        submain_length_m=35.0,
+        is_three_phase=True,
+        installation_method="B",
+        conductor_material="aluminium",
+        ambient_temp_c=40,
+    )
+    sm = solve_submain(sb, [heavy_spec], standards, earthing_system=EarthingSystem.TT)
+    assert sm.breaker_in_a == 400
+    assert sm.parallel_runs >= 2
+    assert sm.conductor_material == "aluminium"
+    assert sm.thermal_pass is True
+    assert sm.overall_pass is True
+    assert f"{sm.parallel_runs}×(" in sm.cable_spec_label
+    assert any(f.code == "SUBMAIN_PARALLEL_FEEDERS" for f in sm.flags)
+

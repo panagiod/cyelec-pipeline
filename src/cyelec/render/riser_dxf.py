@@ -180,7 +180,12 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
                 "EARTH ROD/RING", dxfattribs={"layer": "E-RISER-EARTHING", "height": 2.0}
             ).set_placement((earth_x - 18.0, ly + 4.0))
         elif lvl.startswith("MAIN ("):
-            mdb_lbl = f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A MAIN)"
+            mb = eac.eac_meter_bank
+            mdb_lbl = (
+                f"EAC BUSBAR ({mb.incoming_busbar_rating_a}A) | M-COM {mb.communal_breaker_in_a}A"
+                if mb is not None
+                else f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A MAIN)"
+            )
             msp.add_lwpolyline(
                 [
                     (pwr_x - 24, ly + 2),
@@ -200,7 +205,11 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
             ).set_placement((earth_x - 16.0, ly + 5.0))
         elif lvl == "ROOF":
             pv_txt = (
-                f"PV {b.pv_capacity_kva:g}kVA + DC/AC ISOL"
+                (
+                    f"PV {b.pv_capacity_kva:g}kVA -> M-COM"
+                    if eac.eac_meter_bank is not None
+                    else f"PV {b.pv_capacity_kva:g}kVA + DC/AC ISOL"
+                )
                 if b.pv_capacity_kva > 0
                 else "SPARE PV CONDUIT + SOLAR WH"
             )
@@ -223,7 +232,12 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
         else:
             sm = sm_by_floor.get(lvl)
             if sm:
-                lbl = f"{sm.board_id} ({sm.cable_mm2:g}mm2, {sm.breaker_in_a}A)"
+                m_pfx = (
+                    f"[{sm.eac_meter_id}] "
+                    if sm.independent_eac_meter and sm.eac_meter_id
+                    else ""
+                )
+                lbl = f"{m_pfx}{sm.board_id} ({sm.cable_mm2:g}mm2, {sm.breaker_in_a}A)"
             elif has_multi_boards and aux_boards:
                 lbl = ", ".join(bd.board_id for bd in aux_boards)
             else:
@@ -581,13 +595,20 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             parts.append(box(ear_x, ly, 96, 24, "#2f855a", "", 0))
             parts += _svg_box_text(ear_x, mid, t("e202_earth_pit", lang), 96, "wlbl")
         elif lvl.startswith("MAIN ("):
-            mdb_lbl = f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A MAIN)"
-            parts.append(box(pwr_x, ly, 144, 24, "#1b365d", "#0f172a", 1.6))
-            parts += _svg_box_text(pwr_x, mid, mdb_lbl, 144, "wlbl")
+            mb = eac.eac_meter_bank
+            mdb_lbl = (
+                f"EAC BUSBAR ({mb.incoming_busbar_rating_a}A) | M-COM {mb.communal_breaker_in_a}A"
+                if mb is not None
+                else f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A MAIN)"
+            )
+            mb_w = 156 if mb is not None else 144
+            parts.append(box(pwr_x, ly, mb_w, 24, "#1b365d", "#0f172a", 1.6))
+            parts += _svg_box_text(pwr_x, mid, mdb_lbl, mb_w, "wlbl")
             if aux_boards:
                 aux_lbl = " / ".join(bd.board_id for bd in aux_boards)
                 parts.append(
-                    f'  <line x1="{pwr_x + 72}" y1="{ly - 14}" x2="{elv_x - 66}" y2="{ly - 14}" '
+                    f'  <line x1="{pwr_x + mb_w / 2:g}" y1="{ly - 14}" '
+                    f'x2="{elv_x - 66}" y2="{ly - 14}" '
                     'stroke="#0f766e" stroke-width="2" stroke-dasharray="4,2" />'
                 )
                 parts.append(box(elv_x, ly, 132, 24, "#f0fdfa", "#0f766e", 1.4))
@@ -596,7 +617,11 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             parts += _svg_box_text(ear_x, mid, "MET / 16mm² MEC", 96, "lbl", "fill:#22543d;")
         elif lvl == "ROOF":
             pv_s = (
-                f"PV {b.pv_capacity_kva:g}kVA + ISOL"
+                (
+                    f"PV {b.pv_capacity_kva:g}kVA -> M-COM"
+                    if eac.eac_meter_bank is not None
+                    else f"PV {b.pv_capacity_kva:g}kVA + ISOL"
+                )
                 if b.pv_capacity_kva > 0
                 else t_pair("PV CONDUIT + SOLAR WH", "ΠΡΟΝΟΙΑ Φ/Β + ΗΛΙΑΚΟΣ", lang)
             )
@@ -624,13 +649,19 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
         else:
             sm = sm_by_floor.get(lvl)
             if sm:
-                p_lbl = f"{sm.board_id} ({sm.cable_mm2:g}mm² {sm.breaker_in_a}A)"
+                m_pfx = (
+                    f"[{sm.eac_meter_id}] "
+                    if sm.independent_eac_meter and sm.eac_meter_id
+                    else ""
+                )
+                p_lbl = f"{m_pfx}{sm.board_id} ({sm.cable_mm2:g}mm² {sm.breaker_in_a}A)"
             elif has_multi_boards and aux_boards:
                 p_lbl = " + ".join(bd.board_id for bd in aux_boards)
             else:
                 p_lbl = f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A)"
-            parts.append(box(pwr_x, ly, 144, 24, "#fff5f5", "#c53030", 1.6))
-            parts += _svg_box_text(pwr_x, mid, p_lbl, 144, "lbl", "fill:#9b2c2c;")
+            p_box_w = 160 if (sm and sm.independent_eac_meter) else 144
+            parts.append(box(pwr_x, ly, p_box_w, 24, "#fff5f5", "#c53030", 1.6))
+            parts += _svg_box_text(pwr_x, mid, p_lbl, p_box_w, "lbl", "fill:#9b2c2c;")
             e_lbl = (
                 "9U RACK + TV/SAT + NVR"
                 if idx == first_hab_idx

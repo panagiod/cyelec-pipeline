@@ -89,8 +89,20 @@ def _render_sld_incomer(
     tail_spec = _meter_tail_spec(result)
     show_tt_rcd_s = result.earthing_system == EarthingSystem.TT and result.include_tt_main_rcd_s
     has_pv = result.building.pv_capacity_kva > 0.0
-    meter_hdr = t("sld_meter_bi", lang) if has_pv else t("sld_meter_kwh", lang)
-    meter_w = 216 if has_pv else 168
+    meter_bank = eac.eac_meter_bank
+    if meter_bank is not None:
+        meter_hdr = t_pair("EAC MULTI-METER BANK", "ΠΕΔΙΟ ΜΕΤΡΗΤΩΝ ΑΗΚ", lang)
+        meter_sub = (
+            f"M-COM {meter_bank.communal_supply_tier.split('(')[0].strip()} + "
+            f"{meter_bank.flat_count}× {meter_bank.flat_supply_tier.split('(')[0].strip()}"
+        )
+        meter_w = 246
+        incomer_lbl = t_pair("EAC BUSBAR CHAMBER", "ΖΥΓΟΣ ΑΗΚ ΜΕΤΡΗΤΩΝ", lang)
+        incomer_a = meter_bank.incoming_busbar_rating_a
+    else:
+        meter_hdr = t("sld_meter_bi", lang) if has_pv else t("sld_meter_kwh", lang)
+        meter_sub = f"{eac.recommended_supply_tier}{' · Smart' if has_pv else ''}"
+        meter_w = 216 if has_pv else 168
     ct_note = " [CT METERING >100A/ph]" if eac.ct_metering_required else ""
     sub_note = (
         " [SUBSTATION CONSULTATION REQ]"
@@ -100,6 +112,11 @@ def _render_sld_incomer(
     tails_pfx = t_pair("MAIN FEEDER", "ΚΕΝΤΡΙΚΗ ΠΑΡΟΧΗ", lang)
     cutout_hdr = t("sld_service_cutout", lang)
 
+    disp_kva = (
+        meter_bank.building_coincident_demand_kva
+        if meter_bank is not None
+        else eac.total_diversified_kva
+    )
     parts.extend(
         [
             # EAC service feeder line
@@ -111,7 +128,7 @@ def _render_sld_incomer(
                 f'  <text x="{cx_incomer + 12}" y="79" class="lbl">'
                 f"{_esc(cutout_hdr)} ({_esc(supply_wire_label)})</text>"
             ),
-            # kWh / Bidirectional Smart Meter box
+            # kWh / Bidirectional Smart Meter or EAC Multi-Meter Bank box
             (
                 f'  <rect x="{cx_incomer - meter_w // 2}" y="{meter_y - 22}" width="{meter_w}" '
                 'height="44" rx="4" fill="#ebf8ff" stroke="#1b365d" stroke-width="1.8" />'
@@ -122,8 +139,7 @@ def _render_sld_incomer(
             ),
             (
                 f'  <text x="{cx_incomer}" y="{meter_y + 13}" text-anchor="middle" class="sm">'
-                f"{_esc(eac.recommended_supply_tier)}"
-                f"{' · Smart' if has_pv else ''}</text>"
+                f"{_esc(meter_sub)}</text>"
             ),
             (
                 f'  <text x="{cx_incomer + meter_w // 2 + 10}" y="{meter_y + 3}" class="xs">'
@@ -155,7 +171,7 @@ def _render_sld_incomer(
                 f'  <text x="{cx_incomer + 96}" y="{iso_y + 12}" class="xs">'
                 f"DB: {_esc(result.building.db_anchor.id)} | "
                 f"{_esc(t_pair('Div. Demand', 'Ταυτόχρονη Ισχύς', lang))}: "
-                f"{eac.total_diversified_kva:.2f} kVA | "
+                f"{disp_kva:.2f} kVA | "
                 f"Ipf: {result.prospective_fault_current_ka:.1f} kA</text>"
             ),
             # Main Isolator -> Busbar (passing through optional 100mA Type-S RCD)
@@ -491,6 +507,11 @@ def _render_sld_busbar_and_submains(
             box_w = min(360, max(220, sx1 - sx0 - 12))
             sm_color = "#155724" if sm.overall_pass else "#721c24"
             sm_bg = "#f0fff4" if sm.overall_pass else "#fff5f5"
+            sm_hdr = (
+                f"EAC METER {sm.eac_meter_id} -> {sm.board_id} ({sm.floor}) — {sm.breaker_in_a}A"
+                if (sm.independent_eac_meter and sm.eac_meter_id)
+                else f"{sm.parent_board_id} -> {sm.board_id} ({sm.floor}) — {sm.breaker_in_a}A"
+            )
             parts.extend(
                 [
                     (
@@ -504,13 +525,16 @@ def _render_sld_busbar_and_submains(
                     ),
                     (
                         f'  <text x="{scx}" y="{sub_y - 9}" text-anchor="middle" class="hdr">'
-                        f"{_esc(sm.parent_board_id)} -&gt; {_esc(sm.board_id)} "
-                        f"({_esc(sm.floor)}) — {_esc(sm.breaker_in_a)}A"
+                        f"{_esc(sm_hdr)}"
                         f"{' + 100mA Type S' if sm.rcd_selective_type_s else ''}</text>"
                     ),
                     (
                         f'  <text x="{scx}" y="{sub_y + 8}" text-anchor="middle" class="sm">'
-                        f"{sm.cable_mm2:g}/{sm.cpc_mm2:g}mm² Cu, {sm.length_m:.1f}m | "
+                        f"{f'{sm.parallel_runs}×' if sm.parallel_runs > 1 else ''}"
+                        f"{sm.cable_mm2:g}/{sm.cpc_mm2:g}mm² "
+                        f"{'Al' if sm.conductor_material == 'aluminium' else 'Cu'}"
+                        f"{' XLPE' if sm.insulation_type == 'xlpe_90c' else ''}, "
+                        f"M{sm.installation_method} {sm.length_m:.1f}m | "
                         f"Sub ΔV {sm.voltage_drop_pct:.2f}% | "
                         f"Cumul L/P: {sm.cumulative_lighting_vd_pct:.2f}%/"
                         f"{sm.cumulative_power_vd_pct:.2f}%</text>"
@@ -696,11 +720,14 @@ def _render_sld_final_feeders(
                 ),
                 (
                     f'  <text x="{cx}" y="{cable_y - 8}" text-anchor="middle" class="sm">'
-                    f"{circ.cable_mm2:g}/{circ.cpc_mm2:g} mm² Cu</text>"
+                    f"{f'{circ.parallel_runs}×' if circ.parallel_runs > 1 else ''}"
+                    f"{circ.cable_mm2:g}/{circ.cpc_mm2:g} mm² "
+                    f"{'Al' if circ.conductor_material == 'aluminium' else 'Cu'}</text>"
                 ),
                 (
                     f'  <text x="{cx}" y="{cable_y + 6}" text-anchor="middle" class="xs">'
-                    f"PVC {meth_lbl}{s.installation_method} {s.ambient_temp_c}°C</text>"
+                    f"{'FP200' if circ.insulation_type == 'fp_cwz' else 'XLPE' if circ.insulation_type == 'xlpe_90c' else 'PVC'} "  # noqa: E501
+                    f"{meth_lbl}{s.installation_method} {s.ambient_temp_c}°C</text>"
                 ),
                 (
                     f'  <text x="{cx}" y="{cable_y + 20}" text-anchor="middle" class="xs">'

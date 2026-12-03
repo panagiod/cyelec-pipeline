@@ -9,12 +9,16 @@ from cyelec.models.building import BuildingModel, BuildingType, RoomType
 from cyelec.models.electrical import (
     CircuitCategory,
     EacComplianceResult,
+    EacMeterBankEntry,
+    EacMultiMeterBankSummary,
     EacProfile,
     EarthingSystem,
     PhaseBalanceResult,
+    ResidentialSystemsBrief,
     ReviewFlag,
     ReviewSeverity,
     SolvedCircuit,
+    SolvedSubMain,
 )
 from cyelec.standards_loader import StandardsBundle, SupplyTier
 
@@ -346,6 +350,220 @@ def _append_ipf_afdd_and_communal_flags(
         )
 
 
+def _apartment_coincidence_factor(flat_count: int) -> float:
+    """Return IEC 60364 / Cyprus EAC residential apartment block simultaneity factor ks(N)."""
+    if flat_count <= 1:
+        return 1.0
+    if flat_count == 2:
+        return 0.90
+    if flat_count == 3:
+        return 0.80
+    if flat_count == 4:
+        return 0.72
+    if flat_count <= 6:
+        return 0.65
+    if flat_count <= 9:
+        return 0.58
+    if flat_count <= 14:
+        return 0.52
+    if flat_count <= 19:
+        return 0.48
+    return 0.42
+
+
+def _parse_apartment_flat_tier(tier_code: str) -> tuple[Literal[1, 3], int, float, str]:
+    """Parse Cyprus flat supply tier ('1x40A', '3x30A', '3x40A') into (phases, amps, kva, label)."""
+    key = tier_code.strip().lower()
+    if key == "1x40a":
+        return 1, 40, 9.2, "1x40A (9.2 kVA)"
+    if key == "3x40a":
+        return 3, 40, 27.7, "3x40A (27.7 kVA)"
+    return 3, 30, 20.8, "3x30A (20.8 kVA)"
+
+
+def _compute_peak_phase_a_for_subset(
+    subset: list[SolvedCircuit],
+    *,
+    phase_balance: PhaseBalanceResult | None,
+    ul_v: float,
+    seasonal_offset_kva: float,
+) -> float:
+    """Return worst-case per-phase current (A) for a circuit subset with seasonal offset."""
+    if not subset:
+        return 0.0
+    if phase_balance is not None:
+        summer_a = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
+        winter_a = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
+        for circ in subset:
+            ib = circ.spec.design_current_ib_a
+            ph = phase_balance.assignments.get(circ.spec.circuit_id)
+            targets = (
+                ("L1", "L2", "L3")
+                if circ.spec.is_three_phase
+                else ((ph.value,) if ph is not None and ph.value in summer_a else ("L1",))
+            )
+            for pk in targets:
+                if seasonal_offset_kva > 0.0:
+                    if circ.spec.category != CircuitCategory.SPACE_HEATING:
+                        summer_a[pk] += ib
+                    if circ.spec.category != CircuitCategory.SPLIT_AC:
+                        winter_a[pk] += ib
+                else:
+                    summer_a[pk] += ib
+        return round(
+            max(*summer_a.values(), *winter_a.values())
+            if seasonal_offset_kva > 0.0
+            else max(summer_a.values()),
+            2,
+        )
+    raw_kva = sum(c.spec.diversified_load_w / (1000.0 * c.spec.power_factor) for c in subset)
+    net_kva = max(0.0, raw_kva - seasonal_offset_kva)
+    return round((net_kva * 1000.0) / (math.sqrt(3.0) * ul_v), 2)
+
+
+def _build_apartment_meter_bank(
+    *,
+    building: BuildingModel,
+    circuits: list[SolvedCircuit],
+    sub_mains: list[SolvedSubMain] | None,
+    brief: ResidentialSystemsBrief,
+    communal_tier: SupplyTier,
+    communal_div_kva: float,
+    communal_ct: bool,
+    flat_div_kva_modeled: float,
+    pv_kva: float,
+    ul_v: float,
+) -> tuple[EacMultiMeterBankSummary, list[ReviewFlag]]:
+    """Construct Cyprus EAC independent central meter bank (M-COM + M-101..M-10N)."""
+    flat_phases, flat_amps, flat_tier_kva, flat_tier_lbl = _parse_apartment_flat_tier(
+        brief.apartment_supply_tier
+    )
+    flat_count = max(1, brief.apartment_count)
+    ks = _apartment_coincidence_factor(flat_count)
+
+    sm_by_board = {sm.board_id: sm for sm in (sub_mains or [])}
+    com_sm = sm_by_board.get("DB-COM")
+    com_cable_spec = (
+        f"{com_sm.cable_mm2:g}/{com_sm.cpc_mm2:g} mm² Cu ({com_sm.length_m:g}m)"
+        if com_sm is not None
+        else eac_main_feeder_spec(communal_tier.amps, 3, ct_metering=communal_ct)[1]
+    )
+
+    flat_sms = [
+        sm
+        for sm in (sub_mains or [])
+        if sm.board_id not in ("DB-COM", "DB-EV", "DB-POOL", "DB-EPS")
+    ]
+    n_modeled_flats = max(1, len(flat_sms))
+    per_flat_div_kva = (
+        round(min(flat_div_kva_modeled / n_modeled_flats, flat_tier_kva), 2)
+        if flat_div_kva_modeled > 0.0
+        else round(flat_tier_kva * 0.65, 2)
+    )
+    coincident_flats_kva = flat_count * per_flat_div_kva * ks
+    building_coinc_kva = round(communal_div_kva + coincident_flats_kva, 2)
+    busbar_demand_a = (building_coinc_kva * 1000.0) / (math.sqrt(3.0) * ul_v)
+    busbar_rating_a = next(
+        (r for r in (160, 250, 400, 630, 800) if r >= busbar_demand_a * 1.15),
+        800,
+    )
+
+    entries: list[EacMeterBankEntry] = [
+        EacMeterBankEntry(
+            meter_id="M-COM",
+            service_role="communal_landlord",
+            target_board_id="DB-COM",
+            supply_tier=communal_tier.label,
+            breaker_in_a=communal_tier.amps,
+            supply_phases=3,
+            diversified_kva=round(communal_div_kva, 2),
+            ct_metering=communal_ct,
+            submain_cable_spec=com_cable_spec,
+        )
+    ]
+    default_flat_cable = (
+        f"{flat_sms[0].cable_mm2:g}/{flat_sms[0].cpc_mm2:g} mm² Cu ({flat_sms[0].length_m:g}m)"
+        if flat_sms
+        else ("10/10 mm² Cu (18m)" if flat_phases == 3 else "10/10 mm² Cu 1P (18m)")
+    )
+    for idx in range(flat_count):
+        if idx < len(flat_sms):
+            sm_f = flat_sms[idx]
+            mid = sm_f.eac_meter_id or f"M-{101 + idx}"
+            target_bid = sm_f.board_id
+            c_spec = f"{sm_f.cable_mm2:g}/{sm_f.cpc_mm2:g} mm² Cu ({sm_f.length_m:g}m)"
+            f_kva = round(min(sm_f.diversified_kva, flat_tier_kva), 2)
+        else:
+            mid = f"M-{101 + idx}"
+            target_bid = f"DB-F{101 + idx}"
+            c_spec = default_flat_cable
+            f_kva = per_flat_div_kva
+        entries.append(
+            EacMeterBankEntry(
+                meter_id=mid,
+                service_role="residential_flat",
+                target_board_id=target_bid,
+                supply_tier=flat_tier_lbl,
+                breaker_in_a=flat_amps,
+                supply_phases=flat_phases,
+                diversified_kva=f_kva,
+                ct_metering=False,
+                submain_cable_spec=c_spec,
+            )
+        )
+
+    pv_meter = "M-COM" if pv_kva > 0.0 else None
+    bank = EacMultiMeterBankSummary(
+        meter_room_board_id=building.db_anchor.id,
+        communal_meter_id="M-COM",
+        communal_supply_tier=communal_tier.label,
+        communal_breaker_in_a=communal_tier.amps,
+        communal_diversified_kva=round(communal_div_kva, 2),
+        communal_ct_metering=communal_ct,
+        flat_count=flat_count,
+        flat_supply_tier=flat_tier_lbl,
+        flat_coincidence_factor=ks,
+        building_coincident_demand_kva=building_coinc_kva,
+        incoming_busbar_rating_a=busbar_rating_a,
+        pv_tied_meter_id=pv_meter,
+        entries=entries,
+    )
+    extra_flags: list[ReviewFlag] = [
+        ReviewFlag(
+            code="EAC_INDEPENDENT_FLAT_METERING_TOPOLOGY",
+            severity=ReviewSeverity.INFO,
+            category="eac",
+            regulation_ref="Cyprus EAC Multi-Unit Metering Specification & BS 7671 Sec. 314",
+            message=(
+                f"EAC Central Meter Bank ({building.db_anchor.id}, {busbar_rating_a}A Cu busbar "
+                f"chamber): Communal Landlord Meter M-COM sized independently at "
+                f"{communal_tier.label} ({communal_div_kva:.2f} kVA, "
+                f"{'CT metering' if communal_ct else 'direct-metered'}); "
+                f"{flat_count} independent flat EAC meters M-101..M-{100 + flat_count} "
+                f"({flat_tier_lbl} each, ks={ks:.2f}) feed each flat DB directly — "
+                f"whole-building coincident demand {building_coinc_kva:.2f} kVA."
+            ),
+            requires_etek_signoff=False,
+        )
+    ]
+    if pv_kva > 0.0:
+        extra_flags.append(
+            ReviewFlag(
+                code="EAC_APT_PV_COMMUNAL_METER_TIE",
+                severity=ReviewSeverity.INFO,
+                category="eac",
+                regulation_ref="EAC 2026 RES Annex 1 (Communal Net-Metering / Own Consumption)",
+                message=(
+                    f"Apartment block PV ({pv_kva:.1f} kVA) is tied strictly to Communal Meter "
+                    "M-COM / DB-COM (never to a shared landlord+flat busbar). Separate per-flat "
+                    "rooftop PV arrays require individual bidirectional meters on M-101..M-10N."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
+    return bank, extra_flags
+
+
 def evaluate_eac_compliance(
     building: BuildingModel,
     circuits: list[SolvedCircuit],
@@ -358,6 +576,8 @@ def evaluate_eac_compliance(
     min_supply_headroom_pct: float = 0.0,
     min_main_breaker_a: int | None = None,
     earthing_system: EarthingSystem | None = None,
+    residential_brief: ResidentialSystemsBrief | None = None,
+    sub_mains: list[SolvedSubMain] | None = None,
 ) -> EacComplianceResult:
     """Evaluate Cyprus EAC 1P/3P supply rules, tiering, CT metering, and BS 7671 checks."""
     eac_rules = standards.eac_rules
@@ -420,24 +640,50 @@ def evaluate_eac_compliance(
         if supply_phases == 3
         else eac_rules.supply_tiers.single_phase
     )
-    if supply_phases == 3:
+
+    # Cyprus Multi-Unit Apartment Block: size Landlord Communal Meter (M-COM) strictly from
+    # communal circuits (DB-COM / DB-EV) rather than lumping independently metered flats!
+    is_apt_block = building.building_type == BuildingType.APARTMENT_BLOCK
+    communal_circuits = (
+        [c for c in circuits if c.spec.board_id in ("DB-COM", "DB-EV", building.db_anchor.id)]
+        if is_apt_block
+        else []
+    )
+    use_meter_bank_sizing = is_apt_block and bool(communal_circuits) and (
+        len(communal_circuits) < len(circuits) or bool(sub_mains)
+    )
+
+    if use_meter_bank_sizing:
+        com_ac_kva = sum(
+            c.spec.diversified_load_w / (1000.0 * c.spec.power_factor)
+            for c in communal_circuits
+            if c.spec.category == CircuitCategory.SPLIT_AC
+        )
+        com_heat_kva = sum(
+            c.spec.diversified_load_w / (1000.0 * c.spec.power_factor)
+            for c in communal_circuits
+            if c.spec.category == CircuitCategory.SPACE_HEATING
+        )
+        com_seasonal = min(com_ac_kva, com_heat_kva)
+        com_raw_kva = sum(
+            c.spec.diversified_load_w / (1000.0 * c.spec.power_factor) for c in communal_circuits
+        )
+        communal_div_kva = max(0.0, com_raw_kva - com_seasonal)
+        max_phase_demand_a = _compute_peak_phase_a_for_subset(
+            communal_circuits,
+            phase_balance=phase_balance,
+            ul_v=eac_rules.system_nominal.ul_v,
+            seasonal_offset_kva=com_seasonal,
+        )
+    elif supply_phases == 3:
+        communal_div_kva = total_diversified_kva
         if phase_balance is not None:
             if seasonal_offset_kva > 0.0:
-                summer_a = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
-                winter_a = {"L1": 0.0, "L2": 0.0, "L3": 0.0}
-                for circ in circuits:
-                    ib = circ.spec.design_current_ib_a
-                    ph = phase_balance.assignments.get(circ.spec.circuit_id)
-                    targets = ("L1", "L2", "L3") if circ.spec.is_three_phase else (
-                        (ph.value,) if ph is not None and ph.value in summer_a else ()
-                    )
-                    for pk in targets:
-                        if circ.spec.category != CircuitCategory.SPACE_HEATING:
-                            summer_a[pk] += ib
-                        if circ.spec.category != CircuitCategory.SPLIT_AC:
-                            winter_a[pk] += ib
-                max_phase_demand_a = round(
-                    max(*summer_a.values(), *winter_a.values()), 2
+                max_phase_demand_a = _compute_peak_phase_a_for_subset(
+                    circuits,
+                    phase_balance=phase_balance,
+                    ul_v=eac_rules.system_nominal.ul_v,
+                    seasonal_offset_kva=seasonal_offset_kva,
                 )
             else:
                 max_phase_demand_a = phase_balance.max_phase_current_a
@@ -446,6 +692,7 @@ def evaluate_eac_compliance(
                 math.sqrt(3.0) * eac_rules.system_nominal.ul_v
             )
     else:
+        communal_div_kva = total_diversified_kva
         ac_ib = sum(
             c.spec.design_current_ib_a
             for c in circuits
@@ -474,8 +721,46 @@ def evaluate_eac_compliance(
         max(max_phase_demand_a, float(selected_tier.amps if min_main_breaker_a else 0.0))
         > supply_rules.ct_metering_threshold_a_per_phase
     )
-    substation_warning = total_diversified_kva >= supply_rules.substation_warning_kva
-    substation_consultation_required = total_diversified_kva >= supply_rules.substation_blocker_kva
+
+    eac_meter_bank: EacMultiMeterBankSummary | None = None
+    meter_bank_flags: list[ReviewFlag] = []
+    if is_apt_block:
+        flat_circuits = [c for c in circuits if c not in communal_circuits]
+        fl_ac_kva = sum(
+            c.spec.diversified_load_w / (1000.0 * c.spec.power_factor)
+            for c in flat_circuits
+            if c.spec.category == CircuitCategory.SPLIT_AC
+        )
+        fl_heat_kva = sum(
+            c.spec.diversified_load_w / (1000.0 * c.spec.power_factor)
+            for c in flat_circuits
+            if c.spec.category == CircuitCategory.SPACE_HEATING
+        )
+        flat_div_modeled = max(
+            0.0,
+            sum(c.spec.diversified_load_w / (1000.0 * c.spec.power_factor) for c in flat_circuits)
+            - min(fl_ac_kva, fl_heat_kva),
+        )
+        eac_meter_bank, meter_bank_flags = _build_apartment_meter_bank(
+            building=building,
+            circuits=circuits,
+            sub_mains=sub_mains,
+            brief=residential_brief or ResidentialSystemsBrief(),
+            communal_tier=selected_tier,
+            communal_div_kva=communal_div_kva,
+            communal_ct=ct_metering_required,
+            flat_div_kva_modeled=flat_div_modeled,
+            pv_kva=pv_kva,
+            ul_v=eac_rules.system_nominal.ul_v,
+        )
+
+    substation_eval_kva = (
+        max(total_diversified_kva, eac_meter_bank.building_coincident_demand_kva)
+        if eac_meter_bank is not None
+        else total_diversified_kva
+    )
+    substation_warning = substation_eval_kva >= supply_rules.substation_warning_kva
+    substation_consultation_required = substation_eval_kva >= supply_rules.substation_blocker_kva
 
     flags: list[ReviewFlag] = [
         ReviewFlag(
@@ -491,6 +776,7 @@ def evaluate_eac_compliance(
             requires_etek_signoff=False,
         )
     ]
+    flags.extend(meter_bank_flags)
     if seasonal_offset_kva > 0.0:
         flags.append(
             ReviewFlag(
@@ -643,7 +929,7 @@ def evaluate_eac_compliance(
         prospective_fault_current_ka=prospective_fault_current_ka,
         substation_warning=substation_warning,
         substation_consultation_required=substation_consultation_required,
-        total_diversified_kva=total_diversified_kva,
+        total_diversified_kva=substation_eval_kva,
         flags=flags,
     )
 
@@ -663,5 +949,6 @@ def evaluate_eac_compliance(
         substation_warning=substation_warning,
         substation_consultation_required=substation_consultation_required,
         bathroom_socket_exclusion_m=profile_spec.bathroom_socket_exclusion_m,
+        eac_meter_bank=eac_meter_bank,
         flags=flags,
     )

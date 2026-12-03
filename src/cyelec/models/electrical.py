@@ -117,6 +117,11 @@ class CircuitOverride(BaseModel):
     cable_mm2: float | None = Field(default=None, gt=0.0)
     cpc_mm2: float | None = Field(default=None, gt=0.0)
     length_m: float | None = Field(default=None, gt=0.0)
+    installation_method: Literal["A", "B", "C", "D", "E", "F"] | None = None
+    insulation_type: Literal["pvc_70c", "xlpe_90c", "fp_cwz"] | None = None
+    conductor_material: Literal["copper", "aluminium"] | None = None
+    parallel_runs: int | None = Field(default=None, ge=1, le=4)
+    soil_thermal_resistivity_k_m_w: float | None = Field(default=None, ge=0.5, le=3.5)
     grouping_count: int | None = Field(default=None, ge=1)
     ambient_temp_c: int | None = Field(default=None, ge=10, le=70)
     rcd_protected: bool | None = None
@@ -435,6 +440,7 @@ class DinRailBoardLayout(BaseModel):
     floor: str
     board_role: Literal[
         "main",
+        "meter_bank",
         "secondary_floor",
         "secondary_pool",
         "secondary_eps",
@@ -442,6 +448,7 @@ class DinRailBoardLayout(BaseModel):
         "secondary_functional",
     ] = "main"
     parent_board_id: str | None = None
+    eac_meter_id: str | None = None
     standard_ref: str = "IEC 61439-3 / BS 7671 Reg 421.1.201"
     ip_rating: str = "IP40 / IK07"
     busbar_rating_a: int = Field(default=100, ge=40)
@@ -556,8 +563,13 @@ class CircuitSpec(BaseModel):
     electrical_path_length_m: float | None = Field(default=None, gt=0.0)
     distributed_vd_factor: float | None = Field(default=None, gt=0.0, le=1.0)
     worst_case_node_id: str | None = None
-    installation_method: Literal["B", "C"] = "B"
-    insulation_type: Literal["pvc_70c", "xlpe_90c"] = "pvc_70c"
+    installation_method: Literal["A", "B", "C", "D", "E", "F"] = "B"
+    insulation_type: Literal["pvc_70c", "xlpe_90c", "fp_cwz"] = "pvc_70c"
+    conductor_material: Literal["copper", "aluminium"] = "copper"
+    parallel_runs: int = Field(default=1, ge=1, le=4)
+    soil_thermal_resistivity_k_m_w: float = Field(default=2.5, ge=0.5, le=3.5)
+    ground_temp_c: int | None = Field(default=None, ge=10, le=45)
+    fire_resistant_cwz: bool = False
     ambient_temp_c: int = Field(default=40, ge=10, le=70)
     grouping_count: int = Field(default=1, ge=1)
     thermal_insulation_mm: int = Field(default=0, ge=0)
@@ -584,11 +596,16 @@ class SolvedCircuit(BaseModel):
     vendor_catalog_ref: str = ""
     cable_mm2: float
     cpc_mm2: float
+    conductor_material: Literal["copper", "aluminium"] = "copper"
+    insulation_type: Literal["pvc_70c", "xlpe_90c", "fp_cwz"] = "pvc_70c"
+    parallel_runs: int = Field(default=1, ge=1, le=4)
+    cable_spec_label: str = ""
     electrical_path_length_m: float | None = None
     worst_case_node_id: str | None = None
     ca: float
     cg: float
     ci: float
+    cs: float = 1.0
     effective_derating: float
     it_tabulated_a: float
     iz_derated_a: float
@@ -661,6 +678,8 @@ class SolvedSubMain(BaseModel):
     board_id: str
     parent_board_id: str
     floor: str
+    independent_eac_meter: bool = False
+    eac_meter_id: str | None = None
     circuit_ids: list[str] = Field(default_factory=list)
     connected_kva: float
     diversified_kva: float
@@ -673,11 +692,16 @@ class SolvedSubMain(BaseModel):
     device_label: str
     cable_mm2: float
     cpc_mm2: float
+    conductor_material: Literal["copper", "aluminium"] = "copper"
+    insulation_type: Literal["pvc_70c", "xlpe_90c", "fp_cwz"] = "pvc_70c"
+    parallel_runs: int = Field(default=1, ge=1, le=4)
+    cable_spec_label: str = ""
     length_m: float
-    installation_method: Literal["B", "C"]
+    installation_method: Literal["A", "B", "C", "D", "E", "F"]
     ca: float
     cg: float
     ci: float
+    cs: float = 1.0
     it_tabulated_a: float
     iz_derated_a: float
     thermal_pass: bool
@@ -715,6 +739,42 @@ class PhaseBalanceResult(BaseModel):
     flags: list[ReviewFlag] = Field(default_factory=list)
 
 
+class EacMeterBankEntry(BaseModel):
+    """Individual independent EAC metered service inside a central multi-unit meter bank."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    meter_id: str
+    service_role: Literal["communal_landlord", "residential_flat", "commercial_unit"]
+    target_board_id: str
+    supply_tier: str
+    breaker_in_a: int = Field(gt=0)
+    supply_phases: Literal[1, 3]
+    diversified_kva: float = Field(ge=0.0)
+    ct_metering: bool = False
+    submain_cable_spec: str = ""
+
+
+class EacMultiMeterBankSummary(BaseModel):
+    """Cyprus EAC central multi-meter bank topology (independent M-COM + per-flat M-101..N)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    meter_room_board_id: str = "MDB"
+    communal_meter_id: str = "M-COM"
+    communal_supply_tier: str
+    communal_breaker_in_a: int = Field(gt=0)
+    communal_diversified_kva: float = Field(ge=0.0)
+    communal_ct_metering: bool = False
+    flat_count: int = Field(ge=1)
+    flat_supply_tier: str
+    flat_coincidence_factor: float = Field(gt=0.0, le=1.0)
+    building_coincident_demand_kva: float = Field(ge=0.0)
+    incoming_busbar_rating_a: int = Field(ge=100)
+    pv_tied_meter_id: str | None = None
+    entries: list[EacMeterBankEntry] = Field(default_factory=list)
+
+
 class EacComplianceResult(BaseModel):
     """Electricity Authority of Cyprus (EAC) supply tier and compliance determination."""
 
@@ -735,6 +795,7 @@ class EacComplianceResult(BaseModel):
     substation_warning: bool
     substation_consultation_required: bool
     bathroom_socket_exclusion_m: float
+    eac_meter_bank: EacMultiMeterBankSummary | None = None
     flags: list[ReviewFlag] = Field(default_factory=list)
 
 
