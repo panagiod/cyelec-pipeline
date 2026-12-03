@@ -50,16 +50,21 @@ jobs:
 
       - name: Install Tesseract OCR (EN + EL) & WeasyPrint system libraries
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            fonts-dejavu-core \
-            libpango-1.0-0 \
-            libpangoft2-1.0-0 \
-            libgdk-pixbuf-2.0-0 \
-            libffi8 \
-            tesseract-ocr \
-            tesseract-ocr-eng \
-            tesseract-ocr-ell
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+              fonts-dejavu-core \
+              libpango-1.0-0 \
+              libpangoft2-1.0-0 \
+              libgdk-pixbuf-2.0-0 \
+              libffi8 \
+              tesseract-ocr \
+              tesseract-ocr-eng \
+              tesseract-ocr-ell && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "apt-get attempt $attempt failed; clearing lists and retrying in 5s..."
+            sudo rm -rf /var/lib/apt/lists/*
+            sleep 5
+          done
 
       - name: Set up Python 3.12
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -107,8 +112,14 @@ jobs:
 
       - name: Install Tesseract OCR (EN + EL)
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-ell
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+              tesseract-ocr tesseract-ocr-eng tesseract-ocr-ell && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "apt-get attempt $attempt failed; clearing lists and retrying in 5s..."
+            sudo rm -rf /var/lib/apt/lists/*
+            sleep 5
+          done
 
       - name: Set up Node.js 22 & build fresh React SPA
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
