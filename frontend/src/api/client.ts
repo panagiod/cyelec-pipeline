@@ -131,6 +131,7 @@ export function buildOverridesPayload(
     paper_size: form.paperSize,
     drawing_scale: form.drawingScale,
     apply_corridor_grouping: form.applyCorridorCg,
+    boq_pricing_mode: form.boqPricingMode,
     tender_boq_blank_rates: form.tenderBlankRates,
     custom_sub_boards: cadOverrides.customSubBoards,
     deleted_sub_board_ids: cadOverrides.deletedSubBoardIds,

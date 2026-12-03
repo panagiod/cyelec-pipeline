@@ -224,6 +224,7 @@ class BoqSummary(BaseModel):
     currency: str = "EUR"
     vat_rate: float = 0.19
     rates_version: str
+    pricing_mode: Literal["itemized", "cyprus_per_point"] = "itemized"
     is_tender_blank_rates: bool = False
     items: list[BoqItem] = Field(default_factory=list)
     subtotal_eur: float = Field(ge=0.0)
@@ -602,6 +603,7 @@ class DesignOverrides(BaseModel):
     drawing_scale: Literal["auto", "1:50", "1:100", "1:200"] = "auto"
     branding: TenantBranding | None = None
     boq_rate_overrides: BoqRateOverrides | None = None
+    boq_pricing_mode: Literal["itemized", "cyprus_per_point"] = "itemized"
     tender_boq_blank_rates: bool = False
     apply_corridor_grouping: bool = False
     include_tt_main_rcd_s: bool = True

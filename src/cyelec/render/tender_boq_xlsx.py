@@ -48,10 +48,19 @@ _SECTIONS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+_SECTION_11: tuple[str, str, str] = (
+    "11",
+    "Builders' Work (BWIC) & Preliminaries",
+    "Οικοδομικές Εργασίες Ηλεκτρολογικών (Σκαψίματα, Διατρήσεις) & Γενικά Έξοδα",
+)
+
+
 def _map_item_section(item: BoqItem) -> str:
-    """Assign each BoqItem deterministically to one of the 10 Cyprus MEP Tender Sections."""
+    """Assign each BoqItem deterministically to one of the Cyprus MEP Tender Sections."""
     cat = item.category.lower()
     desc = item.description_en.lower()
+    if "builder" in cat or "bwic" in cat or "chasing" in desc or "preliminar" in desc:
+        return "11"
     if "switchgear" in cat or "board" in cat:
         return "01"
     if "cable" in cat or "containment" in cat or "conduit" in cat:
@@ -116,8 +125,9 @@ def _populate_boq_sheet(
     grouped: dict[str, list[BoqItem]],
     *,
     blank_rates: bool,
+    sections: tuple[tuple[str, str, str], ...] = _SECTIONS,
 ) -> dict[str, int]:
-    """Populate a 10-section formula-driven BOQ worksheet and return section subtotal row map."""
+    """Populate a formula-driven BOQ worksheet and return section subtotal row map."""
     ws.views.sheetView[0].showGridLines = True
     ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
     ws.page_setup.paperSize = ws.PAPERSIZE_A4
@@ -126,13 +136,18 @@ def _populate_boq_sheet(
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
 
+    pricing_lbl = (
+        "Cyprus Per-Point (τιμή ανά σημείο + BWIC)"
+        if (result.boq and result.boq.pricing_mode == "cyprus_per_point")
+        else "Itemized (Cable m + Accessory)"
+    )
     mode_lbl = (
         "CONTRACTOR TENDER SCHEDULE (UNPRICED — ENTER RATES IN GREEN CELLS)"
         if blank_rates
-        else "ENGINEER'S COST ESTIMATE (PRICED — CYPRUS 2026 INDICATIVE EUR)"
+        else f"ENGINEER'S COST ESTIMATE ({pricing_lbl} — CYPRUS 2026 EUR)"
     )
     ws["A1"] = _safe_xlsx_text(
-        f"CYPRUS 10-SECTION ELECTRICAL TENDER BOQ — {result.building.project_name}"
+        f"CYPRUS {len(sections)}-SECTION ELECTRICAL TENDER BOQ — {result.building.project_name}"
     )
     ws["A1"].font = _TITLE_FONT
     ws["A2"] = _safe_xlsx_text(
@@ -161,7 +176,7 @@ def _populate_boq_sheet(
     cur_row = hdr_row + 1
     sec_subtotal_rows: dict[str, int] = {}
 
-    for sec_no, sec_en, sec_el in _SECTIONS:
+    for sec_no, sec_en, sec_el in sections:
         sec_items = grouped.get(sec_no, [])
         # Section Banner
         ws.cell(row=cur_row, column=1, value=f"SEC {sec_no}").font = _SEC_FONT
@@ -304,14 +319,32 @@ def export_tender_boq_10section_xlsx(
     ws_bid = wb.create_sheet("Contractor Tender (Blank)")
 
     items = list(result.boq.items) if result.boq else []
-    grouped: dict[str, list[BoqItem]] = {s[0]: [] for s in _SECTIONS}
+    has_sec11 = (result.boq is not None and result.boq.pricing_mode == "cyprus_per_point") or any(
+        _map_item_section(it) == "11" for it in items
+    )
+    active_sections: tuple[tuple[str, str, str], ...] = (
+        (*_SECTIONS, _SECTION_11) if has_sec11 else _SECTIONS
+    )
+    grouped: dict[str, list[BoqItem]] = {s[0]: [] for s in active_sections}
     for it in items:
         grouped[_map_item_section(it)].append(it)
 
-    est_rows = _populate_boq_sheet(ws_est, result, grouped, blank_rates=False)
-    bid_rows = _populate_boq_sheet(ws_bid, result, grouped, blank_rates=True)
+    est_rows = _populate_boq_sheet(
+        ws_est,
+        result,
+        grouped,
+        blank_rates=False,
+        sections=active_sections,
+    )
+    bid_rows = _populate_boq_sheet(
+        ws_bid,
+        result,
+        grouped,
+        blank_rates=True,
+        sections=active_sections,
+    )
 
-    # Populate Sheet 1: Executive 10-Section Tender Summary with cross-sheet formulas
+    # Populate Sheet 1: Executive Tender Summary with cross-sheet formulas
     ws_sum.views.sheetView[0].showGridLines = True
     ws_sum.page_setup.orientation = ws_sum.ORIENTATION_LANDSCAPE
     ws_sum.page_setup.paperSize = ws_sum.PAPERSIZE_A4
@@ -321,13 +354,18 @@ def export_tender_boq_10section_xlsx(
     ws_sum.page_setup.fitToHeight = 0
 
     ws_sum["A1"] = _safe_xlsx_text(
-        f"10-SECTION ELECTRICAL TENDER SUMMARY — {result.building.project_name}"
+        f"{len(active_sections)}-SECTION ELECTRICAL TENDER SUMMARY — {result.building.project_name}"
     )
     ws_sum["A1"].font = _TITLE_FONT
+    pricing_tag = (
+        "Cyprus Per-Point"
+        if (result.boq and result.boq.pricing_mode == "cyprus_per_point")
+        else "Itemized"
+    )
     ws_sum["A2"] = _safe_xlsx_text(
         f"EAC Tier: {result.eac_compliance.recommended_supply_tier} | "
         f"Area: {result.building.total_floor_area_m2:.1f} m² | "
-        f"Circuits: {len(result.circuits)} | Currency: EUR"
+        f"Circuits: {len(result.circuits)} | Mode: {pricing_tag} | Currency: EUR"
     )
     ws_sum["A2"].font = _BOLD_FONT
 
@@ -346,7 +384,7 @@ def export_tender_boq_10section_xlsx(
         c.border = _BORDER
 
     row_i = 5
-    for sec_no, sec_en, sec_el in _SECTIONS:
+    for sec_no, sec_en, sec_el in active_sections:
         ws_sum.cell(row=row_i, column=1, value=f"SEC {sec_no}").font = _BOLD_FONT
         ws_sum.cell(row=row_i, column=2, value=sec_en).font = _BODY_FONT
         ws_sum.cell(row=row_i, column=3, value=sec_el).font = _BODY_FONT

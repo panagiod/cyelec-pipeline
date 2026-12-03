@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from typing import Literal
 
 from cyelec.models.building import BuildingType
 from cyelec.models.electrical import (
@@ -15,6 +16,7 @@ from cyelec.models.electrical import (
     ElectricalDesignResult,
 )
 from cyelec.models.spatial import DeviceType, SpatialLayoutResult
+from cyelec.solver.boq_per_point import add_boq_builders_work, add_boq_per_point_schedule
 from cyelec.solver.eac_compliance import iec_din_incomer_rating_a, is_armoured_swa_circuit
 from cyelec.solver.grouping.helpers import is_whole_building_exterior_scope
 from cyelec.solver.residential_engineering import is_spd_type12_required
@@ -69,6 +71,8 @@ def _add_boq_cables_and_containment(
     _add: _AddBoqItem,
     design: ElectricalDesignResult,
     rates: CyprusBoqRates,
+    *,
+    sub_mains_only: bool = False,
 ) -> None:
     """Append BOQ Sections 1-2: Cu/Al/FP-CWZ cables, PVC/HDPE conduits & galvanized cable tray."""
     cable_m: dict[tuple[float, bool, bool, str, str], float] = defaultdict(float)
@@ -83,6 +87,18 @@ def _add_boq_cables_and_containment(
         is_swa = is_armoured_swa_circuit(s.category, s.description, circ.cable_mm2) or (
             circ.conductor_material == "aluminium"
         )
+        if sub_mains_only:
+            # Cyprus Per-Point mode: 1-phase <= 6mm² PVC final wiring & 20/25mm conduits
+            # are already bundled inside the all-in per-point rate — only price heavy/specialist
+            # feeders (>=10mm², 3-phase, SWA armoured, Al, or BS 6387 FP-CWZ fire-resistant).
+            is_heavy_or_specialist = (
+                s.is_three_phase
+                or circ.cable_mm2 >= 10.0
+                or is_swa
+                or circ.insulation_type == "fp_cwz"
+            )
+            if not is_heavy_or_specialist:
+                continue
         key = (
             circ.cable_mm2,
             s.is_three_phase,
@@ -93,11 +109,11 @@ def _add_boq_cables_and_containment(
         cable_m[key] += s.length_m * max(1, circ.parallel_runs) * rates.wastage_factor
         if "HDPE" in circ.recommended_containment:
             conduit_hdpe_m += s.length_m * max(1, circ.parallel_runs)
-        elif circ.recommended_containment == "20mm PVC":
+        elif not sub_mains_only and circ.recommended_containment == "20mm PVC":
             conduit_20_m += s.length_m
-        elif circ.recommended_containment == "25mm PVC":
+        elif not sub_mains_only and circ.recommended_containment == "25mm PVC":
             conduit_25_m += s.length_m
-        elif circ.recommended_containment == "32mm PVC":
+        elif circ.recommended_containment == "32mm PVC" or sub_mains_only:
             conduit_32_m += s.length_m
         else:
             cable_tray_m += s.length_m
@@ -121,6 +137,8 @@ def _add_boq_cables_and_containment(
             or sm.parallel_runs > 1
         ):
             cable_tray_m += sm.length_m
+        elif sub_mains_only:
+            conduit_32_m += sm.length_m
         else:
             conduit_25_m += sm.length_m
 
@@ -790,48 +808,51 @@ def _add_boq_stage5_lighting_and_plant(
     _add: _AddBoqItem,
     acc: dict[str, float],
     dev_counts: Counter[DeviceType],
+    *,
+    per_point_mode: bool = False,
 ) -> None:
     """Append Stage-5 specialty lighting, exterior IP65 power, shutters, HVAC & lift/plant BOQ."""
-    _add(
-        "Lighting",
-        "LED Rotary Dimmer Switch (Trailing-Edge 250W, H=+1200 mm)",
-        "Ρυθμιστής Έντασης LED (Dimmer 250W, H=+1200 mm)",
-        "no.",
-        dev_counts[DeviceType.DIMMER_SWITCH],
-        acc.get("dimmer_switch", 48.0),
-    )
-    _add(
-        "Lighting",
-        "Dining / Feature Pendant Luminaire Point (3000K)",
-        "Φωτιστικό Κρεμαστό Τραπεζαρίας (3000K)",
-        "no.",
-        dev_counts[DeviceType.PENDANT_LIGHT],
-        acc.get("pendant_light_point", 55.0),
-    )
-    _add(
-        "Lighting",
-        "Decorative LED Wall Sconce Point (8-10W, 3000K, H=+1600-1800 mm)",
-        "Φωτιστικό Τοίχου LED (Απλίκα 8-10W, 3000K, H=+1600-1800 mm)",
-        "no.",
-        dev_counts[DeviceType.WALL_SCONCE],
-        acc.get("wall_sconce_point", 46.0),
-    )
-    _add(
-        "Lighting",
-        "IP65 Outdoor LED PIR Security / Entry Floodlight (20W)",
-        "Εξωτερικός Προβολέας LED IP65 με Αισθητήρα Κίνησης PIR",
-        "no.",
-        dev_counts[DeviceType.OUTDOOR_PIR_LIGHT],
-        acc.get("outdoor_pir_light_ip65", 68.0),
-    )
-    _add(
-        "Lighting",
-        "IP65 Architectural Exterior Facade / Perimeter LED Luminaire (BS 7671 Sec. 714)",
-        "Εξωτερικό Φωτιστικό Όψης / Περιμέτρου LED IP65 (BS 7671 Τμ. 714)",
-        "no.",
-        dev_counts[DeviceType.EXTERIOR_FACADE_LIGHT],
-        acc.get("exterior_facade_light_ip65", 74.0),
-    )
+    if not per_point_mode:
+        _add(
+            "Lighting",
+            "LED Rotary Dimmer Switch (Trailing-Edge 250W, H=+1200 mm)",
+            "Ρυθμιστής Έντασης LED (Dimmer 250W, H=+1200 mm)",
+            "no.",
+            dev_counts[DeviceType.DIMMER_SWITCH],
+            acc.get("dimmer_switch", 48.0),
+        )
+        _add(
+            "Lighting",
+            "Dining / Feature Pendant Luminaire Point (3000K)",
+            "Φωτιστικό Κρεμαστό Τραπεζαρίας (3000K)",
+            "no.",
+            dev_counts[DeviceType.PENDANT_LIGHT],
+            acc.get("pendant_light_point", 55.0),
+        )
+        _add(
+            "Lighting",
+            "Decorative LED Wall Sconce Point (8-10W, 3000K, H=+1600-1800 mm)",
+            "Φωτιστικό Τοίχου LED (Απλίκα 8-10W, 3000K, H=+1600-1800 mm)",
+            "no.",
+            dev_counts[DeviceType.WALL_SCONCE],
+            acc.get("wall_sconce_point", 46.0),
+        )
+        _add(
+            "Lighting",
+            "IP65 Outdoor LED PIR Security / Entry Floodlight (20W)",
+            "Εξωτερικός Προβολέας LED IP65 με Αισθητήρα Κίνησης PIR",
+            "no.",
+            dev_counts[DeviceType.OUTDOOR_PIR_LIGHT],
+            acc.get("outdoor_pir_light_ip65", 68.0),
+        )
+        _add(
+            "Lighting",
+            "IP65 Architectural Exterior Facade / Perimeter LED Luminaire (BS 7671 Sec. 714)",
+            "Εξωτερικό Φωτιστικό Όψης / Περιμέτρου LED IP65 (BS 7671 Τμ. 714)",
+            "no.",
+            dev_counts[DeviceType.EXTERIOR_FACADE_LIGHT],
+            acc.get("exterior_facade_light_ip65", 74.0),
+        )
     _add(
         "Lighting",
         "Illuminated Communal Staircase Timer Push-Button (H=+1200 mm)",
@@ -840,57 +861,58 @@ def _add_boq_stage5_lighting_and_plant(
         dev_counts[DeviceType.STAIRCASE_PUSHBUTTON],
         acc.get("staircase_pushbutton_illuminated", 26.0),
     )
-    _add(
-        "Accessories",
-        "IP65 Weatherproof 13 A Twin Exterior Socket Outlet (30 mA RCBO, H=+600 mm)",
-        "Εξωτερικός Στεγανός Διπλός Ρευματοδότης 13 A IP65 (30 mA RCBO)",
-        "no.",
-        dev_counts[DeviceType.EXTERIOR_SOCKET_IP65],
-        acc.get("exterior_socket_ip65", 46.0),
-    )
-    _add(
-        "Mechanical & Plant",
-        "Motorized Window Shutter Double-Pole Up/Down Switch & Conduit (H=+1200 mm)",
-        "Διακόπτης Ηλεκτρικού Ρολού (Πάνω/Κάτω) με Σωλήνωση",
-        "no.",
-        dev_counts[DeviceType.SHUTTER_SWITCH],
-        acc.get("shutter_switch_dp", 34.0),
-    )
-    _add(
-        "Mechanical & Plant",
-        "13 A Switched Fused Connection Unit — SFCU (Kitchen Hood / Fridge / Microwave)",
-        (
-            "Ασφαλειοδιακόπτης 13 A με Διακόπτη SFCU "
-            "(Απορροφητήρας / Ψυγείο / Φούρνος Μικροκυμάτων)"
-        ),
-        "no.",
-        dev_counts[DeviceType.KITCHEN_FCU],
-        acc.get("kitchen_fcu_13a", 32.0),
-    )
-    _add(
-        "Mechanical & Plant",
-        "Room Heating/Cooling Thermostat Point & Control Conduit (H=+1500 mm)",
-        "Θερμοστάτης Χώρου (Θέρμανση / Ενδοδαπέδια / VRV) με Σωλήνωση Ελέγχου",
-        "no.",
-        dev_counts[DeviceType.ROOM_THERMOSTAT],
-        acc.get("room_thermostat_point", 58.0),
-    )
-    _add(
-        "Mechanical & Plant",
-        "20 A Double-Pole Space Heater Switch with Neon Indicator & Flex Outlet (H=+450 mm)",
-        "Διακόπτης Θέρμανσης 20 A Διπολικός με Ενδεικτική Λυχνία & Έξοδο (H=+450 mm)",
-        "no.",
-        dev_counts[DeviceType.HEATER_DP_SWITCH],
-        acc.get("heater_dp_switch_20a", 42.0),
-    )
-    _add(
-        "Mechanical & Plant",
-        "13 A SFCU Bathroom Heated Towel Rail Point (IP44, Outside BS 7671 Sec. 701 Zone 2)",
-        "Παροχή Θερμαινόμενης Πετσετοκρεμάστρας Λουτρού 13 A SFCU (Εκτός Ζώνης 2)",
-        "no.",
-        dev_counts[DeviceType.TOWEL_RAIL_FCU],
-        acc.get("towel_rail_fcu_13a", 46.0),
-    )
+    if not per_point_mode:
+        _add(
+            "Accessories",
+            "IP65 Weatherproof 13 A Twin Exterior Socket Outlet (30 mA RCBO, H=+600 mm)",
+            "Εξωτερικός Στεγανός Διπλός Ρευματοδότης 13 A IP65 (30 mA RCBO)",
+            "no.",
+            dev_counts[DeviceType.EXTERIOR_SOCKET_IP65],
+            acc.get("exterior_socket_ip65", 46.0),
+        )
+        _add(
+            "Mechanical & Plant",
+            "Motorized Window Shutter Double-Pole Up/Down Switch & Conduit (H=+1200 mm)",
+            "Διακόπτης Ηλεκτρικού Ρολού (Πάνω/Κάτω) με Σωλήνωση",
+            "no.",
+            dev_counts[DeviceType.SHUTTER_SWITCH],
+            acc.get("shutter_switch_dp", 34.0),
+        )
+        _add(
+            "Mechanical & Plant",
+            "13 A Switched Fused Connection Unit — SFCU (Kitchen Hood / Fridge / Microwave)",
+            (
+                "Ασφαλειοδιακόπτης 13 A με Διακόπτη SFCU "
+                "(Απορροφητήρας / Ψυγείο / Φούρνος Μικροκυμάτων)"
+            ),
+            "no.",
+            dev_counts[DeviceType.KITCHEN_FCU],
+            acc.get("kitchen_fcu_13a", 32.0),
+        )
+        _add(
+            "Mechanical & Plant",
+            "Room Heating/Cooling Thermostat Point & Control Conduit (H=+1500 mm)",
+            "Θερμοστάτης Χώρου (Θέρμανση / Ενδοδαπέδια / VRV) με Σωλήνωση Ελέγχου",
+            "no.",
+            dev_counts[DeviceType.ROOM_THERMOSTAT],
+            acc.get("room_thermostat_point", 58.0),
+        )
+        _add(
+            "Mechanical & Plant",
+            "20 A Double-Pole Space Heater Switch with Neon Indicator & Flex Outlet (H=+450 mm)",
+            "Διακόπτης Θέρμανσης 20 A Διπολικός με Ενδεικτική Λυχνία & Έξοδο (H=+450 mm)",
+            "no.",
+            dev_counts[DeviceType.HEATER_DP_SWITCH],
+            acc.get("heater_dp_switch_20a", 42.0),
+        )
+        _add(
+            "Mechanical & Plant",
+            "13 A SFCU Bathroom Heated Towel Rail Point (IP44, Outside BS 7671 Sec. 701 Zone 2)",
+            "Παροχή Θερμαινόμενης Πετσετοκρεμάστρας Λουτρού 13 A SFCU (Εκτός Ζώνης 2)",
+            "no.",
+            dev_counts[DeviceType.TOWEL_RAIL_FCU],
+            acc.get("towel_rail_fcu_13a", 46.0),
+        )
     if dev_counts[DeviceType.BOILER_ISOLATOR] > 0:
         _add(
             "Mechanical & Plant",
@@ -976,6 +998,8 @@ def _add_boq_stage5_elv_site_and_knx(
     design: ElectricalDesignResult,
     acc: dict[str, float],
     dev_counts: Counter[DeviceType],
+    *,
+    per_point_mode: bool = False,
 ) -> None:
     """Append Stage-5 ELV, fire/emergency, external site works, earthing/LPS & KNX BOQ lines."""
     brief = design.residential_brief
@@ -1006,22 +1030,23 @@ def _add_boq_stage5_elv_site_and_knx(
             dev_counts[DeviceType.TV_ANTENNA_RISER],
             acc.get("tv_sat_roof_antenna_kit", 240.0),
         )
-    _add(
-        "ELV & Security",
-        "Dual Cat6 UTP RJ45 Data Outlet incl. Cable Run to Telecom Rack (H=+450 mm)",
-        "Διπλός Ρευματοδότης Δεδομένων Cat6 RJ45 με Καλωδίωση στο Ερμάριο Τηλεπικοινωνιών",
-        "no.",
-        dev_counts[DeviceType.DATA_RJ45],
-        acc.get("cat6_dual_rj45_point", 68.0),
-    )
-    _add(
-        "ELV & Security",
-        "TV / Satellite RG6 Coaxial Outlet incl. Star Cable to Rack",
-        "Ρευματοδότης Τηλεόρασης / Δορυφορικής RG6 με Καλωδίωση",
-        "no.",
-        dev_counts[DeviceType.TV_OUTLET],
-        acc.get("tv_coax_point", 42.0),
-    )
+    if not per_point_mode:
+        _add(
+            "ELV & Security",
+            "Dual Cat6 UTP RJ45 Data Outlet incl. Cable Run to Telecom Rack (H=+450 mm)",
+            "Διπλός Ρευματοδότης Δεδομένων Cat6 RJ45 με Καλωδίωση στο Ερμάριο Τηλεπικοινωνιών",
+            "no.",
+            dev_counts[DeviceType.DATA_RJ45],
+            acc.get("cat6_dual_rj45_point", 68.0),
+        )
+        _add(
+            "ELV & Security",
+            "TV / Satellite RG6 Coaxial Outlet incl. Star Cable to Rack",
+            "Ρευματοδότης Τηλεόρασης / Δορυφορικής RG6 με Καλωδίωση",
+            "no.",
+            dev_counts[DeviceType.TV_OUTLET],
+            acc.get("tv_coax_point", 42.0),
+        )
     _add(
         "ELV & Security",
         "Ceiling PoE Wi-Fi 6 Access Point Cat6A Drop & Conduit",
@@ -1073,15 +1098,16 @@ def _add_boq_stage5_elv_site_and_knx(
         dev_counts[DeviceType.CCTV_CAMERA],
         acc.get("cctv_poe_camera_point", 145.0),
     )
-    n_smoke_heat = dev_counts[DeviceType.SMOKE_DETECTOR] + dev_counts[DeviceType.HEAT_DETECTOR]
-    _add(
-        "ELV & Security",
-        "BS 5839-6 Grade D1 Interlinked Optical Smoke / Kitchen Heat Detector (230V+Bat)",
-        "Διασυνδεδεμένος Ανιχνευτής Καπνού / Θερμότητας (BS 5839-6 Grade D1)",
-        "no.",
-        n_smoke_heat,
-        acc.get("smoke_heat_detector_grade_d1", 52.0),
-    )
+    if not per_point_mode:
+        n_smoke_heat = dev_counts[DeviceType.SMOKE_DETECTOR] + dev_counts[DeviceType.HEAT_DETECTOR]
+        _add(
+            "ELV & Security",
+            "BS 5839-6 Grade D1 Interlinked Optical Smoke / Kitchen Heat Detector (230V+Bat)",
+            "Διασυνδεδεμένος Ανιχνευτής Καπνού / Θερμότητας (BS 5839-6 Grade D1)",
+            "no.",
+            n_smoke_heat,
+            acc.get("smoke_heat_detector_grade_d1", 52.0),
+        )
     if dev_counts[DeviceType.FIRE_ALARM_PANEL] > 0:
         _add(
             "ELV & Security",
@@ -1249,13 +1275,26 @@ def _add_boq_stage5_and_commissioning(
     design: ElectricalDesignResult,
     rates: CyprusBoqRates,
     spatial: SpatialLayoutResult | None,
+    *,
+    per_point_mode: bool = False,
 ) -> None:
     """Append BOQ Section 6 & 10: Stage-5 residential/commercial systems & testing."""
     acc = rates.accessories_eur
     if spatial is not None:
         dev_counts = Counter(d.device_type for d in spatial.devices)
-        _add_boq_stage5_lighting_and_plant(_add, acc, dev_counts)
-        _add_boq_stage5_elv_site_and_knx(_add, design, acc, dev_counts)
+        _add_boq_stage5_lighting_and_plant(
+            _add,
+            acc,
+            dev_counts,
+            per_point_mode=per_point_mode,
+        )
+        _add_boq_stage5_elv_site_and_knx(
+            _add,
+            design,
+            acc,
+            dev_counts,
+            per_point_mode=per_point_mode,
+        )
 
     # Section 10: Testing, Commissioning, HMY 58 Certification & As-Built Drawings
     _add(
@@ -1278,8 +1317,9 @@ def generate_boq(
     spatial: SpatialLayoutResult | None = None,
     rate_overrides: BoqRateOverrides | None = None,
     tender_blank_rates: bool = False,
+    pricing_mode: Literal["itemized", "cyprus_per_point"] = "itemized",
 ) -> BoqSummary:
-    """Compute an itemized Cyprus electrical BOQ (EUR + VAT) with custom/tender support."""
+    """Compute an itemized or Cyprus per-point electrical BOQ (EUR + VAT) with tender support."""
     rates, custom_applied = _merge_boq_rates(standards.boq_rates, rate_overrides)
     items: list[BoqItem] = []
     seq = 1
@@ -1312,17 +1352,26 @@ def generate_boq(
         )
         seq += 1
 
-    _add_boq_cables_and_containment(_add, design, rates)
+    is_per_point = pricing_mode == "cyprus_per_point"
+    _add_boq_cables_and_containment(_add, design, rates, sub_mains_only=is_per_point)
     _add_boq_boards_and_switchgear(_add, design, rates)
-    _add_boq_accessories_and_points(_add, design, rates, standards, spatial)
+    if is_per_point:
+        total_points = add_boq_per_point_schedule(_add, design, rates, standards, spatial)
+    else:
+        total_points = 0
+        _add_boq_accessories_and_points(_add, design, rates, standards, spatial)
     _add_boq_earthing_pv_ev(_add, design, rates)
-    _add_boq_stage5_and_commissioning(_add, design, rates, spatial)
+    _add_boq_stage5_and_commissioning(_add, design, rates, spatial, per_point_mode=is_per_point)
+    if is_per_point:
+        add_boq_builders_work(_add, design, rates, total_points)
 
     subtotal = 0.0 if tender_blank_rates else round(sum(item.total_eur for item in items), 2)
     vat_eur = 0.0 if tender_blank_rates else round(subtotal * rates.vat_rate, 2)
     grand_total = 0.0 if tender_blank_rates else round(subtotal + vat_eur, 2)
 
     rates_ver = rates.standards_version
+    if is_per_point:
+        rates_ver = f"{rates_ver} (Cyprus Per-Point / Ανά Σημείο)"
     if tender_blank_rates:
         rates_ver = f"{rates_ver} (Tender Unpriced)"
     elif custom_applied:
@@ -1332,6 +1381,7 @@ def generate_boq(
         currency=rates.currency,
         vat_rate=rates.vat_rate,
         rates_version=rates_ver,
+        pricing_mode=pricing_mode,
         is_tender_blank_rates=tender_blank_rates,
         items=items,
         subtotal_eur=subtotal,

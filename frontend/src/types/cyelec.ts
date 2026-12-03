@@ -450,6 +450,7 @@ export interface SolvePreviewEnvelope {
         vat_rate: number
         vat_eur: number
         grand_total_eur: number
+        pricing_mode?: 'itemized' | 'cyprus_per_point'
         is_tender_blank_rates?: boolean
         tender_blank_rates?: boolean
       } | null
@@ -708,6 +709,7 @@ export interface EngineeringFormState {
   buildingHeightM: string
   plotWidthM: string
   plotLengthM: string
+  boqPricingMode: 'itemized' | 'cyprus_per_point'
   tenderBlankRates: boolean
   vatRate: number
   firmName: string

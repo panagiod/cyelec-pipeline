@@ -146,7 +146,9 @@ export function formatBoqUnit(unit: string, isEl: boolean): string {
   if (!isEl) return unit
   const u = unit.trim().toLowerCase()
   if (u === 'no.' || u === 'no' || u === 'pcs') return 'τεμ.'
+  if (u === 'pt') return 'σημ.'
   if (u === 'm') return 'μ.'
+  if (u === 'm²' || u === 'm2') return 'τ.μ.'
   if (u === 'set') return 'σετ'
   if (u === 'item' || u === 'lot') return "κατ' αποκοπή"
   return unit

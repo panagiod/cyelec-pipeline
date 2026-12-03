@@ -679,6 +679,7 @@ def run_phase1_pipeline(
         standards,
         rate_overrides=overrides.boq_rate_overrides if overrides is not None else None,
         tender_blank_rates=overrides.tender_boq_blank_rates if overrides is not None else False,
+        pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
     )
     return result.model_copy(update={"boq": boq})
 
@@ -1276,6 +1277,7 @@ def run_phase2_pipeline(
         spatial=spatial,
         rate_overrides=overrides.boq_rate_overrides if overrides is not None else None,
         tender_blank_rates=overrides.tender_boq_blank_rates if overrides is not None else False,
+        pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
     )
     design = design.model_copy(update={"boq": refreshed_boq})
 

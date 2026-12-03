@@ -110,4 +110,37 @@ accessories_eur:
   knx_scene_keypad: 145.00
   testing_commissioning_hmy58_asbuilt: 450.00
 
+per_point_eur:
+  # Cyprus 2026 supply & install all-in point rates (τιμή ανά σημείο)
+  # Includes concealed 20/25mm PVC conduit, 1.5-6mm² H07V-U wiring, back-box & BS accessory
+  lighting_point: 58.00
+  pendant_light_point: 76.00
+  wall_sconce_point: 68.00
+  switch_point: 42.00
+  two_way_switch_point: 52.00
+  dimmer_point: 75.00
+  twin_13a_socket_point: 68.00
+  ac_isolator_point: 95.00
+  cooker_45a_point: 145.00
+  oven_20a_point: 98.00
+  water_heater_20a_point: 95.00
+  appliance_13a_fcu_point: 78.00
+  shutter_point: 72.00
+  thermostat_point: 88.00
+  heater_20a_point: 92.00
+  towel_rail_fcu_point: 82.00
+  elv_data_rj45_point: 85.00
+  elv_tv_point: 65.00
+  smoke_detector_point: 78.00
+  mirror_light_ip44_point: 72.00
+  exhaust_fan_point: 115.00
+  outdoor_ip65_light_point: 105.00
+  outdoor_ip65_socket_point: 95.00
+  emergency_luminaire_point: 135.00
 
+builders_work_eur:
+  # Builders' Work in Connection with Electrical (BWIC) & Preliminaries
+  masonry_chasing_per_point: 14.00
+  core_drilling_per_board: 65.00
+  making_good_plaster_per_m2: 3.50
+  site_preliminaries_lump: 350.00

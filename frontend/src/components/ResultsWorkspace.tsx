@@ -142,6 +142,7 @@ const BOQ_SEC_KEYS: Record<string, keyof I18nDict> = {
   '08': 'boqSec08',
   '09': 'boqSec09',
   '10': 'boqSec10',
+  '11': 'boqSec11',
 }
 
 export function ResultsWorkspace({
@@ -381,6 +382,11 @@ export function ResultsWorkspace({
   const mapBoqItemSection = (catRaw: string, descRaw: string): string => {
     const cat = catRaw.toLowerCase()
     const desc = descRaw.toLowerCase()
+    if (cat.includes('builder') || cat.includes('bwic') || desc.includes('chasing') || desc.includes('preliminar')) {
+      return '11'
+    }
+    if (cat.includes('testing') || cat.includes('commissioning')) return '10'
+    if (cat.includes('knx')) return '09'
     if (cat.includes('switchgear') || cat.includes('board')) return '01'
     if (cat.includes('cable') || cat.includes('containment') || cat.includes('conduit')) return '02'
     if (
@@ -2218,25 +2224,55 @@ export function ResultsWorkspace({
                     {dict.tenderBlankLabel}
                   </label>
                 </RichTooltip>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <label htmlFor="vatRateSel" style={{ fontSize: '11.5px', fontWeight: 600 }}>
-                    {dict.vatRateLabel}:
-                  </label>
-                  <select
-                    id="vatRateSel"
-                    className="select"
-                    style={{ width: 'auto' }}
-                    value={String(form.vatRate)}
-                    onChange={(e) => onFormChange('vatRate', Number.parseFloat(e.target.value))}
-                  >
-                    <option value="0.19">
-                      {isEl ? '19% (Κανονικός ΦΠΑ Κύπρου)' : '19% (Standard Cyprus VAT)'}
-                    </option>
-                    <option value="0.05">
-                      {isEl ? '5% (Μειωμένος — Κύρια Κατοικία)' : '5% (Reduced Primary Residence)'}
-                    </option>
-                    <option value="0">{isEl ? '0% (Χωρίς ΦΠΑ)' : '0% (Excl. VAT)'}</option>
-                  </select>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <label htmlFor="boqPricingModeSel" style={{ fontSize: '11.5px', fontWeight: 600 }}>
+                      {dict.boqPricingModeLabel}:
+                    </label>
+                    <select
+                      id="boqPricingModeSel"
+                      className="select"
+                      style={{ width: 'auto' }}
+                      value={form.boqPricingMode}
+                      onChange={(e) =>
+                        onFormChange(
+                          'boqPricingMode',
+                          e.target.value as 'itemized' | 'cyprus_per_point',
+                        )
+                      }
+                    >
+                      <option value="itemized">
+                        {isEl
+                          ? 'Αναλυτική (Μέτρα Καλωδίου + Υλικά)'
+                          : 'Itemized (Cable m + Accessory)'}
+                      </option>
+                      <option value="cyprus_per_point">
+                        {isEl
+                          ? 'Ανά Σημείο Κύπρου (τιμή ανά σημείο + Οικοδομικά)'
+                          : 'Cyprus Per-Point (τιμή ανά σημείο + BWIC)'}
+                      </option>
+                    </select>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <label htmlFor="vatRateSel" style={{ fontSize: '11.5px', fontWeight: 600 }}>
+                      {dict.vatRateLabel}:
+                    </label>
+                    <select
+                      id="vatRateSel"
+                      className="select"
+                      style={{ width: 'auto' }}
+                      value={String(form.vatRate)}
+                      onChange={(e) => onFormChange('vatRate', Number.parseFloat(e.target.value))}
+                    >
+                      <option value="0.19">
+                        {isEl ? '19% (Κανονικός ΦΠΑ Κύπρου)' : '19% (Standard Cyprus VAT)'}
+                      </option>
+                      <option value="0.05">
+                        {isEl ? '5% (Μειωμένος — Κύρια Κατοικία)' : '5% (Reduced Primary Residence)'}
+                      </option>
+                      <option value="0">{isEl ? '0% (Χωρίς ΦΠΑ)' : '0% (Excl. VAT)'}</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 

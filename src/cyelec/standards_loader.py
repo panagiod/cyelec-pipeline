@@ -471,6 +471,8 @@ class CyprusBoqRates(BaseModel):
     conduit_eur_per_m: dict[str, float]
     switchgear_eur: dict[str, float]
     accessories_eur: dict[str, float]
+    per_point_eur: dict[str, float] = Field(default_factory=dict)
+    builders_work_eur: dict[str, float] = Field(default_factory=dict)
 
     def get_cable_rate(self, size_mm2: float) -> float:
         """Return EUR/m rate for the closest standard cable size key."""

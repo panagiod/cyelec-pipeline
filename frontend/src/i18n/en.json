@@ -131,6 +131,8 @@
   "boqSec08": "SEC 08 — External Site Works & Trenching",
   "boqSec09": "SEC 09 — Smart Home / KNX Automation",
   "boqSec10": "SEC 10 — Testing, Commissioning & EAC Documentation",
+  "boqSec11": "SEC 11 — Builders' Work (BWIC) & Preliminaries",
+  "boqPricingModeLabel": "BOQ Pricing Mode",
   "tenderBlankLabel": "Tender Blank-Rates Mode (BOQ quantities only, €0 rates)",
   "vatRateLabel": "Cyprus VAT Rate",
   "ccBadgePass": "Cross-Check PASS",

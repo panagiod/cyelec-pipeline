@@ -132,6 +132,7 @@ function defaultForm(uiLang: 'en' | 'el'): EngineeringFormState {
     buildingHeightM: '6.5',
     plotWidthM: '22',
     plotLengthM: '26',
+    boqPricingMode: 'itemized',
     tenderBlankRates: false,
     vatRate: 0.19,
     firmName: '',
