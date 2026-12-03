@@ -343,7 +343,8 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.click("#btnClearFiles")
         page.wait_for_selector("#demoSamplesSection", timeout=15000)
         assert page.locator("#btnClearFiles").count() == 0
-        assert page.locator("[data-demo-card]").count() == 4
+        assert page.locator("[data-demo-card]").count() == 5
+        assert page.locator('[data-demo-card="apartment_block_cyprus"]').count() == 1
 
         # 6b. Adversarial Real-User Scanned Raster PDF Flow (ZERO HTTP 422 guarantee!)
         # Upload scanned PDF -> auto-opens Blueprint Review -> trace rooms -> close modal
@@ -675,7 +676,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.click("#stageBtn_1")
         page.wait_for_selector("#projectSetupStudio", timeout=10000)
         assert page.locator("#setupDropzone").is_visible()
-        assert page.locator("[data-demo-card]").count() == 4
+        assert page.locator("[data-demo-card]").count() == 5
+        assert page.locator('[data-demo-card="apartment_block_cyprus"]').count() == 1
         page.screenshot(path=str(shot_dir / "v3_03_setup_studio.png"), full_page=False)
 
         page.click("#stageBtn_4")
