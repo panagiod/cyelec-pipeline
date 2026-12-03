@@ -215,11 +215,11 @@ def _append_md_circuits_and_studies(lines: list[str], result: ElectricalDesignRe
         lines.extend(
             [
                 "",
-                "## 4c. Point-by-Point 2D Photometric Illuminance & Uniformity (BS EN 12464-1)",
+                "## 4c. 2D Photometric Illuminance, CIE 117 UGR & EPBD LPD (BS EN 12464-1)",
                 "",
                 "| Room | Area (m²) | Fixtures | Target (lx) | E_avg (lx) | "
-                "E_min / E_max (lx) | U0 / Target | Grid Pts | Status |",
-                "| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+                "E_min / E_max (lx) | U0 / Target | UGR / Lim | LPD (W/m²) | Status |",
+                "| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
             ]
         )
         for lc in result.lumen_checks:
@@ -233,12 +233,22 @@ def _append_md_circuits_and_studies(lines: list[str], result: ElectricalDesignRe
                 if lc.uniformity_u0 is not None
                 else "-"
             )
+            ugr_str = (
+                f"{lc.ugr_estimated:.1f} / {lc.ugr_target:.0f}"
+                if lc.ugr_estimated is not None
+                else "-"
+            )
+            lpd_str = (
+                f"{lc.lpd_w_per_m2:.1f} / {lc.lpd_limit_w_per_m2:.1f}"
+                if lc.lpd_w_per_m2 is not None
+                else "-"
+            )
             p_st = "PASS" if (lc.compliant and lc.u0_compliant) else "CHECK"
             lines.append(
                 f"| {lc.room_label} | {lc.area_m2:.1f} | "
                 f"{lc.luminaire_count} × {lc.watts_per_fixture:g}W | {lc.target_lux} | "
                 f"**{lc.achieved_lux:.0f}** | {min_max} | {u0_str} | "
-                f"{lc.grid_points_evaluated} | {p_st} |"
+                f"{ugr_str} | {lpd_str} | {p_st} |"
             )
 
 
@@ -671,12 +681,13 @@ def _render_html_studies_and_boq(
     )
 
     lumen_section = (
-        "<section><h2>4c. Point-by-Point 2D Photometric Illuminance &amp; Uniformity "
+        "<section><h2>4c. Point-by-Point 2D Photometrics, CIE 117 UGR &amp; EPBD LPD "
         "(BS EN 12464-1)</h2>"
         '<table><thead><tr><th>Room</th><th class="r">Area (m²)</th><th class="c">Fixtures</th>'
         '<th class="r">Target (lx)</th><th class="r">E_avg (lx)</th>'
         '<th class="r">E_min / E_max</th><th class="r">U0 / Target</th>'
-        '<th class="r">Grid Pts</th><th class="c">Status</th></tr></thead><tbody>'
+        '<th class="r">UGR / Lim</th><th class="r">LPD (W/m²)</th>'
+        '<th class="c">Status</th></tr></thead><tbody>'
         + "".join(
             f"<tr><td>{_esc(lc.room_label)}</td>"
             f'<td class="r">{lc.area_m2:.1f}</td>'
@@ -692,7 +703,20 @@ def _render_html_studies_and_boq(
                 else "-"
             )
             + "</td>"
-            f'<td class="r">{lc.grid_points_evaluated}</td>'
+            '<td class="r">'
+            + (
+                f"{lc.ugr_estimated:.1f}/{lc.ugr_target:.0f}"
+                if lc.ugr_estimated is not None
+                else "-"
+            )
+            + "</td>"
+            '<td class="r">'
+            + (
+                f"{lc.lpd_w_per_m2:.1f}/{lc.lpd_limit_w_per_m2:.1f}"
+                if lc.lpd_w_per_m2 is not None
+                else "-"
+            )
+            + "</td>"
             f'<td class="c"><span class="badge '
             f'{"badge-pass" if (lc.compliant and lc.u0_compliant) else "badge-warn"}">'
             f"{'PASS' if (lc.compliant and lc.u0_compliant) else 'CHECK'}</span></td></tr>"

@@ -146,6 +146,7 @@ def compute_room_lumen_checks(
     devices: list[PlacedDevice],
 ) -> tuple[list[RoomLumenCheck], list[ReviewFlag]]:
     """Verify room-by-room illuminance via 2D point-by-point BS EN 12464-1 / EN 12464-2 physics."""
+    from cyelec.solver.ies_ldt import target_lpd_w_per_m2
     from cyelec.solver.photometrics import evaluate_room_photometrics_2d
 
     checks: list[RoomLumenCheck] = []
@@ -178,6 +179,9 @@ def compute_room_lumen_checks(
         target_lux = _TARGET_LUX_BY_ROOM.get(room.normalized_type, 150)
         # Allow 10% design tolerance on residential average illuminance checks
         compliant = achieved_lux >= (target_lux * 0.90)
+        lpd_val = round(total_w / max(room.area_m2, 0.5), 2)
+        lpd_lim = target_lpd_w_per_m2(room.normalized_type)
+        lpd_ok = lpd_val <= (lpd_lim + 1e-6)
         primary_type = lums[0].luminaire_fixture_type or (
             "IP44 Downlight + Mirror" if room.is_wet_room else "Recessed LED Downlight"
         )
@@ -198,6 +202,13 @@ def compute_room_lumen_checks(
                 uniformity_u0=grid_res.uniformity_u0,
                 u0_target=grid_res.u0_target,
                 u0_compliant=grid_res.u0_compliant,
+                polar_profile_id=grid_res.polar_profile_id,
+                ugr_estimated=grid_res.ugr_estimated,
+                ugr_target=grid_res.ugr_target,
+                ugr_compliant=grid_res.ugr_compliant,
+                lpd_w_per_m2=lpd_val,
+                lpd_limit_w_per_m2=lpd_lim,
+                lpd_compliant=lpd_ok,
                 grid_points_evaluated=grid_res.grid_points,
                 utilization_factor=uf,
                 maintenance_factor=mf,
@@ -269,6 +280,7 @@ def compute_room_lumen_checks(
             ext_achieved_lux = round((ext_total_lm * ext_uf * ext_mf) / ext_band_area_m2, 1)
             ext_target_lux = 20  # EN 12464-2 Table 5.1 walkways & building perimeter
             ext_compliant = ext_achieved_lux >= ext_target_lux * 0.90
+            ext_lpd = round(ext_total_w / max(ext_band_area_m2, 1.0), 2)
             checks.append(
                 RoomLumenCheck(
                     room_id="EXT-SITE",
@@ -286,6 +298,13 @@ def compute_room_lumen_checks(
                     uniformity_u0=0.35,
                     u0_target=0.25,
                     u0_compliant=True,
+                    polar_profile_id="outdoor_bollard",
+                    ugr_estimated=22.0,
+                    ugr_target=25.0,
+                    ugr_compliant=True,
+                    lpd_w_per_m2=ext_lpd,
+                    lpd_limit_w_per_m2=4.5,
+                    lpd_compliant=ext_lpd <= 4.5,
                     grid_points_evaluated=ext_n * 16,
                     utilization_factor=ext_uf,
                     maintenance_factor=ext_mf,

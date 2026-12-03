@@ -368,6 +368,13 @@ class RoomLumenCheck(BaseModel):
     uniformity_u0: float | None = Field(default=None, ge=0.0, le=1.0)
     u0_target: float = Field(default=0.40, ge=0.0, le=1.0)
     u0_compliant: bool = True
+    polar_profile_id: str = ""
+    ugr_estimated: float | None = Field(default=None, ge=0.0, le=40.0)
+    ugr_target: float = Field(default=22.0, ge=10.0, le=35.0)
+    ugr_compliant: bool = True
+    lpd_w_per_m2: float | None = Field(default=None, ge=0.0)
+    lpd_limit_w_per_m2: float = Field(default=10.0, gt=0.0)
+    lpd_compliant: bool = True
     grid_points_evaluated: int = Field(default=0, ge=0)
     utilization_factor: float = Field(gt=0.0, le=1.0)
     maintenance_factor: float = Field(gt=0.0, le=1.0)

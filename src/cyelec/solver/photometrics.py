@@ -55,7 +55,7 @@ _MAINTENANCE_FACTOR = 0.80
 
 @dataclass(frozen=True)
 class RoomPhotometricGridResult:
-    """Computed 2D working-plane illuminance statistics & grid values for one room."""
+    """Computed 2D working-plane illuminance statistics, CIE 117 UGR & grid values for one room."""
 
     room_id: str
     avg_lux: float
@@ -70,6 +70,10 @@ class RoomPhotometricGridResult:
     ys_mm: tuple[float, ...]
     lux_values: tuple[float, ...]
     step_mm: float
+    polar_profile_id: str = ""
+    ugr_estimated: float = 16.0
+    ugr_target: float = 22.0
+    ugr_compliant: bool = True
 
 
 def target_uniformity_u0(room_type: RoomType) -> float:
@@ -131,8 +135,20 @@ def evaluate_room_photometrics_2d(
     grid_step_mm: float = 250.0,
     maintenance_factor: float = _MAINTENANCE_FACTOR,
     include_indirect: bool = True,
+    polar_profile: object | None = None,
 ) -> RoomPhotometricGridResult:
-    """Compute point-by-point 2D working-plane illuminance grid & BS EN 12464-1 U_0."""
+    """Compute 2D working-plane illuminance grid (cos^n or IES/LDT polar curve) & CIE 117 UGR."""
+    from cyelec.solver.ies_ldt import (
+        PolarPhotometryProfile,
+        compute_cie117_ugr,
+        select_builtin_polar_profile,
+        target_ugr_for_room,
+    )
+
+    custom_prof = polar_profile if isinstance(polar_profile, PolarPhotometryProfile) else None
+    active_prof = custom_prof or select_builtin_polar_profile(room.normalized_type, room_luminaires)
+    ugr_tgt = target_ugr_for_room(room.normalized_type)
+
     poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
     if not poly.is_valid:
         fixed = poly.buffer(0.0)
@@ -159,6 +175,10 @@ def evaluate_room_photometrics_2d(
             ys_mm=(),
             lux_values=(),
             step_mm=grid_step_mm,
+            polar_profile_id=active_prof.profile_id,
+            ugr_estimated=10.0,
+            ugr_target=ugr_tgt,
+            ugr_compliant=True,
         )
 
     # BS EN 12464-1 standard 0.25m perimeter evaluation inset (fallback to full poly on micro-rooms)
@@ -207,15 +227,23 @@ def evaluate_room_photometrics_2d(
 
         z_m = max(1.8, (lum.mounting_height_mm or room.ceiling_height_mm) / 1000.0)
         h = max(0.5, z_m - wp_m)
-        n_exp = _beam_exponent(lum)
-        i0 = ((n_exp + 1.0) * phi_m) / (2.0 * math.pi)
-
         dx_m = (px - lum.location_mm.x_mm) / 1000.0
         dy_m = (py - lum.location_mm.y_mm) / 1000.0
-        d2 = dx_m * dx_m + dy_m * dy_m + h * h
-        e_grid += i0 * (h ** (n_exp + 1.0)) / np.power(d2, (n_exp + 3.0) * 0.5)
+        r_horiz = np.hypot(dx_m, dy_m)
+        d2 = r_horiz * r_horiz + h * h
+
+        if custom_prof is not None:
+            gamma_deg = np.degrees(np.arctan2(r_horiz, h))
+            i_cd = custom_prof.intensity_cd_at_gamma(gamma_deg, phi_m)
+            cos_g = h / np.sqrt(d2)
+            e_grid += (i_cd * cos_g) / d2
+        else:
+            n_exp = _beam_exponent(lum)
+            i0 = ((n_exp + 1.0) * phi_m) / (2.0 * math.pi)
+            e_grid += i0 * (h ** (n_exp + 1.0)) / np.power(d2, (n_exp + 3.0) * 0.5)
 
     # Sumpner cavity inter-reflection (indoor: 0.75 ceil / 0.55 wall / 0.20 floor)
+    e_indirect = 0.0
     if include_indirect and total_maintained_lm > 0.0:
         area_m2 = max(0.5, room.area_m2)
         perim_m = max(2.0, poly.length / 1000.0)
@@ -237,6 +265,15 @@ def evaluate_room_photometrics_2d(
     max_lux = round(float(np.max(e_grid)), 1)
     u0 = round(min_lux / max(avg_lux, 1e-6), 2)
     u0_ok = u0 >= (u0_tgt - 1e-6)
+    ugr_est = compute_cie117_ugr(
+        room_bounds_mm=(float(minx), float(miny), float(maxx), float(maxy)),
+        ceiling_height_mm=room.ceiling_height_mm,
+        luminaires=room_luminaires,
+        profile=active_prof,
+        indirect_lux=max(e_indirect, avg_lux * 0.25),
+        maintenance_factor=maintenance_factor,
+    )
+    ugr_ok = ugr_est <= (ugr_tgt + 0.5)
 
     return RoomPhotometricGridResult(
         room_id=room.id,
@@ -252,6 +289,10 @@ def evaluate_room_photometrics_2d(
         ys_mm=tuple(float(v) for v in py),
         lux_values=tuple(float(v) for v in e_grid),
         step_mm=step,
+        polar_profile_id=active_prof.profile_id,
+        ugr_estimated=ugr_est,
+        ugr_target=ugr_tgt,
+        ugr_compliant=ugr_ok,
     )
 
 
