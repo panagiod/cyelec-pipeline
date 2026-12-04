@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { formatDeviceType } from '../i18n/labels'
 import { measureDistanceMm } from '../state/useCadOverrides'
 import { escapeCssAttrValue, sanitizeSvgMarkup } from '../utils/sanitize'
+import { IconIsoSheet, IconPlanCrop } from './CadIcons'
 import {
   applyZoomAnchor,
   captureViewportCenterAnchor,
@@ -676,7 +677,7 @@ export function SvgSheetViewer({
                   resetFit()
                 }}
               >
-                ⤢ {isEl ? 'Κάτοψη' : 'Plan'}
+                <IconPlanCrop size={12} /> {isEl ? 'Κάτοψη' : 'Plan'}
               </button>
               <button
                 id="btnViewIsoSheet"
@@ -692,7 +693,7 @@ export function SvgSheetViewer({
                   resetFit()
                 }}
               >
-                📄 {isEl ? 'Φύλλο ISO' : 'ISO Sheet'}
+                <IconIsoSheet size={12} /> {isEl ? 'Φύλλο ISO' : 'ISO Sheet'}
               </button>
             </div>
           )}

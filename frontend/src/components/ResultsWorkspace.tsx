@@ -3,6 +3,18 @@ import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import { sanitizeHtmlMarkup } from '../utils/sanitize'
 import {
+  IconCursorSelect,
+  IconHandPan,
+  IconLayers,
+  IconModelTree,
+  IconMoveAxes,
+  IconPrinter,
+  IconRuler,
+  IconSplitView,
+  IconStampAdd,
+  IconUpload,
+} from './CadIcons'
+import {
   formatBoqUnit,
   formatCircuitDescription,
   formatDeviceProtection,
@@ -906,7 +918,7 @@ export function ResultsWorkspace({
         </div>
       )}
 
-      {/* Dismissible 1-Row Quick-Start Banner when viewing a Demo */}
+      {/* Dismissible 1-Row Demo Notice */}
       {showDemoStrip && design && (
         <div className="demo-strip" id="demoStrip">
           <div className="demo-strip-left">
@@ -914,12 +926,6 @@ export function ResultsWorkspace({
             <span>
               {dict.demoStripPrefix}{' '}
               <strong>{formatProjectTitle(design.building.project_name, isEl)}</strong>
-              {' · '}
-              <span style={{ opacity: 0.85 }}>
-                {isEl
-                  ? 'Τα δείγματα εξαφανίζονται μόλις ανεβάσετε τη δική σας κάτοψη.'
-                  : 'Sample demos disappear as soon as you upload your own plan.'}
-              </span>
             </span>
           </div>
           <div className="demo-strip-actions">
@@ -928,21 +934,15 @@ export function ResultsWorkspace({
               className="btn btn-primary btn-xs"
               onClick={onTriggerFilePicker}
             >
-              ⬆ {dict.demoStripUploadCta}
+              <IconUpload size={12} />
+              <span>{dict.demoStripUploadCta}</span>
             </button>
             <button
               type="button"
               className="btn btn-secondary btn-xs"
               onClick={() => onActiveTabChange('setup')}
             >
-              {isEl ? 'Αλλαγή Δείγματος / Αρχεία' : 'Setup & Demos'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={onOpenHowToUse}
-            >
-              ? {dict.howToUseBtn}
+              {isEl ? 'Δείγματα' : 'Demos'}
             </button>
             <button
               type="button"
@@ -1270,7 +1270,7 @@ export function ResultsWorkspace({
                       className={`btn btn-xs ${cadDrawer === 'tree' ? 'btn-accent' : 'btn-secondary'}`}
                       onClick={() => onCadDrawerChange(cadDrawer === 'tree' ? 'none' : 'tree')}
                     >
-                      ◫ {dict.railTree}
+                      <IconModelTree size={12} /> {dict.railTree}
                     </button>
                   </RichTooltip>
 
@@ -1290,7 +1290,7 @@ export function ResultsWorkspace({
                       className={`btn btn-xs ${cadDrawer === 'cad' ? 'btn-accent' : 'btn-secondary'}`}
                       onClick={() => onCadDrawerChange(cadDrawer === 'cad' ? 'none' : 'cad')}
                     >
-                      ❖ {dict.railCad}
+                      <IconLayers size={12} /> {dict.railCad}
                     </button>
                   </RichTooltip>
                 </>
@@ -1328,7 +1328,7 @@ export function ResultsWorkspace({
                     className="paper-spec-chip mono"
                     onClick={() => onActiveTabChange('export')}
                   >
-                    🖨 ISO {activeSheetPaper.code} ({activeSheetPaper.wMm}×{activeSheetPaper.hMm}mm) · 1:{activeSheetPaper.scaleDenom}
+                    <IconPrinter size={12} /> ISO {activeSheetPaper.code} ({activeSheetPaper.wMm}×{activeSheetPaper.hMm}mm) · 1:{activeSheetPaper.scaleDenom}
                   </button>
                 </RichTooltip>
               )}
@@ -1350,7 +1350,7 @@ export function ResultsWorkspace({
                     className={`btn btn-xs ${splitPlanSld ? 'btn-accent' : 'btn-secondary'}`}
                     onClick={() => setSplitPlanSld((v) => !v)}
                   >
-                    ◫ {splitPlanSld ? dict.hideSplit : dict.splitPlanSld}
+                    <IconSplitView size={12} /> {splitPlanSld ? dict.hideSplit : dict.splitPlanSld}
                   </button>
                 </RichTooltip>
               )}
@@ -1408,7 +1408,7 @@ export function ResultsWorkspace({
                         onToolChange('select')
                       }}
                     >
-                      ↖ {dict.toolSelect}
+                      <IconCursorSelect size={12} /> {dict.toolSelect}
                     </button>
                   </RichTooltip>
 
@@ -1431,7 +1431,7 @@ export function ResultsWorkspace({
                         onToolChange('pan')
                       }}
                     >
-                      ✋ {dict.toolPan}
+                      <IconHandPan size={12} /> {dict.toolPan}
                     </button>
                   </RichTooltip>
 
@@ -1455,7 +1455,7 @@ export function ResultsWorkspace({
                         onCadDrawerChange('cad')
                       }}
                     >
-                      ＋ {dict.toolPlace}
+                      <IconStampAdd size={12} /> {dict.toolPlace}
                     </button>
                   </RichTooltip>
 
@@ -1478,7 +1478,7 @@ export function ResultsWorkspace({
                         onToolChange('move')
                       }}
                     >
-                      ✥ {dict.toolMove}
+                      <IconMoveAxes size={12} /> {dict.toolMove}
                     </button>
                   </RichTooltip>
 
@@ -1501,7 +1501,7 @@ export function ResultsWorkspace({
                         onToolChange('measure')
                       }}
                     >
-                      📏 {dict.toolMeasure}
+                      <IconRuler size={12} /> {dict.toolMeasure}
                     </button>
                   </RichTooltip>
 

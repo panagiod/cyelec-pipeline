@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { I18nDict } from '../i18n'
 import type {
@@ -10,15 +11,59 @@ import type {
   PlanSheet,
   WorkbenchTabId,
 } from '../types/cyelec'
+import {
+  IconAnchorPin,
+  IconBoq,
+  IconBuilding,
+  IconCircuitTable,
+  IconCursorSelect,
+  IconDataElv,
+  IconDetails,
+  IconDinBoard,
+  IconDiscard,
+  IconExportZip,
+  IconExternal,
+  IconFloorplan,
+  IconFolderPlan,
+  IconFormStamp,
+  IconHandPan,
+  IconHelpCircle,
+  IconLayers,
+  IconLuminaire,
+  IconLuxHeatmap,
+  IconModelTree,
+  IconMoveAxes,
+  IconPairedSheet,
+  IconPowerSocket,
+  IconRecalc,
+  IconRedo,
+  IconRevision,
+  IconRiser,
+  IconRoofSolar,
+  IconRuler,
+  IconSelectivity,
+  IconShieldCheck,
+  IconSiteEarth,
+  IconSld,
+  IconStampAdd,
+  IconStandardsBook,
+  IconSupply,
+  IconSystems,
+  IconUndo,
+  IconUpload,
+  IconUser,
+} from './CadIcons'
 
 type MenuKey = 'file' | 'design' | 'drawings' | 'tools' | 'verify' | 'help'
 
 interface MenuEntry {
-  kind?: 'item' | 'divider'
+  kind?: 'item' | 'divider' | 'section'
   id?: string
+  icon?: ReactNode
   label?: string
   desc?: string
   shortcut?: string
+  code?: string
   disabled?: boolean
   onClick?: () => void
 }
@@ -121,67 +166,78 @@ export function TopMenuBar({
       key: 'file',
       label: isEl ? 'Αρχείο' : 'File',
       items: [
+        { kind: 'section', label: isEl ? 'Εισαγωγή' : 'Import' },
         {
           id: 'menuUploadPlan',
-          label: isEl ? 'Άνοιγμα / Μεταφόρτωση Κάτοψης...' : 'Upload Architectural Plan...',
-          desc: isEl
-            ? 'Εισαγωγή .dwg, .dxf, .ifc, διανυσματικού ή σαρωμένου .pdf'
-            : 'Import .dwg, .dxf, .ifc, vector PDF, or scanned PDF (auto-OCR)',
+          icon: <IconUpload size={14} />,
+          label: isEl ? 'Άνοιγμα Κάτοψης...' : 'Upload Architectural Plan...',
+          desc: isEl ? '.dwg, .dxf, .ifc ή .pdf (με OCR)' : 'Import .dwg, .dxf, .ifc, vector or scanned .pdf',
           onClick: onTriggerUpload,
         },
         {
-          label: isEl ? 'Κέντρο Αρχείων & Δειγμάτων' : 'Files & Sample Buildings Page',
-          desc: isEl
-            ? 'Διαχείριση πολλαπλών ορόφων, layers CAD και επιλογή δείγματος'
-            : 'Manage multi-floor uploads, CAD layers, and Cyprus demo projects',
+          icon: <IconFolderPlan size={14} />,
+          label: isEl ? 'Διαχείριση Αρχείων' : 'Files & Sample Projects',
+          desc: isEl ? 'Όροφοι, επίπεδα CAD και δείγματα' : 'Multi-floor files, CAD layers & demos',
           onClick: () => onNavigate('setup'),
         },
         ...(hasUploadedFile
           ? [
               {
+                icon: <IconDiscard size={14} />,
                 label: isEl ? 'Καθαρισμός Αρχείου' : 'Clear Uploaded Plan',
-                desc: isEl ? 'Επιστροφή σε πρότυπο έργο δείγματος' : 'Return to sample demo building',
+                desc: isEl ? 'Επιστροφή σε δείγμα έργου' : 'Return to sample demo building',
                 onClick: onClearUpload,
               },
             ]
           : []),
         { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Δείγματα Κύπρου' : 'Sample Buildings' },
         {
-          label: isEl ? 'Δείγμα: Διαμέρισμα 3 Υ/Δ (120 m²)' : 'Demo: 3-Bed Cyprus Apartment (120 m²)',
-          desc: isEl ? 'Τυπικό TT · 3×60A · 1 πίνακας DB1' : 'Residential TT · 3×60A · 1 DB1',
+          icon: <IconBuilding size={14} />,
+          label: isEl ? 'Διαμέρισμα 3 Υ/Δ (120 m²)' : '3-Bed Cyprus Apartment (120 m²)',
+          desc: isEl ? 'TT · 3×60A · DB1' : 'Residential TT · 3×60A · single DB1',
           onClick: () => onSelectDemo('apartment_3bed'),
         },
         {
-          label: isEl ? 'Δείγμα: Μονοκατοικία + Φ/Β & EV (216 m²)' : 'Demo: Detached Villa + PV & EV (216 m²)',
-          desc: isEl ? 'Φ/Β 7.5 kVA + φορτιστής EV 7.4 kW' : '7.5 kVA Solar PV + 7.4 kW EV wallbox',
+          icon: <IconBuilding size={14} />,
+          label: isEl ? 'Μονοκατοικία + Φ/Β & EV (216 m²)' : 'Detached Villa + PV & EV (216 m²)',
+          desc: isEl ? 'Φ/Β 7.5 kVA · EV 7.4 kW' : '7.5 kVA Solar PV · 7.4 kW EV wallbox',
           onClick: () => onSelectDemo('villa_pv_ev'),
         },
         {
-          label: isEl ? 'Δείγμα: Διώροφη Κατοικία (228 m²)' : 'Demo: 2-Storey Luxury Villa (228 m²)',
-          desc: isEl ? 'Κύριος MDB + υποπίνακες DB-GF & DB-1F' : 'Multi-floor MDB feeding DB-GF & DB-1F',
+          icon: <IconBuilding size={14} />,
+          label: isEl ? 'Διώροφη Κατοικία (228 m²)' : '2-Storey Luxury Villa (228 m²)',
+          desc: isEl ? 'MDB → DB-GF & DB-1F' : 'Multi-floor MDB → DB-GF & DB-1F',
           onClick: () => onSelectDemo('villa_2storey'),
         },
         {
-          label: isEl ? 'Δείγμα: Πολυκατοικία Κύπρου (336 m²)' : 'Demo: Cyprus Apartment Block (336 m²)',
-          desc: isEl
-            ? 'Πυλωτή, Ανελκυστήρας EN 81-20, DB-COM & DB-EV'
-            : 'Pilotis, EN 81-20 Lift, EAC Meter Bank, DB-COM & DB-EV',
+          icon: <IconBuilding size={14} />,
+          label: isEl ? 'Πολυκατοικία Κύπρου (336 m²)' : 'Cyprus Apartment Block (336 m²)',
+          desc: isEl ? 'Πυλωτή, Ανελκυστήρας, DB-COM & DB-EV' : 'Pilotis, lift, meter bank, DB-COM & DB-EV',
           onClick: () => onSelectDemo('apartment_block_cyprus'),
         },
         {
-          label: isEl ? 'Δείγμα: Εμπορικό Γραφείο (450 m²)' : 'Demo: Commercial Office (450 m²)',
-          desc: isEl ? 'Μετρητές CT 3×200A · BS 5266 / BS 5839' : '3×200A CT metering · Emergency & Fire',
+          icon: <IconBuilding size={14} />,
+          label: isEl ? 'Εμπορικό Γραφείο (450 m²)' : 'Commercial Office (450 m²)',
+          desc: isEl ? '3×200A CT · BS 5266 / BS 5839' : '3×200A CT metering · emergency & fire',
           onClick: () => onSelectDemo('commercial_office'),
         },
         { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Αποθήκευση & Εξαγωγή' : 'Save & Export' },
         {
-          label: isEl ? 'Αποθηκευμένες Αναθεωρήσεις (Cloud)' : 'Saved Cloud Revisions',
-          desc: isEl ? 'Αποθήκευση και σύγκριση εκδόσεων μελέτης' : 'Save & diff project revisions in workspace',
+          icon: <IconRevision size={14} />,
+          label: isEl ? 'Αναθεωρήσεις Cloud' : 'Saved Cloud Revisions',
+          desc: isEl ? 'Αποθήκευση & σύγκριση εκδόσεων' : 'Save snapshots and compare revisions',
           onClick: () => onNavigate('workspace'),
         },
         {
-          label: isDownloading ? dict.downloadingZipBtn : isEl ? 'Εξαγωγή Πλήρους Πακέτου ΑΗΚ (.ZIP)' : 'Export Complete EAC Submission Pack (.ZIP)',
-          desc: isEl ? '12 PDF A3, AutoCAD .dxf, Excel BOQ & Έντυπο Η.Μ.Υ.' : '12 A3 PDFs, layered .dxf, Excel BOQ & EAC Form',
+          icon: <IconExportZip size={14} />,
+          label: isDownloading
+            ? dict.downloadingZipBtn
+            : isEl
+              ? 'Εξαγωγή Πακέτου ΑΗΚ (.ZIP)'
+              : 'Export EAC Submission Pack (.ZIP)',
+          desc: isEl ? 'PDF A3, .dxf, Excel BOQ & Η.Μ.Υ. 58.18-1' : 'A3 PDFs, layered .dxf, BOQ & EAC form',
           disabled: downloadDisabled,
           onClick: onDownloadZip,
         },
@@ -191,38 +247,37 @@ export function TopMenuBar({
       key: 'design',
       label: isEl ? 'Μελέτη' : 'Design',
       items: [
+        { kind: 'section', label: isEl ? 'Προδιαγραφές' : 'Parameters' },
         {
-          label: isEl ? 'Παροχή & Κανονισμοί (BS 7671 / ΑΗΚ)' : 'Supply & Regulatory Standards',
-          desc: isEl
-            ? 'Προφίλ 17ης/18ης Έκδ., Γείωση TT/TN-S, Φ/Β, Περιθώριο, Ze/Ra'
-            : 'EAC 17th / BS 18th profile, TT/TN-S earthing, Solar PV, headroom & overrides',
+          icon: <IconSupply size={14} />,
+          label: isEl ? 'Παροχή & Κανονισμοί' : 'Supply & Standards',
+          desc: isEl ? 'BS 7671, γείωση TT/TN-S, Φ/Β & Cg' : 'EAC profile, TT/TN-S earthing, PV & Cg',
           onClick: () => onNavigate('supply'),
         },
         {
-          label: isEl ? 'Συστήματα Κτιρίου & Αρχιτεκτονική Πίνακα' : 'Building Systems & Board Architecture',
-          desc: isEl
-            ? 'RCBO/MCB, Κλιματισμός Split/VRV/Αντλία, EV, BESS, Πισίνα, KNX'
-            : 'Per-phase RCBO/MCB rails, HVAC, EV, Battery BESS, Pool, KNX & safety systems',
+          icon: <IconSystems size={14} />,
+          label: isEl ? 'Συστήματα Κτιρίου' : 'Building Systems & Boards',
+          desc: isEl ? 'RCBO/MCB, HVAC, EV, BESS, KNX & ασφάλεια' : 'RCBO/MCB rails, HVAC, EV, BESS & KNX',
           onClick: () => onNavigate('systems'),
         },
         {
-          label: isEl ? 'Έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1 & Στοιχεία Μελετητή' : 'EAC Form HMY 58.18-1 & Firm Branding',
-          desc: isEl
-            ? 'Επαρχία, Δήμος, Αρ. Υποστατικού, Μετρήσεις Ελέγχου & Σφραγίδα ΕΤΕΚ'
-            : 'District, premises number, Part 6 measurements & ETEK firm title block',
+          icon: <IconFormStamp size={14} />,
+          label: isEl ? 'Έντυπο ΑΗΚ & Σφραγίδα' : 'EAC Form HMY 58.18-1 & Stamp',
+          desc: isEl ? 'Στοιχεία ακινήτου, μετρήσεις & ΕΤΕΚ' : 'Premises metadata, tests & title block',
           onClick: () => onNavigate('eac_form'),
         },
         { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Επίλυση' : 'Solver' },
         {
-          label: isEl ? 'Επανυπολογισμός Μελέτης' : 'Recalculate Electrical Design',
-          desc: isEl
-            ? 'Εφαρμογή όλων των ρυθμίσεων και επανυπολογισμός σχεδίων & BOQ'
-            : 'Apply all parameter & CAD edits and re-solve drawings, circuits & BOQ',
+          icon: <IconRecalc size={14} />,
+          label: isEl ? 'Επανυπολογισμός Μελέτης' : 'Recalculate Design',
+          desc: isEl ? 'Ενημέρωση σχεδίων, καλωδίων & BOQ' : 'Re-run BS 7671 solver with latest edits',
           onClick: onRecalculate,
         },
         {
-          label: isEl ? 'Απόρριψη Εκκρεμών Αλλαγών CAD' : 'Discard Pending CAD Edits',
-          desc: isEl ? 'Επαναφορά μη αποθηκευμένων παρεμβάσεων' : 'Clear unsaved device, room & circuit edits',
+          icon: <IconDiscard size={14} />,
+          label: isEl ? 'Απόρριψη Εκκρεμών Αλλαγών' : 'Discard Pending CAD Edits',
+          desc: isEl ? 'Επαναφορά μη αποθηκευμένων αλλαγών' : 'Revert unsaved device & circuit edits',
           disabled: pendingCount === 0,
           onClick: onResetOverrides,
         },
@@ -232,70 +287,85 @@ export function TopMenuBar({
       key: 'drawings',
       label: isEl ? 'Σχέδια' : 'Drawings',
       items: [
+        { kind: 'section', label: isEl ? 'Κατόψεις (E-100 – E-106)' : 'Plans (E-100 – E-106)' },
         {
+          icon: <IconFloorplan size={14} />,
           label: isEl ? 'E-100 Συνδυασμένη Κάτοψη' : 'E-100 Combined Layout',
-          desc: isEl ? 'Πλήρης συνδυασμένη κάτοψη φωτισμού, ισχύος & ασθενών' : 'All disciplines: lighting, power, HVAC, ELV & wet zones',
+          desc: isEl ? 'Φωτισμός, ισχύς, HVAC & ασθενή' : 'Lighting, power, HVAC, ELV & wet zones',
           onClick: () => onOpenPlanSheet('combined'),
         },
         {
+          icon: <IconLuminaire size={14} />,
           label: isEl ? 'E-101 Φωτισμός & Διακόπτες' : 'E-101 Lighting & Switching',
-          desc: isEl ? 'Φωτιστικά σώματα, διακόπτες και κυκλώματα φωτισμού' : 'Luminaires, switch arcs & EN 12464-1 lighting loops',
+          desc: isEl ? 'Φωτιστικά, τόξα διακοπτών & βρόχοι' : 'Luminaires, switch arcs & lighting loops',
           onClick: () => onOpenPlanSheet('lighting'),
         },
         {
+          icon: <IconLuxHeatmap size={14} />,
           label: isEl ? 'E-101 Χάρτης Φωτισμού 2D (Lux)' : 'E-101 2D Photometric Lux Heatmap',
-          desc: isEl ? 'Χάρτης φωτεινότητας επιπέδου εργασίας (50–500+ lx)' : '2D working-plane illuminance grid (50–500+ lx) & scale',
+          desc: isEl ? 'Κατανομή φωτεινότητας (50–500+ lx)' : 'EN 12464-1 illuminance grid (50–500+ lx)',
           onClick: () => onOpenPlanSheet('heatmap'),
         },
         {
+          icon: <IconPowerSocket size={14} />,
           label: isEl ? 'E-102 Ισχύς & Κλιματισμός' : 'E-102 Power & HVAC Layout',
-          desc: isEl ? 'Ρευματοδότες 13A, απομονωτές A/C, ζώνες 3.0 m λουτρού' : '13A sockets, appliances, A/C isolators & Sec 701 zones',
+          desc: isEl ? 'Ρευματοδότες 13A, συσκευές & A/C' : '13A sockets, appliances & A/C isolators',
           onClick: () => onOpenPlanSheet('power'),
         },
         {
-          label: isEl ? 'E-103 Ασθενή, Δίκτυα & Πυρανίχνευση' : 'E-103 ELV, Data & Fire Safety',
-          desc: isEl ? 'Έξοδοι RJ45 Cat6, Wi-Fi, ανιχνευτές καπνού/θερμότητας' : 'RJ45 Cat6 data, Wi-Fi APs, BS 5839 fire detection & intercom',
+          icon: <IconDataElv size={14} />,
+          label: isEl ? 'E-103 Ασθενή & Πυρανίχνευση' : 'E-103 ELV, Data & Fire Safety',
+          desc: isEl ? 'RJ45 Cat6, Wi-Fi, καπνού & θυροτηλ.' : 'Data, Wi-Fi APs, BS 5839 fire & intercom',
           onClick: () => onOpenPlanSheet('elv'),
         },
         {
+          icon: <IconSiteEarth size={14} />,
           label: isEl ? 'E-104 Χωροταξικό & Γείωση' : 'E-104 Site & Earthing Plan',
-          desc: isEl ? 'Υπόγεια παροχή ΑΗΚ, φρεάτιο γείωσης & περιβάλλων χώρος' : 'EAC incoming cable trench, earth pit & external site works',
+          desc: isEl ? 'Παροχή ΑΗΚ, φρεάτιο & εξωτερικά' : 'Incoming trench, earth pit & externals',
           onClick: () => onNavigate('site'),
         },
         {
+          icon: <IconPairedSheet size={14} />,
           label: isEl ? 'E-105 Διπλό A3 (Φωτισμός + Ισχύς)' : 'E-105 Paired A3 (Lighting + Power)',
-          desc: isEl ? 'Διπλή έγχρωμη κάτοψη E-101 & E-102 σε ένα A3 (πρότυπο Κύπρου)' : 'Side-by-side full-colour E-101 & E-102 on one A3 sheet',
+          desc: isEl ? 'E-101 & E-102 δίπλα-δίπλα σε ένα A3' : 'Side-by-side full-colour E-101 & E-102',
           onClick: () => onOpenPlanSheet('paired_lp'),
         },
         {
+          icon: <IconRoofSolar size={14} />,
           label: isEl ? 'E-106 Δώμα, Ηλιακά & Ντεπόζιτα' : 'E-106 Roof, Solar Tanks & PV Plan',
-          desc: isEl ? 'Ηλιακά πλαίσια, ντεπόζιτα ανά διαμέρισμα, Φ/Β & DB-ROOF' : 'Per-flat solar panels & tanks (P/WH, P/PP), PV array & DB-ROOF',
+          desc: isEl ? 'Ηλιακά ανά διαμέρισμα, Φ/Β & DB-ROOF' : 'Solar tanks (P/WH, P/PP), PV & DB-ROOF',
           onClick: () => onOpenPlanSheet('roof_solar'),
         },
         { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Διαγράμματα (E-201 – E-301)' : 'Schematics (E-201 – E-301)' },
         {
-          label: isEl ? 'E-201 Μονογραμμικό Διάγραμμα (SLD)' : 'E-201 Single-Line Diagram (SLD)',
-          desc: isEl ? 'Σχηματικό διάγραμμα τροφοδοσίας, πινάκων & προστασιών' : 'Main incoming supply, SPD, RCD/RCBOs & outgoing feeders',
+          icon: <IconSld size={14} />,
+          label: isEl ? 'E-201 Μονογραμμικό Διάγραμμα' : 'E-201 Single-Line Diagram (SLD)',
+          desc: isEl ? 'Παροχή, SPD, ΔΔΕ/RCBO & αναχωρήσεις' : 'Incoming supply, SPD, RCDs & feeders',
           onClick: () => onNavigate('sld'),
         },
         {
-          label: isEl ? 'E-202 Κατακόρυφη Στήλη & Πίνακες' : 'E-202 Riser & DB Schedule',
-          desc: isEl ? 'Κατακόρυφη στήλη υποπινάκων & κεντρική διανομή' : 'Multi-floor vertical riser & sub-main feeder cables',
+          icon: <IconRiser size={14} />,
+          label: isEl ? 'E-202 Κατακόρυφη Στήλη' : 'E-202 Riser & DB Schedule',
+          desc: isEl ? 'Κεντρική διανομή & υποπίνακες' : 'Vertical riser & sub-main feeder cables',
           onClick: () => onNavigate('riser'),
         },
         {
-          label: isEl ? 'E-203 Καμπύλες Επιλεκτικότητας I-t' : 'E-203 I-t Selectivity Curves',
-          desc: isEl ? 'Χαρακτηριστικές καμπύλες επιλεκτικότητας προστασιών' : 'Upstream/downstream breaker & RCD coordination curves',
+          icon: <IconSelectivity size={14} />,
+          label: isEl ? 'E-203 Επιλεκτικότητα I-t' : 'E-203 I-t Selectivity Curves',
+          desc: isEl ? 'Συντονισμός ασφαλειών & ΔΔΕ' : 'Breaker & RCD coordination curves',
           onClick: () => onNavigate('selectivity'),
         },
         {
+          icon: <IconDinBoard size={14} />,
           label: isEl ? 'E-204 Όψεις Πινάκων DIN 18mm' : 'E-204 DIN-Rail Board Elevations',
-          desc: isEl ? 'Φυσικές όψεις πινάκων σε κλίμακα 18 mm & πίνακας θύρας' : 'True 18 mm DIN-rail layouts & inside-door circuit directories',
+          desc: isEl ? 'Κλίμακα 18 mm & ευρετήριο θύρας' : '18 mm DIN layouts & circuit directory',
           onClick: () => onNavigate('boards'),
         },
         {
-          label: isEl ? 'E-301 Λεπτομέρειες & Γενικές Σημειώσεις' : 'E-301 Construction Details & Notes',
-          desc: isEl ? 'Τυπικές λεπτομέρειες κατασκευής & τεχνικές σημειώσεις' : 'Standard installation details, earthing & Cyprus EAC notes',
+          icon: <IconDetails size={14} />,
+          label: isEl ? 'E-301 Λεπτομέρειες Κατασκευής' : 'E-301 Construction Details & Notes',
+          desc: isEl ? 'Τυπικές λεπτομέρειες & σημειώσεις ΑΗΚ' : 'Earthing details & Cyprus EAC notes',
           onClick: () => onNavigate('details'),
         },
       ],
@@ -304,21 +374,25 @@ export function TopMenuBar({
       key: 'tools',
       label: isEl ? 'Εργαλεία CAD' : 'CAD Tools',
       items: [
+        { kind: 'section', label: isEl ? 'Σχεδίαση' : 'Drafting' },
         {
+          icon: <IconCursorSelect size={14} />,
           label: isEl ? 'Επιλογή & Επιθεώρηση' : 'Select & Inspect',
-          desc: isEl ? 'Κλικ σε χώρο ή σύμβολο για άμεση επεξεργασία ιδιοτήτων' : 'Click any room, symbol, or circuit to inspect & edit',
+          desc: isEl ? 'Επιλογή χώρου, συμβόλου ή κυκλώματος' : 'Click any element to inspect properties',
           shortcut: 'V',
           onClick: () => onSelectTool('select'),
         },
         {
-          label: isEl ? 'Μετατόπιση Κάτοψης (Pan)' : 'Pan Canvas',
-          desc: isEl ? 'Σύρετε την κάτοψη ελεύθερα με το ποντίκι' : 'Drag floorplan smoothly (or hold Space + drag)',
+          icon: <IconHandPan size={14} />,
+          label: isEl ? 'Μετατόπιση Κάτοψης' : 'Pan Canvas',
+          desc: isEl ? 'Σύρετε ελεύθερα (ή Space + σύρσιμο)' : 'Drag viewport (or hold Space + drag)',
           shortcut: 'H',
           onClick: () => onSelectTool('pan'),
         },
         {
-          label: isEl ? 'Προσθήκη Συμβόλου IEC 60617' : 'Add IEC 60617 Symbol',
-          desc: isEl ? 'Άνοιγμα παλέτας 14 συμβόλων και τοποθέτηση στην κάτοψη' : 'Open 14-symbol IEC palette and click floorplan to place',
+          icon: <IconStampAdd size={14} />,
+          label: isEl ? 'Προσθήκη Συμβόλου IEC' : 'Add IEC 60617 Symbol',
+          desc: isEl ? 'Επιλογή & τοποθέτηση στην κάτοψη' : 'Stamp symbols directly onto the plan',
           shortcut: 'A',
           onClick: () => {
             onOpenCadDrawer('cad')
@@ -326,49 +400,59 @@ export function TopMenuBar({
           },
         },
         {
+          icon: <IconMoveAxes size={14} />,
           label: isEl ? 'Μετακίνηση Συσκευής' : 'Move Device',
-          desc: isEl ? 'Επιλέξτε συσκευή και κάντε κλικ στη νέα της θέση' : 'Pick any device on the plan and click its new position',
+          desc: isEl ? 'Αλλαγή θέσης & επαναδρομολόγηση' : 'Pick a device and place at new position',
           shortcut: 'M',
           onClick: () => onSelectTool('move'),
         },
         {
-          label: isEl ? 'Χάρακας Μέτρησης & Ζώνη 3.0m' : 'Measure Ruler & 3.0 m Clearance',
-          desc: isEl ? 'Μέτρηση αποστάσεων σε m/mm με έλεγχο λουτρού ΑΗΚ' : 'Two-click distance check against Cyprus EAC 3.0 m wet zone',
+          icon: <IconRuler size={14} />,
+          label: isEl ? 'Μέτρηση & Ζώνη 3.0 m' : 'Measure & 3.0 m Clearance',
+          desc: isEl ? 'Απόσταση σε m/mm & έλεγχος λουτρού' : 'Two-click distance & EAC wet-zone check',
           shortcut: 'R',
           onClick: () => onSelectTool('measure'),
         },
         { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Σημεία & Πάνελ' : 'Anchors & Palettes' },
         {
-          label: isEl ? 'Μετακίνηση Κύριου Πίνακα DB1' : 'Relocate DB1 Main Board',
-          desc: isEl ? 'Επανατοποθέτηση πίνακα & αυτόματη επαναδρομολόγηση καλωδίων' : 'Click new wall location to re-route all home-runs & lengths',
+          icon: <IconAnchorPin size={14} />,
+          label: isEl ? 'Μετακίνηση Πίνακα DB1' : 'Relocate DB1 Main Board',
+          desc: isEl ? 'Νέα θέση πίνακα & μήκη καλωδίων' : 'Re-route home-runs to new wall location',
           onClick: () => onStartRelocate('db'),
         },
         {
-          label: isEl ? 'Μετακίνηση Ερμαρίου Μετρητή ΑΗΚ' : 'Relocate EAC Meter Cabinet',
-          desc: isEl ? 'Ορισμός θέσης μετρητή για υπολογισμό παροχικού καλωδίου' : 'Set boundary meter box location for incoming sub-main sizing',
+          icon: <IconAnchorPin size={14} />,
+          label: isEl ? 'Μετακίνηση Μετρητή ΑΗΚ' : 'Relocate EAC Meter Cabinet',
+          desc: isEl ? 'Θέση ερμαρίου για παροχικό καλώδιο' : 'Set boundary meter box position',
           onClick: () => onStartRelocate('meter'),
         },
         {
-          label: isEl ? 'Άνοιγμα Δέντρου Χώρων & Κυκλωμάτων' : 'Open Model Tree Drawer',
-          desc: isEl ? 'Περιήγηση ορόφων, χώρων, πινάκων και κυκλωμάτων' : 'Browse floors, rooms, boards & circuits beside floorplan',
+          icon: <IconModelTree size={14} />,
+          label: isEl ? 'Δέντρο Χώρων' : 'Model Tree Palette',
+          desc: isEl ? 'Όροφοι, χώροι, πίνακες & κυκλώματα' : 'Toggle room & circuit hierarchy drawer',
           onClick: () => onOpenCadDrawer('tree'),
         },
         {
-          label: isEl ? 'Άνοιγμα Επιπέδων & Συμβόλων CAD' : 'Open CAD Layers & Symbols Drawer',
-          desc: isEl ? 'Εναλλαγή 12 επιπέδων CAD και παλέτα 14 συμβόλων IEC' : 'Toggle 12 instant CAD layers & 14 IEC 60617 symbols',
+          icon: <IconLayers size={14} />,
+          label: isEl ? 'Επίπεδα & Σύμβολα CAD' : 'Layers & Symbols Palette',
+          desc: isEl ? '12 επίπεδα CAD & 14 σύμβολα IEC' : 'Toggle layer visibility & symbol stamp',
           onClick: () => onOpenCadDrawer('cad'),
         },
         { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Ιστορικό' : 'History' },
         {
+          icon: <IconUndo size={14} />,
           label: dict.undoBtn,
-          desc: isEl ? 'Αναίρεση τελευταίας αλλαγής CAD' : 'Undo last CAD or circuit edit',
+          desc: isEl ? 'Αναίρεση τελευταίας αλλαγής' : 'Revert last CAD or circuit edit',
           shortcut: 'Ctrl+Z',
           disabled: !canUndo,
           onClick: onUndo,
         },
         {
+          icon: <IconRedo size={14} />,
           label: dict.redoBtn,
-          desc: isEl ? 'Επανάληψη αλλαγής CAD' : 'Redo reverted edit',
+          desc: isEl ? 'Επανάληψη αλλαγής' : 'Re-apply undone edit',
           shortcut: 'Ctrl+Y',
           disabled: !canRedo,
           onClick: onRedo,
@@ -379,30 +463,37 @@ export function TopMenuBar({
       key: 'verify',
       label: isEl ? 'Έλεγχος & BOQ' : 'Verify & Export',
       items: [
+        { kind: 'section', label: isEl ? 'Επαλήθευση' : 'Verification' },
         {
+          icon: <IconCircuitTable size={14} />,
           label: dict.tabCircuits,
-          desc: isEl ? 'Τριφασική ισορροπία, φωτοτεχνία και πίνακας BS 7671' : '3-phase load balance, EN 12464 photometrics & BS 7671 circuit table',
+          desc: isEl ? 'Ισορροπία φάσεων, Lux & διατομές' : 'Phase balance, Lux & BS 7671 schedule',
           onClick: () => onNavigate('circuits'),
         },
         {
-          label: isEl ? 'Πύλη Ελέγχου & Επισημάνσεις ΕΤΕΚ' : 'ETEK Review Gate & Compliance Flags',
-          desc: isEl ? 'Επιθεώρηση προειδοποιήσεων και κανονιστικών ελέγχων' : 'Inspect blockers, warnings & regulatory compliance notes',
+          icon: <IconShieldCheck size={14} />,
+          label: isEl ? 'Έλεγχος Συμμόρφωσης ΕΤΕΚ' : 'ETEK Review Gate',
+          desc: isEl ? 'Σφάλματα, προειδοποιήσεις & σημειώσεις' : 'Blockers, warnings & regulatory flags',
           onClick: () => onNavigate('flags'),
         },
         { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Κόστος & Υποβολή' : 'Deliverables' },
         {
+          icon: <IconBoq size={14} />,
           label: dict.tabBoq,
-          desc: isEl ? 'Προμέτρηση υλικών & εργασιών σε EUR (ΕΝΟΤΗΤΕΣ 01–10)' : 'Priced or blank-rate Cyprus tender schedule (SEC 01–10)',
+          desc: isEl ? 'Προμέτρηση EUR (10 ενότητες)' : 'Cyprus EUR tender schedule (SEC 01–10)',
           onClick: () => onNavigate('boq'),
         },
         {
+          icon: <IconExportZip size={14} />,
           label: dict.tabExportPack,
-          desc: isEl ? 'Προεπισκόπηση όλων των παραδοτέων του φακέλου ZIP' : 'Inspect all 5 deliverables inside the 1-click EAC ZIP pack',
+          desc: isEl ? 'Προεπισκόπηση & λήψη φακέλου ZIP' : 'Inspect deliverables & print settings',
           onClick: () => onNavigate('export'),
         },
         {
+          icon: <IconStandardsBook size={14} />,
           label: dict.kbTitle,
-          desc: isEl ? 'Αναζήτηση κανονισμών BS 7671, EN 12464, DIN 18015, BS 5266' : 'Full-text search across BS 7671, EN 12464, DIN 18015 & handbooks',
+          desc: isEl ? 'Αναζήτηση σε 12 πρότυπα & εγχειρίδια' : 'Search BS 7671, EN 12464 & DIN 18015',
           onClick: () => onNavigate('knowledge'),
         },
       ],
@@ -412,26 +503,30 @@ export function TopMenuBar({
       label: isEl ? 'Βοήθεια' : 'Help',
       items: [
         {
-          label: isEl ? 'Γρήγορος Οδηγός Ροής 4 Βημάτων & Συντομεύσεις' : '4-Step Quick Start Tour & Shortcuts',
-          desc: isEl ? 'Κατανόηση της ροής εργασίας και όλων των πλήκτρων CAD' : 'Visual walkthrough of CyElec workflow & keyboard controls',
+          icon: <IconHelpCircle size={14} />,
+          label: isEl ? 'Γρήγορος Οδηγός & Συντομεύσεις' : 'Quick Start & How to Use',
+          desc: isEl ? 'Ροή 4 βημάτων και πλήκτρα CAD' : '4-step workflow tour & keyboard shortcuts',
           onClick: onOpenHowToUse,
         },
         {
-          label: isEl ? 'Βάση Γνώσης Προτύπων & Κανονισμών' : 'Standards Knowledge Database',
-          desc: isEl ? '12 τεχνικά εγχειρίδια και πρότυπα με άμεση αναζήτηση' : 'Search 12 cited electrical standards & design handbooks',
+          icon: <IconStandardsBook size={14} />,
+          label: isEl ? 'Βάση Κανονισμών' : 'Standards Knowledge Database',
+          desc: isEl ? '12 τεχνικά πρότυπα με αναζήτηση' : '12 cited electrical standards & clauses',
           onClick: () => onNavigate('knowledge'),
         },
         {
-          label: isEl ? 'Αναλυτικός Οδηγός Μελέτης ΕΤΕΚ / ΑΗΚ' : 'Full ETEK / Cyprus EAC Engineering Guide',
-          desc: isEl ? 'Όρια πτώσης τάσης, γείωση TT, ζώνες 701 & κανόνες ΑΗΚ' : 'Voltage drop limits, TT earthing, Sec 701 & EAC escalation rules',
+          icon: <IconFormStamp size={14} />,
+          label: isEl ? 'Οδηγός Μελέτης ΕΤΕΚ / ΑΗΚ' : 'ETEK / Cyprus EAC Guide',
+          desc: isEl ? 'Πτώση τάσης, TT, ζώνες 701 & ΑΗΚ' : 'Voltage drop, TT earthing & EAC rules',
           onClick: () => onNavigate('guide'),
         },
         ...(config.showApiDocs
           ? [
               { kind: 'divider' as const },
               {
-                label: `${dict.apiDocs} (/docs) ↗`,
-                desc: isEl ? 'Διαδραστική τεκμηρίωση REST API (OpenAPI)' : 'Open interactive FastAPI / OpenAPI reference in new tab',
+                icon: <IconExternal size={14} />,
+                label: `${dict.apiDocs} (/docs)`,
+                desc: isEl ? 'Τεκμηρίωση REST API (OpenAPI)' : 'Open interactive OpenAPI docs',
                 onClick: () => window.open('/docs', '_blank', 'noopener,noreferrer'),
               },
             ]
@@ -449,9 +544,12 @@ export function TopMenuBar({
           title={dict.appTitle}
           onClick={() => onNavigate('setup')}
         >
-          <img src="/logo.png" alt="CyElec" width={20} height={20} />
-          <strong>CyElec Studio</strong>
+          <img src="/logo.png" alt="CyElec" width={18} height={18} />
+          <strong>CyElec</strong>
+          <span className="menubar-brand-tag">CAD</span>
         </button>
+
+        <span className="menubar-sep" aria-hidden="true" />
 
         <nav className="menubar-menus" aria-label="Main menus">
           {menus.map((m) => {
@@ -485,10 +583,18 @@ export function TopMenuBar({
                 </button>
                 {isOpen && (
                   <div className="menu-dropdown" role="menu">
-                    {m.items.map((it, idx) =>
-                      it.kind === 'divider' ? (
-                        <div key={`div-${idx}`} className="menu-divider" role="separator" />
-                      ) : (
+                    {m.items.map((it, idx) => {
+                      if (it.kind === 'divider') {
+                        return <div key={`div-${idx}`} className="menu-divider" role="separator" />
+                      }
+                      if (it.kind === 'section') {
+                        return (
+                          <div key={`sec-${idx}`} className="menu-section-lbl" role="presentation">
+                            {it.label}
+                          </div>
+                        )
+                      }
+                      return (
                         <button
                           key={it.id || `${m.key}-${idx}`}
                           id={it.id}
@@ -498,14 +604,19 @@ export function TopMenuBar({
                           className="menu-item-btn"
                           onClick={() => runAndClose(it.onClick)}
                         >
-                          <div className="menu-item-top">
-                            <span className="menu-item-lbl">{it.label}</span>
-                            {it.shortcut && <kbd className="menu-kbd mono">{it.shortcut}</kbd>}
-                          </div>
-                          {it.desc && <span className="menu-item-desc">{it.desc}</span>}
+                          <span className="menu-item-ico" aria-hidden="true">
+                            {it.icon}
+                          </span>
+                          <span className="menu-item-body">
+                            <span className="menu-item-top">
+                              <span className="menu-item-lbl">{it.label}</span>
+                              {it.shortcut && <kbd className="menu-kbd mono">{it.shortcut}</kbd>}
+                            </span>
+                            {it.desc && <span className="menu-item-desc">{it.desc}</span>}
+                          </span>
                         </button>
-                      ),
-                    )}
+                      )
+                    })}
                   </div>
                 )}
               </div>
@@ -524,14 +635,15 @@ export function TopMenuBar({
             title={
               hasUploadedFile
                 ? isEl
-                  ? 'Ενεργό μεταφορτωμένο έργο — κλικ για διαχείριση αρχείων'
-                  : 'Active uploaded plan — click to manage files & layers'
+                  ? 'Ενεργό έργο — κλικ για διαχείριση αρχείων'
+                  : 'Active uploaded plan — click to manage files'
                 : isEl
-                  ? 'Δείγμα έργου — κλικ για μεταφόρτωση της δικής σας κάτοψης'
-                  : 'Sample demo — click to upload your own architectural plan'
+                  ? 'Δείγμα έργου — κλικ για μεταφόρτωση κάτοψης'
+                  : 'Sample demo — click to upload your own plan'
             }
           >
-            {activeProjectLabel}
+            <span className="menubar-doc-dot" aria-hidden="true" />
+            <span className="menubar-doc-name">{activeProjectLabel}</span>
           </button>
         )}
 
@@ -552,11 +664,15 @@ export function TopMenuBar({
             onClick={onLogout}
             title={session.user.email}
           >
-            {session.user.display_name || session.user.email} ({dict.signOut})
+            <IconUser size={13} />
+            <span>
+              {session.user.display_name || session.user.email} ({dict.signOut})
+            </span>
           </button>
         ) : (
           <button id="hdrAccountBtn" type="button" className="acct-pill" onClick={onOpenAuth}>
-            {dict.signInRegister}
+            <IconUser size={13} />
+            <span>{dict.signInRegister}</span>
           </button>
         )}
       </div>

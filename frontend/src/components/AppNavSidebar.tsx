@@ -1,26 +1,49 @@
+import type { ReactNode } from 'react'
+import { useState } from 'react'
 import type { CadDrawerMode, WorkbenchTabId } from '../types/cyelec'
+import {
+  IconBoq,
+  IconChevronDown,
+  IconChevronRight,
+  IconCircuitTable,
+  IconDinBoard,
+  IconDockCollapse,
+  IconDockExpand,
+  IconExportZip,
+  IconFloorplan,
+  IconFolderPlan,
+  IconFormStamp,
+  IconHelpCircle,
+  IconLayers,
+  IconModelTree,
+  IconShieldCheck,
+  IconSld,
+  IconStandardsBook,
+  IconSupply,
+  IconSystems,
+} from './CadIcons'
 import { RichTooltip } from './RichTooltip'
 
 interface NavItemDef {
   id: string
   tab: WorkbenchTabId
   drawer?: CadDrawerMode
-  icon: string
+  icon: ReactNode
   labelEn: string
   labelEl: string
+  hintEn: string
+  hintEl: string
   tipTitleEn: string
   tipTitleEl: string
   tipDescEn: string
   tipDescEl: string
-  tipImpactEn?: string
-  tipImpactEl?: string
   tipBadge?: string
   badgeText?: string
   badgeTone?: 'info' | 'warn' | 'err' | 'ok'
 }
 
 interface NavGroupDef {
-  step: string
+  key: string
   titleEn: string
   titleEl: string
   items: NavItemDef[]
@@ -54,101 +77,98 @@ export function AppNavSidebar({
   onToggleCollapse,
 }: AppNavSidebarProps) {
   const isEl = uiLang === 'el'
+  const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({})
+  const [hoverHint, setHoverHint] = useState<string | null>(null)
+
+  const toggleGroup = (key: string) => {
+    setClosedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
 
   const groups: NavGroupDef[] = [
     {
-      step: '01',
-      titleEn: 'Project & Specs',
-      titleEl: 'Έργο & Προδιαγραφές',
+      key: 'project',
+      titleEn: 'Project',
+      titleEl: 'Έργο',
       items: [
         {
           id: 'nav_setup',
           tab: 'setup',
-          icon: '📂',
+          icon: <IconFolderPlan size={14} />,
           labelEn: 'Files & Plans',
           labelEl: 'Αρχεία & Κατόψεις',
-          tipTitleEn: 'Step 1A · Upload Plan or Pick Sample',
-          tipTitleEl: 'Βήμα 1Α · Αρχεία Κάτοψης & Δείγματα',
-          tipDescEn:
-            'Upload AutoCAD (.dwg/.dxf), Revit BIM (.ifc), vector PDF, or scanned PDF (auto-OCR), or switch between 4 Cyprus demo buildings.',
-          tipDescEl:
-            'Ανεβάστε AutoCAD (.dwg/.dxf), Revit BIM (.ifc), διανυσματικό ή σαρωμένο PDF (OCR) ή επιλέξτε δείγμα έργου Κύπρου.',
-          tipImpactEn: 'Starts the electrical design pipeline from your floor geometry.',
-          tipImpactEl: 'Ξεκινά τη μελέτη από τη γεωμετρία της κάτοψης.',
-          tipBadge: isEl ? 'ΒΗΜΑ 1Α' : 'STEP 1A',
+          hintEn: 'Upload .dwg, .dxf, .ifc or .pdf',
+          hintEl: 'Εισαγωγή .dwg, .dxf, .ifc ή .pdf',
+          tipTitleEn: 'Files & Architectural Plans',
+          tipTitleEl: 'Αρχεία & Κατόψεις',
+          tipDescEn: 'Upload AutoCAD (.dwg/.dxf), Revit BIM (.ifc), vector/scanned PDF, or load a Cyprus sample.',
+          tipDescEl: 'Ανεβάστε .dwg/.dxf, .ifc, διανυσματικό ή σαρωμένο PDF (OCR), ή επιλέξτε δείγμα.',
+          tipBadge: 'DWG · IFC · PDF',
           badgeText: hasUploadedFile ? 'CAD' : undefined,
           badgeTone: 'ok',
         },
         {
           id: 'nav_supply',
           tab: 'supply',
-          icon: '⚡',
+          icon: <IconSupply size={14} />,
           labelEn: 'Supply & Standards',
           labelEl: 'Παροχή & Κανονισμοί',
-          tipTitleEn: 'Step 1B · Regulatory Profile & Earthing',
-          tipTitleEl: 'Βήμα 1Β · Κανονιστικό Προφίλ & Γείωση',
-          tipDescEn:
-            'Choose statutory Cyprus EAC 17th Ed. (3.0 m wet zone) or BS 7671 18th Ed., TT/TN-S earthing, Solar PV kVA, headroom, and ambient/Cg overrides.',
-          tipDescEl:
-            'Επιλέξτε ΑΗΚ 17η Έκδ. (ζώνη 3.0 m) ή BS 7671 18η Έκδ., γείωση TT/TN-S, Φ/Β kVA, περιθώριο εφεδρείας και προχωρημένους συντελεστές.',
-          tipImpactEn: 'Governs cable sizing, touch voltage (≤50 V), SPD & bathroom clearances.',
-          tipImpactEl: 'Καθορίζει διατομές, τάση επαφής (≤50 V), SPD & ζώνες λουτρού.',
-          tipBadge: isEl ? 'ΒΗΜΑ 1Β' : 'STEP 1B',
+          hintEn: 'EAC profile, earthing, PV & Cg',
+          hintEl: 'Προφίλ ΑΗΚ, γείωση, Φ/Β & Cg',
+          tipTitleEn: 'Supply & Standards',
+          tipTitleEl: 'Παροχή & Κανονισμοί',
+          tipDescEn: 'Set Cyprus EAC 17th / BS 7671 18th profile, TT/TN-S earthing, PV kVA, paper scale & tagging.',
+          tipDescEl: 'Ρύθμιση προφίλ ΑΗΚ / BS 7671, γείωσης TT/TN-S, Φ/Β kVA, κλίμακας & σήμανσης.',
+          tipBadge: 'BS 7671',
         },
         {
           id: 'nav_systems',
           tab: 'systems',
-          icon: '🏠',
+          icon: <IconSystems size={14} />,
           labelEn: 'Building Systems',
           labelEl: 'Συστήματα Κτιρίου',
-          tipTitleEn: 'Step 1C · Boards, HVAC, EV & Smart Systems',
-          tipTitleEl: 'Βήμα 1Γ · Πίνακες, Κλιματισμός, EV & Συστήματα',
-          tipDescEn:
-            'Select Per-Phase RCBO vs RCCB+MCB boards, Split A/C / VRV / Heat Pump, EV Charger, Battery BESS, Pool, KNX, Shutters, ELV, and Fire Detection.',
-          tipDescEl:
-            'Επιλέξτε αρχιτεκτονική πίνακα (RCBO/MCB), κλιματισμό Split/VRV/Αντλία, EV, BESS, Πισίνα, KNX, Ρολά, Ασθενή & Πυρανίχνευση.',
-          tipImpactEn: 'Automatically generates dedicated circuits, sub-boards & BOQ items.',
-          tipImpactEl: 'Δημιουργεί αυτόματα κυκλώματα, υποπίνακες & γραμμές BOQ.',
-          tipBadge: isEl ? 'ΒΗΜΑ 1Γ' : 'STEP 1C',
+          hintEn: 'Boards, HVAC, EV, BESS & KNX',
+          hintEl: 'Πίνακες, HVAC, EV, BESS & KNX',
+          tipTitleEn: 'Building Systems & Boards',
+          tipTitleEl: 'Συστήματα Κτιρίου',
+          tipDescEn: 'Configure RCBO vs RCCB+MCB boards, Split/VRV/Heat Pump HVAC, EV charger, BESS, KNX & fire.',
+          tipDescEl: 'Επιλογή RCBO/MCB, κλιματισμού Split/VRV/Αντλίας, φορτιστή EV, BESS, KNX & πυρανίχνευσης.',
+          tipBadge: 'MEP',
         },
       ],
     },
     {
-      step: '02',
-      titleEn: 'CAD Drawings',
+      key: 'views',
+      titleEn: 'Views & Plans',
       titleEl: 'Σχέδια CAD',
       items: [
         {
           id: 'nav_floorplan',
           tab: 'drawings',
           drawer: 'none',
-          icon: '🗺',
-          labelEn: 'Electrical Floorplans',
-          labelEl: 'Ηλεκτρ. Κατόψεις',
-          tipTitleEn: 'Step 2A · Interactive Electrical Floorplan Studio',
-          tipTitleEl: 'Βήμα 2Α · Διαδραστικές Ηλεκτρολογικές Κατόψεις',
-          tipDescEn:
-            'Full-bleed E-100 Combined, E-101 Lighting, E-101 2D Lux Heatmap, E-102 Power, E-103 ELV, E-104 Site & Split Plan+SLD view.',
-          tipDescEl:
-            'Πλήρης προβολή E-100, E-101 Φωτισμός, Χάρτης Φωτισμού 2D (Lux), E-102 Ισχύς, E-103 Ασθενή, E-104 Χωροταξικό & Κάτοψη+SLD.',
-          tipImpactEn: 'Click any room or symbol to inspect, move, delete or measure clearances.',
-          tipImpactEl: 'Κλικ σε χώρο ή σύμβολο για επιθεώρηση, μετακίνηση ή μέτρηση.',
-          tipBadge: isEl ? 'ΒΗΜΑ 2' : 'STEP 2',
+          icon: <IconFloorplan size={14} />,
+          labelEn: 'Floorplans',
+          labelEl: 'Κατόψεις',
+          hintEn: 'E-100 to E-106 interactive sheets',
+          hintEl: 'Διαδραστικές κατόψεις E-100..E-106',
+          tipTitleEn: 'Electrical Floorplans',
+          tipTitleEl: 'Ηλεκτρολογικές Κατόψεις',
+          tipDescEn: 'Inspect E-100 Combined, E-101 Lighting/Lux, E-102 Power, E-103 ELV, E-105 Pair & E-106 Roof.',
+          tipDescEl: 'Προβολή E-100, E-101 Φωτισμού/Lux, E-102 Ισχύος, E-103 Ασθενών, E-105 & E-106 Δώματος.',
+          tipBadge: 'E-100..106',
         },
         {
           id: 'railBtn_tree',
           tab: 'drawings',
           drawer: 'tree',
-          icon: '◫',
-          labelEn: 'Model Tree & Rooms',
+          icon: <IconModelTree size={14} />,
+          labelEn: 'Model Tree',
           labelEl: 'Δέντρο Χώρων',
-          tipTitleEn: 'Step 2B · Building & Circuit Hierarchy Tree',
-          tipTitleEl: 'Βήμα 2Β · Ιεραρχικό Δέντρο Κτιρίου & Δικτύου',
-          tipDescEn:
-            'Opens the searchable Floor → Room & Board → Circuit browser beside the floorplan. Click any item to highlight it on the plan and inspect it.',
-          tipDescEl:
-            'Ανοίγει το δέντρο Ορόφων/Χώρων & Πινάκων/Κυκλωμάτων δίπλα στην κάτοψη με άμεση επισήμανση.',
-          tipBadge: isEl ? 'ΔΕΝΤΡΟ' : 'CAD TREE',
+          hintEn: 'Browse floors, rooms & circuits',
+          hintEl: 'Όροφοι, χώροι & κυκλώματα',
+          tipTitleEn: 'Model Tree',
+          tipTitleEl: 'Δέντρο Χώρων & Κυκλωμάτων',
+          tipDescEn: 'Open the searchable Floor → Room & Board → Circuit browser beside the active plan.',
+          tipDescEl: 'Ιεραρχική αναζήτηση ορόφων, χώρων, πινάκων και κυκλωμάτων δίπλα στην κάτοψη.',
           badgeText: roomCount > 0 ? `${roomCount}` : undefined,
           badgeTone: 'info',
         },
@@ -156,170 +176,164 @@ export function AppNavSidebar({
           id: 'railBtn_cad',
           tab: 'drawings',
           drawer: 'cad',
-          icon: '❖',
-          labelEn: 'Layers & IEC Symbols',
+          icon: <IconLayers size={14} />,
+          labelEn: 'Layers & Symbols',
           labelEl: 'Επίπεδα & Σύμβολα',
-          tipTitleEn: 'Step 2C · 12 CAD Layers & 14 IEC 60617 Symbols',
-          tipTitleEl: 'Βήμα 2Γ · 12 Επίπεδα CAD & 14 Σύμβολα IEC',
-          tipDescEn:
-            'Toggle 12 floorplan layers instantaneously (0 ms), place any of 14 IEC 60617 symbols onto the drawing, or relocate DB / Meter / Earth / Telecom.',
-          tipDescEl:
-            'Άμεση εναλλαγή 12 επιπέδων CAD, προσθήκη 14 συμβόλων IEC 60617 και μετακίνηση πίνακα/μετρητή/γείωσης.',
-          tipBadge: isEl ? 'ΣΧΕΔΙΑΣΗ' : 'DRAFTING',
+          hintEn: 'Toggle layers & stamp IEC icons',
+          hintEl: 'Επίπεδα CAD & σύμβολα IEC',
+          tipTitleEn: 'Layers & IEC Symbols',
+          tipTitleEl: 'Επίπεδα & Σύμβολα IEC',
+          tipDescEn: 'Toggle 12 floorplan layers instantly and stamp 14 IEC 60617 symbols onto the drawing.',
+          tipDescEl: 'Άμεση εναλλαγή 12 επιπέδων CAD και τοποθέτηση 14 συμβόλων IEC 60617.',
+          tipBadge: 'IEC 60617',
         },
       ],
     },
     {
-      step: '03',
-      titleEn: 'Engineering & Boards',
-      titleEl: 'Υπολογισμοί & Πίνακες',
+      key: 'engineering',
+      titleEn: 'Engineering',
+      titleEl: 'Υπολογισμοί',
       items: [
         {
           id: 'nav_circuits',
           tab: 'circuits',
-          icon: '📋',
-          labelEn: 'Circuit Schedule',
-          labelEl: 'Πίνακας Κυκλωμάτων',
-          tipTitleEn: 'Step 3A · BS 7671 Circuit Schedule & Balance',
-          tipTitleEl: 'Βήμα 3Α · Πίνακας Κυκλωμάτων BS 7671',
-          tipDescEn:
-            'Inspect 3-phase current balance (L1/L2/L3), EN 12464-1 room photometrics, and every circuit breaker, cable, Iz, ΔV% and Zs check.',
-          tipDescEl:
-            'Έλεγχος τριφασικής ισορροπίας, φωτοτεχνίας EN 12464-1 και όλων των διατομών, ασφαλειών & πτώσης τάσης.',
-          tipImpactEn: 'Click any row to open the full BS 7671 Calculation Card & overrides.',
-          tipImpactEl: 'Κλικ σε κύκλωμα για την πλήρη κάρτα υπολογισμού BS 7671.',
-          tipBadge: isEl ? 'ΒΗΜΑ 3Α' : 'STEP 3A',
+          icon: <IconCircuitTable size={14} />,
+          labelEn: 'Circuits',
+          labelEl: 'Κυκλώματα',
+          hintEn: 'Phase balance, cables, ΔV% & Zs',
+          hintEl: 'Ισορροπία φάσεων, καλώδια & ΔV%',
+          tipTitleEn: 'Circuit Schedule',
+          tipTitleEl: 'Πίνακας Κυκλωμάτων',
+          tipDescEn: 'Verify 3-phase balance, EN 12464-1 room Lux, breakers, cable sizes, Iz, ΔV% and Zs.',
+          tipDescEl: 'Έλεγχος τριφασικής ισορροπίας, φωτοτεχνίας, ασφαλειών, διατομών, ΔV% & Zs.',
           badgeText: circuitCount > 0 ? `${circuitCount}` : undefined,
           badgeTone: 'info',
         },
         {
           id: 'nav_sld',
           tab: 'sld',
-          icon: '🔌',
+          icon: <IconSld size={14} />,
           labelEn: 'Single-Line (E-201)',
-          labelEl: 'Μονογραμμικό E-201',
-          tipTitleEn: 'Step 3B · Interactive Single-Line Diagram (E-201)',
-          tipTitleEl: 'Βήμα 3Β · Διαδραστικό Μονογραμμικό Διάγραμμα',
-          tipDescEn:
-            'Full electrical distribution schematic from EAC incoming supply through main isolator, SPD, RCDs/RCBOs to every final circuit.',
-          tipDescEl:
-            'Πλήρες μονογραμμικό από την παροχή ΑΗΚ έως τα τελικά κυκλώματα με SPD, διακόπτες φάσης & προστασίες.',
+          labelEl: 'Μονογραμμικό',
+          hintEn: 'Master & per-board schematics',
+          hintEl: 'Γενικό & ανά πίνακα E-201',
+          tipTitleEn: 'Single-Line Diagram (E-201)',
+          tipTitleEl: 'Μονογραμμικό Διάγραμμα (E-201)',
+          tipDescEn: 'Interactive schematic from EAC incoming supply through SPD & RCD/RCBOs to final circuits.',
+          tipDescEl: 'Διαδραστικό μονογραμμικό από την παροχή ΑΗΚ έως όλα τα τελικά κυκλώματα.',
           tipBadge: 'E-201',
         },
         {
           id: 'nav_boards',
           tab: 'boards',
-          icon: '📐',
+          icon: <IconDinBoard size={14} />,
           labelEn: 'Boards & Riser',
           labelEl: 'Πίνακες & Στήλη',
-          tipTitleEn: 'Step 3C · DIN-Rail Boards, Riser & Selectivity',
-          tipTitleEl: 'Βήμα 3Γ · Όψεις Πινάκων, Στήλη & Επιλεκτικότητα',
-          tipDescEn:
-            'Switch cleanly between E-204 DIN-Rail Board Elevations, E-202 Riser Schedule, E-203 I-t Selectivity Curves, and E-301 Construction Details.',
-          tipDescEl:
-            'Εναλλαγή μεταξύ E-204 Όψεων Πινάκων DIN, E-202 Στήλης, E-203 Επιλεκτικότητας I-t & E-301 Λεπτομερειών.',
+          hintEn: 'DIN elevations, riser & curves',
+          hintEl: 'Όψεις DIN, στήλη & καμπύλες I-t',
+          tipTitleEn: 'Boards, Riser & Details',
+          tipTitleEl: 'Πίνακες, Στήλη & Λεπτομέρειες',
+          tipDescEn: 'Switch between E-204 DIN-rail boards, E-202 Riser, E-203 Selectivity & E-301 Details.',
+          tipDescEl: 'Εναλλαγή μεταξύ E-204 όψεων DIN, E-202 στήλης, E-203 επιλεκτικότητας & E-301.',
           tipBadge: 'E-202..301',
         },
         {
           id: 'nav_flags',
           tab: 'flags',
-          icon: '🛡',
-          labelEn: 'ETEK Review Gate',
+          icon: <IconShieldCheck size={14} />,
+          labelEn: 'ETEK Audit',
           labelEl: 'Έλεγχος ΕΤΕΚ',
-          tipTitleEn: 'Step 3D · Automated ETEK Compliance Audit',
-          tipTitleEl: 'Βήμα 3Δ · Αυτόματος Έλεγχος Συμμόρφωσης ΕΤΕΚ',
-          tipDescEn:
-            'Lists every BS 7671, IEC 62305, and Cyprus EAC blocker, warning, and audit note with direct links to the affected circuit and Knowledge DB.',
-          tipDescEl:
-            'Εμφανίζει όλα τα σφάλματα, προειδοποιήσεις και σημειώσεις BS 7671 / ΑΗΚ με άμεση σύνδεση στη Βάση Γνώσης.',
-          tipBadge: isEl ? 'ΕΛΕΓΧΟΣ' : 'AUDIT',
+          hintEn: 'Blockers, warnings & checks',
+          hintEl: 'Κωλύματα & προειδοποιήσεις',
+          tipTitleEn: 'ETEK Compliance Audit',
+          tipTitleEl: 'Έλεγχος Συμμόρφωσης ΕΤΕΚ',
+          tipDescEn: 'Review every BS 7671, IEC 62305 and Cyprus EAC blocker, warning and audit note.',
+          tipDescEl: 'Επιθεώρηση όλων των σφαλμάτων, προειδοποιήσεων & σημειώσεων BS 7671 / ΑΗΚ.',
           badgeText: isEl ? `${blockers}Κ/${warnings}Π` : `${blockers}B/${warnings}W`,
           badgeTone: blockers > 0 ? 'err' : warnings > 0 ? 'warn' : 'ok',
         },
       ],
     },
     {
-      step: '04',
-      titleEn: 'Costing & Export',
-      titleEl: 'Κόστος & Υποβολή',
+      key: 'output',
+      titleEn: 'Output',
+      titleEl: 'Παραδοτέα',
       items: [
         {
           id: 'nav_boq',
           tab: 'boq',
-          icon: '💶',
+          icon: <IconBoq size={14} />,
           labelEn: 'Bill of Quantities',
           labelEl: 'Προμέτρηση BOQ',
-          tipTitleEn: 'Step 4A · Cyprus EUR BOQ (SEC 01–10)',
-          tipTitleEl: 'Βήμα 4Α · Αναλυτική Προμέτρηση EUR (01–10)',
-          tipDescEn:
-            'Itemized electrical quantities and Cyprus EUR rates across 10 standard sections, with 19%/5%/0% VAT and Blank-Rates Tender mode.',
-          tipDescEl:
-            'Αναλυτική προμέτρηση σε 10 ενότητες με ΦΠΑ 19%/5%/0% ή λειτουργία κενών τιμών μονάδας για προσφορές.',
-          tipBadge: isEl ? 'ΒΗΜΑ 4Α' : 'STEP 4A',
+          hintEn: 'EUR rates, VAT & blank tender',
+          hintEl: 'Τιμές EUR, ΦΠΑ & προσφορές',
+          tipTitleEn: 'Bill of Quantities',
+          tipTitleEl: 'Προμέτρηση BOQ',
+          tipDescEn: 'Cyprus EUR quantities (SEC 01–10) with itemized/per-point pricing, VAT & blank tender mode.',
+          tipDescEl: 'Αναλυτική προμέτρηση σε 10 ενότητες με ΦΠΑ 19%/5%/0% ή κενές τιμές προσφοράς.',
+          tipBadge: 'EUR',
         },
         {
           id: 'nav_eac_form',
           tab: 'eac_form',
-          icon: '📝',
-          labelEn: 'EAC Form & Branding',
-          labelEl: 'Έντυπο ΑΗΚ & Εταιρεία',
-          tipTitleEn: 'Step 4B · Cyprus EAC Form HMY 58.18-1 & Title Block',
-          tipTitleEl: 'Βήμα 4Β · Έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1 & Σφραγίδα',
-          tipDescEn:
-            'Enter District, Municipality, Premises No., Supply Feed (Underground vs Overhead), Part 6 test measurements, and ETEK firm stamp details.',
-          tipDescEl:
-            'Συμπληρώστε Επαρχία, Δήμο, Αρ. Υποστατικού, τύπο παροχής, μετρήσεις ελέγχου και στοιχεία μελετητή ΕΤΕΚ.',
-          tipImpactEn: 'Automatically fills the EAC HMY 58.18-1 PDF and drawing title blocks.',
-          tipImpactEl: 'Συμπληρώνει αυτόματα το έντυπο ΑΗΚ και τα πινακίδια σχεδίων.',
-          tipBadge: isEl ? 'Η.Μ.Υ. 58.18-1' : 'HMY 58.18-1',
+          icon: <IconFormStamp size={14} />,
+          labelEn: 'EAC Form',
+          labelEl: 'Έντυπο ΑΗΚ',
+          hintEn: 'HMY 58.18-1 & firm title block',
+          hintEl: 'Η.Μ.Υ. 58.18-1 & σφραγίδα ΕΤΕΚ',
+          tipTitleEn: 'EAC Form & Branding',
+          tipTitleEl: 'Έντυπο ΑΗΚ & Σφραγίδα',
+          tipDescEn: 'Fill premises details, supply feed, Part 6 measurements & ETEK firm title block.',
+          tipDescEl: 'Στοιχεία ακινήτου, τύπος παροχής, μετρήσεις ελέγχου & σφραγίδα μελετητή ΕΤΕΚ.',
+          tipBadge: '58.18-1',
         },
         {
           id: 'nav_export',
           tab: 'export',
-          icon: '📦',
-          labelEn: 'Export & Revisions',
+          icon: <IconExportZip size={14} />,
+          labelEn: 'Export & History',
           labelEl: 'Εξαγωγή & Εκδόσεις',
-          tipTitleEn: 'Step 4C · Download Full ZIP Pack & Cloud History',
-          tipTitleEl: 'Βήμα 4Γ · Λήψη Πακέτου ZIP & Αναθεωρήσεις',
-          tipDescEn:
-            'Download the complete submission ZIP (12 A3 PDFs, editable AutoCAD .dxf, Excel BOQ, ETEK calc report & EAC Form) or save cloud revisions.',
-          tipDescEl:
-            'Λήψη πλήρους ZIP (12 PDF A3, .dxf, Excel BOQ, τεύχος υπολογισμών & έντυπο ΑΗΚ) και διαχείριση αναθεωρήσεων.',
-          tipBadge: isEl ? 'ΠΑΚΕΤΟ ZIP' : 'FINAL ZIP',
+          hintEn: 'Print scale, ZIP pack & cloud',
+          hintEl: 'Κλίμακα, ZIP & αναθεωρήσεις',
+          tipTitleEn: 'Export & Cloud Revisions',
+          tipTitleEl: 'Εξαγωγή & Αναθεωρήσεις',
+          tipDescEn: 'Lock paper size/scale, download the complete submission ZIP, or manage cloud revisions.',
+          tipDescEl: 'Ρύθμιση εκτύπωσης, λήψη πλήρους φακέλου ZIP και διαχείριση εκδόσεων cloud.',
+          tipBadge: 'ZIP',
         },
       ],
     },
     {
-      step: isEl ? '05' : 'REF',
+      key: 'reference',
       titleEn: 'Reference',
       titleEl: 'Αναφορά',
       items: [
         {
           id: 'railBtn_kb',
           tab: 'knowledge',
-          icon: '§',
-          labelEn: 'Standards Knowledge DB',
-          labelEl: 'Βάση Κανονισμών',
-          tipTitleEn: 'Live Engineering Knowledge Database',
-          tipTitleEl: 'Ζωντανή Βάση Γνώσης Κανονισμών',
-          tipDescEn:
-            'Full-text search across BS 7671, EN 12464-1, DIN 18015, BS 5266, BS 5839, Schneider EIG, and 12 cited electrical engineering standards.',
-          tipDescEl:
-            'Άμεση αναζήτηση σε BS 7671, EN 12464-1, DIN 18015, BS 5266, BS 5839 & 12 τεχνικά πρότυπα.',
-          tipBadge: 'KDB-2026',
+          icon: <IconStandardsBook size={14} />,
+          labelEn: 'Standards DB',
+          labelEl: 'Κανονισμοί',
+          hintEn: 'Search 12 cited standards',
+          hintEl: 'Αναζήτηση σε 12 πρότυπα',
+          tipTitleEn: 'Standards Knowledge DB',
+          tipTitleEl: 'Βάση Κανονισμών',
+          tipDescEn: 'Full-text search across BS 7671, EN 12464-1, DIN 18015, BS 5266 & BS 5839.',
+          tipDescEl: 'Άμεση αναζήτηση σε BS 7671, EN 12464-1, DIN 18015, BS 5266 & BS 5839.',
+          tipBadge: 'KDB',
         },
         {
           id: 'nav_guide',
           tab: 'guide',
-          icon: '?',
-          labelEn: 'Engineering Guide',
-          labelEl: 'Οδηγός Μελέτης',
-          tipTitleEn: 'Cyprus EAC & BS 7671 Know-How Guide',
-          tipTitleEl: 'Οδηγός Μελετών ΕΤΕΚ / ΑΗΚ Κύπρου',
-          tipDescEn:
-            'Complete reference for voltage drop limits, TT earthing, DXF layer naming, multi-floor sub-boards, and GDPR workspace API.',
-          tipDescEl:
-            'Πλήρης οδηγός ορίων πτώσης τάσης, γείωσης TT, ονοματολογίας DXF και κανόνων ΑΗΚ.',
+          icon: <IconHelpCircle size={14} />,
+          labelEn: 'Guide',
+          labelEl: 'Οδηγός',
+          hintEn: 'Cyprus EAC & DXF reference',
+          hintEl: 'Κανόνες ΑΗΚ & ονοματολογία DXF',
+          tipTitleEn: 'Engineering Guide',
+          tipTitleEl: 'Οδηγός Μελέτης',
+          tipDescEn: 'Reference for voltage drop limits, TT earthing, DXF layers & Cyprus EAC rules.',
+          tipDescEl: 'Όρια πτώσης τάσης, γείωση TT, επίπεδα DXF & κανονισμοί υποβολής ΑΗΚ.',
         },
       ],
     },
@@ -333,7 +347,12 @@ export function AppNavSidebar({
       return (activeTab === 'drawings' && cadDrawer === 'none') || activeTab === 'site'
     }
     if (it.tab === 'boards') {
-      return activeTab === 'boards' || activeTab === 'riser' || activeTab === 'selectivity' || activeTab === 'details'
+      return (
+        activeTab === 'boards' ||
+        activeTab === 'riser' ||
+        activeTab === 'selectivity' ||
+        activeTab === 'details'
+      )
     }
     if (it.tab === 'export') {
       return activeTab === 'export' || activeTab === 'workspace'
@@ -344,70 +363,119 @@ export function AppNavSidebar({
   return (
     <aside
       className={`app-nav-sidebar ${collapsed ? 'is-collapsed' : ''}`}
-      aria-label={isEl ? 'Κύρια Πλοήγηση Μελέτης' : 'Workflow Navigation'}
+      aria-label={isEl ? 'Περιηγητής Έργου' : 'Project Browser'}
     >
-      <div className="nav-sidebar-scroll">
-        {groups.map((grp) => (
-          <div key={grp.step} className="nav-group">
-            {!collapsed && (
-              <div className="nav-group-hdr">
-                <span className="nav-step-tag mono">{grp.step}</span>
-                <span>{isEl ? grp.titleEl : grp.titleEn}</span>
-              </div>
-            )}
-            <div className="nav-group-list">
-              {grp.items.map((it) => {
-                const active = isItemActive(it)
-                return (
-                  <RichTooltip
-                    key={it.id}
-                    title={isEl ? it.tipTitleEl : it.tipTitleEn}
-                    description={isEl ? it.tipDescEl : it.tipDescEn}
-                    impact={isEl ? it.tipImpactEl : it.tipImpactEn}
-                    badge={it.tipBadge}
-                    side="right"
-                  >
-                    <button
-                      id={it.id}
-                      type="button"
-                      className={`nav-item-btn ${active ? 'active' : ''}`}
-                      onClick={() => onNavigate(it.tab, it.drawer)}
-                    >
-                      <span className="nav-item-icon" aria-hidden="true">
-                        {it.icon}
-                      </span>
-                      {!collapsed && (
-                        <>
-                          <span className="nav-item-label">
-                            {isEl ? it.labelEl : it.labelEn}
-                          </span>
-                          {it.badgeText && (
-                            <span className={`nav-pill nav-pill-${it.badgeTone ?? 'info'} mono`}>
-                              {it.badgeText}
-                            </span>
-                          )}
-                        </>
-                      )}
-                    </button>
-                  </RichTooltip>
-                )
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="nav-sidebar-footer">
+      <div className="nav-browser-hdr">
+        {!collapsed && (
+          <span className="nav-browser-title">
+            {isEl ? 'Περιηγητής Έργου' : 'Project Browser'}
+          </span>
+        )}
         <button
           id="btnCollapseNav"
           type="button"
           className="nav-collapse-btn"
           onClick={onToggleCollapse}
-          title={collapsed ? (isEl ? 'Ανάπτυξη μενού' : 'Expand navigation menu') : (isEl ? 'Σύμπτυξη μενού' : 'Collapse navigation menu')}
+          aria-label={
+            collapsed
+              ? isEl
+                ? 'Ανάπτυξη περιηγητή'
+                : 'Expand project browser'
+              : isEl
+                ? 'Σύμπτυξη περιηγητή'
+                : 'Collapse project browser'
+          }
+          title={
+            collapsed
+              ? isEl
+                ? 'Ανάπτυξη μενού'
+                : 'Expand Project Browser'
+              : isEl
+                ? 'Σύμπτυξη μενού'
+                : 'Collapse Project Browser'
+          }
         >
-          {collapsed ? '»' : isEl ? '« Σύμπτυξη Μενού' : '« Collapse Menu'}
+          {collapsed ? <IconDockExpand size={14} /> : <IconDockCollapse size={14} />}
         </button>
       </div>
+
+      <div className="nav-sidebar-scroll" onMouseLeave={() => setHoverHint(null)}>
+        {groups.map((grp) => {
+          const isClosed = !collapsed && Boolean(closedGroups[grp.key])
+          return (
+            <div key={grp.key} className={`nav-group ${isClosed ? 'is-closed' : ''}`}>
+              {!collapsed ? (
+                <button
+                  type="button"
+                  className="nav-group-hdr"
+                  aria-expanded={!isClosed}
+                  onClick={() => toggleGroup(grp.key)}
+                >
+                  <span className="nav-group-chev" aria-hidden="true">
+                    {isClosed ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
+                  </span>
+                  <span>{isEl ? grp.titleEl : grp.titleEn}</span>
+                </button>
+              ) : (
+                <div className="nav-group-rail-sep" role="separator" />
+              )}
+
+              {!isClosed && (
+                <div className="nav-group-list">
+                  {grp.items.map((it) => {
+                    const active = isItemActive(it)
+                    return (
+                      <RichTooltip
+                        key={it.id}
+                        title={isEl ? it.tipTitleEl : it.tipTitleEn}
+                        description={isEl ? it.tipDescEl : it.tipDescEn}
+                        badge={it.tipBadge}
+                        side="right"
+                      >
+                        <button
+                          id={it.id}
+                          type="button"
+                          className={`nav-item-btn ${active ? 'active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                          onMouseEnter={() => setHoverHint(isEl ? it.hintEl : it.hintEn)}
+                          onFocus={() => setHoverHint(isEl ? it.hintEl : it.hintEn)}
+                          onClick={() => onNavigate(it.tab, it.drawer)}
+                        >
+                          <span className="nav-item-icon" aria-hidden="true">
+                            {it.icon}
+                          </span>
+                          {!collapsed && (
+                            <>
+                              <span className="nav-item-label">
+                                {isEl ? it.labelEl : it.labelEn}
+                              </span>
+                              {it.badgeText && (
+                                <span
+                                  className={`nav-pill nav-pill-${it.badgeTone ?? 'info'} mono`}
+                                >
+                                  {it.badgeText}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </button>
+                      </RichTooltip>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      {!collapsed && (
+        <div className="nav-sidebar-footer" aria-live="polite">
+          <span className="nav-browser-hint">
+            {hoverHint || (isEl ? 'Περάστε για περιγραφή' : 'Hover item for details')}
+          </span>
+        </div>
+      )}
     </aside>
   )
 }
