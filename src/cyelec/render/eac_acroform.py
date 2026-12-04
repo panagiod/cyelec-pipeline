@@ -21,6 +21,7 @@ from cyelec.models.electrical import (
 from cyelec.models.spatial import Phase2DesignResult
 from cyelec.render.pdf_export import (
     _build_safe_weasyprint_url_fetcher,
+    get_weasyprint_font_config,
     is_weasyprint_available,
 )
 from cyelec.solver.eac_compliance import (
@@ -661,7 +662,10 @@ def _render_html_to_acroform_pdf_bytes(html_str: str) -> bytes | None:
 
         fetcher = _build_safe_weasyprint_url_fetcher()
         doc: Any = weasyprint.HTML(string=html_str, url_fetcher=fetcher)
-        pdf_bytes: bytes = doc.write_pdf(pdf_forms=True)
+        pdf_bytes: bytes = doc.write_pdf(
+            pdf_forms=True,
+            font_config=get_weasyprint_font_config(),
+        )
         return pdf_bytes
     except Exception:
         _logger.warning("Failed to generate fillable AcroForm PDF via WeasyPrint.", exc_info=True)

@@ -110,6 +110,31 @@ def test_p0_1_weasyprint_url_validator_blocks_ssrf_and_untrusted_svg() -> None:
             _validate_safe_pdf_url(bad)
 
 
+def test_p0_1_trusted_svg_fetcher_allows_only_exact_ephemeral_token() -> None:
+    """In-memory trusted SVG map serves only exact token matches and blocks all other URIs."""
+    from cyelec.render.pdf_export import (
+        _build_safe_weasyprint_url_fetcher,
+        is_weasyprint_available,
+    )
+
+    if not is_weasyprint_available():
+        pytest.skip("weasyprint not installed")
+    token = "data:image/svg+xml;charset=utf-8,cyelec-sheet-testtoken123"
+    payload = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+    fetcher = _build_safe_weasyprint_url_fetcher({token: payload})
+    resp = fetcher.fetch(token) if hasattr(fetcher, "fetch") else fetcher(token)
+    body = resp.read() if hasattr(resp, "read") else resp["string"]
+    assert body == payload
+    for bad in (
+        f"{token}-tampered",
+        "data:image/svg+xml;base64,PHN2Zy8+",
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+    ):
+        with pytest.raises(ValueError):
+            fetcher.fetch(bad) if hasattr(fetcher, "fetch") else fetcher(bad)
+
+
 # ---------------------------------------------------------------------------
 # P0-2: Cross-tenant arbitrary .dxf/.dwg LFI via BuildingModel.source_file
 # ---------------------------------------------------------------------------

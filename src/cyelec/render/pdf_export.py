@@ -7,10 +7,13 @@ margins, 10 mm outer borders, and WeasyPrint-safe vector text halos.
 
 from __future__ import annotations
 
+import functools
 import hmac
 import importlib.util
 import logging
 import re
+import secrets
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,6 +29,7 @@ from cyelec.render.paper import (
 )
 
 _logger = logging.getLogger(__name__)
+_THREAD_LOCAL = threading.local()
 
 _PAPER_W_RE = re.compile(r'data-paper-w-mm="([0-9.]+)"')
 _PAPER_H_RE = re.compile(r'data-paper-h-mm="([0-9.]+)"')
@@ -48,6 +52,17 @@ _HALO_TEXT_RE = re.compile(
 def is_weasyprint_available() -> bool:
     """Return True if optional BSD-licensed weasyprint package is importable."""
     return importlib.util.find_spec("weasyprint") is not None
+
+
+def get_weasyprint_font_config() -> Any:
+    """Return a cached per-thread WeasyPrint ``FontConfiguration`` (avoids 17× Fontconfig scans)."""
+    fc = getattr(_THREAD_LOCAL, "font_config", None)
+    if fc is None:
+        from weasyprint.text.fonts import FontConfiguration
+
+        fc = FontConfiguration()
+        _THREAD_LOCAL.font_config = fc
+    return fc
 
 
 def _validate_safe_pdf_url(url: str) -> str:
@@ -73,7 +88,34 @@ def _validate_safe_pdf_url(url: str) -> str:
     return cleaned
 
 
-def _build_safe_weasyprint_url_fetcher() -> Any:
+def _lookup_trusted_svg(url: str, trusted_svg_map: dict[str, bytes] | None) -> bytes | None:
+    if not trusted_svg_map:
+        return None
+    for token_uri, raw_bytes in trusted_svg_map.items():
+        if hmac.compare_digest(url, token_uri):
+            return raw_bytes
+    return None
+
+
+@functools.lru_cache(maxsize=2)
+def _get_safe_url_fetcher_cls(url_fetcher_cls: type[Any], base_fetch: Any, resp_cls: Any) -> Any:
+    def _safe_fetch(self: Any, url: str, headers: dict[str, str] | None = None) -> Any:
+        svg_bytes = _lookup_trusted_svg(url, getattr(self, "_trusted_svg_map", None))
+        if svg_bytes is not None and resp_cls is not None:
+            return resp_cls(
+                url,
+                body=svg_bytes,
+                headers={"Content-Type": "image/svg+xml; charset=utf-8"},
+                status=200,
+            )
+        return base_fetch(self, _validate_safe_pdf_url(url), headers=headers)
+
+    return type("_SafeURLFetcher", (url_fetcher_cls,), {"fetch": _safe_fetch})
+
+
+def _build_safe_weasyprint_url_fetcher(
+    trusted_svg_map: dict[str, bytes] | None = None,
+) -> Any:
     """Build a WeasyPrint 70+ ``URLFetcher`` (or pre-70 callable) enforcing data-URI allowlist."""
     import weasyprint
 
@@ -82,20 +124,16 @@ def _build_safe_weasyprint_url_fetcher() -> Any:
         getattr(url_fetcher_cls, "fetch", None) if isinstance(url_fetcher_cls, type) else None
     )
     if isinstance(url_fetcher_cls, type) and callable(base_fetch):
-        def _safe_fetch(
-            self: Any,
-            url: str,
-            headers: dict[str, str] | None = None,
-        ) -> Any:
-            cleaned = _validate_safe_pdf_url(url)
-            return base_fetch(self, cleaned, headers=headers)
+        from weasyprint.urls import URLFetcherResponse
 
-        safe_cls: Any = type("_SafeURLFetcher", (url_fetcher_cls,), {"fetch": _safe_fetch})
-        return safe_cls(
+        safe_cls = _get_safe_url_fetcher_cls(url_fetcher_cls, base_fetch, URLFetcherResponse)
+        inst = safe_cls(
             allowed_protocols=("data",),
             allow_redirects=False,
             fail_on_errors=False,
         )
+        inst._trusted_svg_map = trusted_svg_map
+        return inst
 
     default_fetcher: Any = getattr(weasyprint, "default_url_fetcher", None)
     if not callable(default_fetcher):
@@ -106,6 +144,9 @@ def _build_safe_weasyprint_url_fetcher() -> Any:
         timeout: int = 10,
         ssl_context: Any = None,
     ) -> dict[str, Any]:
+        svg_bytes = _lookup_trusted_svg(url, trusted_svg_map)
+        if svg_bytes is not None:
+            return {"string": svg_bytes, "mime_type": "image/svg+xml", "encoding": "utf-8"}
         cleaned = _validate_safe_pdf_url(url)
         result: dict[str, Any] = default_fetcher(
             cleaned,
@@ -176,6 +217,14 @@ def _prepare_svg_for_weasyprint(svg_content: str, *, add_text_halos: bool = True
     return _HALO_TEXT_RE.sub(_dup_with_halo, cleaned)
 
 
+def _ensure_svg_xmlns(svg_body: str) -> bytes:
+    """Ensure root <svg> declares XML namespace required by strict C expat XML parser."""
+    head = svg_body[:400]
+    if "xmlns=" not in head and "<svg" in head:
+        svg_body = svg_body.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"', 1)
+    return svg_body.encode("utf-8")
+
+
 def export_html_to_pdf(
     html_path: Path,
     pdf_path: Path,
@@ -201,7 +250,7 @@ def export_html_to_pdf(
         weasyprint.HTML(
             string=html_content,
             url_fetcher=_build_safe_weasyprint_url_fetcher(),
-        ).write_pdf(str(pdf_path))
+        ).write_pdf(str(pdf_path), font_config=get_weasyprint_font_config())
         return pdf_path, None
     except Exception as exc:  # pragma: no cover - system Cairo/Pango library absence
         _logger.warning("WeasyPrint HTML-to-PDF export failed for '%s': %s", pdf_path.name, exc)
@@ -244,7 +293,10 @@ def export_svg_sheet_to_pdf(
 
         raw_svg = svg_path.read_text(encoding="utf-8")
         embedded_mm = _extract_svg_paper_mm(raw_svg)
-        svg_body = _prepare_svg_for_weasyprint(raw_svg, add_text_halos=add_text_halos)
+        svg_bytes = _ensure_svg_xmlns(
+            _prepare_svg_for_weasyprint(raw_svg, add_text_halos=add_text_halos)
+        )
+        sheet_uri = f"data:image/svg+xml;charset=utf-8,cyelec-sheet-{secrets.token_hex(12)}"
 
         if embedded_mm is not None:
             pw_mm, ph_mm = embedded_mm
@@ -253,8 +305,8 @@ def export_svg_sheet_to_pdf(
                 f"<style>@page {{ size: {pw_mm:g}mm {ph_mm:g}mm; margin: 0; }} "
                 f"html,body {{ margin:0; padding:0; width:{pw_mm:g}mm; height:{ph_mm:g}mm; "
                 "background:#fff; overflow:hidden; } "
-                f"svg {{ width:{pw_mm:g}mm; height:{ph_mm:g}mm; display:block; }}</style>"
-                f"</head><body>{svg_body}</body></html>"
+                f"img {{ width:{pw_mm:g}mm; height:{ph_mm:g}mm; display:block; }}</style>"
+                f"</head><body><img src='{sheet_uri}'/></body></html>"
             )
         else:
             pw_mm, ph_mm = _parse_page_size_mm(page_size)
@@ -267,15 +319,15 @@ def export_svg_sheet_to_pdf(
                 f"{ISO_MARGIN_BOTTOM_MM:g}mm {ISO_MARGIN_LEFT_MM:g}mm; }} "
                 f"html,body {{ margin:0; padding:0; width:{uw_mm:g}mm; height:{uh_mm:g}mm; "
                 "background:#fff; } "
-                f"svg {{ width:{uw_mm:g}mm; height:{uh_mm:g}mm; max-width:100%; max-height:100%; "
-                "display:block; }}</style>"
-                f"</head><body>{svg_body}</body></html>"
+                f"img {{ width:{uw_mm:g}mm; height:{uh_mm:g}mm; max-width:100%; max-height:100%; "
+                "object-fit:contain; display:block; }}</style>"
+                f"</head><body><img src='{sheet_uri}'/></body></html>"
             )
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
         weasyprint.HTML(
             string=html_doc,
-            url_fetcher=_build_safe_weasyprint_url_fetcher(),
-        ).write_pdf(str(pdf_path))
+            url_fetcher=_build_safe_weasyprint_url_fetcher({sheet_uri: svg_bytes}),
+        ).write_pdf(str(pdf_path), font_config=get_weasyprint_font_config())
         return pdf_path, None
     except Exception as exc:  # pragma: no cover
         _logger.warning("WeasyPrint SVG-to-PDF export failed for '%s': %s", pdf_path.name, exc)
@@ -311,10 +363,13 @@ def export_svg_pages_to_pdf(
         pw_mm, ph_mm = _parse_page_size_mm(page_size)
         uw_mm = pw_mm - ISO_MARGIN_LEFT_MM - ISO_MARGIN_RIGHT_MM
         uh_mm = ph_mm - ISO_MARGIN_TOP_MM - ISO_MARGIN_BOTTOM_MM
-        blocks = [
-            f'<div class="sheet-page">{_prepare_svg_for_weasyprint(svg)}</div>'
-            for svg in svg_pages
-        ]
+        nonce = secrets.token_hex(12)
+        trusted_map: dict[str, bytes] = {}
+        blocks: list[str] = []
+        for idx, svg in enumerate(svg_pages):
+            uri = f"data:image/svg+xml;charset=utf-8,cyelec-sheet-{nonce}-{idx}"
+            trusted_map[uri] = _ensure_svg_xmlns(_prepare_svg_for_weasyprint(svg))
+            blocks.append(f"<div class='sheet-page'><img src='{uri}'/></div>")
         html_doc = (
             "<!DOCTYPE html><html><head><meta charset='utf-8'/>"
             f"<style>@page {{ size: {pw_mm:g}mm {ph_mm:g}mm; "
@@ -324,14 +379,15 @@ def export_svg_pages_to_pdf(
             f".sheet-page {{ width:{uw_mm:g}mm; height:{uh_mm:g}mm; "
             "page-break-after:always; break-after:page; overflow:hidden; } "
             ".sheet-page:last-child { page-break-after:auto; break-after:auto; } "
-            f".sheet-page svg {{ width:{uw_mm:g}mm; height:{uh_mm:g}mm; display:block; }}</style>"
+            f".sheet-page img {{ width:{uw_mm:g}mm; height:{uh_mm:g}mm; "
+            "object-fit:contain; display:block; }}</style>"
             f"</head><body>{''.join(blocks)}</body></html>"
         )
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
         weasyprint.HTML(
             string=html_doc,
-            url_fetcher=_build_safe_weasyprint_url_fetcher(),
-        ).write_pdf(str(pdf_path))
+            url_fetcher=_build_safe_weasyprint_url_fetcher(trusted_map),
+        ).write_pdf(str(pdf_path), font_config=get_weasyprint_font_config())
         return pdf_path, None
     except Exception as exc:  # pragma: no cover
         _logger.warning("WeasyPrint multi-page PDF export failed for '%s': %s", pdf_path.name, exc)

@@ -47,6 +47,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         fonts-dejavu-core \
+        libharfbuzz-subset0 \
         libpango-1.0-0 \
         libpangoft2-1.0-0 \
         libgdk-pixbuf-2.0-0 \
