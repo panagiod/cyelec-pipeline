@@ -285,10 +285,13 @@ def test_dc_pv_stringing_bess_eps_decorative_sconces_and_hmy_commissioning(
         "15 kWh nominal / 13.5 kWh usable",
         "EPS Critical-Load Backup",
         "2026-11-27",
-        "0.18 Ω (PASS",
-        "RCD 5×IΔn=14 ms (PASS ≤40ms)",
+        "0.18 Ω (≤0.5Ω)",
+        "RCD 5×IΔn=14 ms (≤40ms)",
     ):
         assert token in eac_html, f"Missing expected EAC/HMY token: {token}"
+    assert "ALL CIRCUITS PASS" not in eac_html
+    assert "[<strong>PASS</strong>]" not in eac_html
+    assert "(PASS" not in eac_html
 
     sld_svg = (out_dir / "single_line_diagram.svg").read_text(encoding="utf-8")
     assert "BESS 15kWh LFP" in sld_svg

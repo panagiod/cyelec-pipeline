@@ -666,12 +666,12 @@ def _render_sld_final_feeders(
     desc_lh: float,
     load_box_h: int,
 ) -> None:
-    """Render SLD Section 3: final circuit columns, devices, cable specs, ΔV & PASS/FAIL pills."""
+    """Render SLD Section 3: final circuit columns, devices, cable specs, ΔV & review flags."""
     eac = result.eac_compliance
     lang = result.report_language
     n = max(1, len(circuits))
     # ------------------------------------------------------------------
-    # 3. Final Circuit Feeders (MCB/RCBO, Cable Spec, Length, Ib, ΔV, PASS/FAIL)
+    # 3. Final Circuit Feeders (MCB/RCBO, Cable Spec, Length, Ib, ΔV)
     # ------------------------------------------------------------------
     span = bus_x1 - bus_x0
     step_x = span / max(1, n)
@@ -736,19 +736,26 @@ def _render_sld_final_feeders(
         )
         dev_box_fill = "#eff6ff" if is_grp_mcb else "#f8fafc"
         dev_box_stroke = "#2563eb" if is_grp_mcb else "#1b365d"
-        status_cls = "pass" if circ.overall_pass else "fail"
-        status_txt = (
-            t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
-            if circ.overall_pass
-            else t_pair("FAIL", "ΕΛΕΓΧΟΣ", lang)
-        )
         type_lbl = t_pair("Type", "Τύπου", lang)
         meth_lbl = t_pair("Meth.", "Μέθ.", lang)
         div_lbl = t_pair("div", "ταυτ.", lang)
-        badge_bg = "#d4edda" if circ.overall_pass else "#f8d7da"
         desc_lines, desc_fs = desc_wrap[idx]
         kw_y = load_y - 2 + max_desc_lines * desc_lh + 1
         badge_y = kw_y + 8
+        review_badge = (
+            [
+                (
+                    f'  <rect x="{cx - 31}" y="{badge_y:.1f}" width="62" height="16" '
+                    'rx="3" fill="#f8d7da" />'
+                ),
+                (
+                    f'  <text x="{cx}" y="{badge_y + 11:.1f}" text-anchor="middle" '
+                    f'class="fail">{_esc(t_pair("REVIEW", "ΕΛΕΓΧΟΣ", lang))}</text>'
+                ),
+            ]
+            if not circ.overall_pass
+            else []
+        )
 
         s_circ = len(parts)
         parts.extend(
@@ -827,7 +834,7 @@ def _render_sld_final_feeders(
                     f'  <text x="{cx}" y="{cable_y + 34}" text-anchor="middle" class="xs">'
                     f"ΔV={circ.voltage_drop_pct:.2f}% (≤{s.vd_limit_pct:.0f}%)</text>"
                 ),
-                # Load terminal block + PASS/FAIL badge (full wrapped description, no ellipsis)
+                # Load terminal block (full wrapped description; flag only if review needed)
                 (
                     f'  <rect x="{cx - 48}" y="{load_y - 16}" width="96" height="{load_box_h}" '
                     'rx="4" fill="#edf2f7" stroke="#4a5568" stroke-width="1.2" />'
@@ -841,14 +848,7 @@ def _render_sld_final_feeders(
                     f'  <text x="{cx}" y="{kw_y:.1f}" text-anchor="middle" class="xs">'
                     f"{s.diversified_load_w / 1000.0:.2f} kW ({div_lbl})</text>"
                 ),
-                (
-                    f'  <rect x="{cx - 28}" y="{badge_y:.1f}" width="56" height="16" '
-                    f'rx="3" fill="{badge_bg}" />'
-                ),
-                (
-                    f'  <text x="{cx}" y="{badge_y + 11:.1f}" text-anchor="middle" '
-                    f'class="{status_cls}">{_esc(status_txt)}</text>'
-                ),
+                *review_badge,
             ]
         )
         _tag_svg_lines(
@@ -1110,7 +1110,10 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
     ]
     max_desc_lines = max((len(dl) for dl, _ in desc_wrap), default=1)
     desc_lh = 10.4
-    load_box_h = math.ceil(14 + max_desc_lines * desc_lh + 3 + 8 + 16 + 8)
+    has_review = any(not c.overall_pass for c in circuits)
+    load_box_h = math.ceil(
+        14 + max_desc_lines * desc_lh + (3 + 8 + 16 + 8 if has_review else 11)
+    )
     load_bottom = 660 + sub_offset_y - 16 + load_box_h
     height = max(height, load_bottom + 30 + 185)
 
@@ -1129,8 +1132,7 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
         "    .cy-e201 .sm { font-size: 9px; fill: #2d3748; }",
         "    .cy-e201 .xs { font-size: 8.2px; fill: #4a5568; }",
         "    .cy-e201 .pill { font-size: 9.5px; font-weight: 700; fill: #ffffff; }",
-        "    .cy-e201 .pass { fill: #155724; font-weight: 700; font-size: 9px; }",
-        "    .cy-e201 .fail { fill: #721c24; font-weight: 700; font-size: 9px; }",
+        "    .cy-e201 .fail { fill: #721c24; font-weight: 700; font-size: 8.5px; }",
         "  </style>",
         "__SHEET_FRAME__",
         *hdr_parts,
@@ -1450,7 +1452,10 @@ def render_board_sld_svg(result: ElectricalDesignResult, board_id: str) -> str:
     ]
     max_desc_lines = max((len(dl) for dl, _ in desc_wrap), default=1)
     desc_lh = 10.4
-    load_box_h = math.ceil(14 + max_desc_lines * desc_lh + 3 + 8 + 16 + 8)
+    has_review = any(not c.overall_pass for c in board_circuits)
+    load_box_h = math.ceil(
+        14 + max_desc_lines * desc_lh + (3 + 8 + 16 + 8 if has_review else 11)
+    )
     load_bottom = 660 - 16 + load_box_h
     height = max(1000, load_bottom + 30 + 185)
     frame_stroke = "#0f766e" if board_id in ("DB-ROOF", "DB-POOL") else "#1b365d"
@@ -1470,8 +1475,7 @@ def render_board_sld_svg(result: ElectricalDesignResult, board_id: str) -> str:
         "    .cy-e201 .sm { font-size: 9px; fill: #2d3748; }",
         "    .cy-e201 .xs { font-size: 8.2px; fill: #4a5568; }",
         "    .cy-e201 .pill { font-size: 9.5px; font-weight: 700; fill: #ffffff; }",
-        "    .cy-e201 .pass { fill: #155724; font-weight: 700; font-size: 9px; }",
-        "    .cy-e201 .fail { fill: #721c24; font-weight: 700; font-size: 9px; }",
+        "    .cy-e201 .fail { fill: #721c24; font-weight: 700; font-size: 8.5px; }",
         "  </style>",
         "__SHEET_FRAME__",
         (

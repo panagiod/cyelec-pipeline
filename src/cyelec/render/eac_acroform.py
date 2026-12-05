@@ -276,7 +276,8 @@ def render_eac_edd516_acroform_html(result: Phase2DesignResult | ElectricalDesig
         f"<td>{esc(brd.incoming_supply_spec or f'{brd.busbar_rating_a}A')}</td>"
         f"<td>{esc(brd.enclosure_spec)}</td>"
         f"<td class='ctr'>{len(brd.door_legend)}</td>"
-        f"<td class='ctr'>{'PASS' if brd.thermal_pass and brd.selectivity_pass else 'CHECK'}</td>"
+        f"<td class='ctr'>{brd.power_dissipation_w:.1f} / {brd.max_enclosure_dissipation_w:.0f} W"
+        f"{'' if brd.thermal_pass and brd.selectivity_pass else ' · REVIEW'}</td>"
         f"</tr>"
         for brd in design.din_rail_boards
     )
@@ -420,7 +421,7 @@ def render_eac_edd516_acroform_html(result: Phase2DesignResult | ElectricalDesig
         <th>Incoming Supply</th>
         <th>Enclosure Spec</th>
         <th class="ctr">Ways</th>
-        <th class="ctr">Status</th>
+        <th class="ctr">Thermal (W)</th>
       </tr>
     </thead>
     <tbody>

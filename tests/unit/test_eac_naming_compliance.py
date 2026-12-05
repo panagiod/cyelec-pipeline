@@ -248,7 +248,8 @@ def test_greek_el_drawing_localization_and_zero_overlaps(template: BenchmarkTemp
     assert "ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ" in sld_el
     assert "Αδειούχος Μηχανικός" in sld_el
     assert "ΥΠΟΓΡΑΦΗ &amp; ΣΦΡΑΓΙΔΑ ΗΛΕΚΤΡΟΛΟΓΟΥ ΜΗΧΑΝΙΚΟΥ ΕΤΕΚ" in sld_el
-    assert "Τύπου B" in sld_el and "ΕΓΚΡΙΤΟ" in sld_el and "Φωτισμός" in sld_el
+    assert "Τύπου B" in sld_el and "Φωτισμός" in sld_el
+    assert "ΕΓΚΡΙΤΟ" not in sld_el and "PASS" not in sld_el
     assert "ΕΡΜΑΡΙΟ ΑΗΚ" in site_el
     assert "foundation_ring" not in site_el and "copper_rod" not in site_el
     assert "ΚΑΤΑΚΟΡΥΦΟ ΔΙΑΓΡΑΜΜΑ" in riser_el
@@ -256,7 +257,10 @@ def test_greek_el_drawing_localization_and_zero_overlaps(template: BenchmarkTemp
     assert "ΠΙΝΑΚΑΣ ΡΑΓΩΝ DIN" in riser_el
     assert "ΕΠΙΛΕΚΤΙΚΟΤΗΤΑ" in sel_el
     assert "Κατάσταση" in sel_el
+    assert "Ικανοποιείται" in sel_el
+    assert "ΕΓΚΡΙΤΟ" not in sel_el and "PASS" not in sel_el
     assert "ΚΥΡΙΟΣ ΠΙΝΑΚΑΣ" in boards_el
+    assert "ΕΓΚΡΙΤΟ" not in boards_el and "PASS" not in boards_el
     assert "Γενικός Διακόπτης Παροχής" in boards_el and "ΕΦΕΔΡ." in boards_el
     assert "Socket Ring Final" not in boards_el and "Lighting - Day" not in sld_el
     assert "ΓΕΝΙΚΕΣ ΗΛΕΚΤΡΟΛΟΓΙΚΕΣ ΣΗΜΕΙΩΣΕΙΣ" in details_el
@@ -305,3 +309,66 @@ def test_workbench_en_and_el_default_to_statutory_17th_ed_and_hmy_scope() -> Non
     assert "Η.Μ.Υ. 58.18-1" in el_spa.js
     for banned in ("Τάξης Α", "Θερμοχάρτης", "αλέ-ρετούρ", "Καμπινέ", "Εσχάρες", "Αφιερωμένης"):
         assert banned not in el_spa.js, f"Banned Greek term '{banned}' leaked into SPA bundle"
+
+
+def test_printable_drawings_and_eac_forms_omit_pass_and_egkrito_labels(tmp_path: Path) -> None:
+    """Printable drawings & statutory EAC forms show factual limits, never PASS / ΕΓΚΡΙΤΟ."""
+    import re
+
+    from cyelec.render.board_designs import render_board_designs_dxf, render_board_designs_svg
+    from cyelec.render.eac_acroform import (
+        render_eac_edd516_acroform_html,
+        render_hmy_58_18_1_acroform_html,
+    )
+    from cyelec.render.eac_forms import render_eac_application_form_html
+    from cyelec.render.selectivity_svg import render_selectivity_curves_svg
+    from cyelec.render.sld import render_board_sld_svg, render_sld_svg
+
+    dxf = tmp_path / "apt3.dxf"
+    generate_benchmark_dxf(BenchmarkTemplate.APARTMENT_3BED, dxf)
+    p2_en = run_phase2_pipeline(dxf, overrides=DesignOverrides(report_language=ReportLanguage.EN))
+    p2_el = run_phase2_pipeline(dxf, overrides=DesignOverrides(report_language=ReportLanguage.EL))
+
+    for label, p2 in (("EN", p2_en), ("EL", p2_el)):
+        artifacts = {
+            "E-201_master": render_sld_svg(p2.design),
+            "E-203": render_selectivity_curves_svg(p2.design),
+            "E-204_svg": render_board_designs_svg(p2),
+            "eac_html": render_eac_application_form_html(p2),
+            "eac_acroform": render_eac_edd516_acroform_html(p2),
+            "hmy_acroform": render_hmy_58_18_1_acroform_html(p2),
+        }
+        for sm in p2.design.sub_mains:
+            artifacts[f"E-201_{sm.board_id}"] = render_board_sld_svg(p2.design, sm.board_id)
+        dxf_doc = render_board_designs_dxf(p2)
+        dxf_texts = "\n".join(
+            e.dxf.text for e in dxf_doc.modelspace().query("TEXT") if hasattr(e.dxf, "text")
+        )
+        artifacts["E-204_dxf"] = dxf_texts
+
+        for name, content in artifacts.items():
+            assert not re.search(r"\bPASS\b", content), f"Unexpected PASS in {label} {name}"
+            assert "ΕΓΚΡΙΤΟ" not in content, f"Unexpected ΕΓΚΡΙΤΟ in {label} {name}"
+
+    assert "Thermal (W)" in render_eac_edd516_acroform_html(p2_en)
+    assert "within BS 7671 calc limits" in render_eac_application_form_html(p2_en)
+
+    # Non-compliant circuit must still surface a visible REVIEW / ΕΛΕΓΧΟΣ flag on E-201
+    failing_en = p2_en.design.model_copy(
+        update={
+            "circuits": [
+                p2_en.design.circuits[0].model_copy(update={"overall_pass": False}),
+                *p2_en.design.circuits[1:],
+            ]
+        }
+    )
+    failing_el = p2_el.design.model_copy(
+        update={
+            "circuits": [
+                p2_el.design.circuits[0].model_copy(update={"overall_pass": False}),
+                *p2_el.design.circuits[1:],
+            ]
+        }
+    )
+    assert "REVIEW" in render_sld_svg(failing_en)
+    assert "ΕΛΕΓΧΟΣ" in render_sld_svg(failing_el)

@@ -199,15 +199,16 @@ def _compute_board_card_layout(
 
     n_rows = max(1, len(brd.rows))
     cab_h = 26.0 + n_rows * 62.0 + 18.0
-    th_txt = (
-        t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
-        if brd.thermal_pass
-        else t_pair("UPGRADE ENCLOSURE", "ΑΥΞΗΣΗ ΠΕΡΙΒΛΗΜΑΤΟΣ", lang)
+    thermal_base = (
+        f"{t_pair('IEC 60890 Thermal (40°C)', 'Θερμικός Έλεγχος IEC 60890 (40°C)', lang)}: "
+        f"P_loss = {brd.power_dissipation_w:.1f} W "
+        f"{'≤' if brd.thermal_pass else '>'} "
+        f"P_max = {brd.max_enclosure_dissipation_w:.0f} W"
     )
     thermal = (
-        f"{t_pair('IEC 60890 Thermal (40°C)', 'Θερμικός Έλεγχος IEC 60890 (40°C)', lang)}: "
-        f"P_loss = {brd.power_dissipation_w:.1f} W <= "
-        f"P_max = {brd.max_enclosure_dissipation_w:.0f} W [{th_txt}]"
+        thermal_base
+        if brd.thermal_pass
+        else f"{thermal_base} [{t_pair('UPGRADE ENCLOSURE', 'ΑΥΞΗΣΗ ΠΕΡΙΒΛΗΜΑΤΟΣ', lang)}]"
     )
     pl = brd.phase_loads_a
     ph_str = (
@@ -751,8 +752,8 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
         )
         l2 = wrap_text_chars(
             f"Supply: {brd.incoming_supply_spec} | "
-            f"Thermal: {brd.power_dissipation_w:.1f}/{brd.max_enclosure_dissipation_w:.0f}W "
-            f"({'PASS' if brd.thermal_pass else 'CHECK'})",
+            f"Thermal: {brd.power_dissipation_w:.1f}/{brd.max_enclosure_dissipation_w:.0f}W"
+            f"{'' if brd.thermal_pass else ' [REVIEW]'}",
             int((w_tot - 18.0) / (1.8 * 0.62)),
         )
         head_extra = (len(l1) - 1) * 3.4 + (len(l2) - 1) * 2.8

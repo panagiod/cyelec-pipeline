@@ -352,7 +352,12 @@ def build_eac_application_rows(result: Phase2DesignResult) -> list[tuple[str, st
             "E. Verification & Sign-Off / Έλεγχος & Υπογραφή",
             "BS 7671 Safety & Adiabatic Checks",
             "Έλεγχος BS 7671 & Αδιαβατικού",
-            "ALL CIRCUITS PASS" if all_pass else "REQUIRES REMEDIATION (SEE FLAGS)",
+            f"{len(d.circuits)}/{len(d.circuits)} within BS 7671 calc limits"
+            if all_pass
+            else (
+                f"{sum(1 for c in d.circuits if c.overall_pass and c.live_adiabatic_pass)}"
+                f"/{len(d.circuits)} within calc limits — REVIEW REQUIRED (SEE FLAGS)"
+            ),
         ),
         (
             "E. Verification & Sign-Off / Έλεγχος & Υπογραφή",
@@ -399,9 +404,11 @@ def _render_pv_storage_html(d: ElectricalDesignResult) -> str:
     pvs = d.pv_storage_design
     if pvs is None:
         return ""
-    voc_badge = "PASS" if pvs.voc_cold_pass else "FAIL"
-    mppt_badge = "PASS" if pvs.mppt_window_pass else "CHECK"
-    dcvd_badge = "PASS" if pvs.dc_vd_pass else "CHECK"
+    voc_op = "≤" if pvs.voc_cold_pass else "&gt;"
+    voc_flag = "" if pvs.voc_cold_pass else " [<strong>REVIEW</strong>]"
+    mppt_flag = "" if pvs.mppt_window_pass else " [<strong>REVIEW</strong>]"
+    dcvd_op = "≤" if pvs.dc_vd_pass else "&gt;"
+    dcvd_flag = "" if pvs.dc_vd_pass else " [<strong>REVIEW</strong>]"
     if pvs.battery_enabled:
         bess_rows = (
             "<tr><td><strong>Battery Storage (BESS) / Αποθήκευση</strong></td>"
@@ -441,12 +448,11 @@ def _render_pv_storage_html(d: ElectricalDesignResult) -> str:
         f"{pvs.modules_per_string} modules/string</td></tr>"
         "<tr><td><strong>Cyprus Cold Voc (0°C) &amp; Hot Vmp (70°C)</strong></td>"
         f"<td>Voc(STC)={pvs.string_voc_stc_v:.1f}V · Voc(0°C)={pvs.string_voc_cold_0c_v:.1f}V "
-        f"≤ {pvs.inverter_max_dc_v}V [<strong>{voc_badge}</strong>] · "
-        f"Vmp(70°C)={pvs.string_vmp_hot_70c_v:.1f}V [<strong>{mppt_badge}</strong>]</td></tr>"
+        f"{voc_op} {pvs.inverter_max_dc_v}V{voc_flag} · "
+        f"Vmp(70°C)={pvs.string_vmp_hot_70c_v:.1f}V{mppt_flag}</td></tr>"
         "<tr><td><strong>Solar DC Cabling &amp; Voltage Drop</strong></td>"
         f"<td>{esc(pvs.dc_cable_spec)} (est. {pvs.dc_run_length_m:.1f} m) · "
-        f"ΔV_DC = {pvs.dc_voltage_drop_pct:.2f}% ≤ 1.50% "
-        f"[<strong>{dcvd_badge}</strong>]</td></tr>"
+        f"ΔV_DC = {pvs.dc_voltage_drop_pct:.2f}% {dcvd_op} 1.50%{dcvd_flag}</td></tr>"
         "<tr><td><strong>DC Load-Break Isolator &amp; DC SPD</strong></td>"
         f"<td>{esc(pvs.dc_isolator_spec)} · {esc(pvs.dc_spd_spec)}</td></tr>"
         f"{bess_rows}"
@@ -478,12 +484,12 @@ def _render_commissioning_boxes(
     rcd5_pass = rcd5_val is not None and rcd5_val <= 40.0
 
     mb_box = (
-        f"&#9745; <strong>{mb_val:.2f} Ω ({'PASS' if mb_pass else 'FAIL >0.5Ω'})</strong>"
+        f"&#9745; <strong>{mb_val:.2f} Ω ({'≤0.5Ω' if mb_pass else 'REVIEW >0.5Ω'})</strong>"
         if mb_val is not None
         else "&#9744; Αγωγών κύριας ισοδυναμικής γεφύρωσης (≤ 0.5 Ω)"
     )
     sb_box = (
-        f"&#9745; <strong>{sb_val:.2f} Ω ({'PASS' if sb_pass else 'FAIL >1.0Ω'})</strong>"
+        f"&#9745; <strong>{sb_val:.2f} Ω ({'≤1.0Ω' if sb_pass else 'REVIEW >1.0Ω'})</strong>"
         if sb_val is not None
         else "&#9744; Αγωγών συμπληρωματικής ισοδυναμικής γεφύρωσης"
     )
@@ -492,17 +498,21 @@ def _render_commissioning_boxes(
     if ze_val is not None:
         comm_items.append(f"Ze={ze_val:.2f} Ω")
     if ra_val is not None:
-        comm_items.append(f"Ra={ra_val:.1f} Ω ({'PASS' if ra_pass else 'CHECK >200Ω'})")
+        comm_items.append(f"Ra={ra_val:.1f} Ω ({'≤200Ω' if ra_pass else 'REVIEW >200Ω'})")
     if mb_val is not None:
         comm_items.append(
-            f"Main Bonding={mb_val:.2f} Ω ({'PASS ≤0.5Ω' if mb_pass else 'FAIL >0.5Ω'})"
+            f"Main Bonding={mb_val:.2f} Ω ({'≤0.5Ω' if mb_pass else 'REVIEW >0.5Ω'})"
         )
     if ir_val is not None:
-        comm_items.append(f"IR={ir_val:.1f} MΩ ({'PASS ≥1MΩ' if ir_pass else 'FAIL <1MΩ'})")
+        comm_items.append(f"IR={ir_val:.1f} MΩ ({'≥1MΩ' if ir_pass else 'REVIEW <1MΩ'})")
     if rcd1_val is not None:
-        comm_items.append(f"RCD 1×IΔn={rcd1_val:.0f} ms ({'PASS ≤200ms' if rcd1_pass else 'FAIL'})")
+        comm_items.append(
+            f"RCD 1×IΔn={rcd1_val:.0f} ms ({'≤200ms' if rcd1_pass else 'REVIEW >200ms'})"
+        )
     if rcd5_val is not None:
-        comm_items.append(f"RCD 5×IΔn={rcd5_val:.0f} ms ({'PASS ≤40ms' if rcd5_pass else 'FAIL'})")
+        comm_items.append(
+            f"RCD 5×IΔn={rcd5_val:.0f} ms ({'≤40ms' if rcd5_pass else 'REVIEW >40ms'})"
+        )
     comm_summary_row = ""
     if comm_items or insp_date_val:
         dt_part = (

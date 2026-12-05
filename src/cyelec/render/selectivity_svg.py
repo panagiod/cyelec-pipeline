@@ -423,6 +423,10 @@ def _render_selectivity_right_panel(
         cur_ly += len(wl) * 11.0 + 11.0
 
     rcd_y = ly + leg_h + 14.0
+    brk_ok = sel is None or sel.all_breaking_capacity_pass
+    trip_ok = sel is None or sel.all_instantaneous_trip_pass
+    sel_ok = sel is None or sel.all_selectivity_pass
+    all_checks_ok = brk_ok and trip_ok and sel_ok
     verdict = (
         (
             "t-xs",
@@ -453,36 +457,36 @@ def _render_selectivity_right_panel(
         ),
         (
             "t-lbl",
-            t_pair("BS 7671 / IEC 60909 VERDICT", "ΑΠΟΤΕΛΕΣΜΑ BS 7671 / IEC 60909", lang),
+            t_pair("BS 7671 / IEC 60909 CHECKS", "ΕΛΕΓΧΟΙ BS 7671 / IEC 60909", lang),
             24.0,
         ),
         (
-            "t-ok",
+            "t-ok" if brk_ok else "t-warn",
             t_pair("Breaking Capacity (Icu ≥ Ik3): ", "Ικανότητα Διακοπής (Icu ≥ Ik3): ", lang)
             + (
-                t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
-                if (sel is None or sel.all_breaking_capacity_pass)
-                else t_pair("CHECK", "ΕΛΕΓΧΟΣ", lang)
+                t_pair("OK", "Ικανοποιείται", lang)
+                if brk_ok
+                else t_pair("REVIEW", "ΕΛΕΓΧΟΣ", lang)
             ),
             18.0,
         ),
         (
-            "t-ok",
+            "t-ok" if trip_ok else "t-warn",
             t_pair("Instantaneous Trip (Ik1 ≥ Imag): ", "Μαγνητική Απόζευξη (Ik1 ≥ Imag): ", lang)
             + (
-                t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
-                if (sel is None or sel.all_instantaneous_trip_pass)
-                else t_pair("CHECK", "ΕΛΕΓΧΟΣ", lang)
+                t_pair("OK", "Ικανοποιείται", lang)
+                if trip_ok
+                else t_pair("REVIEW", "ΕΛΕΓΧΟΣ", lang)
             ),
             18.0,
         ),
         (
-            "t-ok",
+            "t-ok" if sel_ok else "t-warn",
             t_pair("Upstream-Downstream Selectivity: ", "Επιλεκτικότητα Ανάντη-Κατάντη: ", lang)
             + (
-                t_pair("PASS", "ΕΓΚΡΙΤΟ", lang)
-                if (sel is None or sel.all_selectivity_pass)
-                else t_pair("PARTIAL / CHECK", "ΜΕΡΙΚΗ / ΕΛΕΓΧΟΣ", lang)
+                t_pair("OK", "Ικανοποιείται", lang)
+                if sel_ok
+                else t_pair("PARTIAL / REVIEW", "ΜΕΡΙΚΗ / ΕΛΕΓΧΟΣ", lang)
             ),
             18.0,
         ),
@@ -499,10 +503,12 @@ def _render_selectivity_right_panel(
             rcd_rows.append((cls, ln, vy))
     rcd_h = max(180.0, vy - rcd_y + 12.0)
     rcd_hdr_txt = t_pair("RCD TIME-CURRENT SELECTIVITY", "ΕΠΙΛΕΚΤΙΚΟΤΗΤΑ ΔΔΕ (RCD)", lang)
+    box_fill = "#f0fdf4" if all_checks_ok else "#fffbeb"
+    box_stroke = "#16a34a" if all_checks_ok else "#d97706"
     parts.extend(
         [
             f'  <rect x="{lx0:.1f}" y="{rcd_y:.1f}" width="{lw:.1f}" height="{rcd_h:.1f}" '
-            'rx="4" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.2" />',
+            f'rx="4" fill="{box_fill}" stroke="{box_stroke}" stroke-width="1.2" />',
             f'  <text x="{lx0 + 12:.1f}" y="{rcd_y + 20:.1f}" class="t-lbl">'
             f"{_esc(rcd_hdr_txt)}</text>",
             *[
