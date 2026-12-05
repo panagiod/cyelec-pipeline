@@ -3613,6 +3613,517 @@
   }
 }
 
+/* ============================================================================
+ * Upgraded AutoCAD / Revit Practical CAD Drafting Tools & Overlays
+ * ============================================================================ */
+
+.cad-anchor-sel {
+  width: auto !important;
+  max-width: 132px;
+  padding: 2px 5px !important;
+  font-size: 11px !important;
+  height: 24px;
+}
+
+.btn-danger-active {
+  background: #dc2626 !important;
+  border-color: #b91c1c !important;
+  color: #ffffff !important;
+}
+
+.btn-danger-outline {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.btn-danger-outline:hover {
+  background: #fee2e2;
+  border-color: #f87171;
+}
+
+/* Contextual slim AutoCAD/Revit options bar directly beneath toolbar */
+.cad-ctx-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 10px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #d5dce4;
+  font-size: 11px;
+  color: #1e293b;
+}
+
+.cad-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  font-size: 11px;
+  color: #0f172a;
+}
+
+.cad-ctx-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #334155;
+  margin: 0;
+}
+
+.cad-ctx-sel {
+  width: auto !important;
+  max-width: 210px;
+  height: 22px;
+  padding: 1px 6px !important;
+  font-size: 11px !important;
+}
+
+.cad-ctx-num {
+  width: 60px !important;
+  height: 22px;
+  padding: 1px 5px !important;
+  font-size: 11px !important;
+  text-align: right;
+}
+
+.cad-ctx-unit {
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 500;
+}
+
+.cad-ctx-hint {
+  font-size: 10.5px;
+  color: #475569;
+  margin-left: auto;
+}
+
+.cad-seg-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  background: #e2e8f0;
+  padding: 1px;
+  border-radius: 3px;
+}
+
+.cad-seg-mini .btn {
+  border-radius: 2px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+}
+
+/* Right-click CAD Context Menu */
+.cad-ctx-menu {
+  position: fixed;
+  z-index: 1200;
+  width: 236px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+  padding: 4px;
+  font-size: 11.5px;
+  user-select: none;
+}
+
+.cad-ctx-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px 5px;
+  border-bottom: 1px solid #e2e8f0;
+  margin-bottom: 3px;
+}
+
+.cad-ctx-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cad-ctx-coords {
+  font-size: 9.5px;
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.cad-ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  background: transparent;
+  border: none;
+  border-radius: 3px;
+  color: #1e293b;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cad-ctx-item:hover {
+  background: #eef4fb;
+  color: #0c5ca8;
+}
+
+.cad-ctx-item.is-danger {
+  color: #b91c1c;
+}
+
+.cad-ctx-item.is-danger:hover {
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.cad-ctx-item.is-ok {
+  color: #15803d;
+}
+
+.cad-ctx-item.is-ok:hover {
+  background: #f0fdf4;
+}
+
+.cad-ctx-item span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cad-ctx-item kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  color: #64748b;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 2px;
+  padding: 0 4px;
+}
+
+.cad-ctx-sep {
+  height: 1px;
+  background: #e2e8f0;
+  margin: 3px 4px;
+}
+
+/* Canvas overlays: OSNAP HUD, pending pins, dimensions & marquee */
+.cad-grid-overlay {
+  pointer-events: none;
+}
+
+.cad-ghost-pin.is-cursor {
+  opacity: 0.72;
+  border-style: dashed;
+  background: rgba(12, 92, 168, 0.14);
+  color: #0c5ca8;
+  border-color: #0c5ca8;
+}
+
+.cad-ghost-pin.is-preview {
+  opacity: 0.85;
+  background: #dbeafe;
+  color: #0c5ca8;
+  border: 1.2px dashed #0c5ca8;
+}
+
+.cad-ghost-pin.is-selected {
+  box-shadow: 0 0 0 2px #0c5ca8;
+}
+
+.cad-del-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
+.cad-cct-pin {
+  position: absolute;
+  transform: translate(-50%, -140%);
+  padding: 0 4px;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #d97706;
+  border-radius: 2px;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.cad-dim-tag {
+  position: absolute;
+  transform: translate(-50%, -125%);
+  padding: 1px 5px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #991b1b;
+  border: 1px solid #dc2626;
+  border-radius: 2px;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.cad-dim-tag.is-live {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.cad-dim-tag.is-poly {
+  color: #0369a1;
+  border-color: #0284c7;
+  font-size: 8.8px;
+}
+
+.cad-cursor-hud {
+  position: absolute;
+  transform: translate(12px, -24px);
+  padding: 1px 6px;
+  background: rgba(22, 27, 34, 0.9);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+  font-size: 9.5px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+
+.cad-cursor-hud strong {
+  color: #38bdf8;
+  margin-right: 3px;
+}
+
+.cad-cursor-hud.snap-end strong,
+.cad-cursor-hud.snap-mid strong {
+  color: #fbbf24;
+}
+
+.cad-cursor-hud.snap-wall strong {
+  color: #2dd4bf;
+}
+
+.cad-marquee-box {
+  position: absolute;
+  background: rgba(12, 92, 168, 0.1);
+  border: 1px dashed #0c5ca8;
+  pointer-events: none;
+}
+
+.ruler-delta {
+  font-size: 10px;
+  color: #475569;
+}
+
+/* Symbol palette search, category tabs, placement defaults & layer presets */
+.cad-sym-search-wrap {
+  position: relative;
+  margin-bottom: 5px;
+}
+
+.cad-sym-search-ico {
+  position: absolute;
+  left: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #64748b;
+  pointer-events: none;
+}
+
+.cad-sym-search {
+  width: 100%;
+  height: 25px;
+  padding: 2px 8px 2px 24px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  font-size: 11px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.cad-sym-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.cad-sym-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
+  margin-bottom: 5px;
+  background: #e2e8f0;
+  padding: 2px;
+  border-radius: 3px;
+}
+
+.cad-sym-tab {
+  border: none;
+  background: transparent;
+  padding: 2.5px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #475569;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.cad-sym-tab.active {
+  background: #ffffff;
+  color: #0c5ca8;
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.08);
+}
+
+.cad-place-defaults {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 5px;
+  padding: 4px 5px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 3px;
+}
+
+.cad-pd-field {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 9.2px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748b;
+}
+
+.cad-pd-field.cad-pd-h {
+  flex: 0 0 68px;
+}
+
+.cad-pd-ctrl {
+  height: 22px !important;
+  padding: 1px 4px !important;
+  font-size: 10.5px !important;
+  width: 100%;
+}
+
+.cad-symbol-scroll {
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.cad-sym-empty {
+  grid-column: 1 / -1;
+  padding: 12px 6px;
+  text-align: center;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.cad-layer-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-bottom: 6px;
+}
+
+.cad-preset-chip {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 9.8px;
+  font-weight: 600;
+  padding: 1.5px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.cad-preset-chip:hover {
+  border-color: var(--accent);
+  color: #0c5ca8;
+  background: #eef4fb;
+}
+
+/* AutoCAD-style bottom status bar drafting aid toggles */
+.sb-aids-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sb-aid-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #475569;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.8px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.sb-aid-btn:hover {
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.sb-aid-btn.is-on {
+  background: #0c5ca8;
+  border-color: #094a88;
+  color: #ffffff;
+}
+
+.sb-aid-btn.is-step {
+  padding: 0 5px;
+  background: #e2e8f0;
+  color: #1e293b;
+}
+
+.sb-snap-tag {
+  color: #0c5ca8;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+@media (max-width: 900px) {
+  .cad-ctx-hint {
+    display: none;
+  }
+}
+
 @media (max-width: 480px) {
   .menubar-project-chip {
     display: none;
@@ -3621,4 +4132,8 @@
     padding: 4px 6px;
     font-size: 11px;
   }
+  .sb-aids-group {
+    display: none;
+  }
 }
+

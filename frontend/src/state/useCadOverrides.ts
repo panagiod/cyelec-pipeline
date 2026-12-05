@@ -47,9 +47,14 @@ export type CadOverrideAction =
   | { type: 'SET_ROOM_CEILING'; roomId: string; ceilingMm: number | null }
   | { type: 'SET_ANCHOR'; anchor: AnchorTarget; coords: [number, number] }
   | { type: 'ADD_CUSTOM_DEVICE'; device: CustomDeviceDraft }
+  | { type: 'ADD_CUSTOM_DEVICES_BATCH'; devices: CustomDeviceDraft[] }
   | { type: 'MOVE_DEVICE'; deviceId: string; coords: [number, number] }
+  | { type: 'MOVE_DEVICES_BATCH'; moves: Record<string, [number, number]> }
   | { type: 'DELETE_DEVICE'; deviceId: string }
+  | { type: 'DELETE_DEVICES_BATCH'; deviceIds: string[] }
+  | { type: 'RESTORE_DEVICE'; deviceId: string }
   | { type: 'REASSIGN_DEVICE_CIRCUIT'; deviceId: string; circuitId: string | null }
+  | { type: 'REASSIGN_DEVICES_CIRCUIT_BATCH'; deviceIds: string[]; circuitId: string | null }
   | { type: 'SET_SWITCH_GROUP'; deviceId: string; switchGroup: string | null }
   | { type: 'UNDO' }
   | { type: 'REDO' }
@@ -223,6 +228,13 @@ export function cadOverridesReducer(
         customDevices: [...cur.customDevices, action.device],
       })
     }
+    case 'ADD_CUSTOM_DEVICES_BATCH': {
+      if (action.devices.length === 0) return state
+      return pushHistory(state, {
+        ...cur,
+        customDevices: [...cur.customDevices, ...action.devices],
+      })
+    }
     case 'MOVE_DEVICE': {
       const isCustom = cur.customDevices.some((d) => d.device_id === action.deviceId)
       if (isCustom) {
@@ -238,6 +250,28 @@ export function cadOverridesReducer(
       return pushHistory(state, {
         ...cur,
         movedDevicesMm: { ...cur.movedDevicesMm, [action.deviceId]: action.coords },
+      })
+    }
+    case 'MOVE_DEVICES_BATCH': {
+      const entries = Object.entries(action.moves)
+      if (entries.length === 0) return state
+      const customIds = new Set(cur.customDevices.map((d) => d.device_id))
+      const nextMoved = { ...cur.movedDevicesMm }
+      let changedCustom = false
+      for (const [id, coords] of entries) {
+        if (customIds.has(id)) changedCustom = true
+        else nextMoved[id] = coords
+      }
+      const nextCustom = changedCustom
+        ? cur.customDevices.map((d) => {
+            const c = action.moves[d.device_id]
+            return c ? { ...d, x_mm: c[0], y_mm: c[1] } : d
+          })
+        : cur.customDevices
+      return pushHistory(state, {
+        ...cur,
+        customDevices: nextCustom,
+        movedDevicesMm: nextMoved,
       })
     }
     case 'DELETE_DEVICE': {
@@ -269,10 +303,60 @@ export function cadOverridesReducer(
         deletedDeviceIds: [...cur.deletedDeviceIds, action.deviceId],
       })
     }
+    case 'DELETE_DEVICES_BATCH': {
+      const uniqueIds = Array.from(new Set(action.deviceIds))
+      if (uniqueIds.length === 0) return state
+      const customIds = new Set(cur.customDevices.map((d) => d.device_id))
+      const removeSet = new Set(uniqueIds)
+      const nextMoved = { ...cur.movedDevicesMm }
+      const nextReassign = { ...cur.deviceCircuitOverrides }
+      const nextSw = { ...cur.switchGroupOverrides }
+      const nextDeleted = [...cur.deletedDeviceIds]
+      let changed = false
+      for (const id of uniqueIds) {
+        if (customIds.has(id)) {
+          changed = true
+        } else if (!nextDeleted.includes(id)) {
+          nextDeleted.push(id)
+          changed = true
+        }
+        if (id in nextMoved) {
+          delete nextMoved[id]
+          changed = true
+        }
+        if (id in nextReassign) delete nextReassign[id]
+        if (id in nextSw) delete nextSw[id]
+      }
+      if (!changed) return state
+      return pushHistory(state, {
+        ...cur,
+        customDevices: cur.customDevices.filter((d) => !removeSet.has(d.device_id)),
+        movedDevicesMm: nextMoved,
+        deviceCircuitOverrides: nextReassign,
+        switchGroupOverrides: nextSw,
+        deletedDeviceIds: nextDeleted,
+      })
+    }
+    case 'RESTORE_DEVICE': {
+      if (!cur.deletedDeviceIds.includes(action.deviceId)) return state
+      return pushHistory(state, {
+        ...cur,
+        deletedDeviceIds: cur.deletedDeviceIds.filter((id) => id !== action.deviceId),
+      })
+    }
     case 'REASSIGN_DEVICE_CIRCUIT': {
       const nextMap = { ...cur.deviceCircuitOverrides }
       if (!action.circuitId) delete nextMap[action.deviceId]
       else nextMap[action.deviceId] = action.circuitId
+      return pushHistory(state, { ...cur, deviceCircuitOverrides: nextMap })
+    }
+    case 'REASSIGN_DEVICES_CIRCUIT_BATCH': {
+      if (action.deviceIds.length === 0) return state
+      const nextMap = { ...cur.deviceCircuitOverrides }
+      for (const id of action.deviceIds) {
+        if (!action.circuitId) delete nextMap[id]
+        else nextMap[id] = action.circuitId
+      }
       return pushHistory(state, { ...cur, deviceCircuitOverrides: nextMap })
     }
     case 'SET_SWITCH_GROUP': {
@@ -363,18 +447,39 @@ export function useCadOverrides() {
     (device: CustomDeviceDraft) => dispatch({ type: 'ADD_CUSTOM_DEVICE', device }),
     [],
   )
+  const addCustomDevicesBatch = useCallback(
+    (devices: CustomDeviceDraft[]) => dispatch({ type: 'ADD_CUSTOM_DEVICES_BATCH', devices }),
+    [],
+  )
   const moveDevice = useCallback(
     (deviceId: string, coords: [number, number]) =>
       dispatch({ type: 'MOVE_DEVICE', deviceId, coords }),
+    [],
+  )
+  const moveDevicesBatch = useCallback(
+    (moves: Record<string, [number, number]>) => dispatch({ type: 'MOVE_DEVICES_BATCH', moves }),
     [],
   )
   const deleteDevice = useCallback(
     (deviceId: string) => dispatch({ type: 'DELETE_DEVICE', deviceId }),
     [],
   )
+  const deleteDevicesBatch = useCallback(
+    (deviceIds: string[]) => dispatch({ type: 'DELETE_DEVICES_BATCH', deviceIds }),
+    [],
+  )
+  const restoreDevice = useCallback(
+    (deviceId: string) => dispatch({ type: 'RESTORE_DEVICE', deviceId }),
+    [],
+  )
   const reassignDeviceCircuit = useCallback(
     (deviceId: string, circuitId: string | null) =>
       dispatch({ type: 'REASSIGN_DEVICE_CIRCUIT', deviceId, circuitId }),
+    [],
+  )
+  const reassignDevicesCircuitBatch = useCallback(
+    (deviceIds: string[], circuitId: string | null) =>
+      dispatch({ type: 'REASSIGN_DEVICES_CIRCUIT_BATCH', deviceIds, circuitId }),
     [],
   )
   const setSwitchGroup = useCallback(
@@ -408,9 +513,14 @@ export function useCadOverrides() {
       setRoomCeiling,
       setAnchor,
       addCustomDevice,
+      addCustomDevicesBatch,
       moveDevice,
+      moveDevicesBatch,
       deleteDevice,
+      deleteDevicesBatch,
+      restoreDevice,
       reassignDeviceCircuit,
+      reassignDevicesCircuitBatch,
       setSwitchGroup,
       undo,
       redo,
@@ -430,9 +540,14 @@ export function useCadOverrides() {
       setRoomCeiling,
       setAnchor,
       addCustomDevice,
+      addCustomDevicesBatch,
       moveDevice,
+      moveDevicesBatch,
       deleteDevice,
+      deleteDevicesBatch,
+      restoreDevice,
       reassignDeviceCircuit,
+      reassignDevicesCircuitBatch,
       setSwitchGroup,
       undo,
       redo,

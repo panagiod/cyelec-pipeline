@@ -176,18 +176,27 @@ export function formatSeverityShort(severity: string, isEl: boolean): string {
 }
 
 export function formatCadTool(tool: CadTool, isEl: boolean): string {
-  if (!isEl) return tool.toUpperCase()
   switch (tool) {
     case 'select':
-      return 'ΕΠΙΛΟΓΗ'
+      return isEl ? 'ΕΠΙΛΟΓΗ' : 'SELECT'
     case 'pan':
-      return 'ΜΕΤΑΤΟΠΙΣΗ'
+      return isEl ? 'ΜΕΤΑΤΟΠΙΣΗ' : 'PAN'
     case 'place':
-      return 'ΠΡΟΣΘΗΚΗ'
+      return isEl ? 'ΠΡΟΣΘΗΚΗ' : 'PLACE'
+    case 'array':
+      return isEl ? 'ΣΕΙΡΑ / ΠΛΕΓΜΑ' : 'ARRAY'
     case 'move':
-      return 'ΜΕΤΑΚΙΝΗΣΗ'
+      return isEl ? 'ΜΕΤΑΚΙΝΗΣΗ' : 'MOVE'
+    case 'copy':
+      return isEl ? 'ΑΝΤΙΓΡΑΦΗ' : 'COPY'
+    case 'erase':
+      return isEl ? 'ΔΙΑΓΡΑΦΗ' : 'ERASE'
+    case 'circuit_brush':
+      return isEl ? 'ΕΚΧΩΡΗΣΗ ΚΥΚΛ.' : 'CIRCUIT'
+    case 'switch_link':
+      return isEl ? 'ΟΜΑΔΑ ΔΙΑΚ.' : 'SWITCH'
     case 'measure':
-      return 'ΜΕΤΡΗΣΗ'
+      return isEl ? 'ΜΕΤΡΗΣΗ' : 'MEASURE'
   }
 }
 

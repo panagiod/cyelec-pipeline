@@ -263,3 +263,60 @@ describe('measureDistanceMm ruler geometry', () => {
     expect(ok.passesEac3m).toBe(true)
   })
 })
+
+describe('cadOverridesReducer atomic batch actions', () => {
+  it('applies batch add, move, circuit assign, delete & restore as single Undo/Redo steps', () => {
+    let h = INITIAL_CAD_HISTORY
+    h = cadOverridesReducer(h, {
+      type: 'ADD_CUSTOM_DEVICES_BATCH',
+      devices: [
+        { device_id: 'ARR_1', room_id: 'R1', device_type: 'downlight_led', x_mm: 1000, y_mm: 1000 },
+        { device_id: 'ARR_2', room_id: 'R1', device_type: 'downlight_led', x_mm: 2000, y_mm: 1000 },
+        { device_id: 'ARR_3', room_id: 'R1', device_type: 'downlight_led', x_mm: 3000, y_mm: 1000 },
+      ],
+    })
+    expect(h.present.customDevices).toHaveLength(3)
+    expect(h.past).toHaveLength(1)
+
+    h = cadOverridesReducer(h, {
+      type: 'MOVE_DEVICES_BATCH',
+      moves: { D1: [1100, 1200], ARR_1: [1500, 1000] },
+    })
+    expect(h.present.movedDevicesMm['D1']).toEqual([1100, 1200])
+    expect(h.past).toHaveLength(2)
+
+    h = cadOverridesReducer(h, {
+      type: 'REASSIGN_DEVICES_CIRCUIT_BATCH',
+      deviceIds: ['D1', 'D2', 'ARR_2'],
+      circuitId: 'L1',
+    })
+    expect(h.present.deviceCircuitOverrides['D1']).toBe('L1')
+    expect(h.present.deviceCircuitOverrides['D2']).toBe('L1')
+    expect(h.past).toHaveLength(3)
+
+    h = cadOverridesReducer(h, {
+      type: 'DELETE_DEVICES_BATCH',
+      deviceIds: ['D1', 'D2', 'ARR_3'],
+    })
+    expect(h.present.deletedDeviceIds).toEqual(expect.arrayContaining(['D1', 'D2']))
+    expect(h.present.customDevices.map((d) => d.device_id)).not.toContain('ARR_3')
+    expect(h.past).toHaveLength(4)
+
+    h = cadOverridesReducer(h, { type: 'RESTORE_DEVICE', deviceId: 'D1' })
+    expect(h.present.deletedDeviceIds).not.toContain('D1')
+    expect(h.present.deletedDeviceIds).toContain('D2')
+
+    // Undo back to initial state in exact atomic steps
+    for (let i = 0; i < 5; i += 1) {
+      h = cadOverridesReducer(h, { type: 'UNDO' })
+    }
+    expect(h.present.customDevices).toHaveLength(0)
+    expect(h.present.deletedDeviceIds).toHaveLength(0)
+    expect(h.present.movedDevicesMm).toEqual({})
+
+    // Single Redo restores the entire 3-device array atomically
+    h = cadOverridesReducer(h, { type: 'REDO' })
+    expect(h.present.customDevices).toHaveLength(3)
+  })
+})
+

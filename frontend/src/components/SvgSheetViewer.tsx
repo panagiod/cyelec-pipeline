@@ -1,42 +1,52 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { SYMBOL_SHORT_CODE } from '../data/symbolCatalog'
 import { formatDeviceType } from '../i18n/labels'
 import { measureDistanceMm } from '../state/useCadOverrides'
-import { escapeCssAttrValue, sanitizeSvgMarkup } from '../utils/sanitize'
-import { IconIsoSheet, IconPlanCrop } from './CadIcons'
-import {
-  applyZoomAnchor,
-  captureViewportCenterAnchor,
-  captureZoomAnchor,
-  computeWheelZoomPct,
-  type ZoomAnchor,
-} from '../utils/zoomMath'
 import type {
+  ArrayMode,
   CadLayerKey,
   CadSelection,
   CadTool,
   CustomDeviceDraft,
+  DraftingAids,
+  MeasureMode,
   PlacedDeviceModel,
 } from '../types/cyelec'
+import {
+  DEFAULT_DRAFTING_AIDS,
+  type PointMm,
+  type SnapResult,
+  type WallSegmentMm,
+  computeAngleDeg,
+  computeGridArray,
+  computeLinearArray,
+  computePolylineLengthMm,
+  extractWallSegmentsFromSvg,
+  getEffectiveDeviceCoord,
+  resolveSnappedPoint,
+} from '../utils/cadGeometry'
+import { escapeCssAttrValue, sanitizeSvgMarkup } from '../utils/sanitize'
+import {
+  type ZoomAnchor,
+  applyZoomAnchor,
+  captureViewportCenterAnchor,
+  captureZoomAnchor,
+  computeWheelZoomPct,
+} from '../utils/zoomMath'
+import type { CadContextMenuTarget } from './CadContextMenu'
+import { IconIsoSheet, IconPlanCrop } from './CadIcons'
 
-const SYMBOL_SHORT_CODE: Record<string, string> = {
-  luminaire: 'LED',
-  switch: '1G',
-  light_switch: '1G',
-  emergency_luminaire: 'EM',
-  exit_sign: 'EXIT',
-  socket_twin: '13A',
-  shaver_socket: 'SHV',
-  split_ac: 'AC',
-  ac_isolator: 'AC',
-  shutter_switch: 'SH',
-  ev_wallbox: 'EV',
-  ev_charger: 'EV',
-  smoke_detector: 'SD',
-  heat_detector: 'HD',
-  fire_call_point: 'MCP',
-  fire_mcp: 'MCP',
-  data_rj45: 'RJ45',
-  wifi_ap: 'AP',
+interface PinnedDimension {
+  id: number
+  a: PointMm
+  b: PointMm
+}
+
+export interface ClearanceCircle {
+  id: number
+  xMm: number
+  yMm: number
+  radiusMm: number
 }
 
 interface SvgSheetViewerProps {
@@ -46,22 +56,48 @@ interface SvgSheetViewerProps {
   exportTitle?: string
   svgMarkup: string
   extraToolbar?: React.ReactNode
+  contextBar?: React.ReactNode
   isFloorplan?: boolean
   activeTool?: CadTool
+  placeDeviceType?: string
+  copySourceDeviceId?: string | null
+  arrayMode?: ArrayMode
+  arrayCount?: number
+  arrayCols?: number
+  arrayRows?: number
+  brushCircuitId?: string
+  measureMode?: MeasureMode
+  clearanceRadiusMm?: number
+  clearanceCircles?: ClearanceCircle[]
+  onAddClearanceCircle?: (xMm: number, yMm: number) => void
+  onClearClearanceCircles?: () => void
+  draftingAids?: DraftingAids
   relocateActive?: boolean
   modeBanner?: string | null
   onCancelMode?: () => void
   selection?: CadSelection
+  selectedDeviceIds?: string[]
+  onToggleMultiSelect?: (deviceId: string) => void
+  onMarqueeSelect?: (deviceIds: string[]) => void
   hiddenLayers?: Partial<Record<CadLayerKey, boolean>>
   pendingCustomDevices?: CustomDeviceDraft[]
   movedDevicesMm?: Record<string, [number, number]>
   deletedDeviceIds?: string[]
+  deviceCircuitOverrides?: Record<string, string>
+  switchGroupOverrides?: Record<string, string>
   placedDevices?: PlacedDeviceModel[]
   onSelectEntity?: (sel: CadSelection) => void
   onPlaceAt?: (xMm: number, yMm: number, roomId: string) => void
+  onPlaceArray?: (points: Array<{ xMm: number; yMm: number; roomId: string }>) => void
   onMoveAt?: (xMm: number, yMm: number) => void
+  onMoveDeviceTo?: (deviceId: string, xMm: number, yMm: number) => void
+  onCopyPickOrStamp?: (targetDeviceId: string | null, xMm: number, yMm: number, roomId: string) => void
+  onEraseOrRestoreDevice?: (deviceId: string) => void
+  onBrushCircuitDevice?: (deviceId: string, altPick: boolean) => void
+  onLinkSwitchDevice?: (deviceId: string) => void
   onRelocateClick?: (xMm: number, yMm: number) => void
-  onCursorMm?: (coords: { xMm: number; yMm: number } | null) => void
+  onCursorMm?: (coords: { xMm: number; yMm: number; snapLabel?: string } | null) => void
+  onContextMenuTarget?: (target: CadContextMenuTarget) => void
   onOpenFullscreen: (title: string, svgMarkup: string) => void
 }
 
@@ -79,22 +115,47 @@ export function SvgSheetViewer({
   exportTitle,
   svgMarkup,
   extraToolbar,
+  contextBar,
   isFloorplan = false,
   activeTool = 'select',
+  placeDeviceType = 'socket_twin',
+  copySourceDeviceId = null,
+  arrayMode = 'linear',
+  arrayCount = 4,
+  arrayCols = 2,
+  arrayRows = 2,
+  brushCircuitId = '',
+  measureMode = 'distance',
+  clearanceRadiusMm = 3000,
+  clearanceCircles = [],
+  onAddClearanceCircle,
+  draftingAids = DEFAULT_DRAFTING_AIDS,
   relocateActive = false,
   modeBanner = null,
   onCancelMode,
   selection = { kind: 'none' },
+  selectedDeviceIds = [],
+  onToggleMultiSelect,
+  onMarqueeSelect,
   hiddenLayers = {},
   pendingCustomDevices = [],
   movedDevicesMm = {},
   deletedDeviceIds = [],
+  deviceCircuitOverrides = {},
+  switchGroupOverrides = {},
   placedDevices = [],
   onSelectEntity,
   onPlaceAt,
+  onPlaceArray,
   onMoveAt,
+  onMoveDeviceTo,
+  onCopyPickOrStamp,
+  onEraseOrRestoreDevice,
+  onBrushCircuitDevice,
+  onLinkSwitchDevice,
   onRelocateClick,
   onCursorMm,
+  onContextMenuTarget,
   onOpenFullscreen,
 }: SvgSheetViewerProps) {
   const isEl = uiLang === 'el'
@@ -104,6 +165,8 @@ export function SvgSheetViewer({
     isFloorplan ? 'plan' : 'sheet',
   )
   const [vpSize, setVpSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
+
+  // Distance ruler + pinned dimensions
   const [rulerState, setRulerState] = useState<{
     sheet: string
     start: RulerPoint | null
@@ -111,6 +174,55 @@ export function SvgSheetViewer({
   }>({ sheet: '', start: null, end: null })
   const rulerStart = rulerState.sheet === svgMarkup ? rulerState.start : null
   const rulerEnd = rulerState.sheet === svgMarkup ? rulerState.end : null
+  const [pinnedDims, setPinnedDims] = useState<PinnedDimension[]>([])
+  const pinIdRef = useRef(1)
+
+  // Polyline cable run measure
+  const [polyState, setPolyState] = useState<{
+    sheet: string
+    points: PointMm[]
+    closed: boolean
+  }>({ sheet: '', points: [], closed: false })
+  const polyPoints = useMemo(
+    () => (polyState.sheet === svgMarkup ? polyState.points : []),
+    [polyState.points, polyState.sheet, svgMarkup],
+  )
+  const polyClosed = polyState.sheet === svgMarkup && polyState.closed
+
+  // Array tool start anchor
+  const [arrayAnchor, setArrayAnchor] = useState<{ sheet: string; pt: PointMm | null }>({
+    sheet: '',
+    pt: null,
+  })
+  const arrayStart = arrayAnchor.sheet === svgMarkup ? arrayAnchor.pt : null
+
+  // Direct drag-to-move device state
+  const [dragMoveDev, setDragMoveDev] = useState<{
+    deviceId: string
+    originMm: PointMm
+    currentMm: PointMm
+  } | null>(null)
+  const dragMoveRef = useRef<{ deviceId: string; originMm: PointMm; startClientX: number; startClientY: number; active: boolean } | null>(null)
+
+  // Shift+drag marquee box select state (in stage % coordinates)
+  const [marqueeBox, setMarqueeBox] = useState<{
+    x0Pct: number
+    y0Pct: number
+    x1Pct: number
+    y1Pct: number
+    x0Mm: number
+    y0Mm: number
+    x1Mm: number
+    y1Mm: number
+  } | null>(null)
+  const marqueeOriginRef = useRef<{ xPct: number; yPct: number; xMm: number; yMm: number } | null>(null)
+
+  // Hover snap cursor state for live drafting previews, crosshairs, rubber-band lines
+  const [hoverSnap, setHoverSnap] = useState<SnapResult | null>(null)
+
+  // Cached architectural wall segments parsed from SVG DOM (ref avoids extra render on sheet load)
+  const wallSegmentsRef = useRef<WallSegmentMm[]>([])
+
   const [isPanning, setIsPanning] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
   const panOriginRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
@@ -120,12 +232,50 @@ export function SvgSheetViewer({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const pendingAnchorRef = useRef<ZoomAnchor | null>(null)
 
+  // Clear transient anchors cleanly when switching tools or measure sub-mode
+  const toolResetKey = `${activeTool}:${measureMode}`
+  const [prevToolResetKey, setPrevToolResetKey] = useState(toolResetKey)
+  if (prevToolResetKey !== toolResetKey) {
+    setPrevToolResetKey(toolResetKey)
+    setArrayAnchor({ sheet: '', pt: null })
+    setDragMoveDev(null)
+    setMarqueeBox(null)
+    if (activeTool !== 'measure') {
+      setPolyState({ sheet: '', points: [], closed: false })
+    }
+  }
+  useEffect(() => {
+    dragMoveRef.current = null
+    marqueeOriginRef.current = null
+  }, [activeTool, measureMode])
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       if (e.code === 'Space' && !e.repeat) {
         setSpaceHeld(true)
+      }
+      if (e.key === 'Escape') {
+        setArrayAnchor({ sheet: '', pt: null })
+        setDragMoveDev(null)
+        dragMoveRef.current = null
+        setMarqueeBox(null)
+        marqueeOriginRef.current = null
+        setPolyState({ sheet: '', points: [], closed: false })
+      }
+      if (activeTool === 'measure' && measureMode === 'polyline') {
+        if (e.key === 'Backspace' && polyPoints.length > 0) {
+          e.preventDefault()
+          setPolyState((prev) => ({
+            ...prev,
+            closed: false,
+            points: prev.points.slice(0, -1),
+          }))
+        } else if (e.key === 'Enter' && polyPoints.length >= 2) {
+          e.preventDefault()
+          setPolyState((prev) => ({ ...prev, closed: true }))
+        }
       }
     }
     const onKeyUp = (e: KeyboardEvent) => {
@@ -140,7 +290,7 @@ export function SvgSheetViewer({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [])
+  }, [activeTool, measureMode, polyPoints.length])
 
   useEffect(() => {
     const el = containerRef.current
@@ -175,272 +325,6 @@ export function SvgSheetViewer({
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
-
-  const resolvedTitle = exportTitle || title || id
-
-  const handleDownloadSvg = () => {
-    const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    const safeName = resolvedTitle.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || id
-    a.download = `${safeName}.svg`
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-
-  const getArchCoords = (
-    clientX: number,
-    clientY: number,
-  ): { xMm: number; yMm: number; xPct: number; yPct: number } | null => {
-    const svgEl = containerRef.current?.querySelector('svg')
-    if (!svgEl) return null
-    const minx = Number.parseFloat(svgEl.getAttribute('data-minx') ?? '')
-    const maxy = Number.parseFloat(svgEl.getAttribute('data-maxy') ?? '')
-    const scale = Number.parseFloat(svgEl.getAttribute('data-scale') ?? '')
-    const padLeft = Number.parseFloat(svgEl.getAttribute('data-pad-left') ?? '40')
-    const padTop = Number.parseFloat(svgEl.getAttribute('data-pad-top') ?? '40')
-    if (!Number.isFinite(minx) || !Number.isFinite(maxy) || !Number.isFinite(scale) || scale <= 0) {
-      return null
-    }
-    const rect = svgEl.getBoundingClientRect()
-    const vb = svgEl.viewBox?.baseVal
-    const vbX = vb && vb.width > 0 ? vb.x : 0
-    const vbY = vb && vb.height > 0 ? vb.y : 0
-    const vbW = vb && vb.width > 0 ? vb.width : rect.width
-    const vbH = vb && vb.height > 0 ? vb.height : rect.height
-    const relX = (clientX - rect.left) / Math.max(rect.width, 1)
-    const relY = (clientY - rect.top) / Math.max(rect.height, 1)
-    const sx = vbX + relX * vbW
-    const sy = vbY + relY * vbH
-    const xMm = Math.round(minx + (sx - padLeft) / scale)
-    const yMm = Math.round(maxy - (sy - padTop) / scale)
-    return { xMm, yMm, xPct: relX * 100, yPct: relY * 100 }
-  }
-
-  const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (didDragRef.current) {
-      didDragRef.current = false
-      return
-    }
-    if (activeTool === 'pan' || spaceHeld) return
-
-    // 1. Explicit anchor relocate mode
-    if (relocateActive && onRelocateClick) {
-      const pt = getArchCoords(e.clientX, e.clientY)
-      if (pt) onRelocateClick(pt.xMm, pt.yMm)
-      return
-    }
-
-    if (isFloorplan && activeTool === 'measure') {
-      const pt = getArchCoords(e.clientX, e.clientY)
-      if (!pt) return
-      if (!rulerStart || rulerEnd) {
-        setRulerState({ sheet: svgMarkup, start: pt, end: null })
-      } else {
-        setRulerState({ sheet: svgMarkup, start: rulerStart, end: pt })
-      }
-      return
-    }
-
-    if (isFloorplan && activeTool === 'place' && onPlaceAt) {
-      const pt = getArchCoords(e.clientX, e.clientY)
-      if (!pt) return
-      const targetEl = e.target as Element | null
-      const roomPoly = targetEl?.closest('.room-poly')
-      const roomId = roomPoly?.getAttribute('data-room-id') ?? ''
-      onPlaceAt(pt.xMm, pt.yMm, roomId)
-      return
-    }
-
-    if (isFloorplan && activeTool === 'move' && onMoveAt) {
-      // Smart 2-step Move: if no device is selected yet, clicking a device picks it up first!
-      const target = e.target as Element | null
-      const clickedDev = target?.closest('[data-device-id]')
-      if (selection.kind !== 'device' && clickedDev && onSelectEntity) {
-        const deviceId = clickedDev.getAttribute('data-device-id')
-        if (deviceId) {
-          onSelectEntity({ kind: 'device', deviceId })
-          return
-        }
-      }
-      const pt = getArchCoords(e.clientX, e.clientY)
-      if (pt) onMoveAt(pt.xMm, pt.yMm)
-      return
-    }
-
-    // 2. Interactive Select mode on Floorplan or SLD
-    if (!onSelectEntity) return
-    const target = e.target as Element | null
-    if (!target) return
-
-    const devEl = target.closest('[data-device-id]')
-    if (devEl) {
-      const deviceId = devEl.getAttribute('data-device-id')
-      if (deviceId) {
-        onSelectEntity({ kind: 'device', deviceId })
-        return
-      }
-    }
-
-    const circEl = target.closest('[data-circuit-id]')
-    if (circEl && !isFloorplan) {
-      const circuitId = circEl.getAttribute('data-circuit-id')
-      if (circuitId) {
-        onSelectEntity({ kind: 'circuit', circuitId })
-        return
-      }
-    }
-
-    const boardEl = target.closest('[data-board-id]')
-    if (boardEl) {
-      const boardId = boardEl.getAttribute('data-board-id')
-      if (boardId) {
-        onSelectEntity({ kind: 'board', boardId })
-        return
-      }
-    }
-
-    const roomEl = target.closest('.room-poly[data-room-id]')
-    if (roomEl) {
-      const roomId = roomEl.getAttribute('data-room-id')
-      if (roomId) {
-        onSelectEntity({ kind: 'room', roomId })
-      }
-    }
-  }
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (dragCandidateRef.current && containerRef.current && !isPanning) {
-      const dx = e.clientX - dragCandidateRef.current.x
-      const dy = e.clientY - dragCandidateRef.current.y
-      if (Math.hypot(dx, dy) > 4) {
-        panOriginRef.current = dragCandidateRef.current
-        dragCandidateRef.current = null
-        didDragRef.current = true
-        setIsPanning(true)
-        containerRef.current.scrollLeft = panOriginRef.current.sl - dx
-        containerRef.current.scrollTop = panOriginRef.current.st - dy
-        return
-      }
-    }
-    if (isPanning && panOriginRef.current && containerRef.current) {
-      const dx = e.clientX - panOriginRef.current.x
-      const dy = e.clientY - panOriginRef.current.y
-      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
-        didDragRef.current = true
-      }
-      containerRef.current.scrollLeft = panOriginRef.current.sl - dx
-      containerRef.current.scrollTop = panOriginRef.current.st - dy
-      return
-    }
-    if (isFloorplan && onCursorMm) {
-      const pt = getArchCoords(e.clientX, e.clientY)
-      onCursorMm(pt ? { xMm: pt.xMm, yMm: pt.yMm } : null)
-    }
-  }
-
-  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    const el = containerRef.current
-    if (!el) return
-    const wantExplicitPan =
-      e.button === 1 || (e.button === 0 && (activeTool === 'pan' || spaceHeld || e.altKey))
-    if (wantExplicitPan) {
-      e.preventDefault()
-      didDragRef.current = false
-      dragCandidateRef.current = null
-      setIsPanning(true)
-      panOriginRef.current = {
-        x: e.clientX,
-        y: e.clientY,
-        sl: el.scrollLeft,
-        st: el.scrollTop,
-      }
-      return
-    }
-    // Effortless drag-to-pan when zoomed in during normal Select mode (short clicks still select)
-    const isScrollable =
-      el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2
-    if (e.button === 0 && activeTool === 'select' && !relocateActive && isScrollable) {
-      didDragRef.current = false
-      dragCandidateRef.current = {
-        x: e.clientX,
-        y: e.clientY,
-        sl: el.scrollLeft,
-        st: el.scrollTop,
-      }
-    }
-  }
-
-  const stopPan = () => {
-    setIsPanning(false)
-    panOriginRef.current = null
-    dragCandidateRef.current = null
-  }
-
-  const scopedDynamicCss = useMemo(() => {
-    const rules: string[] = []
-    if (isFloorplan) {
-      // Hover discoverability so users immediately see rooms and symbols are interactive
-      if (activeTool === 'select' && !relocateActive) {
-        rules.push(
-          `#${id} .room-poly:hover { stroke: #2563eb !important; stroke-width: 1.8 !important; cursor: pointer; }`,
-        )
-        rules.push(
-          `#${id} [data-device-id]:hover { filter: drop-shadow(0 0 3px #0284c7); cursor: pointer; }`,
-        )
-      }
-      for (const [layer, hidden] of Object.entries(hiddenLayers)) {
-        if (hidden) {
-          rules.push(
-            `#${id} [data-layer="${escapeCssAttrValue(layer)}"] { display: none !important; }`,
-          )
-        }
-      }
-      for (const delId of deletedDeviceIds) {
-        const d = escapeCssAttrValue(delId)
-        rules.push(
-          `#${id} [data-device-id="${d}"] { opacity: 0.2 !important; filter: grayscale(1); }`,
-        )
-      }
-    }
-    if (selection.kind === 'room' && isFloorplan) {
-      const rid = escapeCssAttrValue(selection.roomId)
-      rules.push(
-        `#${id} .room-poly[data-room-id="${rid}"] { fill: #dbeafe !important; stroke: #1d4ed8 !important; stroke-width: 2.8 !important; }`,
-      )
-    } else if (selection.kind === 'device' && isFloorplan) {
-      const did = escapeCssAttrValue(selection.deviceId)
-      rules.push(
-        `#${id} [data-device-id="${did}"] { filter: drop-shadow(0 0 4px #2563eb); stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
-      )
-    } else if (selection.kind === 'circuit') {
-      const cid = escapeCssAttrValue(selection.circuitId)
-      if (isFloorplan) {
-        rules.push(`#${id} [data-layer="conduits"] { opacity: 0.22; }`)
-        rules.push(
-          `#${id} [data-circuit-id="${cid}"] { opacity: 1 !important; filter: drop-shadow(0 0 3px #f59e0b); stroke-width: 2.6 !important; }`,
-        )
-      } else {
-        rules.push(
-          `#${id} [data-circuit-id="${cid}"] { filter: drop-shadow(0 0 3px #2563eb); }`,
-        )
-        rules.push(
-          `#${id} rect[data-circuit-id="${cid}"] { stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
-        )
-      }
-    } else if (selection.kind === 'board') {
-      const bid = escapeCssAttrValue(selection.boardId)
-      rules.push(
-        `#${id} [data-board-id="${bid}"] { filter: drop-shadow(0 0 4px #dc2626); }`,
-      )
-    }
-    return rules.join('\n')
-  }, [activeTool, deletedDeviceIds, hiddenLayers, id, isFloorplan, relocateActive, selection])
-
-  const movedEntries = useMemo(() => Object.entries(movedDevicesMm), [movedDevicesMm])
 
   const svgGeom = useMemo(() => {
     const openTagMatch = svgMarkup.match(/<svg\b[^>]*>/)
@@ -515,6 +399,701 @@ export function SvgSheetViewer({
     return sanitizeSvgMarkup(raw)
   }, [effectiveViewMode, svgGeom.planBox, svgMarkup])
 
+  // Extract wall segments once per floorplan SVG change for OSNAP
+  useEffect(() => {
+    if (!isFloorplan || !svgGeom.archMeta) {
+      wallSegmentsRef.current = []
+      return
+    }
+    const svgEl = containerRef.current?.querySelector('.svg-markup-host svg') as SVGSVGElement | null
+    wallSegmentsRef.current = extractWallSegmentsFromSvg(svgEl, svgGeom.archMeta)
+  }, [displaySvgMarkup, isFloorplan, svgGeom.archMeta])
+
+  const allDevicePoints = useMemo<PointMm[]>(() => {
+    const pts: PointMm[] = []
+    const delSet = new Set(deletedDeviceIds)
+    for (const d of placedDevices) {
+      if (delSet.has(d.device_id)) continue
+      const moved = movedDevicesMm[d.device_id]
+      pts.push(moved ? { xMm: moved[0], yMm: moved[1] } : { xMm: d.location_mm.x_mm, yMm: d.location_mm.y_mm })
+    }
+    for (const c of pendingCustomDevices) {
+      pts.push({ xMm: c.x_mm, yMm: c.y_mm })
+    }
+    return pts
+  }, [deletedDeviceIds, movedDevicesMm, pendingCustomDevices, placedDevices])
+
+  const activeAnchorMm = useMemo<PointMm | null>(() => {
+    if (dragMoveDev) return dragMoveDev.originMm
+    if (activeTool === 'array' && arrayStart) return arrayStart
+    if (activeTool === 'measure' && measureMode === 'distance' && rulerStart && !rulerEnd) {
+      return { xMm: rulerStart.xMm, yMm: rulerStart.yMm }
+    }
+    if (activeTool === 'measure' && measureMode === 'polyline' && polyPoints.length > 0 && !polyClosed) {
+      return polyPoints[polyPoints.length - 1]
+    }
+    if (activeTool === 'move' && selection.kind === 'device') {
+      return getEffectiveDeviceCoord(selection.deviceId, placedDevices, pendingCustomDevices, movedDevicesMm)
+    }
+    if (activeTool === 'copy' && copySourceDeviceId) {
+      return getEffectiveDeviceCoord(copySourceDeviceId, placedDevices, pendingCustomDevices, movedDevicesMm)
+    }
+    return null
+  }, [
+    activeTool,
+    arrayStart,
+    copySourceDeviceId,
+    dragMoveDev,
+    measureMode,
+    movedDevicesMm,
+    pendingCustomDevices,
+    placedDevices,
+    polyClosed,
+    polyPoints,
+    rulerEnd,
+    rulerStart,
+    selection,
+  ])
+
+  const resolvedTitle = exportTitle || title || id
+
+  const handleDownloadSvg = () => {
+    const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    const safeName = resolvedTitle.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || id
+    a.download = `${safeName}.svg`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const getRawArchCoords = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+    ): { xMm: number; yMm: number; xPct: number; yPct: number } | null => {
+      const svgEl = containerRef.current?.querySelector('.svg-markup-host svg')
+      if (!svgEl) return null
+      const minx = Number.parseFloat(svgEl.getAttribute('data-minx') ?? '')
+      const maxy = Number.parseFloat(svgEl.getAttribute('data-maxy') ?? '')
+      const scale = Number.parseFloat(svgEl.getAttribute('data-scale') ?? '')
+      const padLeft = Number.parseFloat(svgEl.getAttribute('data-pad-left') ?? '40')
+      const padTop = Number.parseFloat(svgEl.getAttribute('data-pad-top') ?? '40')
+      if (!Number.isFinite(minx) || !Number.isFinite(maxy) || !Number.isFinite(scale) || scale <= 0) {
+        return null
+      }
+      const rect = svgEl.getBoundingClientRect()
+      const vb = (svgEl as SVGSVGElement).viewBox?.baseVal
+      const vbX = vb && vb.width > 0 ? vb.x : 0
+      const vbY = vb && vb.height > 0 ? vb.y : 0
+      const vbW = vb && vb.width > 0 ? vb.width : rect.width
+      const vbH = vb && vb.height > 0 ? vb.height : rect.height
+      const relX = (clientX - rect.left) / Math.max(rect.width, 1)
+      const relY = (clientY - rect.top) / Math.max(rect.height, 1)
+      const sx = vbX + relX * vbW
+      const sy = vbY + relY * vbH
+      const xMm = Math.round(minx + (sx - padLeft) / scale)
+      const yMm = Math.round(maxy - (sy - padTop) / scale)
+      return { xMm, yMm, xPct: relX * 100, yPct: relY * 100 }
+    },
+    [],
+  )
+
+  const getSnappedCoords = useCallback(
+    (clientX: number, clientY: number, shiftKey: boolean, ignoreSnap = false) => {
+      const raw = getRawArchCoords(clientX, clientY)
+      if (!raw) return null
+      if (ignoreSnap) {
+        return {
+          ...raw,
+          snap: { xMm: raw.xMm, yMm: raw.yMm, kind: 'none', label: '' } as SnapResult,
+        }
+      }
+      const tolMm = Math.max(80, Math.min(260, Math.round(210 * (100 / Math.max(100, zoomPct)))))
+      const snap = resolveSnappedPoint(
+        { xMm: raw.xMm, yMm: raw.yMm },
+        {
+          aids: draftingAids,
+          wallSegments: wallSegmentsRef.current,
+          devicePoints: allDevicePoints,
+          anchorMm: activeAnchorMm,
+          shiftKey,
+          toleranceMm: tolMm,
+        },
+      )
+      return {
+        xMm: snap.xMm,
+        yMm: snap.yMm,
+        xPct: raw.xPct,
+        yPct: raw.yPct,
+        snap,
+      }
+    },
+    [activeAnchorMm, allDevicePoints, draftingAids, getRawArchCoords, zoomPct],
+  )
+
+  const toPct = useCallback(
+    (xMm: number, yMm: number) => {
+      if (!svgGeom.archMeta) return { leftPct: 0, topPct: 0 }
+      const { minx, maxy, scale, padLeft, padTop } = svgGeom.archMeta
+      const sx = padLeft + (xMm - minx) * scale
+      const sy = padTop + (maxy - yMm) * scale
+      return {
+        leftPct: ((sx - activeVb.x) / Math.max(activeVb.w, 1)) * 100,
+        topPct: ((sy - activeVb.y) / Math.max(activeVb.h, 1)) * 100,
+      }
+    },
+    [activeVb.h, activeVb.w, activeVb.x, activeVb.y, svgGeom.archMeta],
+  )
+
+  const mmRadiusToPct = useCallback(
+    (radiusMm: number) => {
+      if (!svgGeom.archMeta) return { rx: 0, ry: 0 }
+      const rPx = radiusMm * svgGeom.archMeta.scale
+      return {
+        rx: (rPx / Math.max(activeVb.w, 1)) * 100,
+        ry: (rPx / Math.max(activeVb.h, 1)) * 100,
+      }
+    },
+    [activeVb.h, activeVb.w, svgGeom.archMeta],
+  )
+
+  const isDraftingMode =
+    isFloorplan &&
+    (relocateActive ||
+      activeTool === 'place' ||
+      activeTool === 'array' ||
+      activeTool === 'move' ||
+      activeTool === 'copy' ||
+      activeTool === 'measure')
+
+  const findRoomIdAtClient = (targetEl: Element | null): string =>
+    targetEl?.closest('.room-poly')?.getAttribute('data-room-id') ?? ''
+
+  const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (didDragRef.current) {
+      didDragRef.current = false
+      return
+    }
+    if (activeTool === 'pan' || spaceHeld) return
+    const targetEl = e.target as Element | null
+    const clickedDev = targetEl?.closest('[data-device-id]')
+    const clickedDevId = clickedDev?.getAttribute('data-device-id') ?? null
+
+    // 1. Explicit anchor relocate mode
+    if (relocateActive && onRelocateClick) {
+      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+      if (pt) onRelocateClick(pt.xMm, pt.yMm)
+      return
+    }
+
+    // 2. Measure tool (Distance / Polyline Cable Run / Clearance Circle)
+    if (isFloorplan && activeTool === 'measure') {
+      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+      if (!pt) return
+      if (measureMode === 'clearance') {
+        onAddClearanceCircle?.(pt.xMm, pt.yMm)
+        return
+      }
+      if (measureMode === 'polyline') {
+        setPolyState((prev) => {
+          const sameSheet = prev.sheet === svgMarkup && !prev.closed
+          const base = sameSheet ? prev.points : []
+          return { sheet: svgMarkup, points: [...base, { xMm: pt.xMm, yMm: pt.yMm }], closed: false }
+        })
+        return
+      }
+      const rp: RulerPoint = { xMm: pt.xMm, yMm: pt.yMm, xPct: pt.xPct, yPct: pt.yPct }
+      if (!rulerStart || rulerEnd) {
+        setRulerState({ sheet: svgMarkup, start: rp, end: null })
+      } else {
+        setRulerState({ sheet: svgMarkup, start: rulerStart, end: rp })
+      }
+      return
+    }
+
+    // 3. Place single IEC symbol
+    if (isFloorplan && activeTool === 'place' && onPlaceAt) {
+      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+      if (!pt) return
+      onPlaceAt(pt.xMm, pt.yMm, findRoomIdAtClient(targetEl))
+      return
+    }
+
+    // 4. Linear / Grid Symbol Array (2-click)
+    if (isFloorplan && activeTool === 'array' && onPlaceArray) {
+      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+      if (!pt) return
+      if (!arrayStart) {
+        setArrayAnchor({ sheet: svgMarkup, pt: { xMm: pt.xMm, yMm: pt.yMm } })
+        return
+      }
+      const pts =
+        arrayMode === 'grid'
+          ? computeGridArray(arrayStart, { xMm: pt.xMm, yMm: pt.yMm }, arrayCols, arrayRows)
+          : computeLinearArray(arrayStart, { xMm: pt.xMm, yMm: pt.yMm }, arrayCount)
+      const roomId = findRoomIdAtClient(targetEl)
+      onPlaceArray(pts.map((p) => ({ xMm: p.xMm, yMm: p.yMm, roomId })))
+      setArrayAnchor({ sheet: '', pt: null })
+      return
+    }
+
+    // 5. Move device (click-pick then click-drop; direct drag is also handled on mouseDown/Up)
+    if (isFloorplan && activeTool === 'move' && onMoveAt) {
+      if (selection.kind !== 'device' && selectedDeviceIds.length === 0 && clickedDevId && onSelectEntity) {
+        onSelectEntity({ kind: 'device', deviceId: clickedDevId })
+        return
+      }
+      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+      if (pt) onMoveAt(pt.xMm, pt.yMm)
+      return
+    }
+
+    // 6. Copy / Clone device (pick source or stamp clone)
+    if (isFloorplan && activeTool === 'copy' && onCopyPickOrStamp) {
+      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+      if (!pt) return
+      onCopyPickOrStamp(clickedDevId, pt.xMm, pt.yMm, findRoomIdAtClient(targetEl))
+      return
+    }
+
+    // 7. Rapid Eraser (click device to delete; click pending-deleted device to restore)
+    if (isFloorplan && activeTool === 'erase' && onEraseOrRestoreDevice) {
+      if (clickedDevId) onEraseOrRestoreDevice(clickedDevId)
+      return
+    }
+
+    // 8. Circuit Brush painter (click device to reassign; Alt+click picks its circuit)
+    if (isFloorplan && activeTool === 'circuit_brush' && onBrushCircuitDevice) {
+      if (clickedDevId) onBrushCircuitDevice(clickedDevId, e.altKey)
+      return
+    }
+
+    // 9. Switch Group Linker (click switches & luminaires to assign active switch group)
+    if (isFloorplan && activeTool === 'switch_link' && onLinkSwitchDevice) {
+      if (clickedDevId) onLinkSwitchDevice(clickedDevId)
+      return
+    }
+
+    // 10. Interactive Select mode on Floorplan or SLD (Shift+click toggles multi-select!)
+    if (!onSelectEntity || !targetEl) return
+
+    if (clickedDevId) {
+      if (isFloorplan && e.shiftKey && onToggleMultiSelect) {
+        onToggleMultiSelect(clickedDevId)
+        return
+      }
+      onSelectEntity({ kind: 'device', deviceId: clickedDevId })
+      return
+    }
+
+    const circEl = targetEl.closest('[data-circuit-id]')
+    if (circEl && !isFloorplan) {
+      const circuitId = circEl.getAttribute('data-circuit-id')
+      if (circuitId) {
+        onSelectEntity({ kind: 'circuit', circuitId })
+        return
+      }
+    }
+
+    const boardEl = targetEl.closest('[data-board-id]')
+    if (boardEl) {
+      const boardId = boardEl.getAttribute('data-board-id')
+      if (boardId) {
+        onSelectEntity({ kind: 'board', boardId })
+        return
+      }
+    }
+
+    const roomEl = targetEl.closest('.room-poly[data-room-id]')
+    if (roomEl) {
+      const roomId = roomEl.getAttribute('data-room-id')
+      if (roomId) {
+        onSelectEntity({ kind: 'room', roomId })
+      }
+    }
+  }
+
+  const handleViewportDoubleClick = () => {
+    if (isFloorplan && activeTool === 'measure' && measureMode === 'polyline' && polyPoints.length >= 2) {
+      setPolyState((prev) => ({
+        ...prev,
+        points: prev.points.length > 2 ? prev.points.slice(0, -1) : prev.points,
+        closed: true,
+      }))
+    }
+  }
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isFloorplan || !onContextMenuTarget) return
+    e.preventDefault()
+    const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+    if (!pt) return
+    const targetEl = e.target as Element | null
+    const devEl = targetEl?.closest('[data-device-id]')
+    const deviceId = devEl?.getAttribute('data-device-id') ?? null
+    const devObj = deviceId ? placedDevices.find((d) => d.device_id === deviceId) : undefined
+    const customObj = deviceId ? pendingCustomDevices.find((d) => d.device_id === deviceId) : undefined
+    const dType = devObj?.device_type ?? customObj?.device_type
+    const effectiveCircuit = deviceId
+      ? deviceCircuitOverrides[deviceId] ?? devObj?.circuit_id ?? customObj?.circuit_id ?? null
+      : null
+    onContextMenuTarget({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      xMm: pt.xMm,
+      yMm: pt.yMm,
+      roomId: findRoomIdAtClient(targetEl),
+      deviceId,
+      deviceLabel: dType ? `${formatDeviceType(dType, isEl)} (${deviceId})` : deviceId ?? undefined,
+      deviceType: dType,
+      circuitId: effectiveCircuit,
+      isDeleted: deviceId ? deletedDeviceIds.includes(deviceId) : false,
+    })
+  }
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Active drag-to-move device
+    if (dragMoveRef.current) {
+      const dx = e.clientX - dragMoveRef.current.startClientX
+      const dy = e.clientY - dragMoveRef.current.startClientY
+      if (!dragMoveRef.current.active && Math.hypot(dx, dy) > 5) {
+        dragMoveRef.current.active = true
+        didDragRef.current = true
+      }
+      if (dragMoveRef.current.active) {
+        const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+        if (pt) {
+          setDragMoveDev({
+            deviceId: dragMoveRef.current.deviceId,
+            originMm: dragMoveRef.current.originMm,
+            currentMm: { xMm: pt.xMm, yMm: pt.yMm },
+          })
+          setHoverSnap(pt.snap)
+          onCursorMm?.({ xMm: pt.xMm, yMm: pt.yMm, snapLabel: pt.snap.label || undefined })
+        }
+        return
+      }
+    }
+
+    // Active Shift+drag marquee box select
+    if (marqueeOriginRef.current) {
+      const raw = getRawArchCoords(e.clientX, e.clientY)
+      if (raw) {
+        const o = marqueeOriginRef.current
+        if (Math.abs(raw.xPct - o.xPct) > 0.4 || Math.abs(raw.yPct - o.yPct) > 0.4) {
+          didDragRef.current = true
+        }
+        setMarqueeBox({
+          x0Pct: Math.min(o.xPct, raw.xPct),
+          y0Pct: Math.min(o.yPct, raw.yPct),
+          x1Pct: Math.max(o.xPct, raw.xPct),
+          y1Pct: Math.max(o.yPct, raw.yPct),
+          x0Mm: Math.min(o.xMm, raw.xMm),
+          y0Mm: Math.min(o.yMm, raw.yMm),
+          x1Mm: Math.max(o.xMm, raw.xMm),
+          y1Mm: Math.max(o.yMm, raw.yMm),
+        })
+      }
+      return
+    }
+
+    if (dragCandidateRef.current && containerRef.current && !isPanning) {
+      const dx = e.clientX - dragCandidateRef.current.x
+      const dy = e.clientY - dragCandidateRef.current.y
+      if (Math.hypot(dx, dy) > 4) {
+        panOriginRef.current = dragCandidateRef.current
+        dragCandidateRef.current = null
+        didDragRef.current = true
+        setIsPanning(true)
+        containerRef.current.scrollLeft = panOriginRef.current.sl - dx
+        containerRef.current.scrollTop = panOriginRef.current.st - dy
+        return
+      }
+    }
+    if (isPanning && panOriginRef.current && containerRef.current) {
+      const dx = e.clientX - panOriginRef.current.x
+      const dy = e.clientY - panOriginRef.current.y
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        didDragRef.current = true
+      }
+      containerRef.current.scrollLeft = panOriginRef.current.sl - dx
+      containerRef.current.scrollTop = panOriginRef.current.st - dy
+      return
+    }
+    if (isFloorplan) {
+      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey, !isDraftingMode)
+      if (pt) {
+        if (isDraftingMode) setHoverSnap(pt.snap)
+        else if (hoverSnap) setHoverSnap(null)
+        onCursorMm?.({
+          xMm: pt.xMm,
+          yMm: pt.yMm,
+          snapLabel: isDraftingMode && pt.snap.label ? pt.snap.label : undefined,
+        })
+      } else {
+        if (hoverSnap) setHoverSnap(null)
+        onCursorMm?.(null)
+      }
+    }
+  }
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = containerRef.current
+    if (!el) return
+    const wantExplicitPan =
+      e.button === 1 || (e.button === 0 && (activeTool === 'pan' || spaceHeld || e.altKey))
+    if (wantExplicitPan && activeTool !== 'circuit_brush') {
+      e.preventDefault()
+      didDragRef.current = false
+      dragCandidateRef.current = null
+      setIsPanning(true)
+      panOriginRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        sl: el.scrollLeft,
+        st: el.scrollTop,
+      }
+      return
+    }
+
+    // Direct press-and-drag device in Move mode
+    if (e.button === 0 && isFloorplan && activeTool === 'move' && !relocateActive && onMoveDeviceTo) {
+      const devEl = (e.target as Element | null)?.closest('[data-device-id]')
+      const devId = devEl?.getAttribute('data-device-id')
+      if (devId) {
+        const origin = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
+        if (origin) {
+          didDragRef.current = false
+          dragMoveRef.current = {
+            deviceId: devId,
+            originMm: origin,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            active: false,
+          }
+          return
+        }
+      }
+    }
+
+    // Shift+drag marquee box selection in Select mode
+    if (
+      e.button === 0 &&
+      e.shiftKey &&
+      isFloorplan &&
+      activeTool === 'select' &&
+      !relocateActive &&
+      onMarqueeSelect
+    ) {
+      const devEl = (e.target as Element | null)?.closest('[data-device-id]')
+      if (!devEl) {
+        const raw = getRawArchCoords(e.clientX, e.clientY)
+        if (raw) {
+          e.preventDefault()
+          didDragRef.current = false
+          marqueeOriginRef.current = raw
+          return
+        }
+      }
+    }
+
+    // Effortless drag-to-pan when zoomed in during normal Select mode (short clicks still select)
+    const isScrollable =
+      el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2
+    if (e.button === 0 && activeTool === 'select' && !relocateActive && isScrollable) {
+      didDragRef.current = false
+      dragCandidateRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        sl: el.scrollLeft,
+        st: el.scrollTop,
+      }
+    }
+  }
+
+  const stopInteraction = () => {
+    if (dragMoveRef.current?.active && dragMoveDev && onMoveDeviceTo) {
+      onMoveDeviceTo(dragMoveDev.deviceId, dragMoveDev.currentMm.xMm, dragMoveDev.currentMm.yMm)
+    }
+    dragMoveRef.current = null
+    setDragMoveDev(null)
+
+    if (marqueeOriginRef.current && marqueeBox && onMarqueeSelect) {
+      const { x0Mm, y0Mm, x1Mm, y1Mm } = marqueeBox
+      if (Math.abs(x1Mm - x0Mm) > 100 || Math.abs(y1Mm - y0Mm) > 100) {
+        const delSet = new Set(deletedDeviceIds)
+        const hits: string[] = []
+        for (const d of placedDevices) {
+          if (delSet.has(d.device_id)) continue
+          const moved = movedDevicesMm[d.device_id]
+          const x = moved ? moved[0] : d.location_mm.x_mm
+          const y = moved ? moved[1] : d.location_mm.y_mm
+          if (x >= x0Mm && x <= x1Mm && y >= y0Mm && y <= y1Mm) hits.push(d.device_id)
+        }
+        for (const c of pendingCustomDevices) {
+          if (c.x_mm >= x0Mm && c.x_mm <= x1Mm && c.y_mm >= y0Mm && c.y_mm <= y1Mm) {
+            hits.push(c.device_id)
+          }
+        }
+        onMarqueeSelect(hits)
+      }
+    }
+    marqueeOriginRef.current = null
+    setMarqueeBox(null)
+
+    setIsPanning(false)
+    panOriginRef.current = null
+    dragCandidateRef.current = null
+  }
+
+  const scopedDynamicCss = useMemo(() => {
+    const rules: string[] = []
+    if (isFloorplan) {
+      if (
+        (activeTool === 'select' ||
+          activeTool === 'move' ||
+          activeTool === 'copy' ||
+          activeTool === 'erase' ||
+          activeTool === 'circuit_brush' ||
+          activeTool === 'switch_link') &&
+        !relocateActive
+      ) {
+        if (activeTool === 'select') {
+          rules.push(
+            `#${id} .room-poly:hover { stroke: #2563eb !important; stroke-width: 1.8 !important; cursor: pointer; }`,
+          )
+        }
+        const hoverColor =
+          activeTool === 'erase'
+            ? '#dc2626'
+            : activeTool === 'circuit_brush'
+              ? '#d97706'
+              : activeTool === 'switch_link'
+                ? '#059669'
+                : '#0284c7'
+        rules.push(
+          `#${id} [data-device-id]:hover { filter: drop-shadow(0 0 3.5px ${hoverColor}); cursor: pointer; }`,
+        )
+      }
+      for (const [layer, hidden] of Object.entries(hiddenLayers)) {
+        if (hidden) {
+          rules.push(
+            `#${id} [data-layer="${escapeCssAttrValue(layer)}"] { display: none !important; }`,
+          )
+        }
+      }
+      for (const delId of deletedDeviceIds) {
+        const d = escapeCssAttrValue(delId)
+        rules.push(
+          `#${id} [data-device-id="${d}"] { opacity: 0.22 !important; filter: grayscale(1); }`,
+        )
+      }
+      // Highlight target circuit while Circuit Brush is active
+      if (activeTool === 'circuit_brush' && brushCircuitId) {
+        const cid = escapeCssAttrValue(brushCircuitId)
+        rules.push(`#${id} [data-layer="conduits"] { opacity: 0.18; }`)
+        rules.push(
+          `#${id} [data-circuit-id="${cid}"] { opacity: 1 !important; filter: drop-shadow(0 0 3px #d97706); }`,
+        )
+      }
+      // Multi-select highlight halos
+      for (const sid of selectedDeviceIds) {
+        const safe = escapeCssAttrValue(sid)
+        rules.push(
+          `#${id} [data-device-id="${safe}"] { filter: drop-shadow(0 0 4px #0c5ca8); stroke: #0c5ca8 !important; stroke-width: 2.5 !important; }`,
+        )
+      }
+    }
+    if (selection.kind === 'room' && isFloorplan) {
+      const rid = escapeCssAttrValue(selection.roomId)
+      rules.push(
+        `#${id} .room-poly[data-room-id="${rid}"] { fill: #dbeafe !important; stroke: #1d4ed8 !important; stroke-width: 2.8 !important; }`,
+      )
+    } else if (selection.kind === 'device' && isFloorplan) {
+      const did = escapeCssAttrValue(selection.deviceId)
+      rules.push(
+        `#${id} [data-device-id="${did}"] { filter: drop-shadow(0 0 4px #2563eb); stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
+      )
+    } else if (selection.kind === 'circuit') {
+      const cid = escapeCssAttrValue(selection.circuitId)
+      if (isFloorplan) {
+        rules.push(`#${id} [data-layer="conduits"] { opacity: 0.22; }`)
+        rules.push(
+          `#${id} [data-circuit-id="${cid}"] { opacity: 1 !important; filter: drop-shadow(0 0 3px #f59e0b); stroke-width: 2.6 !important; }`,
+        )
+      } else {
+        rules.push(
+          `#${id} [data-circuit-id="${cid}"] { filter: drop-shadow(0 0 3px #2563eb); }`,
+        )
+        rules.push(
+          `#${id} rect[data-circuit-id="${cid}"] { stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
+        )
+      }
+    } else if (selection.kind === 'board') {
+      const bid = escapeCssAttrValue(selection.boardId)
+      rules.push(
+        `#${id} [data-board-id="${bid}"] { filter: drop-shadow(0 0 4px #dc2626); }`,
+      )
+    }
+    return rules.join('\n')
+  }, [
+    activeTool,
+    brushCircuitId,
+    deletedDeviceIds,
+    hiddenLayers,
+    id,
+    isFloorplan,
+    relocateActive,
+    selectedDeviceIds,
+    selection,
+  ])
+
+  const movedEntries = useMemo(() => Object.entries(movedDevicesMm), [movedDevicesMm])
+  const reassignedEntries = useMemo(
+    () => Object.entries(deviceCircuitOverrides),
+    [deviceCircuitOverrides],
+  )
+
+  // Compute pending switch-group preview arcs linking same-group switches -> lights
+  const switchLinkArcs = useMemo(() => {
+    const groups = new Map<string, Array<{ id: string; isSw: boolean; pt: PointMm }>>()
+    for (const [devId, grp] of Object.entries(switchGroupOverrides)) {
+      if (!grp) continue
+      const pt = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
+      if (!pt) continue
+      const dev = placedDevices.find((d) => d.device_id === devId)
+      const cust = pendingCustomDevices.find((d) => d.device_id === devId)
+      const dt = (dev?.device_type ?? cust?.device_type ?? '').toLowerCase()
+      const isSw = dt.includes('switch') || dt.includes('dimmer') || dt.includes('pushbutton') || dt.includes('knx')
+      const arr = groups.get(grp) ?? []
+      arr.push({ id: devId, isSw, pt })
+      groups.set(grp, arr)
+    }
+    const arcs: Array<{ key: string; grp: string; a: PointMm; b: PointMm }> = []
+    for (const [grp, members] of groups.entries()) {
+      if (members.length < 2) continue
+      const hub = members.find((m) => m.isSw) ?? members[0]
+      for (const m of members) {
+        if (m.id === hub.id) continue
+        arcs.push({ key: `${grp}:${hub.id}:${m.id}`, grp, a: hub.pt, b: m.pt })
+      }
+    }
+    return arcs
+  }, [movedDevicesMm, pendingCustomDevices, placedDevices, switchGroupOverrides])
+
+  // Array live preview points
+  const arrayPreviewPoints = useMemo<PointMm[]>(() => {
+    if (activeTool !== 'array' || !arrayStart || !hoverSnap) return []
+    const end = { xMm: hoverSnap.xMm, yMm: hoverSnap.yMm }
+    return arrayMode === 'grid'
+      ? computeGridArray(arrayStart, end, arrayCols, arrayRows)
+      : computeLinearArray(arrayStart, end, arrayCount)
+  }, [activeTool, arrayCols, arrayCount, arrayMode, arrayRows, arrayStart, hoverSnap])
+
   const { stageStyle, hasFixedStageSize } = useMemo(() => {
     const vbW = activeVb.w
     const vbH = activeVb.h
@@ -588,27 +1167,95 @@ export function SvgSheetViewer({
 
   const rulerMeasurement =
     rulerStart && rulerEnd ? measureDistanceMm(rulerStart, rulerEnd) : null
+  const liveRulerEnd: PointMm | null =
+    activeTool === 'measure' && measureMode === 'distance' && rulerStart && !rulerEnd && hoverSnap
+      ? { xMm: hoverSnap.xMm, yMm: hoverSnap.yMm }
+      : null
+  const activeRulerDelta =
+    rulerStart && (rulerEnd || liveRulerEnd)
+      ? (() => {
+          const b = rulerEnd ?? liveRulerEnd!
+          const m = measureDistanceMm(rulerStart, b)
+          return {
+            ...m,
+            dxMm: Math.round(b.xMm - rulerStart.xMm),
+            dyMm: Math.round(b.yMm - rulerStart.yMm),
+            angle: computeAngleDeg(rulerStart, b),
+          }
+        })()
+      : null
+
+  const polyWithHover = useMemo(
+    () =>
+      activeTool === 'measure' &&
+      measureMode === 'polyline' &&
+      polyPoints.length > 0 &&
+      !polyClosed &&
+      hoverSnap
+        ? [...polyPoints, { xMm: hoverSnap.xMm, yMm: hoverSnap.yMm }]
+        : polyPoints,
+    [activeTool, hoverSnap, measureMode, polyClosed, polyPoints],
+  )
+  const polyMetrics = useMemo(
+    () => (polyWithHover.length >= 2 ? computePolylineLengthMm(polyWithHover) : null),
+    [polyWithHover],
+  )
 
   const viewportCursor = isPanning
     ? 'grabbing'
     : activeTool === 'pan' || spaceHeld
       ? 'grab'
-      : relocateActive || activeTool === 'place' || activeTool === 'move' || activeTool === 'measure'
+      : isDraftingMode
         ? 'crosshair'
-        : !fitToViewport && zoomPct > 100
-          ? 'grab'
-          : 'default'
+        : activeTool === 'erase' || activeTool === 'circuit_brush' || activeTool === 'switch_link'
+          ? 'cell'
+          : !fitToViewport && zoomPct > 100
+            ? 'grab'
+            : 'default'
 
-  const toPct = (xMm: number, yMm: number) => {
-    if (!svgGeom.archMeta) return { leftPct: 0, topPct: 0 }
-    const { minx, maxy, scale, padLeft, padTop } = svgGeom.archMeta
-    const sx = padLeft + (xMm - minx) * scale
-    const sy = padTop + (maxy - yMm) * scale
+  // Vector metric drafting grid spacing (in % of active viewBox)
+  const gridPattern = useMemo(() => {
+    if (!isFloorplan || !draftingAids.gridVisible || !svgGeom.archMeta) return null
+    const baseStep = Math.max(250, draftingAids.gridStepMm >= 250 ? draftingAids.gridStepMm : draftingAids.gridStepMm * 5)
+    const stepPx = baseStep * svgGeom.archMeta.scale
+    const wPct = (stepPx / Math.max(activeVb.w, 1)) * 100
+    const hPct = (stepPx / Math.max(activeVb.h, 1)) * 100
+    if (wPct < 0.8 || hPct < 0.8) return null
+    const origin = toPct(0, 0)
     return {
-      leftPct: ((sx - activeVb.x) / Math.max(activeVb.w, 1)) * 100,
-      topPct: ((sy - activeVb.y) / Math.max(activeVb.h, 1)) * 100,
+      xPct: ((origin.leftPct % wPct) + wPct) % wPct,
+      yPct: ((origin.topPct % hPct) + hPct) % hPct,
+      wPct,
+      hPct,
+      majorW: wPct * 2,
+      majorH: hPct * 2,
+      stepMm: baseStep,
     }
-  }
+  }, [activeVb.h, activeVb.w, draftingAids.gridStepMm, draftingAids.gridVisible, isFloorplan, svgGeom.archMeta, toPct])
+
+  const copySourceType = useMemo(() => {
+    if (!copySourceDeviceId) return null
+    return (
+      placedDevices.find((d) => d.device_id === copySourceDeviceId)?.device_type ??
+      pendingCustomDevices.find((d) => d.device_id === copySourceDeviceId)?.device_type ??
+      null
+    )
+  }, [copySourceDeviceId, pendingCustomDevices, placedDevices])
+
+  const activeGhostCode =
+    activeTool === 'copy'
+      ? (copySourceType ? SYMBOL_SHORT_CODE[copySourceType] : null) ?? 'CO'
+      : SYMBOL_SHORT_CODE[placeDeviceType] ?? '+'
+
+  const movePreviewVec = useMemo(() => {
+    if (dragMoveDev) {
+      return { from: dragMoveDev.originMm, to: dragMoveDev.currentMm }
+    }
+    if (activeTool === 'move' && hoverSnap && activeAnchorMm) {
+      return { from: activeAnchorMm, to: { xMm: hoverSnap.xMm, yMm: hoverSnap.yMm } }
+    }
+    return null
+  }, [activeAnchorMm, activeTool, dragMoveDev, hoverSnap])
 
   return (
     <div className="svg-sheet-shell">
@@ -626,6 +1273,11 @@ export function SvgSheetViewer({
                   <span className="mono">
                     {rulerMeasurement.m.toFixed(2)} m ({rulerMeasurement.mm} mm)
                   </span>
+                  {activeRulerDelta && (
+                    <span className="ruler-delta mono">
+                      Δ{activeRulerDelta.dxMm},{activeRulerDelta.dyMm} · {activeRulerDelta.angle}°
+                    </span>
+                  )}
                   <span
                     className={`badge ${rulerMeasurement.passesEac3m ? 'b-pass' : 'b-warn'}`}
                     title={
@@ -642,21 +1294,83 @@ export function SvgSheetViewer({
                         ? '<3.0m Αποκλ. Λουτρού'
                         : '<3.0m Bath Excl'}
                   </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    title={isEl ? 'Καρφίτσωμα μέτρησης στο σχέδιο' : 'Pin dimension on plan'}
+                    onClick={() => {
+                      if (rulerStart && rulerEnd) {
+                        setPinnedDims((prev) => [
+                          ...prev,
+                          {
+                            id: pinIdRef.current++,
+                            a: { xMm: rulerStart.xMm, yMm: rulerStart.yMm },
+                            b: { xMm: rulerEnd.xMm, yMm: rulerEnd.yMm },
+                          },
+                        ])
+                        setRulerState({ sheet: '', start: null, end: null })
+                      }
+                    }}
+                  >
+                    {isEl ? 'Καρφ.' : 'Pin'}
+                  </button>
                 </>
               ) : (
-                <span>{isEl ? 'Κλικ στο 2ο σημείο...' : 'Click 2nd point...'}</span>
+                <span>
+                  {activeRulerDelta
+                    ? `${activeRulerDelta.m.toFixed(2)} m (${activeRulerDelta.mm} mm)`
+                    : isEl
+                      ? 'Κλικ στο 2ο σημείο...'
+                      : 'Click 2nd point...'}
+                </span>
               )}
               <button
                 type="button"
                 className="btn btn-secondary btn-xs"
-                onClick={() => {
-                  setRulerState({ sheet: '', start: null, end: null })
-                }}
+                onClick={() => setRulerState({ sheet: '', start: null, end: null })}
               >
                 ✕
               </button>
             </div>
           )}
+
+          {polyPoints.length > 0 && (
+            <div className="ruler-readout" id="polylineReadout">
+              <span className="mono">
+                {isEl ? 'Όδευση' : 'Run'}:{' '}
+                <strong>{polyMetrics ? `${polyMetrics.totalM.toFixed(2)} m` : '0.00 m'}</strong> (
+                {polyPoints.length} {isEl ? 'σημ.' : 'pts'})
+              </span>
+              {!polyClosed && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => setPolyState((p) => ({ ...p, closed: true }))}
+                >
+                  {isEl ? 'Τέλος' : 'Done'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setPolyState({ sheet: '', points: [], closed: false })}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {pinnedDims.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => setPinnedDims([])}
+              title={isEl ? 'Καθαρισμός καρφιτσωμένων μετρήσεων' : 'Clear pinned dimensions'}
+            >
+              {isEl ? `Καθαρ. ${pinnedDims.length}` : `Clear ${pinnedDims.length} pin${pinnedDims.length > 1 ? 's' : ''}`}
+            </button>
+          )}
+
           {hasPlanFocus && (
             <div
               className="view-mode-seg"
@@ -749,6 +1463,8 @@ export function SvgSheetViewer({
         </div>
       </div>
 
+      {contextBar}
+
       <div
         id={id}
         ref={containerRef}
@@ -756,11 +1472,14 @@ export function SvgSheetViewer({
         data-view-mode={effectiveViewMode}
         style={{ cursor: viewportCursor }}
         onClick={handleViewportClick}
+        onDoubleClick={handleViewportDoubleClick}
+        onContextMenu={handleContextMenu}
         onMouseMove={handleMouseMove}
         onMouseDown={handleMouseDown}
-        onMouseUp={stopPan}
+        onMouseUp={stopInteraction}
         onMouseLeave={() => {
-          stopPan()
+          stopInteraction()
+          setHoverSnap(null)
           onCursorMm?.(null)
         }}
       >
@@ -793,6 +1512,97 @@ export function SvgSheetViewer({
             dangerouslySetInnerHTML={{ __html: displaySvgMarkup }}
           />
 
+          {/* True-scale metric CAD drafting grid overlay (F7) */}
+          {gridPattern && (
+            <svg
+              className="cad-ruler-overlay cad-grid-overlay"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <defs>
+                <pattern
+                  id={`cadGrid_${id}`}
+                  x={gridPattern.xPct}
+                  y={gridPattern.yPct}
+                  width={gridPattern.wPct}
+                  height={gridPattern.hPct}
+                  patternUnits="userSpaceOnUse"
+                >
+                  <path
+                    d={`M ${gridPattern.wPct} 0 L 0 0 0 ${gridPattern.hPct}`}
+                    fill="none"
+                    stroke="#0c5ca8"
+                    strokeOpacity="0.14"
+                    strokeWidth="0.08"
+                  />
+                </pattern>
+              </defs>
+              <rect x="0" y="0" width="100" height="100" fill={`url(#cadGrid_${id})`} />
+            </svg>
+          )}
+
+          {/* Dropped wet-zone clearance circles (3.0 m EAC / 2.5 m 18th / 0.6 m Zone 1) */}
+          {svgGeom.archMeta && clearanceCircles.length > 0 && (
+            <svg
+              className="cad-ruler-overlay"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {clearanceCircles.map((cc) => {
+                const c = toPct(cc.xMm, cc.yMm)
+                const { rx, ry } = mmRadiusToPct(cc.radiusMm)
+                return (
+                  <g key={cc.id}>
+                    <ellipse
+                      cx={c.leftPct}
+                      cy={c.topPct}
+                      rx={rx}
+                      ry={ry}
+                      fill="#dc2626"
+                      fillOpacity="0.07"
+                      stroke="#dc2626"
+                      strokeWidth="0.24"
+                      strokeDasharray="1.1,0.7"
+                    />
+                    <circle cx={c.leftPct} cy={c.topPct} r="0.45" fill="#dc2626" />
+                  </g>
+                )
+              })}
+            </svg>
+          )}
+
+          {/* Live clearance circle preview before click */}
+          {svgGeom.archMeta &&
+            activeTool === 'measure' &&
+            measureMode === 'clearance' &&
+            hoverSnap &&
+            (() => {
+              const c = toPct(hoverSnap.xMm, hoverSnap.yMm)
+              const { rx, ry } = mmRadiusToPct(clearanceRadiusMm)
+              return (
+                <svg
+                  className="cad-ruler-overlay"
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <ellipse
+                    cx={c.leftPct}
+                    cy={c.topPct}
+                    rx={rx}
+                    ry={ry}
+                    fill="#dc2626"
+                    fillOpacity="0.05"
+                    stroke="#dc2626"
+                    strokeWidth="0.2"
+                    strokeDasharray="0.9,0.6"
+                  />
+                </svg>
+              )
+            })()}
+
           {/* Ghost markers for unsaved engineer-placed devices prior to Recalculate */}
           {svgGeom.archMeta && pendingCustomDevices.length > 0 && (
             <div className="cad-overlay-layer" aria-hidden="true">
@@ -802,7 +1612,7 @@ export function SvgSheetViewer({
                 return (
                   <span
                     key={d.device_id}
-                    className="cad-ghost-pin"
+                    className={`cad-ghost-pin ${selectedDeviceIds.includes(d.device_id) ? 'is-selected' : ''}`}
                     style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                     title={`${isEl ? 'Εκκρεμής προσθήκη' : 'Pending'}: ${formatDeviceType(d.device_type, isEl)} (${Math.round(d.x_mm)}, ${Math.round(d.y_mm)} mm)`}
                   >
@@ -811,6 +1621,73 @@ export function SvgSheetViewer({
                 )
               })}
             </div>
+          )}
+
+          {/* Pending deleted device X badges */}
+          {svgGeom.archMeta && deletedDeviceIds.length > 0 && (
+            <div className="cad-overlay-layer" aria-hidden="true">
+              {deletedDeviceIds.map((delId) => {
+                const dev = placedDevices.find((d) => d.device_id === delId)
+                if (!dev) return null
+                const { leftPct, topPct } = toPct(dev.location_mm.x_mm, dev.location_mm.y_mm)
+                return (
+                  <span
+                    key={delId}
+                    className="cad-del-pin"
+                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                  >
+                    ×
+                  </span>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Pending reassigned circuit badges */}
+          {svgGeom.archMeta && reassignedEntries.length > 0 && (
+            <div className="cad-overlay-layer" aria-hidden="true">
+              {reassignedEntries.map(([devId, cid]) => {
+                const pt = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
+                if (!pt) return null
+                const { leftPct, topPct } = toPct(pt.xMm, pt.yMm)
+                return (
+                  <span
+                    key={devId}
+                    className="cad-cct-pin mono"
+                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                  >
+                    {cid}
+                  </span>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Pending switch-group link preview arcs */}
+          {svgGeom.archMeta && switchLinkArcs.length > 0 && (
+            <svg
+              className="cad-ruler-overlay"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {switchLinkArcs.map((arc) => {
+                const p1 = toPct(arc.a.xMm, arc.a.yMm)
+                const p2 = toPct(arc.b.xMm, arc.b.yMm)
+                const mx = (p1.leftPct + p2.leftPct) / 2
+                const my = (p1.topPct + p2.topPct) / 2 - 2.2
+                return (
+                  <path
+                    key={arc.key}
+                    d={`M ${p1.leftPct} ${p1.topPct} Q ${mx} ${my} ${p2.leftPct} ${p2.topPct}`}
+                    fill="none"
+                    stroke="#059669"
+                    strokeWidth="0.28"
+                    strokeDasharray="0.9,0.6"
+                  />
+                )
+              })}
+            </svg>
           )}
 
           {/* Dashed move vectors & destination badges for unsaved moved devices */}
@@ -834,53 +1711,399 @@ export function SvgSheetViewer({
                         x2={dst.leftPct}
                         y2={dst.topPct}
                         stroke="#2563eb"
-                        strokeWidth="0.35"
-                        strokeDasharray="1.1,0.8"
+                        strokeWidth="0.32"
+                        strokeDasharray="1.0,0.7"
                       />
                     )}
-                    <circle cx={dst.leftPct} cy={dst.topPct} r="0.9" fill="#2563eb" />
+                    <circle cx={dst.leftPct} cy={dst.topPct} r="0.8" fill="#2563eb" />
                   </g>
                 )
               })}
             </svg>
           )}
 
-          {/* Live vector ruler overlay */}
+          {/* Live rubber-band move vector preview */}
+          {svgGeom.archMeta && movePreviewVec && (
+            <svg
+              className="cad-ruler-overlay"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              {(() => {
+                const p1 = toPct(movePreviewVec.from.xMm, movePreviewVec.from.yMm)
+                const p2 = toPct(movePreviewVec.to.xMm, movePreviewVec.to.yMm)
+                return (
+                  <g>
+                    <line
+                      x1={p1.leftPct}
+                      y1={p1.topPct}
+                      x2={p2.leftPct}
+                      y2={p2.topPct}
+                      stroke="#0c5ca8"
+                      strokeWidth="0.32"
+                      strokeDasharray="0.8,0.5"
+                    />
+                    <circle cx={p1.leftPct} cy={p1.topPct} r="0.55" fill="none" stroke="#0c5ca8" strokeWidth="0.25" />
+                    <circle cx={p2.leftPct} cy={p2.topPct} r="0.7" fill="#0c5ca8" fillOpacity="0.8" />
+                  </g>
+                )
+              })()}
+            </svg>
+          )}
+
+          {/* Live Linear / Grid Array preview */}
+          {svgGeom.archMeta && activeTool === 'array' && arrayPreviewPoints.length > 0 && (
+            <>
+              <svg
+                className="cad-ruler-overlay"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {arrayStart &&
+                  hoverSnap &&
+                  (() => {
+                    const p1 = toPct(arrayStart.xMm, arrayStart.yMm)
+                    const p2 = toPct(hoverSnap.xMm, hoverSnap.yMm)
+                    return arrayMode === 'grid' ? (
+                      <rect
+                        x={Math.min(p1.leftPct, p2.leftPct)}
+                        y={Math.min(p1.topPct, p2.topPct)}
+                        width={Math.abs(p2.leftPct - p1.leftPct)}
+                        height={Math.abs(p2.topPct - p1.topPct)}
+                        fill="#0c5ca8"
+                        fillOpacity="0.06"
+                        stroke="#0c5ca8"
+                        strokeWidth="0.22"
+                        strokeDasharray="0.9,0.6"
+                      />
+                    ) : (
+                      <line
+                        x1={p1.leftPct}
+                        y1={p1.topPct}
+                        x2={p2.leftPct}
+                        y2={p2.topPct}
+                        stroke="#0c5ca8"
+                        strokeWidth="0.24"
+                        strokeDasharray="0.9,0.6"
+                      />
+                    )
+                  })()}
+              </svg>
+              <div className="cad-overlay-layer" aria-hidden="true">
+                {arrayPreviewPoints.map((pt, idx) => {
+                  const { leftPct, topPct } = toPct(pt.xMm, pt.yMm)
+                  return (
+                    <span
+                      key={idx}
+                      className="cad-ghost-pin is-preview"
+                      style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                    >
+                      {activeGhostCode}
+                    </span>
+                  )
+                })}
+              </div>
+            </>
+          )}
+
+          {/* Pinned dimensions overlay */}
+          {svgGeom.archMeta && pinnedDims.length > 0 && (
+            <>
+              <svg
+                className="cad-ruler-overlay"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {pinnedDims.map((pd) => {
+                  const p1 = toPct(pd.a.xMm, pd.a.yMm)
+                  const p2 = toPct(pd.b.xMm, pd.b.yMm)
+                  return (
+                    <g key={pd.id}>
+                      <line
+                        x1={p1.leftPct}
+                        y1={p1.topPct}
+                        x2={p2.leftPct}
+                        y2={p2.topPct}
+                        stroke="#b91c1c"
+                        strokeWidth="0.25"
+                      />
+                      <circle cx={p1.leftPct} cy={p1.topPct} r="0.45" fill="#b91c1c" />
+                      <circle cx={p2.leftPct} cy={p2.topPct} r="0.45" fill="#b91c1c" />
+                    </g>
+                  )
+                })}
+              </svg>
+              <div className="cad-overlay-layer" aria-hidden="true">
+                {pinnedDims.map((pd) => {
+                  const p1 = toPct(pd.a.xMm, pd.a.yMm)
+                  const p2 = toPct(pd.b.xMm, pd.b.yMm)
+                  const dist = measureDistanceMm(pd.a, pd.b)
+                  return (
+                    <span
+                      key={pd.id}
+                      className="cad-dim-tag mono"
+                      style={{
+                        left: `${(p1.leftPct + p2.leftPct) / 2}%`,
+                        top: `${(p1.topPct + p2.topPct) / 2}%`,
+                      }}
+                    >
+                      {dist.m.toFixed(2)} m
+                    </span>
+                  )
+                })}
+              </div>
+            </>
+          )}
+
+          {/* Live vector 2-point ruler overlay (with rubber-band before 2nd click) */}
           {rulerStart &&
             (() => {
               const p1 = svgGeom.archMeta
                 ? toPct(rulerStart.xMm, rulerStart.yMm)
                 : { leftPct: rulerStart.xPct, topPct: rulerStart.yPct }
-              const p2 = rulerEnd
+              const endPt = rulerEnd ?? liveRulerEnd
+              const p2 = endPt
                 ? svgGeom.archMeta
-                  ? toPct(rulerEnd.xMm, rulerEnd.yMm)
-                  : { leftPct: rulerEnd.xPct, topPct: rulerEnd.yPct }
+                  ? toPct(endPt.xMm, endPt.yMm)
+                  : { leftPct: rulerEnd?.xPct ?? p1.leftPct, topPct: rulerEnd?.yPct ?? p1.topPct }
                 : null
               return (
+                <>
+                  <svg
+                    className="cad-ruler-overlay"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <circle cx={p1.leftPct} cy={p1.topPct} r="0.65" fill="#dc2626" />
+                    {p2 && (
+                      <>
+                        <line
+                          x1={p1.leftPct}
+                          y1={p1.topPct}
+                          x2={p2.leftPct}
+                          y2={p2.topPct}
+                          stroke="#dc2626"
+                          strokeWidth="0.34"
+                          strokeDasharray="1.1,0.7"
+                        />
+                        <circle cx={p2.leftPct} cy={p2.topPct} r="0.65" fill="#dc2626" />
+                      </>
+                    )}
+                  </svg>
+                  {p2 && activeRulerDelta && (
+                    <div className="cad-overlay-layer" aria-hidden="true">
+                      <span
+                        className="cad-dim-tag is-live mono"
+                        style={{
+                          left: `${(p1.leftPct + p2.leftPct) / 2}%`,
+                          top: `${(p1.topPct + p2.topPct) / 2}%`,
+                        }}
+                      >
+                        {activeRulerDelta.m.toFixed(2)} m
+                      </span>
+                    </div>
+                  )}
+                </>
+              )
+            })()}
+
+          {/* Polyline cable-route measurement overlay */}
+          {svgGeom.archMeta && polyWithHover.length > 0 && (
+            <>
+              <svg
+                className="cad-ruler-overlay"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {polyWithHover.length >= 2 && (
+                  <polyline
+                    points={polyWithHover
+                      .map((p) => {
+                        const q = toPct(p.xMm, p.yMm)
+                        return `${q.leftPct},${q.topPct}`
+                      })
+                      .join(' ')}
+                    fill="none"
+                    stroke="#0284c7"
+                    strokeWidth="0.34"
+                    strokeDasharray={polyClosed ? undefined : '1.0,0.6'}
+                  />
+                )}
+                {polyPoints.map((p, i) => {
+                  const q = toPct(p.xMm, p.yMm)
+                  return <circle key={i} cx={q.leftPct} cy={q.topPct} r="0.55" fill="#0284c7" />
+                })}
+              </svg>
+              {polyMetrics && (
+                <div className="cad-overlay-layer" aria-hidden="true">
+                  {polyMetrics.segments.map((seg, i) => {
+                    if (seg.mm < 150) return null
+                    const q = toPct(seg.midX, seg.midY)
+                    return (
+                      <span
+                        key={i}
+                        className="cad-dim-tag is-poly mono"
+                        style={{ left: `${q.leftPct}%`, top: `${q.topPct}%` }}
+                      >
+                        {seg.m.toFixed(2)}m
+                      </span>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Full-viewport crosshair + Revit smart alignment guides + AutoCAD OSNAP glyph */}
+          {svgGeom.archMeta && isDraftingMode && hoverSnap && (() => {
+            const p = toPct(hoverSnap.xMm, hoverSnap.yMm)
+            const snapCol =
+              hoverSnap.kind === 'end' || hoverSnap.kind === 'mid'
+                ? '#d97706'
+                : hoverSnap.kind === 'wall'
+                  ? '#0d9488'
+                  : hoverSnap.kind === 'align'
+                    ? '#0284c7'
+                    : '#0c5ca8'
+            const gx = hoverSnap.guideXMm !== undefined ? toPct(hoverSnap.guideXMm, 0).leftPct : null
+            const gy = hoverSnap.guideYMm !== undefined ? toPct(0, hoverSnap.guideYMm).topPct : null
+            const hudDetail =
+              movePreviewVec
+                ? (() => {
+                    const m = measureDistanceMm(movePreviewVec.from, movePreviewVec.to)
+                    return `${m.m.toFixed(2)}m (Δ${movePreviewVec.to.xMm - movePreviewVec.from.xMm},${movePreviewVec.to.yMm - movePreviewVec.from.yMm})`
+                  })()
+                : activeTool === 'array' && arrayStart && arrayPreviewPoints.length >= 2
+                  ? (() => {
+                      const d = measureDistanceMm(arrayPreviewPoints[0], arrayPreviewPoints[1])
+                      return `${arrayPreviewPoints.length}× · Δ${d.m.toFixed(2)}m`
+                    })()
+                  : `${hoverSnap.xMm}, ${hoverSnap.yMm}`
+            return (
+              <>
                 <svg
                   className="cad-ruler-overlay"
                   viewBox="0 0 100 100"
                   preserveAspectRatio="none"
                   aria-hidden="true"
                 >
-                  <circle cx={p1.leftPct} cy={p1.topPct} r="0.7" fill="#dc2626" />
-                  {p2 && (
+                  {draftingAids.crosshairEnabled && (
                     <>
                       <line
-                        x1={p1.leftPct}
-                        y1={p1.topPct}
-                        x2={p2.leftPct}
-                        y2={p2.topPct}
-                        stroke="#dc2626"
-                        strokeWidth="0.35"
-                        strokeDasharray="1.2,0.8"
+                        x1={p.leftPct}
+                        y1="0"
+                        x2={p.leftPct}
+                        y2="100"
+                        stroke="#334155"
+                        strokeOpacity="0.22"
+                        strokeWidth="0.1"
+                        strokeDasharray="0.8,0.8"
                       />
-                      <circle cx={p2.leftPct} cy={p2.topPct} r="0.7" fill="#dc2626" />
+                      <line
+                        x1="0"
+                        y1={p.topPct}
+                        x2="100"
+                        y2={p.topPct}
+                        stroke="#334155"
+                        strokeOpacity="0.22"
+                        strokeWidth="0.1"
+                        strokeDasharray="0.8,0.8"
+                      />
                     </>
                   )}
+                  {gx !== null && (
+                    <line
+                      x1={gx}
+                      y1="0"
+                      x2={gx}
+                      y2="100"
+                      stroke="#0284c7"
+                      strokeOpacity="0.55"
+                      strokeWidth="0.16"
+                      strokeDasharray="1.0,0.6"
+                    />
+                  )}
+                  {gy !== null && (
+                    <line
+                      x1="0"
+                      y1={gy}
+                      x2="100"
+                      y2={gy}
+                      stroke="#0284c7"
+                      strokeOpacity="0.55"
+                      strokeWidth="0.16"
+                      strokeDasharray="1.0,0.6"
+                    />
+                  )}
+                  {hoverSnap.kind === 'end' && (
+                    <rect
+                      x={p.leftPct - 0.65}
+                      y={p.topPct - 0.85}
+                      width="1.3"
+                      height="1.7"
+                      fill="none"
+                      stroke={snapCol}
+                      strokeWidth="0.26"
+                    />
+                  )}
+                  {hoverSnap.kind === 'mid' && (
+                    <polygon
+                      points={`${p.leftPct},${p.topPct - 0.95} ${p.leftPct - 0.75},${p.topPct + 0.75} ${p.leftPct + 0.75},${p.topPct + 0.75}`}
+                      fill="none"
+                      stroke={snapCol}
+                      strokeWidth="0.26"
+                    />
+                  )}
+                  {hoverSnap.kind === 'wall' && (
+                    <polygon
+                      points={`${p.leftPct},${p.topPct - 0.85} ${p.leftPct + 0.65},${p.topPct} ${p.leftPct},${p.topPct + 0.85} ${p.leftPct - 0.65},${p.topPct}`}
+                      fill="none"
+                      stroke={snapCol}
+                      strokeWidth="0.26"
+                    />
+                  )}
                 </svg>
-              )
-            })()}
+                <div className="cad-overlay-layer" aria-hidden="true">
+                  {(activeTool === 'place' ||
+                    (activeTool === 'copy' && copySourceDeviceId) ||
+                    (activeTool === 'array' && !arrayStart)) && (
+                    <span
+                      className="cad-ghost-pin is-cursor"
+                      style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
+                    >
+                      {activeGhostCode}
+                    </span>
+                  )}
+                  <span
+                    className={`cad-cursor-hud mono ${hoverSnap.kind !== 'none' ? `snap-${hoverSnap.kind}` : ''}`}
+                    style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
+                  >
+                    {hoverSnap.label && <strong>{hoverSnap.label}</strong>} {hudDetail}
+                  </span>
+                </div>
+              </>
+            )
+          })()}
+
+          {/* Shift+Drag Marquee selection rectangle */}
+          {marqueeBox && (
+            <div className="cad-overlay-layer" aria-hidden="true">
+              <div
+                className="cad-marquee-box"
+                style={{
+                  left: `${marqueeBox.x0Pct}%`,
+                  top: `${marqueeBox.y0Pct}%`,
+                  width: `${marqueeBox.x1Pct - marqueeBox.x0Pct}%`,
+                  height: `${marqueeBox.y1Pct - marqueeBox.y0Pct}%`,
+                }}
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

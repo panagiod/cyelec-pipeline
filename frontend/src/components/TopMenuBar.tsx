@@ -8,24 +8,30 @@ import type {
   CadDrawerMode,
   CadTool,
   CyElecBootstrapConfig,
+  DraftingAids,
   PlanSheet,
   WorkbenchTabId,
 } from '../types/cyelec'
 import {
   IconAnchorPin,
+  IconArrayGrid,
   IconBoq,
   IconBuilding,
+  IconCircuitBrush,
   IconCircuitTable,
+  IconCopyClone,
   IconCursorSelect,
   IconDataElv,
   IconDetails,
   IconDinBoard,
   IconDiscard,
+  IconEraser,
   IconExportZip,
   IconExternal,
   IconFloorplan,
   IconFolderPlan,
   IconFormStamp,
+  IconGridDots,
   IconHandPan,
   IconHelpCircle,
   IconLayers,
@@ -33,6 +39,7 @@ import {
   IconLuxHeatmap,
   IconModelTree,
   IconMoveAxes,
+  IconOrthoAngle,
   IconPairedSheet,
   IconPowerSocket,
   IconRecalc,
@@ -45,9 +52,11 @@ import {
   IconShieldCheck,
   IconSiteEarth,
   IconSld,
+  IconSnapMagnet,
   IconStampAdd,
   IconStandardsBook,
   IconSupply,
+  IconSwitchLink,
   IconSystems,
   IconUndo,
   IconUpload,
@@ -79,6 +88,8 @@ interface TopMenuBarProps {
   pendingCount: number
   isDownloading: boolean
   downloadDisabled: boolean
+  draftingAids?: DraftingAids
+  onToggleDraftingAid?: (key: 'gridVisible' | 'snapEnabled' | 'orthoEnabled' | 'osnapEnabled') => void
   onTriggerUpload: () => void
   onSelectDemo: (id: BenchmarkId) => void
   onClearUpload: () => void
@@ -108,6 +119,8 @@ export function TopMenuBar({
   pendingCount,
   isDownloading,
   downloadDisabled,
+  draftingAids,
+  onToggleDraftingAid,
   onTriggerUpload,
   onSelectDemo,
   onClearUpload,
@@ -374,11 +387,11 @@ export function TopMenuBar({
       key: 'tools',
       label: isEl ? 'Εργαλεία CAD' : 'CAD Tools',
       items: [
-        { kind: 'section', label: isEl ? 'Σχεδίαση' : 'Drafting' },
+        { kind: 'section', label: isEl ? 'Σχεδίαση & Τοποθέτηση' : 'Drafting & Placement' },
         {
           icon: <IconCursorSelect size={14} />,
-          label: isEl ? 'Επιλογή & Επιθεώρηση' : 'Select & Inspect',
-          desc: isEl ? 'Επιλογή χώρου, συμβόλου ή κυκλώματος' : 'Click any element to inspect properties',
+          label: isEl ? 'Επιλογή & Πολλαπλή Επιλογή' : 'Select / Multi-Select',
+          desc: isEl ? 'Shift+κλικ ή Shift+πλαίσιο για ομαδικές ενέργειες' : 'Shift+click or Shift+drag box to align/batch edit',
           shortcut: 'V',
           onClick: () => onSelectTool('select'),
         },
@@ -391,8 +404,8 @@ export function TopMenuBar({
         },
         {
           icon: <IconStampAdd size={14} />,
-          label: isEl ? 'Προσθήκη Συμβόλου IEC' : 'Add IEC 60617 Symbol',
-          desc: isEl ? 'Επιλογή & τοποθέτηση στην κάτοψη' : 'Stamp symbols directly onto the plan',
+          label: isEl ? 'Προσθήκη Συμβόλου IEC (42)' : 'Add IEC 60617 Symbol (42)',
+          desc: isEl ? 'Επιλογή & τοποθέτηση με έλξη τοίχων' : 'Stamp symbols with wall OSNAP & circuit default',
           shortcut: 'A',
           onClick: () => {
             onOpenCadDrawer('cad')
@@ -400,19 +413,93 @@ export function TopMenuBar({
           },
         },
         {
+          icon: <IconArrayGrid size={14} />,
+          label: isEl ? 'Σειρά / Πλέγμα Συμβόλων' : 'Linear / 2D Grid Array',
+          desc: isEl ? 'Ισαπέχουσα τοποθέτηση N φωτιστικών/ρευμ.' : 'Stamp evenly spaced row or room luminaire grid',
+          shortcut: 'G',
+          onClick: () => {
+            onOpenCadDrawer('cad')
+            onSelectTool('array')
+          },
+        },
+        { kind: 'divider' },
+        { kind: 'section', label: isEl ? 'Τροποποίηση & Καλωδίωση' : 'Modify & Wiring' },
+        {
           icon: <IconMoveAxes size={14} />,
-          label: isEl ? 'Μετακίνηση Συσκευής' : 'Move Device',
-          desc: isEl ? 'Αλλαγή θέσης & επαναδρομολόγηση' : 'Pick a device and place at new position',
+          label: isEl ? 'Μετακίνηση Συσκευής' : 'Move Device(s)',
+          desc: isEl ? 'Σύρσιμο, κλικ ή μετατόπιση ΔX/ΔY & βελάκια' : 'Drag, click target, or exact ΔX/ΔY & Arrow nudge',
           shortcut: 'M',
           onClick: () => onSelectTool('move'),
         },
         {
+          icon: <IconCopyClone size={14} />,
+          label: isEl ? 'Αντιγραφή / Κλώνος (CO)' : 'Copy / Stamp Clones (CO)',
+          desc: isEl ? 'Πολλαπλή σφράγιση όμοιου συμβόλου' : 'Clone existing device (type, circuit & AFFL)',
+          shortcut: 'C',
+          onClick: () => onSelectTool('copy'),
+        },
+        {
+          icon: <IconEraser size={14} />,
+          label: isEl ? 'Διαγραφή / Επαναφορά' : 'Erase / Restore Device',
+          desc: isEl ? 'Κλικ για αφαίρεση · ξανά κλικ για επαναφορά' : 'Click to remove · click × marker to restore',
+          shortcut: 'X',
+          onClick: () => onSelectTool('erase'),
+        },
+        {
+          icon: <IconCircuitBrush size={14} />,
+          label: isEl ? 'Πινέλο Κυκλώματος' : 'Assign Circuit Brush',
+          desc: isEl ? 'Ταχεία εκχώρηση συσκευών σε κύκλωμα' : 'Paint target circuit onto devices (Alt+click pick)',
+          shortcut: 'K',
+          onClick: () => onSelectTool('circuit_brush'),
+        },
+        {
+          icon: <IconSwitchLink size={14} />,
+          label: isEl ? 'Σύνδεση Ομάδας Διακόπτη' : 'Link Switch Group',
+          desc: isEl ? 'Ομαδοποίηση διακόπτη & φωτιστικών (a, b, c)' : 'Bind switches & luminaires into group a, b, c…',
+          shortcut: 'L',
+          onClick: () => onSelectTool('switch_link'),
+        },
+        {
           icon: <IconRuler size={14} />,
-          label: isEl ? 'Μέτρηση & Ζώνη 3.0 m' : 'Measure & 3.0 m Clearance',
-          desc: isEl ? 'Απόσταση σε m/mm & έλεγχος λουτρού' : 'Two-click distance & EAC wet-zone check',
+          label: isEl ? 'Μέτρηση / Όδευση / Ζώνη 3.0m' : 'Measure, Cable Run & Wet Zone',
+          desc: isEl ? 'Απόσταση, πολυγωνική όδευση & κύκλος 3.0m' : 'Distance (+pin), polyline route & 3.0 m ring',
           shortcut: 'R',
           onClick: () => onSelectTool('measure'),
         },
+        ...(onToggleDraftingAid
+          ? [
+              { kind: 'divider' as const },
+              { kind: 'section' as const, label: isEl ? 'Βοηθήματα Ακριβείας' : 'Precision Aids' },
+              {
+                icon: <IconSnapMagnet size={14} />,
+                label: `${isEl ? 'Έλξη Τοίχων OSNAP' : 'Wall & Corner OSNAP'} (${draftingAids?.osnapEnabled ? 'ON' : 'OFF'})`,
+                desc: isEl ? 'Γωνίες (END), μέσα (MID), τοίχοι & ευθυγράμμιση' : 'Snap to endpoints, midpoints, walls & align guides',
+                shortcut: 'F3',
+                onClick: () => onToggleDraftingAid('osnapEnabled'),
+              },
+              {
+                icon: <IconGridDots size={14} />,
+                label: `${isEl ? 'Πλέγμα Κάτοψης' : 'Metric Drafting Grid'} (${draftingAids?.gridVisible ? 'ON' : 'OFF'})`,
+                desc: isEl ? 'Εμφάνιση μετρικού πλέγματος αναφοράς' : 'Show true-scale metric reference grid',
+                shortcut: 'F7',
+                onClick: () => onToggleDraftingAid('gridVisible'),
+              },
+              {
+                icon: <IconOrthoAngle size={14} />,
+                label: `${isEl ? 'Κλείδωμα Ορθής Γωνίας (Ortho)' : 'Ortho 90° Lock'} (${draftingAids?.orthoEnabled ? 'ON' : 'OFF'})`,
+                desc: isEl ? 'Οριζόντια/κάθετη δέσμευση (ή κρατήστε Shift)' : 'Constrain moves & runs to 0°/90° (or hold Shift)',
+                shortcut: 'F8',
+                onClick: () => onToggleDraftingAid('orthoEnabled'),
+              },
+              {
+                icon: <IconGridDots size={14} />,
+                label: `${isEl ? 'Βήμα Πλέγματος Snap' : 'Grid Snap'} (${draftingAids?.snapEnabled ? `${draftingAids.gridStepMm}mm` : 'OFF'})`,
+                desc: isEl ? 'Στρογγυλοποίηση σε βήμα 50/100/250/500 mm' : 'Round coordinates to 50/100/250/500 mm step',
+                shortcut: 'F9',
+                onClick: () => onToggleDraftingAid('snapEnabled'),
+              },
+            ]
+          : []),
         { kind: 'divider' },
         { kind: 'section', label: isEl ? 'Σημεία & Πάνελ' : 'Anchors & Palettes' },
         {
@@ -436,7 +523,7 @@ export function TopMenuBar({
         {
           icon: <IconLayers size={14} />,
           label: isEl ? 'Επίπεδα & Σύμβολα CAD' : 'Layers & Symbols Palette',
-          desc: isEl ? '12 επίπεδα CAD & 14 σύμβολα IEC' : 'Toggle layer visibility & symbol stamp',
+          desc: isEl ? '12 επίπεδα CAD, 6 προεπιλογές & 42 σύμβολα IEC' : 'Toggle 12 layers, presets & 42 IEC symbols',
           onClick: () => onOpenCadDrawer('cad'),
         },
         { kind: 'divider' },

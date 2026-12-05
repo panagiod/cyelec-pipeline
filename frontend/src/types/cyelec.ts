@@ -592,7 +592,30 @@ export type CadSelection =
   | { kind: 'circuit'; circuitId: string }
   | { kind: 'board'; boardId: string }
 
-export type CadTool = 'select' | 'pan' | 'place' | 'move' | 'measure'
+export type CadTool =
+  | 'select'
+  | 'pan'
+  | 'place'
+  | 'array'
+  | 'move'
+  | 'copy'
+  | 'erase'
+  | 'circuit_brush'
+  | 'switch_link'
+  | 'measure'
+
+export type MeasureMode = 'distance' | 'polyline' | 'clearance'
+export type ArrayMode = 'linear' | 'grid'
+export type AlignMode = 'align_h' | 'align_v' | 'dist_h' | 'dist_v'
+
+export interface DraftingAids {
+  gridVisible: boolean
+  snapEnabled: boolean
+  gridStepMm: 50 | 100 | 250 | 500
+  orthoEnabled: boolean
+  osnapEnabled: boolean
+  crosshairEnabled: boolean
+}
 
 export type CadLayerKey =
   | 'rooms'

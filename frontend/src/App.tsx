@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
   authMeApi,
@@ -18,11 +18,18 @@ import {
 import { AppNavSidebar } from './components/AppNavSidebar'
 import { AuthModal } from './components/AuthModal'
 import { BlueprintReviewModal } from './components/BlueprintReviewModal'
+import {
+  IconCrosshair,
+  IconGridDots,
+  IconOrthoAngle,
+  IconSnapMagnet,
+} from './components/CadIcons'
 import { FullscreenSvgModal } from './components/FullscreenSvgModal'
 import { Header, type WorkflowStage } from './components/Header'
 import { HowItWorksModal } from './components/HowItWorksModal'
 import { PropertyInspector } from './components/PropertyInspector'
 import { ResultsWorkspace } from './components/ResultsWorkspace'
+import type { ClearanceCircle } from './components/SvgSheetViewer'
 import { TopMenuBar } from './components/TopMenuBar'
 import { getDict } from './i18n'
 import {
@@ -40,9 +47,17 @@ import {
   type SavedBlueprintReviewSnapshot,
 } from './state/inputPipeline'
 import { EMPTY_CAD_OVERRIDES, useCadOverrides } from './state/useCadOverrides'
+import {
+  DEFAULT_DRAFTING_AIDS,
+  GRID_STEP_OPTIONS,
+  computeAlignedCoords,
+  getEffectiveDeviceCoord,
+} from './utils/cadGeometry'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
 import type {
+  AlignMode,
   AnchorTarget,
+  ArrayMode,
   AuthSession,
   BenchmarkId,
   BlueprintCrossCheckSnapshot,
@@ -51,10 +66,13 @@ import type {
   CadOverridesState,
   CadSelection,
   CadTool,
+  CustomDeviceDraft,
   CyElecBootstrapConfig,
+  DraftingAids,
   EngineeringFormState,
   ExportedFloorDxf,
   FloorRowSpec,
+  MeasureMode,
   PlanSheet,
   SolvePreviewEnvelope,
   TracedFloorState,
@@ -206,12 +224,31 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [cadDrawer, setCadDrawer] = useState<CadDrawerMode>('none')
   const [showInspector, setShowInspector] = useState<boolean>(false)
   const [selection, setSelection] = useState<CadSelection>({ kind: 'none' })
+  const [rawSelectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([])
   const [activeTool, setActiveTool] = useState<CadTool>('select')
   const [placeDeviceType, setPlaceDeviceType] = useState<string>('socket_twin')
+  const [placeCircuitId, setPlaceCircuitId] = useState<string>('')
+  const [placeHeightMm, setPlaceHeightMm] = useState<string>('')
+  const [rawCopySourceDeviceId, setCopySourceDeviceId] = useState<string | null>(null)
+  const [arrayMode, setArrayMode] = useState<ArrayMode>('linear')
+  const [arrayCount, setArrayCount] = useState<number>(4)
+  const [arrayCols, setArrayCols] = useState<number>(2)
+  const [arrayRows, setArrayRows] = useState<number>(2)
+  const [brushCircuitId, setBrushCircuitId] = useState<string>('')
+  const [switchGroupTag, setSwitchGroupTag] = useState<string>('a')
+  const [measureMode, setMeasureMode] = useState<MeasureMode>('distance')
+  const [clearanceRadiusMm, setClearanceRadiusMm] = useState<number>(3000)
+  const [clearanceCircles, setClearanceCircles] = useState<ClearanceCircle[]>([])
+  const clearanceIdRef = useRef<number>(1)
+  const [draftingAids, setDraftingAids] = useState<DraftingAids>(DEFAULT_DRAFTING_AIDS)
   const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
   const [relocateMode, setRelocateMode] = useState<boolean>(false)
   const [hiddenLayers, setHiddenLayers] = useState<Partial<Record<CadLayerKey, boolean>>>({})
-  const [cursorMm, setCursorMm] = useState<{ xMm: number; yMm: number } | null>(null)
+  const [cursorMm, setCursorMm] = useState<{
+    xMm: number
+    yMm: number
+    snapLabel?: string
+  } | null>(null)
   const [kbQuery, setKbQuery] = useState<string>('')
   const [howToUseOpen, setHowToUseOpen] = useState<boolean>(false)
 
@@ -221,6 +258,25 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   )
 
   const [result, setResult] = useState<SolvePreviewEnvelope | null>(null)
+
+  const liveDeviceIdSet = useMemo(() => {
+    const ids = new Set<string>()
+    for (const d of result?.result.spatial.devices ?? []) ids.add(d.device_id)
+    for (const c of cad.overrides.customDevices) ids.add(c.device_id)
+    return ids
+  }, [cad.overrides.customDevices, result])
+
+  const selectedDeviceIds = useMemo(
+    () =>
+      rawSelectedDeviceIds.length === 0
+        ? rawSelectedDeviceIds
+        : rawSelectedDeviceIds.filter((id) => liveDeviceIdSet.has(id)),
+    [liveDeviceIdSet, rawSelectedDeviceIds],
+  )
+  const copySourceDeviceId =
+    rawCopySourceDeviceId && liveDeviceIdSet.has(rawCopySourceDeviceId)
+      ? rawCopySourceDeviceId
+      : null
   const [hasSolvedUpload, setHasSolvedUpload] = useState<boolean>(false)
   const [status, setStatus] = useState<{ msg: string; tone: '' | 'ok' | 'err' }>({
     msg: '',
@@ -442,7 +498,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.authRequired, session.token])
 
-  // Keyboard shortcuts: Escape cancels active CAD mode / closes modals, Ctrl+Z/Y undo/redo, V/H/A/M/R tools
+  // Keyboard shortcuts: Escape cancels active CAD mode, Ctrl+Z/Y undo/redo,
+  // V/H/A/G/M/C/X/K/L/R tools, F3/F7/F8/F9 drafting aids, Delete, Arrow nudge, [/] array count.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -451,6 +508,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         setAuthModalOpen(false)
         setHowToUseOpen(false)
         setRelocateMode(false)
+        setCopySourceDeviceId(null)
+        setSelectedDeviceIds([])
         setActiveTool('select')
         return
       }
@@ -471,7 +530,98 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
         return
       }
-      if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey && activeTab === 'drawings') {
+      if (isTyping || activeTab !== 'drawings') return
+
+      // AutoCAD standard function keys: F3 OSNAP, F7 Grid, F8 Ortho, F9 Snap
+      if (e.key === 'F3') {
+        e.preventDefault()
+        setDraftingAids((a) => ({ ...a, osnapEnabled: !a.osnapEnabled }))
+        return
+      }
+      if (e.key === 'F7') {
+        e.preventDefault()
+        setDraftingAids((a) => ({ ...a, gridVisible: !a.gridVisible }))
+        return
+      }
+      if (e.key === 'F8') {
+        e.preventDefault()
+        setDraftingAids((a) => ({ ...a, orthoEnabled: !a.orthoEnabled }))
+        return
+      }
+      if (e.key === 'F9') {
+        e.preventDefault()
+        setDraftingAids((a) => ({ ...a, snapEnabled: !a.snapEnabled }))
+        return
+      }
+
+      // Delete / Backspace removes selected device(s) (except polyline Backspace handled in viewer)
+      if (
+        (e.key === 'Delete' || (e.key === 'Backspace' && !(activeTool === 'measure' && measureMode === 'polyline'))) &&
+        !e.ctrlKey &&
+        !e.metaKey
+      ) {
+        const ids =
+          selectedDeviceIds.length > 0
+            ? selectedDeviceIds
+            : selection.kind === 'device'
+              ? [selection.deviceId]
+              : []
+        if (ids.length > 0) {
+          e.preventDefault()
+          if (ids.length === 1) cad.deleteDevice(ids[0])
+          else cad.deleteDevicesBatch(ids)
+          setSelectedDeviceIds([])
+          setSelection({ kind: 'none' })
+        }
+        return
+      }
+
+      // Arrow keys nudge selected device(s) by gridStepMm (or 50 mm; Shift = 5×)
+      if (
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const ids =
+          selectedDeviceIds.length > 0
+            ? selectedDeviceIds
+            : selection.kind === 'device'
+              ? [selection.deviceId]
+              : []
+        if (ids.length > 0 && result) {
+          e.preventDefault()
+          const base = draftingAids.snapEnabled ? draftingAids.gridStepMm : 50
+          const step = e.shiftKey ? base * 5 : base
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+          const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0
+          const moves: Record<string, [number, number]> = {}
+          for (const id of ids) {
+            const c = getEffectiveDeviceCoord(
+              id,
+              result.result.spatial.devices,
+              cad.overrides.customDevices,
+              cad.overrides.movedDevicesMm,
+            )
+            if (c) moves[id] = [Math.round(c.xMm + dx), Math.round(c.yMm + dy)]
+          }
+          if (Object.keys(moves).length > 0) cad.moveDevicesBatch(moves)
+        }
+        return
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (activeTool === 'array' && e.key === '[') {
+          setArrayCount((n) => Math.max(2, n - 1))
+          return
+        }
+        if (activeTool === 'array' && e.key === ']') {
+          setArrayCount((n) => Math.min(12, n + 1))
+          return
+        }
         const k = e.key.toLowerCase()
         if (k === 'v') {
           setRelocateMode(false)
@@ -483,9 +633,26 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           setRelocateMode(false)
           setActiveTool('place')
           setCadDrawer('cad')
+        } else if (k === 'g') {
+          setRelocateMode(false)
+          setActiveTool('array')
+          setCadDrawer('cad')
         } else if (k === 'm') {
           setRelocateMode(false)
           setActiveTool('move')
+        } else if (k === 'c') {
+          setRelocateMode(false)
+          setActiveTool('copy')
+          if (selection.kind === 'device') setCopySourceDeviceId(selection.deviceId)
+        } else if (k === 'x') {
+          setRelocateMode(false)
+          setActiveTool('erase')
+        } else if (k === 'k') {
+          setRelocateMode(false)
+          setActiveTool('circuit_brush')
+        } else if (k === 'l') {
+          setRelocateMode(false)
+          setActiveTool('switch_link')
         } else if (k === 'r') {
           setRelocateMode(false)
           setActiveTool('measure')
@@ -494,7 +661,17 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [activeTab, cad])
+  }, [
+    activeTab,
+    activeTool,
+    cad,
+    draftingAids.gridStepMm,
+    draftingAids.snapEnabled,
+    measureMode,
+    result,
+    selectedDeviceIds,
+    selection,
+  ])
 
   const inspectUploadedPdf = useCallback(
     async (file: File) => {
@@ -1054,6 +1231,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     })
   }
 
+  const parsedPlaceHeightMm = (() => {
+    const n = Number.parseFloat(placeHeightMm)
+    return Number.isFinite(n) && n >= 0 && n <= 6000 ? n : undefined
+  })()
+
   const handlePlaceAt = (xMm: number, yMm: number, roomId: string) => {
     const seq = customDevCounterRef.current++
     const deviceId = `CUST_${placeDeviceType.toUpperCase().slice(0, 6)}_${seq}`
@@ -1064,23 +1246,95 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       device_type: placeDeviceType,
       x_mm: xMm,
       y_mm: yMm,
+      circuit_id: placeCircuitId || undefined,
+      mounting_height_mm: parsedPlaceHeightMm,
     })
+    setSelectedDeviceIds([])
     setSelection({ kind: 'device', deviceId })
     setShowInspector(true)
     setStatus({
       msg: isEl
-        ? `Τοποθετήθηκε ${formatDeviceType(placeDeviceType, true)} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για δρομολόγηση & ενημέρωση BOQ.`
+        ? `Τοποθετήθηκε ${formatDeviceType(placeDeviceType, true)} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για δρομολόγηση & BOQ.`
         : `Placed ${placeDeviceType.replace(/_/g, ' ')} at (${xMm}, ${yMm} mm) — click Apply & Re-Solve to route & update BOQ.`,
       tone: 'ok',
     })
   }
 
+  const handlePlaceArray = (points: Array<{ xMm: number; yMm: number; roomId: string }>) => {
+    if (points.length === 0) return
+    const drafts: CustomDeviceDraft[] = points.map((pt) => {
+      const seq = customDevCounterRef.current++
+      return {
+        device_id: `CUST_${placeDeviceType.toUpperCase().slice(0, 6)}_${seq}`,
+        room_id: pt.roomId,
+        floor: activeFloor !== 'ALL' ? activeFloor : undefined,
+        device_type: placeDeviceType,
+        x_mm: pt.xMm,
+        y_mm: pt.yMm,
+        circuit_id: placeCircuitId || undefined,
+        mounting_height_mm: parsedPlaceHeightMm,
+      }
+    })
+    cad.addCustomDevicesBatch(drafts)
+    const ids = drafts.map((d) => d.device_id)
+    setSelectedDeviceIds(ids)
+    setSelection({ kind: 'device', deviceId: ids[0] })
+    setStatus({
+      msg: isEl
+        ? `Τοποθετήθηκαν ${drafts.length}× ${formatDeviceType(placeDeviceType, true)} σε σειρά/πλέγμα (1 βήμα Ctrl+Z).`
+        : `Stamped ${drafts.length}× ${placeDeviceType.replace(/_/g, ' ')} array (single Ctrl+Z step).`,
+      tone: 'ok',
+    })
+  }
+
+  const handleMoveDeviceTo = (deviceId: string, xMm: number, yMm: number) => {
+    cad.moveDevice(deviceId, [xMm, yMm])
+    setSelection({ kind: 'device', deviceId })
+    setStatus({
+      msg: isEl
+        ? `Μετακινήθηκε το ${deviceId} στη θέση (${xMm}, ${yMm} mm).`
+        : `Moved ${deviceId} to (${xMm}, ${yMm} mm).`,
+      tone: 'ok',
+    })
+  }
+
   const handleMoveAt = (xMm: number, yMm: number) => {
+    const placed = result?.result.spatial.devices ?? []
+    if (selectedDeviceIds.length > 1) {
+      const anchor = getEffectiveDeviceCoord(
+        selectedDeviceIds[0],
+        placed,
+        cad.overrides.customDevices,
+        cad.overrides.movedDevicesMm,
+      )
+      if (!anchor) return
+      const dx = xMm - anchor.xMm
+      const dy = yMm - anchor.yMm
+      const moves: Record<string, [number, number]> = {}
+      for (const id of selectedDeviceIds) {
+        const cur = getEffectiveDeviceCoord(
+          id,
+          placed,
+          cad.overrides.customDevices,
+          cad.overrides.movedDevicesMm,
+        )
+        if (cur) moves[id] = [Math.round(cur.xMm + dx), Math.round(cur.yMm + dy)]
+      }
+      cad.moveDevicesBatch(moves)
+      setActiveTool('select')
+      setStatus({
+        msg: isEl
+          ? `Μετακινήθηκαν ${Object.keys(moves).length} συσκευές (ΔX ${dx}, ΔY ${dy} mm).`
+          : `Moved ${Object.keys(moves).length} devices by (ΔX ${dx}, ΔY ${dy} mm).`,
+        tone: 'ok',
+      })
+      return
+    }
     if (selection.kind !== 'device') {
       setStatus({
         msg: isEl
-          ? 'Επιλέξτε πρώτα μια συσκευή και κατόπιν κάντε κλικ στη νέα θέση στην κάτοψη.'
-          : 'Select a device first, then click on the Floorplan to move it.',
+          ? 'Σύρετε μια συσκευή ή επιλέξτε την πρώτα και κάντε κλικ στη νέα θέση.'
+          : 'Drag any device directly, or click to select one and then click its new location.',
         tone: '',
       })
       return
@@ -1089,9 +1343,297 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setActiveTool('select')
     setStatus({
       msg: isEl
-        ? `Μετακινήθηκε το ${selection.deviceId} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για επαναδρομολόγηση σωληνώσεων.`
+        ? `Μετακινήθηκε το ${selection.deviceId} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για επαναδρομολόγηση.`
         : `Moved ${selection.deviceId} to (${xMm}, ${yMm} mm) — click Apply & Re-Solve to re-route conduits.`,
       tone: 'ok',
+    })
+  }
+
+  const resolveDeviceMeta = (deviceId: string) => {
+    const placed = result?.result.spatial.devices.find((d) => d.device_id === deviceId)
+    if (placed) {
+      return {
+        deviceType: placed.device_type,
+        circuitId: cad.overrides.deviceCircuitOverrides[deviceId] ?? placed.circuit_id ?? undefined,
+        heightMm: placed.mounting_height_mm,
+        label: placed.label,
+        roomId: placed.room_id,
+      }
+    }
+    const cust = cad.overrides.customDevices.find((d) => d.device_id === deviceId)
+    if (cust) {
+      return {
+        deviceType: cust.device_type,
+        circuitId: cad.overrides.deviceCircuitOverrides[deviceId] ?? cust.circuit_id ?? undefined,
+        heightMm: cust.mounting_height_mm,
+        label: cust.label,
+        roomId: cust.room_id,
+      }
+    }
+    return null
+  }
+
+  const handleCopyPickOrStamp = (
+    targetDeviceId: string | null,
+    xMm: number,
+    yMm: number,
+    roomId: string,
+  ) => {
+    if (!copySourceDeviceId) {
+      if (!targetDeviceId) {
+        setStatus({
+          msg: isEl
+            ? 'Κάντε κλικ σε μια υπάρχουσα συσκευή για επιλογή πηγής αντιγραφής.'
+            : 'Click an existing device first to pick it as the copy source.',
+          tone: '',
+        })
+        return
+      }
+      setCopySourceDeviceId(targetDeviceId)
+      setSelection({ kind: 'device', deviceId: targetDeviceId })
+      setStatus({
+        msg: isEl
+          ? `Πηγή αντιγραφής: ${targetDeviceId} — κλικ στην κάτοψη για τοποθέτηση αντιγράφων.`
+          : `Copy source: ${targetDeviceId} — click anywhere on the plan to stamp clones.`,
+        tone: 'ok',
+      })
+      return
+    }
+    const meta = resolveDeviceMeta(copySourceDeviceId)
+    if (!meta) return
+    const seq = customDevCounterRef.current++
+    const newId = `CUST_${meta.deviceType.toUpperCase().slice(0, 6)}_${seq}`
+    cad.addCustomDevice({
+      device_id: newId,
+      room_id: roomId || meta.roomId,
+      floor: activeFloor !== 'ALL' ? activeFloor : undefined,
+      device_type: meta.deviceType,
+      x_mm: xMm,
+      y_mm: yMm,
+      circuit_id: meta.circuitId,
+      mounting_height_mm: meta.heightMm,
+      label: meta.label,
+    })
+    setSelection({ kind: 'device', deviceId: newId })
+    setStatus({
+      msg: isEl
+        ? `Αντιγράφηκε ${formatDeviceType(meta.deviceType, true)} → (${xMm}, ${yMm} mm).`
+        : `Cloned ${meta.deviceType.replace(/_/g, ' ')} to (${xMm}, ${yMm} mm).`,
+      tone: 'ok',
+    })
+  }
+
+  const handleDuplicateDeviceOffset = (deviceId: string, dxMm: number, dyMm: number) => {
+    const meta = resolveDeviceMeta(deviceId)
+    const coord = getEffectiveDeviceCoord(
+      deviceId,
+      result?.result.spatial.devices ?? [],
+      cad.overrides.customDevices,
+      cad.overrides.movedDevicesMm,
+    )
+    if (!meta || !coord) return
+    const seq = customDevCounterRef.current++
+    const newId = `CUST_${meta.deviceType.toUpperCase().slice(0, 6)}_${seq}`
+    const nx = Math.round(coord.xMm + dxMm)
+    const ny = Math.round(coord.yMm + dyMm)
+    cad.addCustomDevice({
+      device_id: newId,
+      room_id: meta.roomId,
+      floor: activeFloor !== 'ALL' ? activeFloor : undefined,
+      device_type: meta.deviceType,
+      x_mm: nx,
+      y_mm: ny,
+      circuit_id: meta.circuitId,
+      mounting_height_mm: meta.heightMm,
+      label: meta.label,
+    })
+    setSelection({ kind: 'device', deviceId: newId })
+    setStatus({
+      msg: isEl
+        ? `Διπλασιάστηκε το ${deviceId} (+${dxMm}, +${dyMm} mm).`
+        : `Duplicated ${deviceId} (+${dxMm}, +${dyMm} mm).`,
+      tone: 'ok',
+    })
+  }
+
+  const handleEraseOrRestoreDevice = (deviceId: string) => {
+    if (cad.overrides.deletedDeviceIds.includes(deviceId)) {
+      cad.restoreDevice(deviceId)
+      setStatus({
+        msg: isEl ? `Επαναφέρθηκε το ${deviceId}.` : `Restored ${deviceId}.`,
+        tone: 'ok',
+      })
+      return
+    }
+    cad.deleteDevice(deviceId)
+    setSelectedDeviceIds((prev) => prev.filter((id) => id !== deviceId))
+    if (selection.kind === 'device' && selection.deviceId === deviceId) {
+      setSelection({ kind: 'none' })
+    }
+    setStatus({
+      msg: isEl
+        ? `Διαγράφηκε το ${deviceId} (κλικ ξανά στο × για επαναφορά ή Ctrl+Z).`
+        : `Marked ${deviceId} deleted (click × again to restore or Ctrl+Z).`,
+      tone: 'ok',
+    })
+  }
+
+  const handleBrushCircuitDevice = (deviceId: string, altPick: boolean) => {
+    const meta = resolveDeviceMeta(deviceId)
+    if (altPick || !brushCircuitId) {
+      if (meta?.circuitId) {
+        setBrushCircuitId(meta.circuitId)
+        setStatus({
+          msg: isEl
+            ? `Επιλέχθηκε κύκλωμα ${meta.circuitId} από ${deviceId} — κλικ σε συσκευές για εκχώρηση.`
+            : `Sampled circuit ${meta.circuitId} from ${deviceId} — click devices to assign.`,
+          tone: 'ok',
+        })
+      } else {
+        setStatus({
+          msg: isEl
+            ? 'Επιλέξτε πρώτα κύκλωμα στόχο από τη γραμμή επιλογών.'
+            : 'Choose a target circuit in the options bar first.',
+          tone: '',
+        })
+      }
+      return
+    }
+    cad.reassignDeviceCircuit(deviceId, brushCircuitId)
+    setStatus({
+      msg: isEl
+        ? `Εκχωρήθηκε το ${deviceId} στο κύκλωμα ${brushCircuitId}.`
+        : `Assigned ${deviceId} → circuit ${brushCircuitId}.`,
+      tone: 'ok',
+    })
+  }
+
+  const handleLinkSwitchDevice = (deviceId: string) => {
+    const tag = switchGroupTag.trim() || 'a'
+    cad.setSwitchGroup(deviceId, tag)
+    setStatus({
+      msg: isEl
+        ? `Συνδέθηκε το ${deviceId} στην ομάδα διακόπτη «${tag}».`
+        : `Linked ${deviceId} to switch group "${tag}".`,
+      tone: 'ok',
+    })
+  }
+
+  const handleNudgeSelected = (dxMm: number, dyMm: number) => {
+    const placed = result?.result.spatial.devices ?? []
+    const ids =
+      selectedDeviceIds.length > 0
+        ? selectedDeviceIds
+        : selection.kind === 'device'
+          ? [selection.deviceId]
+          : []
+    const moves: Record<string, [number, number]> = {}
+    for (const id of ids) {
+      const c = getEffectiveDeviceCoord(id, placed, cad.overrides.customDevices, cad.overrides.movedDevicesMm)
+      if (c) moves[id] = [Math.round(c.xMm + dxMm), Math.round(c.yMm + dyMm)]
+    }
+    if (Object.keys(moves).length > 0) {
+      cad.moveDevicesBatch(moves)
+      setStatus({
+        msg: isEl
+          ? `Μετατοπίστηκαν ${Object.keys(moves).length} συσκευή(ές) κατά (ΔX ${dxMm}, ΔY ${dyMm} mm).`
+          : `Nudged ${Object.keys(moves).length} device(s) by (ΔX ${dxMm}, ΔY ${dyMm} mm).`,
+        tone: 'ok',
+      })
+    }
+  }
+
+  const handleAlignSelected = (mode: AlignMode) => {
+    if (selectedDeviceIds.length < 2) return
+    const placed = result?.result.spatial.devices ?? []
+    const items = selectedDeviceIds
+      .map((id) => {
+        const c = getEffectiveDeviceCoord(id, placed, cad.overrides.customDevices, cad.overrides.movedDevicesMm)
+        return c ? { deviceId: id, xMm: c.xMm, yMm: c.yMm } : null
+      })
+      .filter((x): x is { deviceId: string; xMm: number; yMm: number } => x !== null)
+    const moves = computeAlignedCoords(items, mode)
+    if (Object.keys(moves).length > 0) {
+      cad.moveDevicesBatch(moves)
+      setStatus({
+        msg: isEl
+          ? `Ευθυγραμμίστηκαν ${Object.keys(moves).length} συσκευές (1 βήμα Ctrl+Z).`
+          : `Aligned ${Object.keys(moves).length} devices (single Ctrl+Z step).`,
+        tone: 'ok',
+      })
+    }
+  }
+
+  const handleToggleMultiSelect = (deviceId: string) => {
+    setSelectedDeviceIds((prev) => {
+      const seed =
+        prev.length === 0 && selection.kind === 'device' && selection.deviceId !== deviceId
+          ? [selection.deviceId]
+          : prev
+      const next = seed.includes(deviceId)
+        ? seed.filter((id) => id !== deviceId)
+        : [...seed, deviceId]
+      if (next.length === 1) setSelection({ kind: 'device', deviceId: next[0] })
+      else if (next.length === 0) setSelection({ kind: 'none' })
+      return next
+    })
+  }
+
+  const handleSelectSameType = (deviceType: string) => {
+    const delSet = new Set(cad.overrides.deletedDeviceIds)
+    const hits = [
+      ...(result?.result.spatial.devices ?? [])
+        .filter((d) => !delSet.has(d.device_id) && d.device_type === deviceType)
+        .map((d) => d.device_id),
+      ...cad.overrides.customDevices
+        .filter((d) => d.device_type === deviceType)
+        .map((d) => d.device_id),
+    ]
+    setSelectedDeviceIds(hits)
+    if (hits.length > 0) setSelection({ kind: 'device', deviceId: hits[0] })
+    setStatus({
+      msg: isEl
+        ? `Επιλέχθηκαν ${hits.length}× ${formatDeviceType(deviceType, true)}.`
+        : `Selected ${hits.length}× ${deviceType.replace(/_/g, ' ')}.`,
+      tone: 'ok',
+    })
+  }
+
+  const handleSelectSameCircuit = (circuitId: string) => {
+    const delSet = new Set(cad.overrides.deletedDeviceIds)
+    const hits = [
+      ...(result?.result.spatial.devices ?? [])
+        .filter(
+          (d) =>
+            !delSet.has(d.device_id) &&
+            (cad.overrides.deviceCircuitOverrides[d.device_id] ?? d.circuit_id) === circuitId,
+        )
+        .map((d) => d.device_id),
+      ...cad.overrides.customDevices
+        .filter((d) => (cad.overrides.deviceCircuitOverrides[d.device_id] ?? d.circuit_id) === circuitId)
+        .map((d) => d.device_id),
+    ]
+    setSelectedDeviceIds(hits)
+    if (hits.length > 0) setSelection({ kind: 'device', deviceId: hits[0] })
+    setStatus({
+      msg: isEl
+        ? `Επιλέχθηκαν ${hits.length} συσκευές στο κύκλωμα ${circuitId}.`
+        : `Selected ${hits.length} devices on circuit ${circuitId}.`,
+      tone: 'ok',
+    })
+  }
+
+  const handleToggleDraftingAid = (
+    key: 'gridVisible' | 'snapEnabled' | 'orthoEnabled' | 'osnapEnabled' | 'crosshairEnabled',
+  ) => {
+    setDraftingAids((a) => ({ ...a, [key]: !a[key] }))
+  }
+
+  const handleCycleGridStep = () => {
+    setDraftingAids((a) => {
+      const idx = GRID_STEP_OPTIONS.indexOf(a.gridStepMm)
+      const next = GRID_STEP_OPTIONS[(idx + 1) % GRID_STEP_OPTIONS.length]
+      return { ...a, snapEnabled: true, gridStepMm: next }
     })
   }
 
@@ -1173,10 +1715,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleCancelCadMode = () => {
     setRelocateMode(false)
+    setCopySourceDeviceId(null)
+    setSelectedDeviceIds([])
     setActiveTool('select')
   }
 
   const handleSelectEntity = (sel: CadSelection) => {
+    setSelectedDeviceIds([])
     setSelection(sel)
     if (sel.kind !== 'none') setShowInspector(true)
     if (result?.floor_sheets && activeFloor !== 'ALL') {
@@ -1328,6 +1873,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         pendingCount={unappliedPendingCount}
         isDownloading={isDownloading}
         downloadDisabled={downloadDisabled}
+        draftingAids={draftingAids}
+        onToggleDraftingAid={handleToggleDraftingAid}
         onTriggerUpload={handleTriggerFilePicker}
         onSelectDemo={handleSelectDemo}
         onClearUpload={handleClearFiles}
@@ -1343,6 +1890,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         onSelectTool={(tool) => {
           setActiveTab('drawings')
           setRelocateMode(false)
+          if (tool === 'copy' && selection.kind === 'device') {
+            setCopySourceDeviceId(selection.deviceId)
+          }
           setActiveTool(tool)
         }}
         onStartRelocate={handleStartRelocate}
@@ -1431,25 +1981,96 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           canUndo={cad.canUndo}
           canRedo={cad.canRedo}
           selection={selection}
+          selectedDeviceIds={selectedDeviceIds}
           activeTool={activeTool}
           placeDeviceType={placeDeviceType}
+          placeCircuitId={placeCircuitId}
+          placeHeightMm={placeHeightMm}
+          copySourceDeviceId={copySourceDeviceId}
+          arrayMode={arrayMode}
+          arrayCount={arrayCount}
+          arrayCols={arrayCols}
+          arrayRows={arrayRows}
+          brushCircuitId={brushCircuitId}
+          switchGroupTag={switchGroupTag}
+          measureMode={measureMode}
+          clearanceRadiusMm={clearanceRadiusMm}
+          clearanceCircles={clearanceCircles}
+          draftingAids={draftingAids}
           anchorTarget={anchorTarget}
           relocateMode={relocateMode}
           hiddenLayers={hiddenLayers}
           isDownloading={isDownloading}
           onSelect={handleSelectEntity}
-          onToolChange={setActiveTool}
+          onToggleMultiSelect={handleToggleMultiSelect}
+          onMarqueeSelect={(ids) => {
+            setSelectedDeviceIds(ids)
+            if (ids.length === 1) setSelection({ kind: 'device', deviceId: ids[0] })
+            else if (ids.length > 1) {
+              setSelection({ kind: 'device', deviceId: ids[0] })
+              setStatus({
+                msg: isEl
+                  ? `Επιλέχθηκαν ${ids.length} συσκευές με πλαίσιο — χρησιμοποιήστε Ευθυγράμμιση / Κατανομή / Διαγραφή.`
+                  : `Box-selected ${ids.length} devices — use Align, Distribute, Batch Circuit, Move, or Delete.`,
+                tone: 'ok',
+              })
+            }
+          }}
+          onSelectSameType={handleSelectSameType}
+          onSelectSameCircuit={handleSelectSameCircuit}
+          onClearMultiSelect={() => setSelectedDeviceIds([])}
+          onToolChange={(tool) => {
+            if (tool === 'copy' && selection.kind === 'device' && !copySourceDeviceId) {
+              setCopySourceDeviceId(selection.deviceId)
+            }
+            setActiveTool(tool)
+          }}
+          onPlaceCircuitChange={setPlaceCircuitId}
+          onPlaceHeightChange={setPlaceHeightMm}
+          onArrayModeChange={setArrayMode}
+          onArrayCountChange={setArrayCount}
+          onArrayColsChange={setArrayCols}
+          onArrayRowsChange={setArrayRows}
+          onBrushCircuitChange={setBrushCircuitId}
+          onSwitchGroupChange={setSwitchGroupTag}
+          onMeasureModeChange={setMeasureMode}
+          onClearanceRadiusChange={setClearanceRadiusMm}
+          onAddClearanceCircle={(xMm, yMm) =>
+            setClearanceCircles((prev) => [
+              ...prev,
+              { id: clearanceIdRef.current++, xMm, yMm, radiusMm: clearanceRadiusMm },
+            ])
+          }
+          onClearClearanceCircles={() => setClearanceCircles([])}
+          onClearCopySource={() => setCopySourceDeviceId(null)}
+          onSetCopySource={(devId) => {
+            setCopySourceDeviceId(devId)
+            setSelection({ kind: 'device', deviceId: devId })
+            setStatus({
+              msg: isEl
+                ? `Πηγή αντιγραφής: ${devId} — κλικ στην κάτοψη για τοποθέτηση αντιγράφων.`
+                : `Copy source: ${devId} — click anywhere on the plan to stamp clones.`,
+              tone: 'ok',
+            })
+          }}
           onAnchorTargetChange={setAnchorTarget}
           onToggleRelocateMode={(next) =>
             setRelocateMode((cur) => (typeof next === 'boolean' ? next : !cur))
           }
           onCancelCadMode={handleCancelCadMode}
           onToggleLayer={handleToggleLayer}
+          onApplyLayerPreset={(presetHidden) => setHiddenLayers(presetHidden)}
           onResetLayers={() => setHiddenLayers({})}
           onSelectPlaceSymbol={(deviceType) => {
             setRelocateMode(false)
             setPlaceDeviceType(deviceType)
-            setActiveTool('place')
+            setActiveTool((cur) => (cur === 'array' ? 'array' : 'place'))
+            setActiveTab('drawings')
+          }}
+          onStartArrayWithSymbol={(deviceType) => {
+            setRelocateMode(false)
+            setPlaceDeviceType(deviceType)
+            setActiveTool('array')
             setActiveTab('drawings')
           }}
           onStartRelocateAnchor={handleStartRelocate}
@@ -1459,7 +2080,44 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onUndo={cad.undo}
           onRedo={cad.redo}
           onPlaceAt={handlePlaceAt}
+          onPlaceArray={handlePlaceArray}
           onMoveAt={handleMoveAt}
+          onMoveDeviceTo={handleMoveDeviceTo}
+          onCopyPickOrStamp={handleCopyPickOrStamp}
+          onDuplicateDeviceOffset={handleDuplicateDeviceOffset}
+          onEraseOrRestoreDevice={handleEraseOrRestoreDevice}
+          onRestoreDevice={(id) => {
+            cad.restoreDevice(id)
+            setStatus({
+              msg: isEl ? `Επαναφέρθηκε το ${id}.` : `Restored ${id}.`,
+              tone: 'ok',
+            })
+          }}
+          onBrushCircuitDevice={handleBrushCircuitDevice}
+          onLinkSwitchDevice={handleLinkSwitchDevice}
+          onNudgeSelected={handleNudgeSelected}
+          onAlignSelected={handleAlignSelected}
+          onBatchAssignCircuit={(cid) => {
+            if (selectedDeviceIds.length === 0) return
+            cad.reassignDevicesCircuitBatch(selectedDeviceIds, cid)
+            setStatus({
+              msg: isEl
+                ? `Εκχωρήθηκαν ${selectedDeviceIds.length} συσκευές στο κύκλωμα ${cid}.`
+                : `Assigned ${selectedDeviceIds.length} devices → circuit ${cid}.`,
+              tone: 'ok',
+            })
+          }}
+          onBatchDeleteSelected={() => {
+            if (selectedDeviceIds.length === 0) return
+            const n = selectedDeviceIds.length
+            cad.deleteDevicesBatch(selectedDeviceIds)
+            setSelectedDeviceIds([])
+            setSelection({ kind: 'none' })
+            setStatus({
+              msg: isEl ? `Διαγράφηκαν ${n} συσκευές (Ctrl+Z αναίρεση).` : `Deleted ${n} devices (Ctrl+Z to undo).`,
+              tone: 'ok',
+            })
+          }}
           onRelocateAnchor={handleRelocateAnchor}
           onCursorMm={setCursorMm}
           onFilesSelected={(files) => void handleFilesSelected(files)}
@@ -1603,9 +2261,89 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           {status.msg || `v${config.version} · ${dict.metaStandard}`}
         </div>
         <div className="sb-right">
+          {activeTab === 'drawings' && (
+            <div
+              className="sb-aids-group"
+              role="group"
+              aria-label={isEl ? 'Βοηθήματα σχεδίασης CAD' : 'CAD precision drafting aids'}
+            >
+              <button
+                type="button"
+                id="btnAidGrid"
+                className={`sb-aid-btn${draftingAids.gridVisible ? ' is-on' : ''}`}
+                aria-pressed={draftingAids.gridVisible}
+                title={isEl ? 'Εμφάνιση μετρικού πλέγματος (F7)' : 'Toggle metric grid overlay (F7)'}
+                onClick={() => handleToggleDraftingAid('gridVisible')}
+              >
+                <IconGridDots size={11} />
+                <span>GRID</span>
+              </button>
+              <button
+                type="button"
+                id="btnAidSnap"
+                className={`sb-aid-btn${draftingAids.snapEnabled ? ' is-on' : ''}`}
+                aria-pressed={draftingAids.snapEnabled}
+                title={isEl ? 'Έλξη σε πλέγμα (F9)' : 'Toggle grid snap (F9)'}
+                onClick={() => handleToggleDraftingAid('snapEnabled')}
+              >
+                <span>SNAP</span>
+              </button>
+              <button
+                type="button"
+                id="btnAidGridStep"
+                className="sb-aid-btn is-step"
+                title={
+                  isEl
+                    ? 'Αλλαγή βήματος πλέγματος (50 / 100 / 250 / 500 mm)'
+                    : 'Cycle grid snap step (50 / 100 / 250 / 500 mm)'
+                }
+                onClick={handleCycleGridStep}
+              >
+                {draftingAids.gridStepMm}mm
+              </button>
+              <button
+                type="button"
+                id="btnAidOrtho"
+                className={`sb-aid-btn${draftingAids.orthoEnabled ? ' is-on' : ''}`}
+                aria-pressed={draftingAids.orthoEnabled}
+                title={isEl ? 'Ορθογώνιο κλείδωμα 0°/90° (F8 ή Shift)' : 'Toggle 0°/90° Ortho lock (F8 or hold Shift)'}
+                onClick={() => handleToggleDraftingAid('orthoEnabled')}
+              >
+                <IconOrthoAngle size={11} />
+                <span>ORTHO</span>
+              </button>
+              <button
+                type="button"
+                id="btnAidOsnap"
+                className={`sb-aid-btn${draftingAids.osnapEnabled ? ' is-on' : ''}`}
+                aria-pressed={draftingAids.osnapEnabled}
+                title={
+                  isEl
+                    ? 'OSNAP: άκρα, μέσα & ακμές τοίχων + ευθυγράμμιση συσκευών (F3)'
+                    : 'Toggle OSNAP: wall endpoints, midpoints, edges & device alignment (F3)'
+                }
+                onClick={() => handleToggleDraftingAid('osnapEnabled')}
+              >
+                <IconSnapMagnet size={11} />
+                <span>OSNAP</span>
+              </button>
+              <button
+                type="button"
+                id="btnAidCrosshair"
+                className={`sb-aid-btn${draftingAids.crosshairEnabled ? ' is-on' : ''}`}
+                aria-pressed={draftingAids.crosshairEnabled}
+                title={isEl ? 'Νηματόσταυρος πλήρους οθόνης' : 'Toggle full-viewport CAD crosshair'}
+                onClick={() => handleToggleDraftingAid('crosshairEnabled')}
+              >
+                <IconCrosshair size={11} />
+                <span>XHAIR</span>
+              </button>
+            </div>
+          )}
           {cursorMm && (
             <span className="sb-pill mono" id="cursorCoordsReadout">
               X: {cursorMm.xMm} mm · Y: {cursorMm.yMm} mm
+              {cursorMm.snapLabel && <span className="sb-snap-tag">{cursorMm.snapLabel}</span>}
             </span>
           )}
           <span className="sb-pill">

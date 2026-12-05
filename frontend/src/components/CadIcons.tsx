@@ -543,3 +543,188 @@ export function IconExternal(props: CadIconProps) {
     </SvgBase>
   )
 }
+
+/** Linear / grid symbol array */
+export function IconArrayGrid(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <circle cx="4" cy="4" r="1.6" />
+      <circle cx="8" cy="4" r="1.6" />
+      <circle cx="12" cy="4" r="1.6" />
+      <circle cx="4" cy="12" r="1.6" />
+      <circle cx="8" cy="12" r="1.6" />
+      <circle cx="12" cy="12" r="1.6" />
+      <path d="M4 7.25v1.5M8 7.25v1.5M12 7.25v1.5" strokeDasharray="1.5 1.5" />
+    </SvgBase>
+  )
+}
+
+/** Copy / clone device */
+export function IconCopyClone(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <rect x="5.5" y="5.5" width="8.25" height="8.25" rx="0.9" />
+      <path d="M10.5 5.5V3a.75.75 0 0 0-.75-.75H3a.75.75 0 0 0-.75.75v6.75a.75.75 0 0 0 .75.75h2.5" />
+    </SvgBase>
+  )
+}
+
+/** Erase / delete device */
+export function IconEraser(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M2.5 13.5h11" />
+      <path d="M6.2 13.5l7-7a1.1 1.1 0 0 0 0-1.6L10.6 2.3a1.1 1.1 0 0 0-1.6 0l-6.6 6.6a1.1 1.1 0 0 0 0 1.6l2.8 3z" />
+      <path d="M6.4 5.9l4.2 4.2" />
+    </SvgBase>
+  )
+}
+
+/** Assign circuit painter / brush */
+export function IconCircuitBrush(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M2.5 11.5c2-4 5.5-7 11-7" />
+      <circle cx="3.2" cy="12" r="1.5" />
+      <path d="M11.75 2.5L9.5 6.25h2l-.75 3 2.75-3.75h-2l.25-3z" />
+    </SvgBase>
+  )
+}
+
+/** Switch-to-luminaire link arc */
+export function IconSwitchLink(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <circle cx="3.5" cy="11.75" r="1.75" />
+      <path d="M4.75 10.5l2-2" />
+      <path d="M5.25 10.25Q7.5 3 12 4.25" strokeDasharray="1.8 1.4" />
+      <circle cx="12.25" cy="4.75" r="2.1" />
+      <path d="M10.9 3.4l2.7 2.7M13.6 3.4l-2.7 2.7" />
+    </SvgBase>
+  )
+}
+
+/** Align horizontally (same Y row) */
+export function IconAlignH(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M1.75 8h12.5" strokeDasharray="2 1.4" />
+      <rect x="3" y="4.5" width="3.5" height="7" rx="0.6" />
+      <rect x="9.5" y="5.5" width="3.5" height="5" rx="0.6" />
+    </SvgBase>
+  )
+}
+
+/** Align vertically (same X column) */
+export function IconAlignV(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M8 1.75v12.5" strokeDasharray="2 1.4" />
+      <rect x="4.5" y="3" width="7" height="3.5" rx="0.6" />
+      <rect x="5.5" y="9.5" width="5" height="3.5" rx="0.6" />
+    </SvgBase>
+  )
+}
+
+/** Distribute evenly horizontally */
+export function IconDistributeH(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M2.5 2.5v11M13.5 2.5v11" />
+      <rect x="6.25" y="4.5" width="3.5" height="7" rx="0.6" />
+    </SvgBase>
+  )
+}
+
+/** Distribute evenly vertically */
+export function IconDistributeV(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M2.5 2.5h11M2.5 13.5h11" />
+      <rect x="4.5" y="6.25" width="7" height="3.5" rx="0.6" />
+    </SvgBase>
+  )
+}
+
+/** Polyline cable route measure */
+export function IconPolyline(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M2.75 12.25L6.5 5.25L10.25 9.75L13.25 3.75" />
+      <circle cx="2.75" cy="12.25" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="6.5" cy="5.25" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="10.25" cy="9.75" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="13.25" cy="3.75" r="1.2" fill="currentColor" stroke="none" />
+    </SvgBase>
+  )
+}
+
+/** Dashed wet-zone clearance circle */
+export function IconClearanceRing(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <circle cx="8" cy="8" r="5.75" strokeDasharray="2.2 1.6" />
+      <path d="M8 8l4-4" />
+      <circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" />
+    </SvgBase>
+  )
+}
+
+/** AutoCAD OSNAP corner snap glyph */
+export function IconSnapMagnet(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <rect x="2.5" y="2.5" width="5" height="5" />
+      <path d="M5 7.5v6h8.5" />
+    </SvgBase>
+  )
+}
+
+/** Metric drafting grid */
+export function IconGridDots(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <path d="M2 5.5h12M2 10.5h12M5.5 2v12M10.5 2v12" />
+    </SvgBase>
+  )
+}
+
+/** Ortho 90-degree lock */
+export function IconOrthoAngle(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <path d="M3 2.5v10.5h10.5" />
+      <path d="M3 8.5h4.5v4.5" />
+    </SvgBase>
+  )
+}
+
+/** CAD Crosshair reticle */
+export function IconCrosshair(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <path d="M8 1.5v13M1.5 8h13" />
+      <circle cx="8" cy="8" r="2.25" />
+    </SvgBase>
+  )
+}
+
+/** Compact search lens */
+export function IconSearch(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="M10.4 10.4L14 14" />
+    </SvgBase>
+  )
+}
+
+/** Restore / undo single delete */
+export function IconRestore(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M3.5 7.5A4.75 4.75 0 1 1 5 11.5" />
+      <path d="M2.25 4.75L3.5 7.75l3-1.25" />
+    </SvgBase>
+  )
+}

@@ -3,15 +3,10 @@ import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import { sanitizeHtmlMarkup } from '../utils/sanitize'
 import {
-  IconCursorSelect,
-  IconHandPan,
   IconLayers,
   IconModelTree,
-  IconMoveAxes,
   IconPrinter,
-  IconRuler,
   IconSplitView,
-  IconStampAdd,
   IconUpload,
 } from './CadIcons'
 import {
@@ -27,7 +22,9 @@ import {
 } from '../i18n/labels'
 import type { InputStage } from '../state/inputPipeline'
 import type {
+  AlignMode,
   AnchorTarget,
+  ArrayMode,
   AuthSession,
   BenchmarkId,
   BlueprintCrossCheckSnapshot,
@@ -40,13 +37,17 @@ import type {
   CustomCircuitDraft,
   CustomSubBoardDraft,
   CyElecBootstrapConfig,
+  DraftingAids,
   EngineeringFormState,
   FloorRowSpec,
+  MeasureMode,
   PlanSheet,
   SolvePreviewEnvelope,
   VectorPagePick,
   WorkbenchTabId,
 } from '../types/cyelec'
+import { CadContextMenu, type CadContextMenuTarget } from './CadContextMenu'
+import { CadContextOptionsBar, CadToolStrip } from './CadDraftingBars'
 import type { WorkflowStage } from './Header'
 import { KnowledgeDrawerPanel } from './KnowledgeDrawerPanel'
 import { LayersPalettePanel } from './LayersPalettePanel'
@@ -54,7 +55,7 @@ import { ModelTreePanel } from './ModelTreePanel'
 import { ProjectSetupStudio } from './ProjectSetupStudio'
 import { RichTooltip } from './RichTooltip'
 import { BuildingSystemsPage, EacFormBrandingPage, SupplyStandardsPage } from './SettingsPages'
-import { SvgSheetViewer } from './SvgSheetViewer'
+import { type ClearanceCircle, SvgSheetViewer } from './SvgSheetViewer'
 import { WorkspacePanel } from './WorkspacePanel'
 
 interface ResultsWorkspaceProps {
@@ -89,20 +90,55 @@ interface ResultsWorkspaceProps {
   canUndo: boolean
   canRedo: boolean
   selection: CadSelection
+  selectedDeviceIds?: string[]
   activeTool: CadTool
   placeDeviceType: string
+  placeCircuitId?: string
+  placeHeightMm?: string
+  copySourceDeviceId?: string | null
+  arrayMode?: ArrayMode
+  arrayCount?: number
+  arrayCols?: number
+  arrayRows?: number
+  brushCircuitId?: string
+  switchGroupTag?: string
+  measureMode?: MeasureMode
+  clearanceRadiusMm?: number
+  clearanceCircles?: ClearanceCircle[]
+  draftingAids?: DraftingAids
   anchorTarget: AnchorTarget
   relocateMode: boolean
   hiddenLayers: Partial<Record<CadLayerKey, boolean>>
   isDownloading: boolean
   onSelect: (sel: CadSelection) => void
+  onToggleMultiSelect?: (deviceId: string) => void
+  onMarqueeSelect?: (deviceIds: string[]) => void
+  onSelectSameType?: (deviceType: string) => void
+  onSelectSameCircuit?: (circuitId: string) => void
+  onClearMultiSelect?: () => void
   onToolChange: (tool: CadTool) => void
+  onPlaceCircuitChange?: (cid: string) => void
+  onPlaceHeightChange?: (h: string) => void
+  onArrayModeChange?: (m: ArrayMode) => void
+  onArrayCountChange?: (n: number) => void
+  onArrayColsChange?: (n: number) => void
+  onArrayRowsChange?: (n: number) => void
+  onBrushCircuitChange?: (cid: string) => void
+  onSwitchGroupChange?: (tag: string) => void
+  onMeasureModeChange?: (m: MeasureMode) => void
+  onClearanceRadiusChange?: (rMm: number) => void
+  onAddClearanceCircle?: (xMm: number, yMm: number) => void
+  onClearClearanceCircles?: () => void
+  onClearCopySource?: () => void
+  onSetCopySource?: (deviceId: string) => void
   onAnchorTargetChange: (anchor: AnchorTarget) => void
   onToggleRelocateMode: (next?: boolean) => void
   onCancelCadMode: () => void
   onToggleLayer: (key: CadLayerKey) => void
+  onApplyLayerPreset?: (hidden: Partial<Record<CadLayerKey, boolean>>) => void
   onResetLayers: () => void
   onSelectPlaceSymbol: (deviceType: string) => void
+  onStartArrayWithSymbol?: (deviceType: string) => void
   onStartRelocateAnchor: (anchor: AnchorTarget) => void
   onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
   onAddCustomSubBoard?: (sb: CustomSubBoardDraft) => void
@@ -114,9 +150,21 @@ interface ResultsWorkspaceProps {
   onUndo: () => void
   onRedo: () => void
   onPlaceAt: (xMm: number, yMm: number, roomId: string) => void
+  onPlaceArray?: (points: Array<{ xMm: number; yMm: number; roomId: string }>) => void
   onMoveAt: (xMm: number, yMm: number) => void
+  onMoveDeviceTo?: (deviceId: string, xMm: number, yMm: number) => void
+  onCopyPickOrStamp?: (targetDeviceId: string | null, xMm: number, yMm: number, roomId: string) => void
+  onDuplicateDeviceOffset?: (deviceId: string, dxMm: number, dyMm: number) => void
+  onEraseOrRestoreDevice?: (deviceId: string) => void
+  onRestoreDevice?: (deviceId: string) => void
+  onBrushCircuitDevice?: (deviceId: string, altPick: boolean) => void
+  onLinkSwitchDevice?: (deviceId: string) => void
+  onNudgeSelected?: (dxMm: number, dyMm: number) => void
+  onAlignSelected?: (mode: AlignMode) => void
+  onBatchAssignCircuit?: (cid: string) => void
+  onBatchDeleteSelected?: () => void
   onRelocateAnchor: (anchor: AnchorTarget, xMm: number, yMm: number) => void
-  onCursorMm: (coords: { xMm: number; yMm: number } | null) => void
+  onCursorMm: (coords: { xMm: number; yMm: number; snapLabel?: string } | null) => void
   onFilesSelected: (files: File[]) => void
   onClearFiles: () => void
   onFloorRowChange: (idx: number, patch: Partial<FloorRowSpec>) => void
@@ -189,20 +237,55 @@ export function ResultsWorkspace({
   canUndo,
   canRedo,
   selection,
+  selectedDeviceIds = [],
   activeTool,
   placeDeviceType,
+  placeCircuitId = '',
+  placeHeightMm = '',
+  copySourceDeviceId = null,
+  arrayMode = 'linear',
+  arrayCount = 4,
+  arrayCols = 2,
+  arrayRows = 2,
+  brushCircuitId = '',
+  switchGroupTag = 'a',
+  measureMode = 'distance',
+  clearanceRadiusMm = 3000,
+  clearanceCircles = [],
+  draftingAids,
   anchorTarget,
   relocateMode,
   hiddenLayers,
   isDownloading,
   onSelect,
+  onToggleMultiSelect,
+  onMarqueeSelect,
+  onSelectSameType,
+  onSelectSameCircuit,
+  onClearMultiSelect,
   onToolChange,
+  onPlaceCircuitChange,
+  onPlaceHeightChange,
+  onArrayModeChange,
+  onArrayCountChange,
+  onArrayColsChange,
+  onArrayRowsChange,
+  onBrushCircuitChange,
+  onSwitchGroupChange,
+  onMeasureModeChange,
+  onClearanceRadiusChange,
+  onAddClearanceCircle,
+  onClearClearanceCircles,
+  onClearCopySource,
+  onSetCopySource,
   onAnchorTargetChange,
   onToggleRelocateMode,
   onCancelCadMode,
   onToggleLayer,
+  onApplyLayerPreset,
   onResetLayers,
   onSelectPlaceSymbol,
+  onStartArrayWithSymbol,
   onStartRelocateAnchor,
   onPatchCircuit,
   onAddCustomSubBoard,
@@ -214,7 +297,19 @@ export function ResultsWorkspace({
   onUndo,
   onRedo,
   onPlaceAt,
+  onPlaceArray,
   onMoveAt,
+  onMoveDeviceTo,
+  onCopyPickOrStamp,
+  onDuplicateDeviceOffset,
+  onEraseOrRestoreDevice,
+  onRestoreDevice,
+  onBrushCircuitDevice,
+  onLinkSwitchDevice,
+  onNudgeSelected,
+  onAlignSelected,
+  onBatchAssignCircuit,
+  onBatchDeleteSelected,
   onRelocateAnchor,
   onCursorMm,
   onFilesSelected,
@@ -238,6 +333,7 @@ export function ResultsWorkspace({
   onStatus,
 }: ResultsWorkspaceProps) {
   const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
+  const [ctxMenuTarget, setCtxMenuTarget] = useState<CadContextMenuTarget | null>(null)
   const [selectedSldBoard, setSelectedSldBoard] = useState<string>('ALL')
   const [compareSource, setCompareSource] = useState<boolean>(false)
   const [compareFloorIdx, setCompareFloorIdx] = useState<number>(0)
@@ -522,28 +618,80 @@ export function ResultsWorkspace({
     if (activeTool === 'place') {
       const symLabel = formatDeviceType(placeDeviceType, isEl)
       return isEl
-        ? `Προσθήκη [${symLabel}] — κάντε κλικ στην κάτοψη για τοποθέτηση`
-        : `Placing [${symLabel}] — click anywhere on the floorplan`
+        ? `Προσθήκη [${symLabel}] — κλικ στην κάτοψη (OSNAP ενεργό)`
+        : `Placing [${symLabel}] — click on floorplan to stamp`
+    }
+    if (activeTool === 'array') {
+      const symLabel = formatDeviceType(placeDeviceType, isEl)
+      const countTxt = arrayMode === 'grid' ? `${arrayCols}×${arrayRows}` : `${arrayCount}×`
+      return isEl
+        ? `Σειρά [${countTxt} ${symLabel}] — κλικ 1ο & 2ο σημείο`
+        : `Array [${countTxt} ${symLabel}] — click start & end points`
     }
     if (activeTool === 'move') {
+      if (selectedDeviceIds.length > 1) {
+        return isEl
+          ? `Μετακίνηση ${selectedDeviceIds.length} συσκευών — κλικ νέας θέσης αναφοράς`
+          : `Moving ${selectedDeviceIds.length} selected devices — click destination`
+      }
       if (selection.kind === 'device') {
         return isEl
-          ? `Μετακίνηση ${selection.deviceId} — κάντε κλικ στη νέα θέση στην κάτοψη`
-          : `Moving ${selection.deviceId} — click its new location on the floorplan`
+          ? `Μετακίνηση ${selection.deviceId} — σύρετε ή κάντε κλικ στη νέα θέση`
+          : `Moving ${selection.deviceId} — drag or click new location`
       }
       return isEl
-        ? 'Λειτουργία Μετακίνησης — κάντε πρώτα κλικ σε μια συσκευή στην κάτοψη'
-        : 'Move Tool — click any device on the floorplan first to pick it up'
+        ? 'Μετακίνηση — σύρετε οποιαδήποτε συσκευή ή κάντε κλικ για επιλογή'
+        : 'Move Tool — drag any device directly or click to pick up'
+    }
+    if (activeTool === 'copy') {
+      if (copySourceDeviceId) {
+        return isEl
+          ? `Αντιγραφή [${copySourceDeviceId}] — κλικ για τοποθέτηση αντιγράφων`
+          : `Copying [${copySourceDeviceId}] — click repeatedly to stamp clones`
+      }
+      return isEl
+        ? 'Αντιγραφή (CO) — κάντε κλικ σε συσκευή για επιλογή πηγής'
+        : 'Copy Tool (CO) — click an existing device to pick source'
+    }
+    if (activeTool === 'erase') {
+      return isEl
+        ? 'Διαγραφή — κλικ σε συσκευή για αφαίρεση (ή σε × για επαναφορά)'
+        : 'Erase Tool — click device to delete (click × marker to restore)'
+    }
+    if (activeTool === 'circuit_brush') {
+      return brushCircuitId
+        ? isEl
+          ? `Πινέλο Κυκλώματος [${brushCircuitId}] — κλικ σε συσκευές για εκχώρηση`
+          : `Circuit Brush [${brushCircuitId}] — click devices to assign`
+        : isEl
+          ? 'Πινέλο Κυκλώματος — επιλέξτε κύκλωμα ή Alt+κλικ σε συσκευή'
+          : 'Circuit Brush — pick a circuit above or Alt+click a device'
+    }
+    if (activeTool === 'switch_link') {
+      return isEl
+        ? `Ομάδα Διακόπτη [${switchGroupTag}] — κλικ σε διακόπτη & φωτιστικά`
+        : `Switch Group [${switchGroupTag}] — click switch & luminaires to link`
     }
     if (activeTool === 'measure') {
+      if (measureMode === 'polyline') {
+        return isEl
+          ? 'Όδευση καλωδίου — κλικ κορυφές (διπλό κλικ / Enter για τέλος)'
+          : 'Cable Run — click vertices (double-click or Enter to finish)'
+      }
+      if (measureMode === 'clearance') {
+        const rm = (clearanceRadiusMm / 1000).toFixed(1)
+        return isEl
+          ? `Κύκλος ζώνης ${rm} m — κλικ στην κάτοψη για έλεγχο απόστασης`
+          : `${rm} m Clearance Ring — click on bath/shower edge to drop zone`
+      }
       return isEl
-        ? 'Χάρακας μέτρησης — κάντε κλικ σε 2 σημεία για μέτρηση (έλεγχος 3.0m ΑΗΚ)'
-        : 'Ruler — click 2 points on the floorplan to measure distance & 3.0 m EAC clearance'
+        ? 'Χάρακας μέτρησης — κλικ σε 2 σημεία (έλεγχος 3.0 m ΑΗΚ)'
+        : 'Ruler — click 2 points to measure distance & 3.0 m EAC clearance'
     }
     if (activeTool === 'pan') {
       return isEl
-        ? 'Μετατόπιση (Pan) — σύρετε την κάτοψη με το ποντίκι (ή κρατήστε Space)'
-        : 'Pan Tool — drag anywhere on the floorplan to move around (or hold Space)'
+        ? 'Μετατόπιση (Pan) — σύρετε την κάτοψη (ή κρατήστε Space)'
+        : 'Pan Tool — drag anywhere on the floorplan (or hold Space)'
     }
     return null
   })()
@@ -1275,12 +1423,12 @@ export function ResultsWorkspace({
                   </RichTooltip>
 
                   <RichTooltip
-                    title={isEl ? 'Επίπεδα CAD & Παλέτα Συμβόλων IEC' : 'Toggle CAD Layers & 14 IEC Symbols Drawer'}
+                    title={isEl ? 'Επίπεδα CAD & Παλέτα 42 Συμβόλων IEC' : 'Toggle CAD Layers & 42 IEC Symbols Drawer'}
                     badge={isEl ? 'ΕΠΙΠΕΔΑ + IEC' : 'LAYERS + IEC'}
                     description={
                       isEl
-                        ? 'Εναλλαγή 12 επιπέδων CAD (0 ms), επιλογή συμβόλου IEC 60617 για τοποθέτηση & μετακίνηση κύριων σημείων.'
-                        : 'Toggle 12 instant CAD layers, pick from 14 IEC 60617 symbols to place, or relocate DB/Meter/Earth.'
+                        ? 'Εναλλαγή 12 επιπέδων CAD (0 ms), 6 προεπιλογές προβολής, αναζήτηση 42 συμβόλων IEC 60617 & μετακίνηση κύριων σημείων.'
+                        : 'Toggle 12 instant CAD layers, 6 quick presets, search 42 IEC 60617 symbols to place/array, or relocate DB/Meter/Earth.'
                     }
                     side="bottom"
                   >
@@ -1383,187 +1531,63 @@ export function ResultsWorkspace({
               )
 
               const cadDraftingToolbar = (
-                <div
-                  className="cad-tool-group"
-                  id="cadToolStrip"
-                  role="group"
-                  aria-label={isEl ? 'Εργαλεία CAD' : 'CAD Tools'}
-                >
-                  <RichTooltip
-                    title={dict.toolSelect}
-                    badge="V"
-                    description={
-                      isEl
-                        ? 'Κάντε κλικ σε οποιονδήποτε χώρο, συσκευή ή κύκλωμα για επιθεώρηση & επεξεργασία στο δεξί πάνελ.'
-                        : 'Click any room, symbol, or circuit on the drawing to inspect and edit its engineering properties.'
-                    }
-                    side="bottom"
-                  >
-                    <button
-                      id="cadToolSelect"
-                      type="button"
-                      className={`btn btn-xs ${activeTool === 'select' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
-                      onClick={() => {
-                        onToggleRelocateMode(false)
-                        onToolChange('select')
-                      }}
-                    >
-                      <IconCursorSelect size={12} /> {dict.toolSelect}
-                    </button>
-                  </RichTooltip>
+                <CadToolStrip
+                  dict={dict}
+                  isEl={isEl}
+                  activeTool={activeTool}
+                  relocateMode={relocateMode}
+                  anchorTarget={anchorTarget}
+                  anchorLabelMap={anchorLabelMap}
+                  showBlueprintRoomsBtn={
+                    stage.kind === 'traced_cad_ready' && Boolean(stage.savedReview)
+                  }
+                  onToolChange={onToolChange}
+                  onOpenCadDrawer={() => onCadDrawerChange('cad')}
+                  onAnchorTargetChange={onAnchorTargetChange}
+                  onToggleRelocateMode={onToggleRelocateMode}
+                  onOpenBlueprintReview={onOpenBlueprintReview}
+                />
+              )
 
-                  <RichTooltip
-                    title={dict.toolPan}
-                    badge="H / Space"
-                    description={
-                      isEl
-                        ? 'Κυλίστε τον τροχό του ποντικιού για μεγέθυνση/σμίκρυνση (50%–600%) και σύρετε για μετακίνηση.'
-                        : 'Scroll the mouse wheel anywhere on the plan to zoom (50%–600%), and drag to pan when zoomed.'
-                    }
-                    side="bottom"
-                  >
-                    <button
-                      id="cadToolPan"
-                      type="button"
-                      className={`btn btn-xs ${activeTool === 'pan' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
-                      onClick={() => {
-                        onToggleRelocateMode(false)
-                        onToolChange('pan')
-                      }}
-                    >
-                      <IconHandPan size={12} /> {dict.toolPan}
-                    </button>
-                  </RichTooltip>
-
-                  <RichTooltip
-                    title={dict.toolPlace}
-                    badge="A"
-                    description={
-                      isEl
-                        ? 'Ανοίγει την παλέτα 14 συμβόλων IEC 60617 και τοποθετεί συσκευές με 1 κλικ πάνω στην κάτοψη.'
-                        : 'Opens the 14-symbol IEC 60617 palette and lets you stamp luminaires, sockets, A/C, EV or detectors directly onto the plan.'
-                    }
-                    side="bottom"
-                  >
-                    <button
-                      id="cadToolPlace"
-                      type="button"
-                      className={`btn btn-xs ${activeTool === 'place' ? 'btn-accent' : 'btn-secondary'}`}
-                      onClick={() => {
-                        onToggleRelocateMode(false)
-                        onToolChange('place')
-                        onCadDrawerChange('cad')
-                      }}
-                    >
-                      <IconStampAdd size={12} /> {dict.toolPlace}
-                    </button>
-                  </RichTooltip>
-
-                  <RichTooltip
-                    title={dict.toolMove}
-                    badge="M"
-                    description={
-                      isEl
-                        ? 'Κλικ σε συσκευή για επιλογή, κατόπιν κλικ στη νέα της θέση για επαναδρομολόγηση.'
-                        : 'Click any device to pick it up, then click its new target location to re-route cable runs.'
-                    }
-                    side="bottom"
-                  >
-                    <button
-                      id="cadToolMove"
-                      type="button"
-                      className={`btn btn-xs ${activeTool === 'move' ? 'btn-accent' : 'btn-secondary'}`}
-                      onClick={() => {
-                        onToggleRelocateMode(false)
-                        onToolChange('move')
-                      }}
-                    >
-                      <IconMoveAxes size={12} /> {dict.toolMove}
-                    </button>
-                  </RichTooltip>
-
-                  <RichTooltip
-                    title={dict.toolMeasure}
-                    badge="R"
-                    description={
-                      isEl
-                        ? 'Δύο κλικ για μέτρηση απόστασης σε m/mm με αυτόματο έλεγχο απόστασης 3.0m λουτρού ΑΗΚ.'
-                        : 'Two-click distance ruler in m/mm with automatic Cyprus EAC 3.0 m bathroom socket exclusion check.'
-                    }
-                    side="bottom"
-                  >
-                    <button
-                      id="cadToolMeasure"
-                      type="button"
-                      className={`btn btn-xs ${activeTool === 'measure' ? 'btn-accent' : 'btn-secondary'}`}
-                      onClick={() => {
-                        onToggleRelocateMode(false)
-                        onToolChange('measure')
-                      }}
-                    >
-                      <IconRuler size={12} /> {dict.toolMeasure}
-                    </button>
-                  </RichTooltip>
-
-                  <span className="tb-sep" aria-hidden="true" />
-
-                  <select
-                    id="anchorTargetSel"
-                    className="select"
-                    style={{ width: 'auto', padding: '3px 6px', fontSize: '11px' }}
-                    value={anchorTarget}
-                    aria-label={isEl ? 'Επιλογή σημείου μετακίνησης' : 'Relocate anchor target'}
-                    onChange={(e) => onAnchorTargetChange(e.target.value as AnchorTarget)}
-                  >
-                    <option value="db">{dict.anchorDb}</option>
-                    <option value="meter">{dict.anchorMeter}</option>
-                    <option value="earth">{dict.anchorEarth}</option>
-                    <option value="telecom">{dict.anchorTelecom}</option>
-                  </select>
-
-                  <RichTooltip
-                    title={isEl ? 'Μετακίνηση Κύριου Σημείου Εγκατάστασης' : 'Relocate Key Building Anchor'}
-                    badge={isEl ? 'ΑΥΤΟΜ. ΟΔΕΥΣΗ' : 'AUTO-ROUTE'}
-                    description={
-                      isEl
-                        ? 'Ενεργοποιήστε το και κάντε κλικ στη νέα θέση στην κάτοψη. Όλα τα καλώδια και η πτώση τάσης επανυπολογίζονται αυτόματα.'
-                        : 'Click to arm, then click a new point on the floorplan. All home-run cable lengths & voltage drops re-solve automatically.'
-                    }
-                    side="bottom"
-                  >
-                    <button
-                      id="btnDbMode"
-                      type="button"
-                      className={`btn btn-xs ${relocateMode ? 'btn-active' : 'btn-secondary'}`}
-                      onClick={() => {
-                        onToggleRelocateMode()
-                        onToolChange('select')
-                      }}
-                    >
-                      {relocateMode
-                        ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
-                        : anchorTarget === 'db'
-                          ? dict.relocateDbBtn
-                          : isEl
-                            ? `Μετακίνηση: ${anchorLabelMap[anchorTarget]}`
-                            : `Relocate ${anchorLabelMap[anchorTarget]}`}
-                    </button>
-                  </RichTooltip>
-
-                  {stage.kind === 'traced_cad_ready' && stage.savedReview && (
-                    <>
-                      <span className="tb-sep" aria-hidden="true" />
-                      <button
-                        id="btnEditBlueprintRoomsFromPlan"
-                        type="button"
-                        className="btn btn-xs btn-secondary"
-                        onClick={onOpenBlueprintReview}
-                      >
-                        ✎ {isEl ? 'Χώροι Κάτοψης' : 'Blueprint Rooms'}
-                      </button>
-                    </>
-                  )}
-                </div>
+              const cadContextBar = (
+                <CadContextOptionsBar
+                  isEl={isEl}
+                  activeTool={activeTool}
+                  placeDeviceType={placeDeviceType}
+                  placeCircuitId={placeCircuitId}
+                  placeHeightMm={placeHeightMm}
+                  copySourceDeviceId={copySourceDeviceId}
+                  arrayMode={arrayMode}
+                  arrayCount={arrayCount}
+                  arrayCols={arrayCols}
+                  arrayRows={arrayRows}
+                  brushCircuitId={brushCircuitId}
+                  switchGroupTag={switchGroupTag}
+                  measureMode={measureMode}
+                  clearanceRadiusMm={clearanceRadiusMm}
+                  clearanceCount={clearanceCircles.length}
+                  selectedDeviceIds={selectedDeviceIds}
+                  singleSelectedDeviceId={selection.kind === 'device' ? selection.deviceId : null}
+                  circuits={design?.circuits ?? []}
+                  onPlaceCircuitChange={(cid) => onPlaceCircuitChange?.(cid)}
+                  onPlaceHeightChange={(h) => onPlaceHeightChange?.(h)}
+                  onArrayModeChange={(m) => onArrayModeChange?.(m)}
+                  onArrayCountChange={(n) => onArrayCountChange?.(n)}
+                  onArrayColsChange={(n) => onArrayColsChange?.(n)}
+                  onArrayRowsChange={(n) => onArrayRowsChange?.(n)}
+                  onBrushCircuitChange={(cid) => onBrushCircuitChange?.(cid)}
+                  onSwitchGroupChange={(tag) => onSwitchGroupChange?.(tag)}
+                  onMeasureModeChange={(m) => onMeasureModeChange?.(m)}
+                  onClearanceRadiusChange={(r) => onClearanceRadiusChange?.(r)}
+                  onClearClearanceCircles={() => onClearClearanceCircles?.()}
+                  onClearCopySource={() => onClearCopySource?.()}
+                  onNudgeSelected={(dx, dy) => onNudgeSelected?.(dx, dy)}
+                  onAlignSelected={(mode) => onAlignSelected?.(mode)}
+                  onBatchAssignCircuit={(cid) => onBatchAssignCircuit?.(cid)}
+                  onBatchDeleteSelected={() => onBatchDeleteSelected?.()}
+                  onStartMoveSelected={() => onToolChange('move')}
+                  onClearMultiSelect={() => onClearMultiSelect?.()}
+                />
               )
 
               const floorplanExportTitle =
@@ -1582,34 +1606,126 @@ export function ResultsWorkspace({
                             : `E-100${flrCodeSfx} Combined Layout`
 
               const drawingViewer = (
-                <SvgSheetViewer
-                  id="floorplanSvg"
-                  title=""
-                  exportTitle={floorplanExportTitle}
-                  uiLang={uiLang}
-                  svgMarkup={activeDrawingSvg}
-                  isFloorplan
-                  activeTool={activeTool}
-                  relocateActive={relocateMode}
-                  modeBanner={activeModeBanner}
-                  onCancelMode={onCancelCadMode}
-                  selection={selection}
-                  hiddenLayers={hiddenLayers}
-                  pendingCustomDevices={unappliedCustomDevices}
-                  movedDevicesMm={overrides.movedDevicesMm}
-                  deletedDeviceIds={overrides.deletedDeviceIds}
-                  placedDevices={spatial?.devices ?? []}
-                  onSelectEntity={onSelect}
-                  onPlaceAt={onPlaceAt}
-                  onMoveAt={onMoveAt}
-                  onRelocateClick={(xMm, yMm) => {
-                    onRelocateAnchor(anchorTarget, xMm, yMm)
-                    onToggleRelocateMode(false)
-                  }}
-                  onCursorMm={onCursorMm}
-                  onOpenFullscreen={onOpenFullscreen}
-                  extraToolbar={cadDraftingToolbar}
-                />
+                <>
+                  <SvgSheetViewer
+                    id="floorplanSvg"
+                    title=""
+                    exportTitle={floorplanExportTitle}
+                    uiLang={uiLang}
+                    svgMarkup={activeDrawingSvg}
+                    isFloorplan
+                    activeTool={activeTool}
+                    placeDeviceType={placeDeviceType}
+                    copySourceDeviceId={copySourceDeviceId}
+                    arrayMode={arrayMode}
+                    arrayCount={arrayCount}
+                    arrayCols={arrayCols}
+                    arrayRows={arrayRows}
+                    brushCircuitId={brushCircuitId}
+                    measureMode={measureMode}
+                    clearanceRadiusMm={clearanceRadiusMm}
+                    clearanceCircles={clearanceCircles}
+                    onAddClearanceCircle={onAddClearanceCircle}
+                    onClearClearanceCircles={onClearClearanceCircles}
+                    draftingAids={draftingAids}
+                    relocateActive={relocateMode}
+                    modeBanner={activeModeBanner}
+                    onCancelMode={onCancelCadMode}
+                    selection={selection}
+                    selectedDeviceIds={selectedDeviceIds}
+                    onToggleMultiSelect={onToggleMultiSelect}
+                    onMarqueeSelect={onMarqueeSelect}
+                    hiddenLayers={hiddenLayers}
+                    pendingCustomDevices={unappliedCustomDevices}
+                    movedDevicesMm={overrides.movedDevicesMm}
+                    deletedDeviceIds={overrides.deletedDeviceIds}
+                    deviceCircuitOverrides={overrides.deviceCircuitOverrides}
+                    switchGroupOverrides={overrides.switchGroupOverrides}
+                    placedDevices={spatial?.devices ?? []}
+                    onSelectEntity={onSelect}
+                    onPlaceAt={onPlaceAt}
+                    onPlaceArray={onPlaceArray}
+                    onMoveAt={onMoveAt}
+                    onMoveDeviceTo={onMoveDeviceTo}
+                    onCopyPickOrStamp={onCopyPickOrStamp}
+                    onEraseOrRestoreDevice={onEraseOrRestoreDevice}
+                    onBrushCircuitDevice={onBrushCircuitDevice}
+                    onLinkSwitchDevice={onLinkSwitchDevice}
+                    onRelocateClick={(xMm, yMm) => {
+                      onRelocateAnchor(anchorTarget, xMm, yMm)
+                      onToggleRelocateMode(false)
+                    }}
+                    onCursorMm={onCursorMm}
+                    onContextMenuTarget={setCtxMenuTarget}
+                    onOpenFullscreen={onOpenFullscreen}
+                    extraToolbar={cadDraftingToolbar}
+                    contextBar={cadContextBar}
+                  />
+                  <CadContextMenu
+                    target={ctxMenuTarget}
+                    uiLang={uiLang}
+                    selectedCount={selectedDeviceIds.length}
+                    targetInSelection={Boolean(
+                      ctxMenuTarget?.deviceId &&
+                        selectedDeviceIds.includes(ctxMenuTarget.deviceId),
+                    )}
+                    onClose={() => setCtxMenuTarget(null)}
+                    onInspectDevice={(devId) => onSelect({ kind: 'device', deviceId: devId })}
+                    onMoveDevice={(devId) => {
+                      onSelect({ kind: 'device', deviceId: devId })
+                      onToggleRelocateMode(false)
+                      onToolChange('move')
+                    }}
+                    onCopyDevice={(devId) => {
+                      onToggleRelocateMode(false)
+                      onToolChange('copy')
+                      if (onSetCopySource) {
+                        onSetCopySource(devId)
+                      } else {
+                        onCopyPickOrStamp?.(devId, ctxMenuTarget?.xMm ?? 0, ctxMenuTarget?.yMm ?? 0, '')
+                      }
+                    }}
+                    onDuplicateOffset={(devId, dx, dy) => onDuplicateDeviceOffset?.(devId, dx, dy)}
+                    onStartCircuitBrush={(cid) => {
+                      if (cid) onBrushCircuitChange?.(cid)
+                      onToggleRelocateMode(false)
+                      onToolChange('circuit_brush')
+                    }}
+                    onStartSwitchLink={(devId) => {
+                      onToggleRelocateMode(false)
+                      onToolChange('switch_link')
+                      onLinkSwitchDevice?.(devId)
+                    }}
+                    onSelectSameType={(dt) => onSelectSameType?.(dt)}
+                    onSelectSameCircuit={(cid) => onSelectSameCircuit?.(cid)}
+                    onDeleteDevice={(devId) => {
+                      if (selectedDeviceIds.length > 1 && selectedDeviceIds.includes(devId)) {
+                        onBatchDeleteSelected?.()
+                      } else {
+                        onEraseOrRestoreDevice?.(devId)
+                      }
+                    }}
+                    onRestoreDevice={(devId) => onRestoreDevice?.(devId)}
+                    onPlaceHere={(x, y, rid) => onPlaceAt(x, y, rid)}
+                    onStartArray={() => {
+                      onToggleRelocateMode(false)
+                      onCadDrawerChange('cad')
+                      onToolChange('array')
+                    }}
+                    onStartMeasure={() => {
+                      onToggleRelocateMode(false)
+                      onMeasureModeChange?.('distance')
+                      onToolChange('measure')
+                    }}
+                    onDropClearance={(x, y) => onAddClearanceCircle?.(x, y)}
+                    onRelocateAnchorHere={(anc, x, y) => onRelocateAnchor(anc, x, y)}
+                    onResetLayers={onResetLayers}
+                    onClearSelection={() => {
+                      onClearMultiSelect?.()
+                      onSelect({ kind: 'none' })
+                    }}
+                  />
+                </>
               )
 
               const mainCanvasContent = (
@@ -1777,9 +1893,16 @@ export function ResultsWorkspace({
                           heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
                           activeTool={activeTool}
                           placeDeviceType={placeDeviceType}
+                          placeCircuitId={placeCircuitId}
+                          placeHeightMm={placeHeightMm}
+                          circuits={design?.circuits ?? []}
                           onToggleLayer={onToggleLayer}
+                          onApplyLayerPreset={onApplyLayerPreset}
                           onResetLayers={onResetLayers}
                           onSelectPlaceSymbol={onSelectPlaceSymbol}
+                          onStartArrayWithSymbol={onStartArrayWithSymbol}
+                          onPlaceCircuitChange={onPlaceCircuitChange}
+                          onPlaceHeightChange={onPlaceHeightChange}
                           onStartRelocateAnchor={onStartRelocateAnchor}
                         />
                       )}
