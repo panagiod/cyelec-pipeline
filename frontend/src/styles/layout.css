@@ -294,6 +294,10 @@
   align-items: start;
 }
 
+.cad-workspace-split.is-drawer-closed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .cad-canvas-col {
   min-width: 0;
 }

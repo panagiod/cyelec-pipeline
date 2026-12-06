@@ -26,6 +26,7 @@ import {
   IconSnapMagnet,
 } from './components/CadIcons'
 import { CadContextOptionsBar } from './components/CadDraftingBars'
+import { CursorCoordsReadout } from './components/CursorCoordsReadout'
 import { FullscreenSvgModal } from './components/FullscreenSvgModal'
 import { Header, type WorkflowStage } from './components/Header'
 import { HowItWorksModal } from './components/HowItWorksModal'
@@ -56,6 +57,7 @@ import {
   getEffectiveDeviceCoord,
   normalizeAngleDeg,
 } from './utils/cadGeometry'
+import { createCursorEmitter } from './utils/cursorEmitter'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
 import type {
   AlignMode,
@@ -255,11 +257,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
   const [relocateMode, setRelocateMode] = useState<boolean>(false)
   const [hiddenLayers, setHiddenLayers] = useState<Partial<Record<CadLayerKey, boolean>>>({})
-  const [cursorMm, setCursorMm] = useState<{
-    xMm: number
-    yMm: number
-    snapLabel?: string
-  } | null>(null)
+  const [cursorEmitter] = useState(createCursorEmitter)
   const [kbQuery, setKbQuery] = useState<string>('')
   const [howToUseOpen, setHowToUseOpen] = useState<boolean>(false)
 
@@ -269,6 +267,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   )
 
   const [result, setResult] = useState<SolvePreviewEnvelope | null>(null)
+
+  useEffect(() => {
+    if (activeTab !== 'drawings' || !result) {
+      cursorEmitter.emit(null)
+    }
+  }, [activeTab, result, cursorEmitter])
 
   const liveDeviceIdSet = useMemo(() => {
     const ids = new Set<string>()
@@ -2530,7 +2534,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             })
           }}
           onRelocateAnchor={handleRelocateAnchor}
-          onCursorMm={setCursorMm}
+          onCursorMm={cursorEmitter.emit}
           onFilesSelected={(files) => void handleFilesSelected(files)}
           onClearFiles={handleClearFiles}
           onFloorRowChange={(idx, patch) => {
@@ -2771,12 +2775,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               </button>
             </div>
           )}
-          {cursorMm && (
-            <span className="sb-pill mono" id="cursorCoordsReadout">
-              X: {cursorMm.xMm} mm · Y: {cursorMm.yMm} mm
-              {cursorMm.snapLabel && <span className="sb-snap-tag">{cursorMm.snapLabel}</span>}
-            </span>
-          )}
+          <CursorCoordsReadout emitter={cursorEmitter} />
           <span className="sb-pill">
             {isEl ? 'Εργαλείο:' : 'Tool:'}{' '}
             {relocateMode

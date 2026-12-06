@@ -28,6 +28,7 @@ import {
   getEffectiveDeviceCoord,
   resolveSnappedPoint,
 } from '../utils/cadGeometry'
+import type { CursorCoords } from '../utils/cursorEmitter'
 import { escapeCssAttrValue, sanitizeSvgMarkup } from '../utils/sanitize'
 import {
   type ZoomAnchor,
@@ -101,7 +102,7 @@ interface SvgSheetViewerProps {
   onBrushCircuitDevice?: (deviceId: string, altPick: boolean) => void
   onLinkSwitchDevice?: (deviceId: string) => void
   onRelocateClick?: (xMm: number, yMm: number) => void
-  onCursorMm?: (coords: { xMm: number; yMm: number; snapLabel?: string } | null) => void
+  onCursorMm?: (coords: CursorCoords | null) => void
   onContextMenuTarget?: (target: CadContextMenuTarget) => void
   onOpenFullscreen: (title: string, svgMarkup: string) => void
 }
@@ -111,6 +112,24 @@ interface RulerPoint {
   yMm: number
   xPct: number
   yPct: number
+}
+
+interface PointerMoveSnapshot {
+  clientX: number
+  clientY: number
+  shiftKey: boolean
+  ctrlKey: boolean
+  metaKey: boolean
+  altKey: boolean
+  buttons: number
+}
+
+function findRootSvg(host: HTMLDivElement | null): SVGSVGElement | null {
+  if (!host) return null
+  for (let child = host.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.tagName.toLowerCase() === 'svg') return child as SVGSVGElement
+  }
+  return null
 }
 
 export function SvgSheetViewer({
@@ -173,35 +192,47 @@ export function SvgSheetViewer({
   )
   const [vpSize, setVpSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
 
+  // Monotonic integer key per svgMarkup so transient tool states never retain raw SVG strings
+  const [prevSvgMarkup, setPrevSvgMarkup] = useState(svgMarkup)
+  const [sheetKey, setSheetKey] = useState(1)
+
   // Distance ruler + pinned dimensions
   const [rulerState, setRulerState] = useState<{
-    sheet: string
+    sheetKey: number
     start: RulerPoint | null
     end: RulerPoint | null
-  }>({ sheet: '', start: null, end: null })
-  const rulerStart = rulerState.sheet === svgMarkup ? rulerState.start : null
-  const rulerEnd = rulerState.sheet === svgMarkup ? rulerState.end : null
+  }>({ sheetKey: 0, start: null, end: null })
+  const rulerStart = rulerState.sheetKey === sheetKey ? rulerState.start : null
+  const rulerEnd = rulerState.sheetKey === sheetKey ? rulerState.end : null
   const [pinnedDims, setPinnedDims] = useState<PinnedDimension[]>([])
   const pinIdRef = useRef(1)
 
   // Polyline cable run measure
   const [polyState, setPolyState] = useState<{
-    sheet: string
+    sheetKey: number
     points: PointMm[]
     closed: boolean
-  }>({ sheet: '', points: [], closed: false })
+  }>({ sheetKey: 0, points: [], closed: false })
   const polyPoints = useMemo(
-    () => (polyState.sheet === svgMarkup ? polyState.points : []),
-    [polyState.points, polyState.sheet, svgMarkup],
+    () => (polyState.sheetKey === sheetKey ? polyState.points : []),
+    [polyState.points, polyState.sheetKey, sheetKey],
   )
-  const polyClosed = polyState.sheet === svgMarkup && polyState.closed
+  const polyClosed = polyState.sheetKey === sheetKey && polyState.closed
 
   // Array tool start anchor
-  const [arrayAnchor, setArrayAnchor] = useState<{ sheet: string; pt: PointMm | null }>({
-    sheet: '',
+  const [arrayAnchor, setArrayAnchor] = useState<{ sheetKey: number; pt: PointMm | null }>({
+    sheetKey: 0,
     pt: null,
   })
-  const arrayStart = arrayAnchor.sheet === svgMarkup ? arrayAnchor.pt : null
+  const arrayStart = arrayAnchor.sheetKey === sheetKey ? arrayAnchor.pt : null
+
+  if (prevSvgMarkup !== svgMarkup) {
+    setPrevSvgMarkup(svgMarkup)
+    setSheetKey((k) => k + 1)
+    setRulerState({ sheetKey: 0, start: null, end: null })
+    setPolyState({ sheetKey: 0, points: [], closed: false })
+    setArrayAnchor({ sheetKey: 0, pt: null })
+  }
 
   // Direct drag-to-move device state
   const [dragMoveDev, setDragMoveDev] = useState<{
@@ -210,6 +241,11 @@ export function SvgSheetViewer({
     currentMm: PointMm
   } | null>(null)
   const dragMoveRef = useRef<{ deviceId: string; originMm: PointMm; startClientX: number; startClientY: number; active: boolean } | null>(null)
+  const dragMoveLatestRef = useRef<{
+    deviceId: string
+    originMm: PointMm
+    currentMm: PointMm
+  } | null>(null)
 
   // Shift+drag marquee box select state (in stage % coordinates)
   const [marqueeBox, setMarqueeBox] = useState<{
@@ -223,9 +259,16 @@ export function SvgSheetViewer({
     y1Mm: number
   } | null>(null)
   const marqueeOriginRef = useRef<{ xPct: number; yPct: number; xMm: number; yMm: number } | null>(null)
+  const marqueeLatestRef = useRef<{
+    x0Mm: number
+    y0Mm: number
+    x1Mm: number
+    y1Mm: number
+  } | null>(null)
 
   // Hover snap cursor state for live drafting previews, crosshairs, rubber-band lines
   const [hoverSnap, setHoverSnap] = useState<SnapResult | null>(null)
+  const hoverSnapRef = useRef<SnapResult | null>(null)
   const [hoverAutoAngleDeg, setHoverAutoAngleDeg] = useState<number>(0)
 
   // Cached architectural wall segments & room polygons parsed from SVG DOM (refs avoid extra renders)
@@ -237,26 +280,56 @@ export function SvgSheetViewer({
   const panOriginRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
   const dragCandidateRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
   const didDragRef = useRef<boolean>(false)
+  const shellRef = useRef<HTMLDivElement | null>(null)
+  const toolbarRef = useRef<HTMLDivElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const hostRef = useRef<HTMLDivElement | null>(null)
+  const svgElRef = useRef<SVGSVGElement | null>(null)
+  const svgRectRef = useRef<DOMRect | null>(null)
+  const origSvgAttrsRef = useRef<{
+    el: SVGSVGElement
+    viewBox: string | null
+    width: string | null
+    height: string | null
+  } | null>(null)
   const pendingAnchorRef = useRef<ZoomAnchor | null>(null)
+  const moveRafRef = useRef<number | null>(null)
+  const pendingMoveRef = useRef<PointerMoveSnapshot | null>(null)
+  const processMouseMoveRef = useRef<((snap: PointerMoveSnapshot) => void) | null>(null)
+  const onCursorMmRef = useRef(onCursorMm)
+
+  const invalidateSvgRect = useCallback(() => {
+    svgRectRef.current = null
+  }, [])
+
+  const cancelPendingMove = useCallback(() => {
+    if (moveRafRef.current !== null && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(moveRafRef.current)
+    }
+    moveRafRef.current = null
+    pendingMoveRef.current = null
+  }, [])
 
   // Clear transient anchors cleanly when switching tools or measure sub-mode
   const toolResetKey = `${activeTool}:${measureMode}`
   const [prevToolResetKey, setPrevToolResetKey] = useState(toolResetKey)
   if (prevToolResetKey !== toolResetKey) {
     setPrevToolResetKey(toolResetKey)
-    setArrayAnchor({ sheet: '', pt: null })
+    setArrayAnchor({ sheetKey: 0, pt: null })
     setDragMoveDev(null)
     setMarqueeBox(null)
     if (activeTool !== 'measure') {
-      setPolyState({ sheet: '', points: [], closed: false })
+      setPolyState({ sheetKey: 0, points: [], closed: false })
     }
   }
   useEffect(() => {
+    cancelPendingMove()
     dragMoveRef.current = null
+    dragMoveLatestRef.current = null
     marqueeOriginRef.current = null
-  }, [activeTool, measureMode])
+    marqueeLatestRef.current = null
+  }, [activeTool, measureMode, cancelPendingMove])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -266,24 +339,31 @@ export function SvgSheetViewer({
         setSpaceHeld(true)
       }
       if (e.key === 'Escape') {
-        setArrayAnchor({ sheet: '', pt: null })
+        cancelPendingMove()
+        setArrayAnchor({ sheetKey: 0, pt: null })
         setDragMoveDev(null)
         dragMoveRef.current = null
+        dragMoveLatestRef.current = null
         setMarqueeBox(null)
         marqueeOriginRef.current = null
-        setPolyState({ sheet: '', points: [], closed: false })
+        marqueeLatestRef.current = null
+        setPolyState({ sheetKey: 0, points: [], closed: false })
       }
       if (activeTool === 'measure' && measureMode === 'polyline') {
         if (e.key === 'Backspace' && polyPoints.length > 0) {
           e.preventDefault()
-          setPolyState((prev) => ({
-            ...prev,
-            closed: false,
-            points: prev.points.slice(0, -1),
-          }))
+          setPolyState((prev) =>
+            prev.sheetKey === sheetKey
+              ? {
+                  ...prev,
+                  closed: false,
+                  points: prev.points.slice(0, -1),
+                }
+              : prev,
+          )
         } else if (e.key === 'Enter' && polyPoints.length >= 2) {
           e.preventDefault()
-          setPolyState((prev) => ({ ...prev, closed: true }))
+          setPolyState((prev) => (prev.sheetKey === sheetKey ? { ...prev, closed: true } : prev))
         }
       }
     }
@@ -299,12 +379,13 @@ export function SvgSheetViewer({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [activeTool, measureMode, polyPoints.length])
+  }, [activeTool, cancelPendingMove, measureMode, polyPoints.length, sheetKey])
 
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
     const updateSize = () => {
+      invalidateSvgRect()
       const w = el.clientWidth
       const h = el.clientHeight
       setVpSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }))
@@ -317,7 +398,26 @@ export function SvgSheetViewer({
     }
     window.addEventListener('resize', updateSize)
     return () => window.removeEventListener('resize', updateSize)
-  }, [])
+  }, [invalidateSvgRect])
+
+  useEffect(() => {
+    const el = containerRef.current
+    el?.addEventListener('scroll', invalidateSvgRect, { passive: true })
+    window.addEventListener('scroll', invalidateSvgRect, { passive: true, capture: true })
+    window.addEventListener('resize', invalidateSvgRect, { passive: true })
+    return () => {
+      el?.removeEventListener('scroll', invalidateSvgRect)
+      window.removeEventListener('scroll', invalidateSvgRect, { capture: true })
+      window.removeEventListener('resize', invalidateSvgRect)
+    }
+  }, [invalidateSvgRect])
+
+  useEffect(() => {
+    return () => {
+      cancelPendingMove()
+      onCursorMmRef.current?.(null)
+    }
+  }, [cancelPendingMove])
 
   useEffect(() => {
     const el = containerRef.current
@@ -391,22 +491,73 @@ export function SvgSheetViewer({
   const activeVb =
     effectiveViewMode === 'plan' && svgGeom.planBox ? svgGeom.planBox : svgGeom.fullVb
 
-  const displaySvgMarkup = useMemo(() => {
-    const raw =
-      effectiveViewMode !== 'plan' || !svgGeom.planBox
-        ? svgMarkup
-        : (() => {
-            const { x, y, w, h } = svgGeom.planBox
-            const vbVal = `${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`
-            return svgMarkup.replace(/<svg\b[^>]*>/, (openTag) =>
-              openTag
-                .replace(/viewBox="[^"]*"/, `viewBox="${vbVal}"`)
-                .replace(/\bwidth="[^"]*"/, `width="${Math.round(w)}"`)
-                .replace(/\bheight="[^"]*"/, `height="${Math.round(h)}"`),
-            )
-          })()
-    return sanitizeSvgMarkup(raw)
-  }, [effectiveViewMode, svgGeom.planBox, svgMarkup])
+  const safeSvgMarkup = useMemo(() => sanitizeSvgMarkup(svgMarkup), [svgMarkup])
+  const svgInnerHtml = useMemo(() => ({ __html: safeSvgMarkup }), [safeSvgMarkup])
+
+  // Mutate root <svg> viewBox/width/height in place for Plan Focus vs ISO Sheet without
+  // re-running DOMPurify or tearing down the mounted SVG DOM (declared before applyZoomAnchor).
+  useLayoutEffect(() => {
+    const svgEl = findRootSvg(hostRef.current)
+    svgElRef.current = svgEl
+    svgRectRef.current = null
+    if (!svgEl) {
+      origSvgAttrsRef.current = null
+      return
+    }
+    let orig = origSvgAttrsRef.current
+    if (!orig || orig.el !== svgEl) {
+      orig = {
+        el: svgEl,
+        viewBox: svgEl.getAttribute('viewBox'),
+        width: svgEl.getAttribute('width'),
+        height: svgEl.getAttribute('height'),
+      }
+      origSvgAttrsRef.current = orig
+    }
+    const syncAttr = (name: string, target: string | null) => {
+      if (target === null) {
+        if (svgEl.hasAttribute(name)) svgEl.removeAttribute(name)
+      } else if (svgEl.getAttribute(name) !== target) {
+        svgEl.setAttribute(name, target)
+      }
+    }
+    if (effectiveViewMode === 'plan' && svgGeom.planBox) {
+      const { x, y, w, h } = svgGeom.planBox
+      const vbVal = `${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`
+      syncAttr('viewBox', vbVal)
+      syncAttr('width', String(Math.round(w)))
+      syncAttr('height', String(Math.round(h)))
+    } else {
+      syncAttr('viewBox', orig.viewBox)
+      syncAttr('width', orig.width)
+      syncAttr('height', orig.height)
+    }
+  }, [safeSvgMarkup, effectiveViewMode, svgGeom.planBox])
+
+  // Observe stage, root <svg>, toolbar, shell, and enclosing layout ancestors so both
+  // direct resizes and non-resizing vertical shifts invalidate cached DOMRect.
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') return
+    const targets = new Set<Element>()
+    const add = (node: Element | null) => {
+      if (node) targets.add(node)
+    }
+    add(stageRef.current)
+    add(svgElRef.current)
+    add(toolbarRef.current)
+    add(shellRef.current)
+    add(containerRef.current?.closest('.wb-main') ?? null)
+    const chromeScope = containerRef.current?.closest('.wb-app-frame') ?? document
+    add(chromeScope.querySelector('.cad-top-chrome'))
+    add(chromeScope.querySelector('.wb-telemetry-bar'))
+    add(chromeScope.querySelector('.wb-top-options-host'))
+    if (targets.size === 0) return
+    const ro = new ResizeObserver(invalidateSvgRect)
+    for (const target of targets) {
+      ro.observe(target)
+    }
+    return () => ro.disconnect()
+  }, [safeSvgMarkup, invalidateSvgRect])
 
   // Extract wall segments & room polygons once per floorplan SVG change for OSNAP & smart orientation
   useEffect(() => {
@@ -415,10 +566,12 @@ export function SvgSheetViewer({
       roomPolysRef.current = []
       return
     }
-    const svgEl = containerRef.current?.querySelector('.svg-markup-host svg') as SVGSVGElement | null
+    const svgEl = svgElRef.current?.isConnected
+      ? svgElRef.current
+      : (svgElRef.current = findRootSvg(hostRef.current))
     wallSegmentsRef.current = extractWallSegmentsFromSvg(svgEl, svgGeom.archMeta)
     roomPolysRef.current = extractRoomPolygonsFromSvg(svgEl, svgGeom.archMeta)
-  }, [displaySvgMarkup, isFloorplan, svgGeom.archMeta])
+  }, [safeSvgMarkup, isFloorplan, svgGeom.archMeta])
 
   const allDevicePoints = useMemo<PointMm[]>(() => {
     const pts: PointMm[] = []
@@ -486,18 +639,23 @@ export function SvgSheetViewer({
       clientX: number,
       clientY: number,
     ): { xMm: number; yMm: number; xPct: number; yPct: number } | null => {
-      const svgEl = containerRef.current?.querySelector('.svg-markup-host svg')
-      if (!svgEl) return null
-      const minx = Number.parseFloat(svgEl.getAttribute('data-minx') ?? '')
-      const maxy = Number.parseFloat(svgEl.getAttribute('data-maxy') ?? '')
-      const scale = Number.parseFloat(svgEl.getAttribute('data-scale') ?? '')
-      const padLeft = Number.parseFloat(svgEl.getAttribute('data-pad-left') ?? '40')
-      const padTop = Number.parseFloat(svgEl.getAttribute('data-pad-top') ?? '40')
-      if (!Number.isFinite(minx) || !Number.isFinite(maxy) || !Number.isFinite(scale) || scale <= 0) {
-        return null
+      const archMeta = svgGeom.archMeta
+      if (!archMeta) return null
+      let svgEl = svgElRef.current
+      if (!svgEl || !svgEl.isConnected) {
+        svgEl = findRootSvg(hostRef.current)
+        svgElRef.current = svgEl
+        svgRectRef.current = null
       }
-      const rect = svgEl.getBoundingClientRect()
-      const vb = (svgEl as SVGSVGElement).viewBox?.baseVal
+      if (!svgEl) return null
+      let rect = svgRectRef.current
+      if (!rect) {
+        rect = svgEl.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          svgRectRef.current = rect
+        }
+      }
+      const vb = svgEl.viewBox?.baseVal
       const vbX = vb && vb.width > 0 ? vb.x : 0
       const vbY = vb && vb.height > 0 ? vb.y : 0
       const vbW = vb && vb.width > 0 ? vb.width : rect.width
@@ -506,11 +664,12 @@ export function SvgSheetViewer({
       const relY = (clientY - rect.top) / Math.max(rect.height, 1)
       const sx = vbX + relX * vbW
       const sy = vbY + relY * vbH
+      const { minx, maxy, scale, padLeft, padTop } = archMeta
       const xMm = Math.round(minx + (sx - padLeft) / scale)
       const yMm = Math.round(maxy - (sy - padTop) / scale)
       return { xMm, yMm, xPct: relX * 100, yPct: relY * 100 }
     },
-    [],
+    [svgGeom.archMeta],
   )
 
   const getSnappedCoords = useCallback(
@@ -585,6 +744,7 @@ export function SvgSheetViewer({
     targetEl?.closest('.room-poly')?.getAttribute('data-room-id') ?? ''
 
   const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    invalidateSvgRect()
     if (didDragRef.current) {
       didDragRef.current = false
       return
@@ -611,17 +771,17 @@ export function SvgSheetViewer({
       }
       if (measureMode === 'polyline') {
         setPolyState((prev) => {
-          const sameSheet = prev.sheet === svgMarkup && !prev.closed
+          const sameSheet = prev.sheetKey === sheetKey && !prev.closed
           const base = sameSheet ? prev.points : []
-          return { sheet: svgMarkup, points: [...base, { xMm: pt.xMm, yMm: pt.yMm }], closed: false }
+          return { sheetKey, points: [...base, { xMm: pt.xMm, yMm: pt.yMm }], closed: false }
         })
         return
       }
       const rp: RulerPoint = { xMm: pt.xMm, yMm: pt.yMm, xPct: pt.xPct, yPct: pt.yPct }
       if (!rulerStart || rulerEnd) {
-        setRulerState({ sheet: svgMarkup, start: rp, end: null })
+        setRulerState({ sheetKey, start: rp, end: null })
       } else {
-        setRulerState({ sheet: svgMarkup, start: rulerStart, end: rp })
+        setRulerState({ sheetKey, start: rulerStart, end: rp })
       }
       return
     }
@@ -639,7 +799,7 @@ export function SvgSheetViewer({
       const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
       if (!pt) return
       if (!arrayStart) {
-        setArrayAnchor({ sheet: svgMarkup, pt: { xMm: pt.xMm, yMm: pt.yMm } })
+        setArrayAnchor({ sheetKey, pt: { xMm: pt.xMm, yMm: pt.yMm } })
         return
       }
       const pts =
@@ -648,7 +808,7 @@ export function SvgSheetViewer({
           : computeLinearArray(arrayStart, { xMm: pt.xMm, yMm: pt.yMm }, arrayCount)
       const roomId = findRoomIdAtClient(targetEl)
       onPlaceArray(pts.map((p) => ({ xMm: p.xMm, yMm: p.yMm, roomId })))
-      setArrayAnchor({ sheet: '', pt: null })
+      setArrayAnchor({ sheetKey: 0, pt: null })
       return
     }
 
@@ -730,17 +890,22 @@ export function SvgSheetViewer({
 
   const handleViewportDoubleClick = () => {
     if (isFloorplan && activeTool === 'measure' && measureMode === 'polyline' && polyPoints.length >= 2) {
-      setPolyState((prev) => ({
-        ...prev,
-        points: prev.points.length > 2 ? prev.points.slice(0, -1) : prev.points,
-        closed: true,
-      }))
+      setPolyState((prev) =>
+        prev.sheetKey === sheetKey
+          ? {
+              ...prev,
+              points: prev.points.length > 2 ? prev.points.slice(0, -1) : prev.points,
+              closed: true,
+            }
+          : prev,
+      )
     }
   }
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isFloorplan || !onContextMenuTarget) return
     e.preventDefault()
+    invalidateSvgRect()
     const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
     if (!pt) return
     const targetEl = e.target as Element | null
@@ -766,23 +931,26 @@ export function SvgSheetViewer({
     })
   }
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  const processMouseMove = (snap: PointerMoveSnapshot) => {
     // Active drag-to-move device
     if (dragMoveRef.current) {
-      const dx = e.clientX - dragMoveRef.current.startClientX
-      const dy = e.clientY - dragMoveRef.current.startClientY
+      const dx = snap.clientX - dragMoveRef.current.startClientX
+      const dy = snap.clientY - dragMoveRef.current.startClientY
       if (!dragMoveRef.current.active && Math.hypot(dx, dy) > 5) {
         dragMoveRef.current.active = true
         didDragRef.current = true
       }
       if (dragMoveRef.current.active) {
-        const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey)
+        const pt = getSnappedCoords(snap.clientX, snap.clientY, snap.shiftKey)
         if (pt) {
-          setDragMoveDev({
+          const nextDrag = {
             deviceId: dragMoveRef.current.deviceId,
             originMm: dragMoveRef.current.originMm,
             currentMm: { xMm: pt.xMm, yMm: pt.yMm },
-          })
+          }
+          dragMoveLatestRef.current = nextDrag
+          setDragMoveDev(nextDrag)
+          hoverSnapRef.current = pt.snap
           setHoverSnap(pt.snap)
           onCursorMm?.({ xMm: pt.xMm, yMm: pt.yMm, snapLabel: pt.snap.label || undefined })
         }
@@ -792,29 +960,34 @@ export function SvgSheetViewer({
 
     // Active Shift+drag marquee box select
     if (marqueeOriginRef.current) {
-      const raw = getRawArchCoords(e.clientX, e.clientY)
+      const raw = getRawArchCoords(snap.clientX, snap.clientY)
       if (raw) {
         const o = marqueeOriginRef.current
         if (Math.abs(raw.xPct - o.xPct) > 0.4 || Math.abs(raw.yPct - o.yPct) > 0.4) {
           didDragRef.current = true
         }
+        const x0Mm = Math.min(o.xMm, raw.xMm)
+        const y0Mm = Math.min(o.yMm, raw.yMm)
+        const x1Mm = Math.max(o.xMm, raw.xMm)
+        const y1Mm = Math.max(o.yMm, raw.yMm)
+        marqueeLatestRef.current = { x0Mm, y0Mm, x1Mm, y1Mm }
         setMarqueeBox({
           x0Pct: Math.min(o.xPct, raw.xPct),
           y0Pct: Math.min(o.yPct, raw.yPct),
           x1Pct: Math.max(o.xPct, raw.xPct),
           y1Pct: Math.max(o.yPct, raw.yPct),
-          x0Mm: Math.min(o.xMm, raw.xMm),
-          y0Mm: Math.min(o.yMm, raw.yMm),
-          x1Mm: Math.max(o.xMm, raw.xMm),
-          y1Mm: Math.max(o.yMm, raw.yMm),
+          x0Mm,
+          y0Mm,
+          x1Mm,
+          y1Mm,
         })
       }
       return
     }
 
-    if (dragCandidateRef.current && containerRef.current && !isPanning) {
-      const dx = e.clientX - dragCandidateRef.current.x
-      const dy = e.clientY - dragCandidateRef.current.y
+    if (dragCandidateRef.current && containerRef.current && !panOriginRef.current) {
+      const dx = snap.clientX - dragCandidateRef.current.x
+      const dy = snap.clientY - dragCandidateRef.current.y
       if (Math.hypot(dx, dy) > 4) {
         panOriginRef.current = dragCandidateRef.current
         dragCandidateRef.current = null
@@ -822,25 +995,31 @@ export function SvgSheetViewer({
         setIsPanning(true)
         containerRef.current.scrollLeft = panOriginRef.current.sl - dx
         containerRef.current.scrollTop = panOriginRef.current.st - dy
+        invalidateSvgRect()
         return
       }
     }
-    if (isPanning && panOriginRef.current && containerRef.current) {
-      const dx = e.clientX - panOriginRef.current.x
-      const dy = e.clientY - panOriginRef.current.y
+    if (panOriginRef.current && containerRef.current) {
+      const dx = snap.clientX - panOriginRef.current.x
+      const dy = snap.clientY - panOriginRef.current.y
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
         didDragRef.current = true
       }
       containerRef.current.scrollLeft = panOriginRef.current.sl - dx
       containerRef.current.scrollTop = panOriginRef.current.st - dy
+      invalidateSvgRect()
       return
     }
     if (isFloorplan) {
-      const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey, !isDraftingMode)
+      const pt = getSnappedCoords(snap.clientX, snap.clientY, snap.shiftKey, !isDraftingMode)
       if (pt) {
         if (isDraftingMode) {
+          hoverSnapRef.current = pt.snap
           setHoverSnap(pt.snap)
-          if (activeTool === 'place' || activeTool === 'array' || activeTool === 'copy') {
+          if (
+            placeAngleDeg === null &&
+            (activeTool === 'place' || activeTool === 'array' || activeTool === 'copy')
+          ) {
             const autoRot = computeSmartWallAngleMm(
               { xMm: pt.xMm, yMm: pt.yMm },
               wallSegmentsRef.current,
@@ -848,7 +1027,8 @@ export function SvgSheetViewer({
             )
             setHoverAutoAngleDeg(autoRot.angleDeg)
           }
-        } else if (hoverSnap) {
+        } else if (hoverSnapRef.current !== null) {
+          hoverSnapRef.current = null
           setHoverSnap(null)
         }
         onCursorMm?.({
@@ -857,15 +1037,85 @@ export function SvgSheetViewer({
           snapLabel: isDraftingMode && pt.snap.label ? pt.snap.label : undefined,
         })
       } else {
-        if (hoverSnap) setHoverSnap(null)
+        if (hoverSnapRef.current !== null) {
+          hoverSnapRef.current = null
+          setHoverSnap(null)
+        }
         onCursorMm?.(null)
       }
+    }
+  }
+
+  useLayoutEffect(() => {
+    processMouseMoveRef.current = processMouseMove
+    onCursorMmRef.current = onCursorMm
+    hoverSnapRef.current = hoverSnap
+  })
+
+  // Recompute ghost auto-angle immediately if user toggles back to Auto ('O') while stationary
+  useEffect(() => {
+    const snap = hoverSnapRef.current
+    if (
+      placeAngleDeg === null &&
+      snap !== null &&
+      (activeTool === 'place' || activeTool === 'array' || activeTool === 'copy')
+    ) {
+      const autoRot = computeSmartWallAngleMm(
+        { xMm: snap.xMm, yMm: snap.yMm },
+        wallSegmentsRef.current,
+        roomPolysRef.current,
+      )
+      setHoverAutoAngleDeg(autoRot.angleDeg)
+    }
+  }, [placeAngleDeg, activeTool])
+
+  const flushPendingDragMove = () => {
+    const snap = pendingMoveRef.current
+    const hasActiveInteraction = Boolean(
+      dragMoveRef.current ||
+        marqueeOriginRef.current ||
+        dragCandidateRef.current ||
+        panOriginRef.current,
+    )
+    cancelPendingMove()
+    if (snap && hasActiveInteraction) {
+      processMouseMoveRef.current?.(snap)
+    }
+  }
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const snapshot: PointerMoveSnapshot = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      buttons: e.buttons,
+    }
+    pendingMoveRef.current = snapshot
+    if (typeof window.requestAnimationFrame !== 'function') {
+      pendingMoveRef.current = null
+      processMouseMove(snapshot)
+      return
+    }
+    if (moveRafRef.current === null) {
+      moveRafRef.current = window.requestAnimationFrame(() => {
+        moveRafRef.current = null
+        const latest = pendingMoveRef.current
+        pendingMoveRef.current = null
+        if (latest) processMouseMoveRef.current?.(latest)
+      })
     }
   }
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = containerRef.current
     if (!el) return
+    cancelPendingMove()
+    invalidateSvgRect()
+    dragMoveLatestRef.current = null
+    marqueeLatestRef.current = null
     const wantExplicitPan =
       e.button === 1 || (e.button === 0 && (activeTool === 'pan' || spaceHeld || e.altKey))
     if (wantExplicitPan && activeTool !== 'circuit_brush') {
@@ -938,14 +1188,19 @@ export function SvgSheetViewer({
   }
 
   const stopInteraction = () => {
-    if (dragMoveRef.current?.active && dragMoveDev && onMoveDeviceTo) {
-      onMoveDeviceTo(dragMoveDev.deviceId, dragMoveDev.currentMm.xMm, dragMoveDev.currentMm.yMm)
+    flushPendingDragMove()
+
+    const finalDrag = dragMoveLatestRef.current
+    if (dragMoveRef.current?.active && finalDrag && onMoveDeviceTo) {
+      onMoveDeviceTo(finalDrag.deviceId, finalDrag.currentMm.xMm, finalDrag.currentMm.yMm)
     }
     dragMoveRef.current = null
+    dragMoveLatestRef.current = null
     setDragMoveDev(null)
 
-    if (marqueeOriginRef.current && marqueeBox && onMarqueeSelect) {
-      const { x0Mm, y0Mm, x1Mm, y1Mm } = marqueeBox
+    const finalMarquee = marqueeLatestRef.current
+    if (marqueeOriginRef.current && finalMarquee && onMarqueeSelect) {
+      const { x0Mm, y0Mm, x1Mm, y1Mm } = finalMarquee
       if (Math.abs(x1Mm - x0Mm) > 100 || Math.abs(y1Mm - y0Mm) > 100) {
         const delSet = new Set(deletedDeviceIds)
         const hits: string[] = []
@@ -965,6 +1220,7 @@ export function SvgSheetViewer({
       }
     }
     marqueeOriginRef.current = null
+    marqueeLatestRef.current = null
     setMarqueeBox(null)
 
     setIsPanning(false)
@@ -1157,6 +1413,38 @@ export function SvgSheetViewer({
     }
   }, [activeVb.h, activeVb.w, fitToViewport, isFloorplan, vpSize.h, vpSize.w, zoomPct])
 
+  const hasContextBar = Boolean(contextBar)
+  const hasModeBanner = Boolean(modeBanner)
+  const hasRulerReadout = Boolean(rulerStart)
+  const hasPolyPoints = polyPoints.length > 0
+  const hasPinnedDims = pinnedDims.length > 0
+  const pendingCustomCount = pendingCustomDevices.length
+  const movedDeviceCount = movedEntries.length
+  const deletedDeviceCount = deletedDeviceIds.length
+
+  useLayoutEffect(() => {
+    svgRectRef.current = null
+  }, [
+    safeSvgMarkup,
+    effectiveViewMode,
+    isFloorplan,
+    zoomPct,
+    fitToViewport,
+    stageStyle,
+    activeTool,
+    arrayMode,
+    measureMode,
+    relocateActive,
+    hasContextBar,
+    hasModeBanner,
+    hasRulerReadout,
+    hasPolyPoints,
+    hasPinnedDims,
+    pendingCustomCount,
+    movedDeviceCount,
+    deletedDeviceCount,
+  ])
+
   useLayoutEffect(() => {
     const anchor = pendingAnchorRef.current
     const vp = containerRef.current
@@ -1164,7 +1452,8 @@ export function SvgSheetViewer({
     if (!anchor || !vp || !stage) return
     pendingAnchorRef.current = null
     applyZoomAnchor(vp, stage, anchor)
-  }, [zoomPct, fitToViewport, effectiveViewMode])
+    invalidateSvgRect()
+  }, [zoomPct, fitToViewport, effectiveViewMode, invalidateSvgRect])
 
   const zoomByDelta = (delta: number) => {
     if (containerRef.current && stageRef.current) {
@@ -1185,6 +1474,7 @@ export function SvgSheetViewer({
       containerRef.current.scrollLeft = 0
       containerRef.current.scrollTop = 0
     }
+    invalidateSvgRect()
   }
 
   const rulerMeasurement =
@@ -1280,9 +1570,9 @@ export function SvgSheetViewer({
   }, [activeAnchorMm, activeTool, dragMoveDev, hoverSnap])
 
   return (
-    <div className="svg-sheet-shell">
+    <div ref={shellRef} className="svg-sheet-shell">
       {scopedDynamicCss && <style>{scopedDynamicCss}</style>}
-      <div className="svg-toolbar">
+      <div ref={toolbarRef} className="svg-toolbar">
         <div className="svg-tb-group">
           {title && <strong className="svg-tb-title">{title}</strong>}
           {extraToolbar}
@@ -1330,7 +1620,7 @@ export function SvgSheetViewer({
                             b: { xMm: rulerEnd.xMm, yMm: rulerEnd.yMm },
                           },
                         ])
-                        setRulerState({ sheet: '', start: null, end: null })
+                        setRulerState({ sheetKey: 0, start: null, end: null })
                       }
                     }}
                   >
@@ -1349,7 +1639,7 @@ export function SvgSheetViewer({
               <button
                 type="button"
                 className="btn btn-secondary btn-xs"
-                onClick={() => setRulerState({ sheet: '', start: null, end: null })}
+                onClick={() => setRulerState({ sheetKey: 0, start: null, end: null })}
               >
                 ✕
               </button>
@@ -1367,7 +1657,9 @@ export function SvgSheetViewer({
                 <button
                   type="button"
                   className="btn btn-secondary btn-xs"
-                  onClick={() => setPolyState((p) => ({ ...p, closed: true }))}
+                  onClick={() =>
+                    setPolyState((p) => (p.sheetKey === sheetKey ? { ...p, closed: true } : p))
+                  }
                 >
                   {isEl ? 'Τέλος' : 'Done'}
                 </button>
@@ -1375,7 +1667,7 @@ export function SvgSheetViewer({
               <button
                 type="button"
                 className="btn btn-secondary btn-xs"
-                onClick={() => setPolyState({ sheet: '', points: [], closed: false })}
+                onClick={() => setPolyState({ sheetKey: 0, points: [], closed: false })}
               >
                 ✕
               </button>
@@ -1499,9 +1791,15 @@ export function SvgSheetViewer({
         onMouseMove={handleMouseMove}
         onMouseDown={handleMouseDown}
         onMouseUp={stopInteraction}
+        onMouseEnter={invalidateSvgRect}
         onMouseLeave={() => {
           stopInteraction()
-          setHoverSnap(null)
+          cancelPendingMove()
+          invalidateSvgRect()
+          if (hoverSnapRef.current !== null) {
+            hoverSnapRef.current = null
+            setHoverSnap(null)
+          }
           onCursorMm?.(null)
         }}
       >
@@ -1529,9 +1827,10 @@ export function SvgSheetViewer({
           style={stageStyle}
         >
           <div
+            ref={hostRef}
             className="svg-markup-host"
             // Server-generated deterministic SVG from trusted FastAPI backend
-            dangerouslySetInnerHTML={{ __html: displaySvgMarkup }}
+            dangerouslySetInnerHTML={svgInnerHtml}
           />
 
           {/* True-scale metric CAD drafting grid overlay (F7) */}

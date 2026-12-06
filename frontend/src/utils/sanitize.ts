@@ -1,12 +1,23 @@
 import DOMPurify from 'dompurify'
 
-/**
- * Defense-in-depth DOMPurify SVG sanitizer for server-generated engineering sheets.
- * Preserves vector geometry, inline `<style>` sheets, and `data-*` CAD metadata
- * attributes while stripping executable scripts, event handlers, and foreignObject/embed payloads.
- */
-export function sanitizeSvgMarkup(svg: string): string {
-  if (!svg) return ''
+const SVG_CACHE_MAX_ENTRIES = 32
+const SVG_CACHE_MAX_BYTES = 8 * 1024 * 1024
+
+interface SvgCacheEntry {
+  value: string
+  bytes: number
+}
+
+const svgSanitizeCache = new Map<string, SvgCacheEntry>()
+let svgSanitizeCacheBytes = 0
+
+/** Clear cached sanitized SVG strings (used for deterministic test isolation). */
+export function clearSanitizeSvgCache(): void {
+  svgSanitizeCache.clear()
+  svgSanitizeCacheBytes = 0
+}
+
+function runSvgPurify(svg: string): string {
   return DOMPurify.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true },
     ADD_TAGS: ['style'],
@@ -22,6 +33,49 @@ export function sanitizeSvgMarkup(svg: string): string {
       'onanimationstart',
     ],
   })
+}
+
+/**
+ * Defense-in-depth DOMPurify SVG sanitizer for server-generated engineering sheets.
+ * Preserves vector geometry, inline `<style>` sheets, and `data-*` CAD metadata
+ * attributes while stripping executable scripts, event handlers, and foreignObject/embed payloads.
+ * Uses a bounded exact-string-keyed LRU cache (max 32 entries, 8 MiB UTF-16 bytes).
+ */
+export function sanitizeSvgMarkup(svg: string): string {
+  if (!svg) return ''
+  const rawBytes = svg.length * 2
+  if (rawBytes > SVG_CACHE_MAX_BYTES) {
+    return runSvgPurify(svg)
+  }
+  const hit = svgSanitizeCache.get(svg)
+  if (hit !== undefined) {
+    svgSanitizeCache.delete(svg)
+    svgSanitizeCache.set(svg, hit)
+    return hit.value
+  }
+  const clean = runSvgPurify(svg)
+  const entryBytes = rawBytes + clean.length * 2
+  if (entryBytes > SVG_CACHE_MAX_BYTES) {
+    return clean
+  }
+  const existing = svgSanitizeCache.get(svg)
+  if (existing !== undefined) {
+    svgSanitizeCache.delete(svg)
+    svgSanitizeCacheBytes -= existing.bytes
+  }
+  while (
+    svgSanitizeCache.size >= SVG_CACHE_MAX_ENTRIES ||
+    svgSanitizeCacheBytes + entryBytes > SVG_CACHE_MAX_BYTES
+  ) {
+    const oldest = svgSanitizeCache.entries().next()
+    if (oldest.done) break
+    const [oldKey, oldEntry] = oldest.value
+    svgSanitizeCache.delete(oldKey)
+    svgSanitizeCacheBytes -= oldEntry.bytes
+  }
+  svgSanitizeCache.set(svg, { value: clean, bytes: entryBytes })
+  svgSanitizeCacheBytes += entryBytes
+  return clean
 }
 
 /**

@@ -51,12 +51,15 @@ export function captureViewportCenterAnchor(
   stage: HTMLElement,
 ): ZoomAnchor {
   const vpRect = viewport.getBoundingClientRect()
-  return captureZoomAnchor(
-    viewport,
-    stage,
-    vpRect.left + viewport.clientWidth / 2,
-    vpRect.top + viewport.clientHeight / 2,
-  )
+  const stageRect = stage.getBoundingClientRect()
+  const halfW = viewport.clientWidth / 2
+  const halfH = viewport.clientHeight / 2
+  return {
+    fx: (vpRect.left + halfW - stageRect.left) / Math.max(stageRect.width, 1),
+    fy: (vpRect.top + halfH - stageRect.top) / Math.max(stageRect.height, 1),
+    cursorX: halfW,
+    cursorY: halfH,
+  }
 }
 
 /** Adjust scrollLeft/scrollTop after layout resize so the anchored point stays under the cursor. */

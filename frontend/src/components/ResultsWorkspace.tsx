@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
+import type { CursorCoords } from '../utils/cursorEmitter'
 import { sanitizeHtmlMarkup } from '../utils/sanitize'
 import { IconPrinter } from './CadIcons'
 import {
@@ -164,7 +165,7 @@ interface ResultsWorkspaceProps {
   onBatchAssignCircuit?: (cid: string) => void
   onBatchDeleteSelected?: () => void
   onRelocateAnchor: (anchor: AnchorTarget, xMm: number, yMm: number) => void
-  onCursorMm: (coords: { xMm: number; yMm: number; snapLabel?: string } | null) => void
+  onCursorMm: (coords: CursorCoords | null) => void
   onFilesSelected: (files: File[]) => void
   onClearFiles: () => void
   onFloorRowChange: (idx: number, patch: Partial<FloorRowSpec>) => void
@@ -1444,187 +1445,200 @@ export function ResultsWorkspace({
                 </>
               )
 
-              const mainCanvasContent = (
-                <div className="cad-canvas-col">
-                  {blueprintCrossCheck && (
-                    <div
-                      id="sourceCrossCheckBar"
-                      className={`cc-banner cc-${blueprintCrossCheck.status}`}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <span
-                          className={`badge ${
-                            blueprintCrossCheck.status === 'pass'
-                              ? 'b-pass'
-                              : blueprintCrossCheck.status === 'incomplete'
-                                ? 'b-fail'
-                                : 'b-warn'
-                          }`}
-                        >
-                          {blueprintCrossCheck.status === 'pass'
-                            ? dict.ccBadgePass
-                            : blueprintCrossCheck.status === 'incomplete'
-                              ? dict.ccBadgeIncomplete
-                              : dict.ccBadgeReview}{' '}
-                          · {blueprintCrossCheck.overallCoveragePct.toFixed(0)}% {dict.ccCoverage}
-                        </span>
-                        {blueprintCrossCheck.floors.map((fl, idx) => (
-                          <button
-                            key={fl.pageNo}
-                            type="button"
-                            className="badge b-info"
-                            style={{ border: 'none', cursor: 'pointer' }}
-                            onClick={() => {
-                              setCompareFloorIdx(idx)
-                              setCompareSource(true)
-                            }}
-                          >
-                            {fl.floor} ({isEl ? 'Σελ.' : 'P'}
-                            {fl.pageNo}): {fl.roomCount} {isEl ? 'χώροι' : 'rooms'}
-                            {fl.crossCheck
-                              ? ` · ${fl.crossCheck.footprint_coverage_pct.toFixed(0)}%`
-                              : ''}
-                          </button>
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        className={`btn btn-xs ${effectiveCompareSource ? 'btn-active' : 'btn-primary'}`}
-                        style={{ width: 'auto' }}
-                        onClick={() => setCompareSource((v) => !v)}
-                      >
-                        {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
-                      </button>
-                    </div>
-                  )}
-
-                  {effectiveCompareSource && blueprintCrossCheck && activeSrcFloor ? (
-                    <div id="sourceCompareSplit" className="cc-split-grid">
-                      <div className="cc-source-pane">
-                        <div className="cc-source-hdr">
-                          <strong>
-                            {dict.ccSourcePlanHdr}: {activeSrcFloor.floor} (
-                            {isEl ? 'Σελ.' : 'P'}
-                            {activeSrcFloor.pageNo})
-                          </strong>
-                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                            {blueprintCrossCheck.floors.map((fl, idx) => (
-                              <button
-                                key={fl.pageNo}
-                                type="button"
-                                className={`btn btn-xs ${idx === compareFloorIdx ? 'btn-accent' : 'btn-secondary'}`}
-                                onClick={() => setCompareFloorIdx(idx)}
-                              >
-                                {fl.floor} ({isEl ? 'Σελ.' : 'P'}
-                                {fl.pageNo})
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="cc-source-body">
-                          {activeSrcImg ? (
-                            <img
-                              src={activeSrcImg}
-                              alt={`${dict.ccSourcePlanHdr} ${activeSrcFloor.floor}`}
-                            />
-                          ) : (
-                            <div style={{ padding: '24px', color: 'var(--slate-500)' }}>
-                              {isEl ? 'Φόρτωση αρχικής κάτοψης...' : 'Loading source plan...'}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <div>{drawingViewer}</div>
-                    </div>
-                  ) : splitPlanSld ? (
-                    <div className="cad-split-grid" id="splitPlanSldGrid">
-                      <div>{drawingViewer}</div>
-                      <div>
-                        <SvgSheetViewer
-                          id="splitSldSvg"
-                          title={isEl ? 'E-201 Μονογραμμικό (Συνδεδεμένο)' : 'E-201 SLD (Linked)'}
-                          exportTitle="E-201 Single-Line Diagram"
-                          uiLang={uiLang}
-                          svgMarkup={data.sld_svg}
-                          selection={selection}
-                          onSelectEntity={onSelect}
-                          onOpenFullscreen={onOpenFullscreen}
-                        />
-                      </div>
-                    </div>
-                  ) : (
-                    drawingViewer
-                  )}
-                </div>
+              const showDrawer = cadDrawer !== 'none'
+              const showCompare = Boolean(
+                effectiveCompareSource && blueprintCrossCheck && activeSrcFloor,
               )
-
-              if (cadDrawer === 'none') {
-                return mainCanvasContent
-              }
+              const showSplitSld = !showCompare && splitPlanSld
+              const splitId = showCompare
+                ? 'sourceCompareSplit'
+                : showSplitSld
+                  ? 'splitPlanSldGrid'
+                  : undefined
+              const splitClassName = showCompare
+                ? 'cc-split-grid'
+                : showSplitSld
+                  ? 'cad-split-grid'
+                  : undefined
 
               return (
-                <div className="cad-workspace-split">
-                  <div className="cad-side-drawer">
-                    <div className="cad-drawer-hdr">
-                      <strong>
-                        {cadDrawer === 'tree'
-                          ? isEl
-                            ? '◫ Δέντρο Χώρων & Κυκλωμάτων'
-                            : '◫ Model Tree & Circuits'
-                          : isEl
-                            ? '❖ Επίπεδα & Σύμβολα IEC'
-                            : '❖ CAD Layers & IEC Symbols'}
-                      </strong>
-                      <button
-                        type="button"
-                        className="cad-drawer-close"
-                        aria-label={isEl ? 'Κλείσιμο Πάνελ CAD' : 'Close CAD Drawer'}
-                        onClick={() => onCadDrawerChange('none')}
-                      >
-                        ✕
-                      </button>
+                <div
+                  className={
+                    showDrawer ? 'cad-workspace-split' : 'cad-workspace-split is-drawer-closed'
+                  }
+                >
+                  {showDrawer ? (
+                    <div key="cadDrawer" className="cad-side-drawer">
+                      <div className="cad-drawer-hdr">
+                        <strong>
+                          {cadDrawer === 'tree'
+                            ? isEl
+                              ? '◫ Δέντρο Χώρων & Κυκλωμάτων'
+                              : '◫ Model Tree & Circuits'
+                            : isEl
+                              ? '❖ Επίπεδα & Σύμβολα IEC'
+                              : '❖ CAD Layers & IEC Symbols'}
+                        </strong>
+                        <button
+                          type="button"
+                          className="cad-drawer-close"
+                          aria-label={isEl ? 'Κλείσιμο Πάνελ CAD' : 'Close CAD Drawer'}
+                          onClick={() => onCadDrawerChange('none')}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div className="cad-drawer-body">
+                        {cadDrawer === 'tree' ? (
+                          <ModelTreePanel
+                            dict={dict}
+                            uiLang={uiLang}
+                            data={data}
+                            selection={selection}
+                            roomTypeOverrides={overrides.roomTypeOverrides}
+                            overrides={overrides}
+                            onSelect={onSelect}
+                            onJumpToDrawings={() => onActiveTabChange('drawings')}
+                            onJumpToSld={() => onActiveTabChange('sld')}
+                            onAddCustomSubBoard={onAddCustomSubBoard}
+                            onDeleteSubBoard={onDeleteSubBoard}
+                            onAddCustomCircuit={onAddCustomCircuit}
+                            onDeleteCircuit={onDeleteCircuit}
+                          />
+                        ) : (
+                          <LayersPalettePanel
+                            dict={dict}
+                            uiLang={uiLang}
+                            hiddenLayers={hiddenLayers}
+                            heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
+                            activeTool={activeTool}
+                            placeDeviceType={placeDeviceType}
+                            placeCircuitId={placeCircuitId}
+                            placeHeightMm={placeHeightMm}
+                            circuits={design?.circuits ?? []}
+                            onToggleLayer={onToggleLayer}
+                            onApplyLayerPreset={onApplyLayerPreset}
+                            onResetLayers={onResetLayers}
+                            onSelectPlaceSymbol={onSelectPlaceSymbol}
+                            onStartArrayWithSymbol={onStartArrayWithSymbol}
+                            onPlaceCircuitChange={onPlaceCircuitChange}
+                            onPlaceHeightChange={onPlaceHeightChange}
+                            onStartRelocateAnchor={onStartRelocateAnchor}
+                          />
+                        )}
+                      </div>
                     </div>
-                    <div className="cad-drawer-body">
-                      {cadDrawer === 'tree' ? (
-                        <ModelTreePanel
-                          dict={dict}
-                          uiLang={uiLang}
-                          data={data}
-                          selection={selection}
-                          roomTypeOverrides={overrides.roomTypeOverrides}
-                          overrides={overrides}
-                          onSelect={onSelect}
-                          onJumpToDrawings={() => onActiveTabChange('drawings')}
-                          onJumpToSld={() => onActiveTabChange('sld')}
-                          onAddCustomSubBoard={onAddCustomSubBoard}
-                          onDeleteSubBoard={onDeleteSubBoard}
-                          onAddCustomCircuit={onAddCustomCircuit}
-                          onDeleteCircuit={onDeleteCircuit}
-                        />
-                      ) : (
-                        <LayersPalettePanel
-                          dict={dict}
-                          uiLang={uiLang}
-                          hiddenLayers={hiddenLayers}
-                          heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
-                          activeTool={activeTool}
-                          placeDeviceType={placeDeviceType}
-                          placeCircuitId={placeCircuitId}
-                          placeHeightMm={placeHeightMm}
-                          circuits={design?.circuits ?? []}
-                          onToggleLayer={onToggleLayer}
-                          onApplyLayerPreset={onApplyLayerPreset}
-                          onResetLayers={onResetLayers}
-                          onSelectPlaceSymbol={onSelectPlaceSymbol}
-                          onStartArrayWithSymbol={onStartArrayWithSymbol}
-                          onPlaceCircuitChange={onPlaceCircuitChange}
-                          onPlaceHeightChange={onPlaceHeightChange}
-                          onStartRelocateAnchor={onStartRelocateAnchor}
-                        />
-                      )}
+                  ) : null}
+
+                  <div key="cadCanvas" className="cad-canvas-col">
+                    {blueprintCrossCheck && (
+                      <div
+                        id="sourceCrossCheckBar"
+                        className={`cc-banner cc-${blueprintCrossCheck.status}`}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          <span
+                            className={`badge ${
+                              blueprintCrossCheck.status === 'pass'
+                                ? 'b-pass'
+                                : blueprintCrossCheck.status === 'incomplete'
+                                  ? 'b-fail'
+                                  : 'b-warn'
+                            }`}
+                          >
+                            {blueprintCrossCheck.status === 'pass'
+                              ? dict.ccBadgePass
+                              : blueprintCrossCheck.status === 'incomplete'
+                                ? dict.ccBadgeIncomplete
+                                : dict.ccBadgeReview}{' '}
+                            · {blueprintCrossCheck.overallCoveragePct.toFixed(0)}% {dict.ccCoverage}
+                          </span>
+                          {blueprintCrossCheck.floors.map((fl, idx) => (
+                            <button
+                              key={fl.pageNo}
+                              type="button"
+                              className="badge b-info"
+                              style={{ border: 'none', cursor: 'pointer' }}
+                              onClick={() => {
+                                setCompareFloorIdx(idx)
+                                setCompareSource(true)
+                              }}
+                            >
+                              {fl.floor} ({isEl ? 'Σελ.' : 'P'}
+                              {fl.pageNo}): {fl.roomCount} {isEl ? 'χώροι' : 'rooms'}
+                              {fl.crossCheck
+                                ? ` · ${fl.crossCheck.footprint_coverage_pct.toFixed(0)}%`
+                                : ''}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn-xs ${effectiveCompareSource ? 'btn-active' : 'btn-primary'}`}
+                          style={{ width: 'auto' }}
+                          onClick={() => setCompareSource((v) => !v)}
+                        >
+                          {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
+                        </button>
+                      </div>
+                    )}
+
+                    <div id={splitId} className={splitClassName}>
+                      {showCompare && blueprintCrossCheck && activeSrcFloor ? (
+                        <div key="sourceComparePane" className="cc-source-pane">
+                          <div className="cc-source-hdr">
+                            <strong>
+                              {dict.ccSourcePlanHdr}: {activeSrcFloor.floor} (
+                              {isEl ? 'Σελ.' : 'P'}
+                              {activeSrcFloor.pageNo})
+                            </strong>
+                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                              {blueprintCrossCheck.floors.map((fl, idx) => (
+                                <button
+                                  key={fl.pageNo}
+                                  type="button"
+                                  className={`btn btn-xs ${idx === compareFloorIdx ? 'btn-accent' : 'btn-secondary'}`}
+                                  onClick={() => setCompareFloorIdx(idx)}
+                                >
+                                  {fl.floor} ({isEl ? 'Σελ.' : 'P'}
+                                  {fl.pageNo})
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="cc-source-body">
+                            {activeSrcImg ? (
+                              <img
+                                src={activeSrcImg}
+                                alt={`${dict.ccSourcePlanHdr} ${activeSrcFloor.floor}`}
+                              />
+                            ) : (
+                              <div style={{ padding: '24px', color: 'var(--slate-500)' }}>
+                                {isEl ? 'Φόρτωση αρχικής κάτοψης...' : 'Loading source plan...'}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      <div key="floorplanPane">{drawingViewer}</div>
+
+                      {showSplitSld ? (
+                        <div key="splitSldPane">
+                          <SvgSheetViewer
+                            id="splitSldSvg"
+                            title={isEl ? 'E-201 Μονογραμμικό (Συνδεδεμένο)' : 'E-201 SLD (Linked)'}
+                            exportTitle="E-201 Single-Line Diagram"
+                            uiLang={uiLang}
+                            svgMarkup={data.sld_svg}
+                            selection={selection}
+                            onSelectEntity={onSelect}
+                            onOpenFullscreen={onOpenFullscreen}
+                          />
+                        </div>
+                      ) : null}
                     </div>
                   </div>
-                  {mainCanvasContent}
                 </div>
               )
             })()}

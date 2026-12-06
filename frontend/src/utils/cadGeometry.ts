@@ -172,7 +172,7 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
   }
 
   // Priority 1: AutoCAD OSNAP (Wall Endpoint -> Wall Midpoint -> Wall Edge -> Device Align)
-  if (aids.osnapEnabled && wallSegments.length > 0) {
+  if (aids.osnapEnabled && !orthoLocked && wallSegments.length > 0) {
     let bestEnd: { x: number; y: number; dist: number } | null = null
     let bestMid: { x: number; y: number; dist: number } | null = null
     let bestWall: { x: number; y: number; dist: number } | null = null
@@ -202,7 +202,7 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
       }
     }
 
-    if (bestEnd && !orthoLocked) {
+    if (bestEnd) {
       return {
         xMm: Math.round(bestEnd.x),
         yMm: Math.round(bestEnd.y),
@@ -210,7 +210,7 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
         label: 'END',
       }
     }
-    if (bestMid && !orthoLocked) {
+    if (bestMid) {
       return {
         xMm: Math.round(bestMid.x),
         yMm: Math.round(bestMid.y),
@@ -218,7 +218,7 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
         label: 'MID',
       }
     }
-    if (bestWall && !orthoLocked) {
+    if (bestWall) {
       return {
         xMm: Math.round(bestWall.x),
         yMm: Math.round(bestWall.y),
