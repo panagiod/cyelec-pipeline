@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import html
 import json
+import os
+import stat
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 
 from cyelec.assets import get_logo_svg_data_uri
 from cyelec.models.electrical import ReviewSeverity
@@ -14,25 +18,108 @@ from cyelec.models.spatial import Phase2DesignResult
 from cyelec.render.i18n import format_branding_line, t
 from cyelec.render.templates import load_indented_css, render_template
 
+_STORED_ZIP_SUFFIXES: frozenset[str] = frozenset({".pdf", ".xlsx"})
+_DEFLATE_COMPRESS_LEVEL: int = 2
+_IGNORED_STAT_ERRNOS: frozenset[int] = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP}
+)
+
+
+class FileDigestEntry(NamedTuple):
+    """Cached file stat fingerprint and hex SHA-256 digest for stale-safe reuse.
+
+    Upgraded beyond bare ``(size, sha256)`` to include ``(size, mtime_ns, ctime_ns, ino, dev)``
+    keyed by ``path.resolve()`` so size changes, equal-size overwrites, ``os.utime()`` backdating
+    (caught via ``ctime_ns`` on POSIX), atomic ``os.replace()`` swaps (caught via ``ino``/``dev``),
+    and symlink retargets all invalidate stale entries cleanly without orphaned keys.
+
+    POSIX caveat: on older kernels/filesystems lacking multigrain timestamps (e.g. coarse jiffy
+    timers, FAT, or NFS), two back-to-back in-place equal-size writes to the same inode within a
+    single timer tick can share ``(size, mtime_ns, ctime_ns, ino, dev)``. Callers should share a
+    cache only within a single export pass where previously hashed artifacts are not mutated in
+    place.
+    """
+
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+    ino: int
+    dev: int
+    sha256: str
+
+
+FileDigestCache = dict[Path, FileDigestEntry]
+
 
 def compute_file_sha256(path: Path) -> str:
-    """Compute hex SHA-256 checksum of a file on disk."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """Compute hex SHA-256 checksum of a file on disk via streaming I/O."""
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def _stat_regular_file(path: Path) -> os.stat_result | None:
+    """Return stat_result for a regular file (following symlinks), or None if absent."""
+    try:
+        st = path.stat()
+    except OSError as exc:
+        if exc.errno in _IGNORED_STAT_ERRNOS:
+            return None
+        raise
+    except ValueError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def _get_file_size_and_sha256(
+    path: Path,
+    digest_cache: FileDigestCache | None,
+) -> tuple[int, str] | None:
+    """Return ``(size_bytes, sha256_hex)`` for a regular file, reusing a validated cache."""
+    st = _stat_regular_file(path)
+    if st is None:
+        return None
+    if digest_cache is None:
+        return st.st_size, compute_file_sha256(path)
+    cache_key = path.resolve()
+    cached = digest_cache.get(cache_key)
+    if (
+        cached is not None
+        and cached.size == st.st_size
+        and cached.mtime_ns == st.st_mtime_ns
+        and cached.ctime_ns == st.st_ctime_ns
+        and cached.ino == st.st_ino
+        and cached.dev == st.st_dev
+    ):
+        return cached.size, cached.sha256
+    sha = compute_file_sha256(path)
+    digest_cache[cache_key] = FileDigestEntry(
+        size=st.st_size,
+        mtime_ns=st.st_mtime_ns,
+        ctime_ns=st.st_ctime_ns,
+        ino=st.st_ino,
+        dev=st.st_dev,
+        sha256=sha,
+    )
+    return st.st_size, sha
 
 
 def write_deliverables_manifest(
     result: Phase2DesignResult,
     deliverables: dict[str, Path],
     manifest_path: Path,
+    *,
+    digest_cache: FileDigestCache | None = None,
 ) -> Path:
     """Write deterministic SHA-256 manifest.json covering every generated submission artifact."""
     files_meta: dict[str, dict[str, object]] = {}
     for key, path in sorted(deliverables.items()):
-        if path.is_file():
+        info = _get_file_size_and_sha256(path, digest_cache)
+        if info is not None:
+            size_bytes, sha = info
             files_meta[key] = {
                 "filename": path.name,
-                "bytes": path.stat().st_size,
-                "sha256": compute_file_sha256(path),
+                "bytes": size_bytes,
+                "sha256": sha,
             }
 
     payload = {
@@ -59,6 +146,7 @@ def render_eac_submission_pack_html(
     sld_svg: str,
     deliverables: dict[str, Path],
     floorplan_svg: str | None = None,
+    digest_cache: FileDigestCache | None = None,
 ) -> str:
     """Render print-ready A4-landscape EAC Submission Pack Cover & Index HTML with inline SVGs."""
     design = result.design
@@ -80,14 +168,15 @@ def render_eac_submission_pack_html(
 
     file_rows: list[str] = []
     for key, path in sorted(deliverables.items()):
-        if not path.is_file():
+        info = _get_file_size_and_sha256(path, digest_cache)
+        if info is None:
             continue
-        sha = compute_file_sha256(path)
+        size_bytes, sha = info
         file_rows.append(
             "<tr>"
             f"<td><code>{esc(key)}</code></td>"
             f"<td><strong>{esc(path.name)}</strong></td>"
-            f"<td class='r'>{path.stat().st_size:,} B</td>"
+            f"<td class='r'>{size_bytes:,} B</td>"
             f"<td><code class='sha'>{esc(sha)}</code></td>"
             "</tr>"
         )
@@ -165,5 +254,13 @@ def build_submission_zip(files: dict[str, Path], out_zip: Path) -> Path:
     with zipfile.ZipFile(out_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for _key, path in sorted(files.items()):
             if path.is_file():
-                zf.write(path, arcname=path.name)
+                if path.suffix.lower() in _STORED_ZIP_SUFFIXES:
+                    zf.write(path, arcname=path.name, compress_type=zipfile.ZIP_STORED)
+                else:
+                    zf.write(
+                        path,
+                        arcname=path.name,
+                        compress_type=zipfile.ZIP_DEFLATED,
+                        compresslevel=_DEFLATE_COMPRESS_LEVEL,
+                    )
     return out_zip

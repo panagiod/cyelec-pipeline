@@ -785,7 +785,25 @@ def _polygonize_pdf_wall_subset(
 def _count_distinct_labeled_rooms(polys: list[Polygon], room_hint_pts: list[Point]) -> int:
     if not polys or not room_hint_pts:
         return 0
-    return sum(1 for p in polys if any(prep(p.buffer(180.0)).contains(pt) for pt in room_hint_pts))
+    pt_coords = [(pt.x, pt.y, pt) for pt in room_hint_pts if not pt.is_empty]
+    if not pt_coords:
+        return 0
+    count = 0
+    for p in polys:
+        if p.is_empty:
+            continue
+        minx, miny, maxx, maxy = p.bounds
+        bx0 = minx - 181.0
+        by0 = miny - 181.0
+        bx1 = maxx + 181.0
+        by1 = maxy + 181.0
+        cands = [pt for x, y, pt in pt_coords if bx0 <= x <= bx1 and by0 <= y <= by1]
+        if not cands:
+            continue
+        pp = prep(p.buffer(180.0))
+        if any(pp.contains(pt) for pt in cands):
+            count += 1
+    return count
 
 
 def _extract_pdf_wall_cavities(

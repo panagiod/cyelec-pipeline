@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 
 from cyelec import __version__
 from cyelec.api.context import AppContext
@@ -147,6 +148,10 @@ def create_app(
         disable_openapi=disable_openapi,
         upload_store=active_upload_store,
     )
+    # Registered BEFORE security middleware (Starlette LIFO -> security=OUTER, gzip=INNER)
+    # so BaseHTTPMiddleware's _StreamingResponse never bypasses minimum_size=1024 or strips
+    # Content-Length, while security headers stay present on all 2xx/4xx/5xx responses.
+    api.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     register_security_middleware(api, ctx)
     api.include_router(build_ui_assets_router(ctx))
     api.include_router(build_uploads_router(ctx))

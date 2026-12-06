@@ -36,15 +36,13 @@ dependencies = [
 [project.optional-dependencies]
 api = [
     "fastapi>=0.115",
-    "uvicorn>=0.30",
+    "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
 ]
 bim = [
     "ifcopenshell>=0.8",
 ]
 render = [
-    "drawsvg>=2.3",
-    "jinja2>=3.1",
     "weasyprint>=62.0",
 ]
 gcp = [

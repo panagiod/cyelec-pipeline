@@ -29,13 +29,16 @@ from cyelec.api.workers import (
     SUPPORTED_CAD_SUFFIXES,
     export_result_bundle_sync,
     inspect_dxf_layers_sync,
+    json_model_response,
     parse_layer_mapping_json,
     parse_multifloor_uploads,
     parse_overrides_json,
     render_preview_envelope_async,
     render_preview_envelope_sync,
+    request_payload_bytes,
     run_cad_sync,
     sanitize_untrusted_building,
+    serialize_model_json_bytes,
     solve_benchmark_bundle_sync,
     solve_dxf_bundle_sync,
     solve_dxf_bytes_sync,
@@ -58,39 +61,43 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         request: Request,
         payload: SolveBuildingRequest,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
-    ) -> SolveResponseEnvelope:
+    ) -> Response:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
         safe_building = sanitize_untrusted_building(payload.building)
         p2 = run_phase2_pipeline(safe_building, overrides=eff_overrides)
+        env = sanitize_model_utf8(SolveResponseEnvelope(tenant_id=tid, result=p2))
+        raw_bytes = serialize_model_json_bytes(env)
         ctx.store.record_usage(
             tid,
             "solve_building",
             (time.perf_counter() - t0) * 1000.0,
-            len(payload.model_dump_json().encode("utf-8")),
+            request_payload_bytes(request, len(raw_bytes)),
         )
-        return sanitize_model_utf8(SolveResponseEnvelope(tenant_id=tid, result=p2))
+        return Response(content=raw_bytes, media_type="application/json")
 
     @router.post("/v1/solve/building/preview", response_model=SolvePreviewEnvelope)
     async def solve_building_preview(
         request: Request,
         payload: SolveBuildingRequest,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
-    ) -> SolvePreviewEnvelope:
+    ) -> Response:
         """Solve a canonical BuildingModel with overrides and return full E-100..E-301 SVGs."""
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
         safe_building = sanitize_untrusted_building(payload.building)
         p2 = await run_cad_sync(lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides))
+        env = await render_preview_envelope_async(tid, p2)
+        raw_bytes = serialize_model_json_bytes(env)
         ctx.store.record_usage(
             tid,
             "solve_building_preview",
             (time.perf_counter() - t0) * 1000.0,
-            len(payload.model_dump_json().encode("utf-8")),
+            request_payload_bytes(request, len(raw_bytes)),
         )
-        return await render_preview_envelope_async(tid, p2)
+        return Response(content=raw_bytes, media_type="application/json")
 
     @router.post("/v1/solve/building/bundle")
     async def solve_building_bundle(
@@ -127,19 +134,21 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         template: BenchmarkTemplate,
         overrides: Annotated[DesignOverrides | None, Body()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
-    ) -> SolvePreviewEnvelope:
+    ) -> Response:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, overrides)
         building = generate_benchmark_dxf(template)
         p2 = run_phase2_pipeline(building, overrides=eff_overrides)
+        env = render_preview_envelope_sync(tid, p2)
+        raw_bytes = serialize_model_json_bytes(env)
         ctx.store.record_usage(
             tid,
             "solve_benchmark",
             (time.perf_counter() - t0) * 1000.0,
-            len(p2.model_dump_json().encode("utf-8")),
+            len(raw_bytes),
         )
-        return render_preview_envelope_sync(tid, p2)
+        return Response(content=raw_bytes, media_type="application/json")
 
     @router.post("/v1/solve/benchmark/{template}/bundle")
     def solve_benchmark_bundle(
@@ -245,7 +254,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         building_type: Annotated[BuildingType | None, Form()] = None,
         layer_mapping_json: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
-    ) -> SolvePreviewEnvelope:
+    ) -> Response:
         envelope = await solve_dxf_upload(
             request=request,
             file=file,
@@ -255,7 +264,12 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
             layer_mapping_json=layer_mapping_json,
             x_tenant_id=x_tenant_id,
         )
-        return await render_preview_envelope_async(envelope.tenant_id, envelope.result)
+        preview = await render_preview_envelope_async(
+            envelope.tenant_id,
+            envelope.result,
+            result_already_sanitized=True,
+        )
+        return json_model_response(preview)
 
     @router.post("/v1/solve/dxf/bundle")
     async def solve_dxf_bundle(
@@ -314,7 +328,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         building_type: Annotated[BuildingType | None, Form()] = None,
         layer_mapping_json: Annotated[str | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
-    ) -> SolvePreviewEnvelope:
+    ) -> Response:
         """Combine multiple uploaded floor DXF files into MDB -> DB-<FLOOR> preview solve."""
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
@@ -338,7 +352,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         ctx.store.record_usage(
             tid, "solve_dxf_multifloor", (time.perf_counter() - t0) * 1000.0, total_bytes
         )
-        return envelope
+        return json_model_response(envelope)
 
     @router.post("/v1/solve/dxf/multifloor/bundle")
     async def solve_dxf_multifloor_bundle(

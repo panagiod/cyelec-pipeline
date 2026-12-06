@@ -21,11 +21,13 @@ from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
 from cyelec.api.workers import (
     SUPPORTED_CAD_SUFFIXES,
     export_result_bundle_sync,
+    json_model_response,
     parse_layer_mapping_json,
     parse_overrides_json,
     render_preview_envelope_async,
     run_cad_sync,
     sanitize_untrusted_building,
+    serialize_model_json_bytes,
     solve_dxf_bytes_sync,
     validate_safe_id,
 )
@@ -154,7 +156,7 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         project_id: str,
         payload: CreateRevisionRequest,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
-    ) -> RevisionRecord:
+    ) -> Response:
         """Solve & persist a new revision with optional Pass-2 override carry-forward."""
         tid = ctx.effective_tenant(request, x_tenant_id)
         safe_pid = validate_safe_id(project_id, "project_id")
@@ -183,15 +185,17 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         rec = ctx.store.save_revision(
             tid, safe_pid, p2, overrides=eff_overrides, notes=payload.notes
         )
+        clean_rec = sanitize_model_utf8(rec)
+        raw_bytes = serialize_model_json_bytes(clean_rec)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         ctx.store.record_usage(
             tid,
             "revision_solve",
             elapsed_ms,
-            len(p2.model_dump_json().encode("utf-8")),
+            len(raw_bytes),
             project_id=safe_pid,
         )
-        return sanitize_model_utf8(rec)
+        return Response(content=raw_bytes, status_code=201, media_type="application/json")
 
     @router.post(
         "/v1/projects/{project_id}/revisions/dxf",
@@ -291,14 +295,15 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         project_id: str,
         revision_number: int,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
-    ) -> SolvePreviewEnvelope:
+    ) -> Response:
         """Render full E-100..E-301 SVG preview envelope for a saved cloud revision."""
         tid = ctx.effective_tenant(request, x_tenant_id)
         safe_pid = validate_safe_id(project_id, "project_id")
         rec = ctx.store.get_revision(tid, safe_pid, revision_number)
         if rec is None:
             raise HTTPException(status_code=404, detail="Revision not found.")
-        return await render_preview_envelope_async(tid, rec.result)
+        env = await render_preview_envelope_async(tid, rec.result)
+        return json_model_response(env)
 
     @router.get("/v1/projects/{project_id}/revisions/{revision_number}/bundle")
     async def download_project_revision_bundle(

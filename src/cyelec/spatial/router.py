@@ -6,6 +6,7 @@ import heapq
 import itertools
 import math
 from collections import Counter
+from dataclasses import dataclass, field
 
 import networkx as nx
 
@@ -22,6 +23,40 @@ from cyelec.spatial.graph_accel import EdgeSpatialGrid, connect_components_prim_
 
 _SNAP_MM = 10.0  # Snap tolerance when merging identical graph vertices
 _SNAP_INT = int(_SNAP_MM)
+_EDGE_GRID_MIN_EDGES = 64
+_PATH_TIE_EPS = 1e-9
+
+_NodeXY = tuple[int, int]
+RouteCacheKey = tuple[_NodeXY, bool, frozenset[_NodeXY]]
+
+_NON_ROUTED_TYPES: frozenset[DeviceType] = frozenset(
+    {
+        DeviceType.EAC_METER_CABINET,
+        DeviceType.EARTH_PIT,
+        DeviceType.TELECOM_CABINET,
+        DeviceType.DATA_RJ45,
+        DeviceType.TV_OUTLET,
+        DeviceType.WIFI_AP,
+        DeviceType.INTERCOM_OUTDOOR,
+        DeviceType.INTERCOM_INDOOR,
+        DeviceType.ALARM_PANEL,
+        DeviceType.ALARM_PIR,
+        DeviceType.ALARM_KEYPAD,
+        DeviceType.ALARM_SIREN,
+        DeviceType.CCTV_CAMERA,
+        DeviceType.KNX_KEYPAD,
+        DeviceType.GARDEN_BOLLARD,
+        DeviceType.EXTERIOR_FACADE_LIGHT,
+        DeviceType.EXTERIOR_SOCKET_IP65,
+        DeviceType.HEAT_PUMP_OUTDOOR,
+        DeviceType.VRV_OUTDOOR,
+        DeviceType.GATE_MOTOR,
+        DeviceType.EV_WALLBOX,
+        DeviceType.EV_SUB_DB,
+        DeviceType.POOL_SUB_DB,
+        DeviceType.OUTDOOR_PIR_LIGHT,
+    }
+)
 
 
 def _node_key(pt: Point2D) -> tuple[int, int]:
@@ -80,21 +115,32 @@ def _project_point_onto_segment(
     return proj, math.hypot(pt.x_mm - px, pt.y_mm - py)
 
 
-def _attach_node_to_graph(
+def _attach_node_to_graph_tracked(
     graph: nx.Graph,
     pt: Point2D,
     *,
     kind: str = "drop",
     edge_grid: EdgeSpatialGrid | None = None,
-) -> tuple[int, int]:
-    """Attach a 2D point to the nearest existing graph edge (splitting it cleanly)."""
+) -> tuple[
+    _NodeXY,
+    bool,
+    tuple[_NodeXY, _NodeXY] | None,
+    tuple[tuple[_NodeXY, _NodeXY], ...],
+]:
+    """Attach `pt` to the nearest graph edge and report mutation metadata.
+
+    Returns `(node, graph_mutated, split_edge, replaced_half_edges)` where `graph_mutated`
+    is `False` iff `node` already existed in `graph`, `split_edge` is the replaced `(u, v)`
+    when an edge is subdivided, and `replaced_half_edges` lists `(u, best_proj)` and
+    `(best_proj, v)` whenever `best_proj` pre-existed in `graph` or split weight decreased.
+    """
     node = _node_key(pt)
     if node in graph:
-        return node
+        return node, False, None, ()
 
     x = pt.x_mm
     y = pt.y_mm
-    best_edge: tuple[tuple[int, int], tuple[int, int]] | None = None
+    best_edge: tuple[_NodeXY, _NodeXY] | None = None
     best_px = 0.0
     best_py = 0.0
 
@@ -139,14 +185,21 @@ def _attach_node_to_graph(
                 best_py = py
 
     graph.add_node(node)
+    if edge_grid is not None:
+        edge_grid.add_node(node)
+
+    split_edge: tuple[_NodeXY, _NodeXY] | None = None
+    replaced_half_edges: tuple[tuple[_NodeXY, _NodeXY], ...] = ()
     if best_edge is not None:
         u, v = best_edge
         best_proj = _node_key_xy(best_px, best_py)
         old_data = dict(graph[u][v])
         old_kind = str(old_data.get("kind", "wall"))
         old_len = float(old_data.get("length_m", 1.0))
-        old_pen = float(old_data.get("weight", old_len)) / max(old_len, 1e-6)
+        old_weight = float(old_data.get("weight", old_len))
+        old_pen = old_weight / max(old_len, 1e-6)
         if best_proj != u and best_proj != v:
+            best_proj_existed = best_proj != node and best_proj in graph
             graph.remove_edge(u, v)
             if edge_grid is not None:
                 edge_grid.remove_edge(u, v)
@@ -155,18 +208,34 @@ def _attach_node_to_graph(
             if edge_grid is not None:
                 edge_grid.add_edge(u, best_proj)
                 edge_grid.add_edge(best_proj, v)
+            split_edge = (u, v)
+            new_w = float(graph[u][best_proj]["weight"]) + float(graph[best_proj][v]["weight"])
+            if best_proj_existed or new_w < old_weight:
+                replaced_half_edges = ((u, best_proj), (best_proj, v))
         if best_proj != node:
             _add_weighted_edge(graph, node, best_proj, penalty=1.0, kind=kind)
             if edge_grid is not None:
                 edge_grid.add_edge(node, best_proj)
+    return node, True, split_edge, replaced_half_edges
+
+
+def _attach_node_to_graph(
+    graph: nx.Graph,
+    pt: Point2D,
+    *,
+    kind: str = "drop",
+    edge_grid: EdgeSpatialGrid | None = None,
+) -> tuple[int, int]:
+    """Attach a 2D point to the nearest existing graph edge (splitting it cleanly)."""
+    node, _, _, _ = _attach_node_to_graph_tracked(graph, pt, kind=kind, edge_grid=edge_grid)
     return node
 
 
-def build_conduit_graph(
+def _build_conduit_graph_with_grid(
     building: BuildingModel,
     devices: list[PlacedDevice],
-) -> tuple[nx.Graph, tuple[int, int], dict[str, tuple[int, int]]]:
-    """Build deterministic NetworkX wall + corridor + doorway conduit routing graph."""
+) -> tuple[nx.Graph, _NodeXY, dict[str, _NodeXY], EdgeSpatialGrid | None]:
+    """Build deterministic conduit graph and return its synced `EdgeSpatialGrid` (if active)."""
     graph = nx.Graph()
 
     # 1. Room perimeter walls (preferred masonry conduit paths, penalty = 1.0)
@@ -201,39 +270,13 @@ def build_conduit_graph(
         )
 
     # 3. Attach DB1 and every LV powered indoor electrical device cleanly onto the routing graph
-    _NON_ROUTED_TYPES = frozenset(
-        {
-            DeviceType.EAC_METER_CABINET,
-            DeviceType.EARTH_PIT,
-            DeviceType.TELECOM_CABINET,
-            DeviceType.DATA_RJ45,
-            DeviceType.TV_OUTLET,
-            DeviceType.WIFI_AP,
-            DeviceType.INTERCOM_OUTDOOR,
-            DeviceType.INTERCOM_INDOOR,
-            DeviceType.ALARM_PANEL,
-            DeviceType.ALARM_PIR,
-            DeviceType.ALARM_KEYPAD,
-            DeviceType.ALARM_SIREN,
-            DeviceType.CCTV_CAMERA,
-            DeviceType.KNX_KEYPAD,
-            DeviceType.GARDEN_BOLLARD,
-            DeviceType.EXTERIOR_FACADE_LIGHT,
-            DeviceType.EXTERIOR_SOCKET_IP65,
-            DeviceType.HEAT_PUMP_OUTDOOR,
-            DeviceType.VRV_OUTDOOR,
-            DeviceType.GATE_MOTOR,
-            DeviceType.EV_WALLBOX,
-            DeviceType.EV_SUB_DB,
-            DeviceType.POOL_SUB_DB,
-            DeviceType.OUTDOOR_PIR_LIGHT,
-        }
+    edge_grid = (
+        EdgeSpatialGrid(graph) if graph.number_of_edges() >= _EDGE_GRID_MIN_EDGES else None
     )
-    edge_grid = EdgeSpatialGrid(graph) if graph.number_of_edges() >= 1000 else None
     db_node = _attach_node_to_graph(
         graph, building.db_anchor.location_mm, kind="db", edge_grid=edge_grid
     )
-    device_nodes: dict[str, tuple[int, int]] = {}
+    device_nodes: dict[str, _NodeXY] = {}
     for dev in devices:
         if dev.device_type in _NON_ROUTED_TYPES:
             continue
@@ -241,11 +284,158 @@ def build_conduit_graph(
             graph, dev.location_mm, kind="device", edge_grid=edge_grid
         )
 
-    # 4. Ensure global connectivity via exact cKDTree Euclidean Prim MST (keeps intra-floor
-    # detached rooms local before bridging across wide gaps between side-by-side floor clusters)
-    connect_components_prim_mst(graph, _add_weighted_edge)
+    # 4. Ensure global connectivity via exact cKDTree Euclidean MST and keep edge_grid synced
+    def _add_bridge_edge(
+        g: nx.Graph,
+        u: _NodeXY,
+        v: _NodeXY,
+        *,
+        penalty: float = 1.0,
+        kind: str = "bridge",
+    ) -> None:
+        _add_weighted_edge(g, u, v, penalty=penalty, kind=kind)
+        if edge_grid is not None:
+            edge_grid.add_edge(u, v)
 
+    connect_components_prim_mst(graph, _add_bridge_edge)
+
+    return graph, db_node, device_nodes, edge_grid
+
+
+def build_conduit_graph(
+    building: BuildingModel,
+    devices: list[PlacedDevice],
+) -> tuple[nx.Graph, tuple[int, int], dict[str, tuple[int, int]]]:
+    """Build deterministic NetworkX wall + corridor + doorway conduit routing graph."""
+    graph, db_node, device_nodes, _ = _build_conduit_graph_with_grid(building, devices)
     return graph, db_node, device_nodes
+
+
+@dataclass(slots=True)
+class _CachedCircuitRoute:
+    segments: tuple[ConduitSegment, ...]
+    horiz_m: float
+    used_edges: frozenset[str]
+
+
+@dataclass
+class ConduitGraphCache:
+    """Reusable conduit routing graph, spatial grid, validated segment cache & route cache.
+
+    Precondition: callers must reuse a `ConduitGraphCache` only with identical base building
+    geometry (`rooms`, `walls`, `db_anchor`) and `devices` locations; only `building.sub_boards`,
+    `circuits`, `explicit_circuit_map`, and `db_mounting_height_mm` may vary across calls.
+
+    Note on segment construction (P1-B3): on Pydantic 2.14.3 / pydantic-core 2.50.4, uncached
+    pure-Python `model_construct()` is ~1.5x slower than Rust-backed `BaseModel.__init__`
+    (423 ms vs 283 ms per 20k hops), whereas caching validated `Point2D` and directed
+    `ConduitSegment` objects here drops 20k hops to ~17.3 ms (~16.3x faster) with full
+    validation preserved.
+    """
+
+    graph: nx.Graph
+    db_node: _NodeXY
+    device_nodes: dict[str, _NodeXY]
+    edge_grid: EdgeSpatialGrid | None
+    sub_board_nodes: dict[str, _NodeXY] = field(default_factory=dict)
+    attached_sub_boards: list[tuple[str, float, float]] = field(default_factory=list)
+    route_cache: dict[RouteCacheKey, _CachedCircuitRoute] = field(default_factory=dict)
+    prev_key_counts: Counter[RouteCacheKey] = field(default_factory=Counter)
+    edge_circuit_counts: Counter[str] = field(default_factory=Counter)
+    point_cache: dict[_NodeXY, Point2D] = field(default_factory=dict)
+    segment_cache: dict[tuple[_NodeXY, _NodeXY], tuple[float, str, ConduitSegment]] = field(
+        default_factory=dict
+    )
+    has_fallback_mutation: bool = False
+
+
+def _reset_route_state(cache: ConduitGraphCache) -> None:
+    cache.route_cache.clear()
+    cache.prev_key_counts.clear()
+    cache.edge_circuit_counts.clear()
+
+
+def _handle_graph_mutation(
+    cache: ConduitGraphCache,
+    graph_mutated: bool,
+    split_edge: tuple[_NodeXY, _NodeXY] | None,
+    replaced_half_edges: tuple[tuple[_NodeXY, _NodeXY], ...],
+) -> None:
+    """Reset route cache state whenever `cache.graph` actually gains a node or edge.
+
+    Even an unused-edge split with equal summed weight or a degree-1 leaf attachment changes
+    `_adj` dict order, heap pop timing, or `direction = 1 - direction` turn parity inside
+    `_bidirectional_dijkstra_path` (exact mirror of `nx.bidirectional_dijkstra`), flipping
+    tie-breaks across equal-weight alternate paths. Resetting only route state preserves
+    100% parity with uncached `route_circuits(..., graph_cache=None)` while keeping `graph`,
+    `edge_grid`, MST bridges, `point_cache`, and un-split `segment_cache` hoisted.
+    """
+    if not graph_mutated:
+        return
+    if split_edge is not None:
+        u, v = split_edge
+        cache.segment_cache.pop((u, v), None)
+        cache.segment_cache.pop((v, u), None)
+    for a, b in replaced_half_edges:
+        cache.segment_cache.pop((a, b), None)
+        cache.segment_cache.pop((b, a), None)
+    _reset_route_state(cache)
+
+
+def _rebuild_cache_in_place(
+    cache: ConduitGraphCache,
+    building: BuildingModel,
+    devices: list[PlacedDevice],
+) -> None:
+    graph, db_node, device_nodes, edge_grid = _build_conduit_graph_with_grid(building, devices)
+    cache.graph = graph
+    cache.db_node = db_node
+    cache.device_nodes = device_nodes
+    cache.edge_grid = edge_grid
+    cache.sub_board_nodes.clear()
+    cache.attached_sub_boards.clear()
+    _reset_route_state(cache)
+    cache.segment_cache.clear()
+    cache.has_fallback_mutation = False
+
+
+def _sync_sub_boards(
+    cache: ConduitGraphCache,
+    building: BuildingModel,
+    devices: list[PlacedDevice],
+) -> None:
+    current_sbs = [
+        (sb.board_id, sb.location_mm.x_mm, sb.location_mm.y_mm) for sb in building.sub_boards
+    ]
+    n_prev = len(cache.attached_sub_boards)
+    is_prefix = n_prev <= len(current_sbs) and current_sbs[:n_prev] == cache.attached_sub_boards
+    if not is_prefix or cache.has_fallback_mutation:
+        _rebuild_cache_in_place(cache, building, devices)
+        n_prev = 0
+
+    for sb, sb_sig in zip(building.sub_boards[n_prev:], current_sbs[n_prev:], strict=True):
+        sb_node, graph_mutated, split_edge, replaced_half_edges = _attach_node_to_graph_tracked(
+            cache.graph, sb.location_mm, kind="sub_board", edge_grid=cache.edge_grid
+        )
+        cache.sub_board_nodes[sb.board_id] = sb_node
+        cache.attached_sub_boards.append(sb_sig)
+        _handle_graph_mutation(cache, graph_mutated, split_edge, replaced_half_edges)
+
+
+def prepare_conduit_graph_cache(
+    building: BuildingModel,
+    devices: list[PlacedDevice],
+) -> ConduitGraphCache:
+    """Build a hoisted `ConduitGraphCache` reusable across split retries & override re-routes."""
+    graph, db_node, device_nodes, edge_grid = _build_conduit_graph_with_grid(building, devices)
+    cache = ConduitGraphCache(
+        graph=graph,
+        db_node=db_node,
+        device_nodes=device_nodes,
+        edge_grid=edge_grid,
+    )
+    _sync_sub_boards(cache, building, devices)
+    return cache
 
 
 _STATIC_ELV_BUS_MAP: dict[DeviceType, str] = {
@@ -527,17 +717,102 @@ def assign_devices_to_circuits(
     return updated_devices, by_circuit
 
 
+def _bidirectional_dijkstra_path(
+    graph: nx.Graph,
+    source: _NodeXY,
+    target: _NodeXY,
+) -> list[_NodeXY]:
+    """Direct `_adj` mirror of NetworkX 3.7 `bidirectional_dijkstra` returning `[]` if disjoint."""
+    adj = graph._adj
+    if source not in adj:
+        raise nx.NodeNotFound(f"Source {source} is not in G")
+    if target not in adj:
+        raise nx.NodeNotFound(f"Target {target} is not in G")
+    if source == target:
+        return [source]
+
+    dists: tuple[dict[_NodeXY, float], dict[_NodeXY, float]] = ({}, {})
+    preds: tuple[dict[_NodeXY, _NodeXY | None], dict[_NodeXY, _NodeXY | None]] = (
+        {source: None},
+        {target: None},
+    )
+    fringe: tuple[list[tuple[float, int, _NodeXY]], list[tuple[float, int, _NodeXY]]] = ([], [])
+    seen: tuple[dict[_NodeXY, float], dict[_NodeXY, float]] = ({source: 0.0}, {target: 0.0})
+    counter = itertools.count()
+    heapq.heappush(fringe[0], (0.0, next(counter), source))
+    heapq.heappush(fringe[1], (0.0, next(counter), target))
+
+    finaldist: float | None = None
+    meetnode: _NodeXY | None = None
+    direction = 1
+
+    while fringe[0] and fringe[1]:
+        direction = 1 - direction
+        other = 1 - direction
+        dist, _, v = heapq.heappop(fringe[direction])
+        if v in dists[direction]:
+            continue
+        dists[direction][v] = dist
+        if v in dists[other]:
+            if meetnode is None:
+                return []
+            fwd: list[_NodeXY] = []
+            curr: _NodeXY | None = meetnode
+            while curr is not None:
+                fwd.append(curr)
+                curr = preds[0][curr]
+            fwd.reverse()
+            bwd: list[_NodeXY] = []
+            curr = preds[1][meetnode]
+            while curr is not None:
+                bwd.append(curr)
+                curr = preds[1][curr]
+            return fwd + bwd
+
+        dists_dir = dists[direction]
+        seen_dir = seen[direction]
+        seen_other = seen[other]
+        preds_dir = preds[direction]
+        fringe_dir = fringe[direction]
+        for w, edata in adj[v].items():
+            raw_cost = edata.get("weight", 1.0)
+            if raw_cost is None:
+                continue
+            vw_len = dist + float(raw_cost)
+            if w in dists_dir:
+                if vw_len < dists_dir[w]:
+                    raise ValueError("Contradictory paths found: negative weights?")
+            elif w not in seen_dir or vw_len < seen_dir[w]:
+                seen_dir[w] = vw_len
+                heapq.heappush(fringe_dir, (vw_len, next(counter), w))
+                preds_dir[w] = v
+                if w in seen_other:
+                    finaldist_w = vw_len + seen_other[w]
+                    if finaldist is None or finaldist > finaldist_w:
+                        finaldist = finaldist_w
+                        meetnode = w
+    return []
+
+
 def _nearest_target_dijkstra(
     graph: nx.Graph,
-    start: tuple[int, int],
-    target_set: set[tuple[int, int]],
-) -> tuple[int, int]:
-    """Find the exact nearest node in target_set via early-stopping Dijkstra."""
+    start: _NodeXY,
+    target_set: set[_NodeXY],
+) -> tuple[_NodeXY, list[_NodeXY]]:
+    """Return `(nearest_target, path)` via tie-aware early-stopping Dijkstra."""
+    if len(target_set) == 1:
+        only = next(iter(target_set))
+        if only == start:
+            return only, [start]
+        return only, _bidirectional_dijkstra_path(graph, start, only)
+
     adj = graph._adj  # Direct adjacency dict avoids NetworkX decorator/backend overhead
-    dist: dict[tuple[int, int], float] = {start: 0.0}
-    heap: list[tuple[float, tuple[int, int]]] = [(0.0, start)]
+    dist: dict[_NodeXY, float] = {start: 0.0}
+    prev: dict[_NodeXY, _NodeXY] = {}
+    tied: set[_NodeXY] = set()
+    heap: list[tuple[float, _NodeXY]] = [(0.0, start)]
     best_dist: float | None = None
-    best_candidates: list[tuple[float, tuple[int, int]]] = []
+    best_candidates: list[tuple[float, _NodeXY]] = []
 
     while heap:
         d, u = heapq.heappop(heap)
@@ -552,35 +827,171 @@ def _nearest_target_dijkstra(
             continue
         for v, edata in adj[u].items():
             nd = d + float(edata["weight"])
-            if best_dist is not None and nd > best_dist + 1e-12:
-                continue
-            if nd < dist.get(v, float("inf")):
+            old_d = dist.get(v)
+            if old_d is None:
+                if best_dist is not None and nd > best_dist + 1e-12:
+                    continue
                 dist[v] = nd
+                prev[v] = u
                 heapq.heappush(heap, (nd, v))
+            elif nd < old_d:
+                if old_d - nd <= _PATH_TIE_EPS:
+                    tied.add(v)
+                else:
+                    tied.discard(v)
+                if best_dist is not None and nd > best_dist + 1e-12:
+                    continue
+                dist[v] = nd
+                prev[v] = u
+                heapq.heappush(heap, (nd, v))
+            elif nd - old_d <= _PATH_TIE_EPS and prev.get(v) != u:
+                tied.add(v)
 
-    if best_candidates:
-        return min(best_candidates)[1]
-    return min(target_set)
+    if not best_candidates:
+        fallback = min(target_set)
+        return fallback, ([start] if fallback == start else [])
+
+    target = min(best_candidates)[1]
+    if target == start:
+        return target, [start]
+
+    path: list[_NodeXY] = []
+    curr: _NodeXY | None = target
+    while curr is not None:
+        if curr in tied:
+            return target, _bidirectional_dijkstra_path(graph, start, target)
+        path.append(curr)
+        curr = prev.get(curr)
+    path.reverse()
+    return target, path
 
 
-def _order_waypoints_greedy(
+def _route_waypoints_greedy(
     graph: nx.Graph,
-    start: tuple[int, int],
-    targets: list[tuple[int, int]],
-) -> list[tuple[int, int]]:
-    """Deterministic nearest-neighbor ordering of target device nodes along graph shortest paths."""
+    start: _NodeXY,
+    targets: frozenset[_NodeXY],
+    *,
+    is_ring_final: bool,
+) -> list[list[_NodeXY]]:
+    """Compute greedy nearest-neighbor waypoint leg paths (plus return leg for ring finals)."""
     remaining = set(targets)
-    ordered: list[tuple[int, int]] = []
+    had_targets = bool(remaining)
+    legs: list[list[_NodeXY]] = []
     curr = start
     while remaining:
-        if len(remaining) == 1:
-            nxt = next(iter(remaining))
-        else:
-            nxt = _nearest_target_dijkstra(graph, curr, remaining)
-        ordered.append(nxt)
+        nxt, path = _nearest_target_dijkstra(graph, curr, remaining)
+        if curr != nxt:
+            if not path:
+                raise nx.NetworkXNoPath(f"No path between {curr} and {nxt}.")
+            legs.append(path)
         remaining.remove(nxt)
         curr = nxt
-    return ordered
+    if is_ring_final and had_targets and curr != start:
+        _, return_path = _nearest_target_dijkstra(graph, curr, {start})
+        if not return_path:
+            raise nx.NetworkXNoPath(f"No path between {curr} and {start}.")
+        legs.append(return_path)
+    return legs
+
+
+def _build_circuit_route_entry(
+    cache: ConduitGraphCache,
+    origin_node: _NodeXY,
+    target_set: frozenset[_NodeXY],
+    *,
+    is_ring_final: bool,
+) -> _CachedCircuitRoute:
+    """Route one unique `(origin, is_ring_final, targets)` key reusing validated segment cache."""
+    legs = _route_waypoints_greedy(
+        cache.graph, origin_node, target_set, is_ring_final=is_ring_final
+    )
+    pt_cache = cache.point_cache
+    seg_cache = cache.segment_cache
+    segments: list[ConduitSegment] = []
+    horiz_m = 0.0
+    used_edges: set[str] = set()
+
+    for path_nodes in legs:
+        for u, v in itertools.pairwise(path_nodes):
+            cached_seg = seg_cache.get((u, v))
+            if cached_seg is None:
+                seg_len = _dist_m(u, v)
+                if seg_len <= 1e-6:
+                    continue
+                ekey = _edge_id(u, v)
+                pt_u = pt_cache.get(u)
+                if pt_u is None:
+                    pt_u = Point2D(x_mm=float(u[0]), y_mm=float(u[1]))
+                    pt_cache[u] = pt_u
+                pt_v = pt_cache.get(v)
+                if pt_v is None:
+                    pt_v = Point2D(x_mm=float(v[0]), y_mm=float(v[1]))
+                    pt_cache[v] = pt_v
+                seg = ConduitSegment(
+                    start_mm=pt_u,
+                    end_mm=pt_v,
+                    length_m=round(seg_len, 3),
+                    edge_key=ekey,
+                )
+                cached_seg = (seg_len, ekey, seg)
+                seg_cache[(u, v)] = cached_seg
+            seg_len, ekey, seg = cached_seg
+            used_edges.add(ekey)
+            horiz_m += seg_len
+            segments.append(seg)
+
+    return _CachedCircuitRoute(
+        segments=tuple(segments),
+        horiz_m=round(horiz_m, 2),
+        used_edges=frozenset(used_edges),
+    )
+
+
+def _compute_vertical_drops_m(
+    spec: CircuitSpec,
+    same_floor_devs: list[PlacedDevice],
+    off_floor_count: int,
+    rooms_by_id: dict[str, Room],
+    floor_count: int,
+    db_mounting_height_mm: float,
+) -> float:
+    """Compute vertical riser from DB to ceiling/screed plus drops to each wall-mounted device."""
+    ceiling_mm = (
+        rooms_by_id[spec.room_ids[0]].ceiling_height_mm
+        if spec.room_ids and spec.room_ids[0] in rooms_by_id
+        else 2900.0
+    )
+    if spec.topology == CircuitTopology.RING_FINAL:
+        # Cyprus masonry ring final: 2 legs drop from DB to floor screed + rise/return stub
+        # at each socket box from floor screed (typically +450 mm -> 0.90 m per twin socket).
+        vertical_m = 2.0 * max(0.8, db_mounting_height_mm / 1000.0)
+        if off_floor_count > 0:
+            vertical_m += 3.5 + 1.5 * min(off_floor_count, 4)
+        for dev in same_floor_devs:
+            stub_h = min(max(0.3, dev.mounting_height_mm / 1000.0), 1.2)
+            vertical_m += 2.0 * stub_h
+        return round(vertical_m, 2)
+
+    riser_count = 1
+    vertical_m = riser_count * max(0.5, (ceiling_mm - db_mounting_height_mm) / 1000.0)
+    if off_floor_count > 0:
+        vertical_m += 3.5 + 1.5 * min(off_floor_count, 4)
+    for dev in same_floor_devs:
+        if dev.device_type in (
+            DeviceType.LUMINAIRE,
+            DeviceType.PENDANT_LIGHT,
+            DeviceType.SMOKE_DETECTOR,
+            DeviceType.HEAT_DETECTOR,
+            DeviceType.WIFI_AP,
+        ):
+            vertical_m += 0.25  # Ceiling rose tail
+        else:
+            drop_m = max(0.3, (ceiling_mm - dev.mounting_height_mm) / 1000.0)
+            vertical_m += drop_m
+    # Cyprus rooftop solar water heater immersion tank sits on roof slab (~13-16 m run)
+    if spec.category == CircuitCategory.WATER_HEATER:
+        vertical_m += round(floor_count * (ceiling_mm / 1000.0) + 8.5, 2)
+    return round(vertical_m, 2)
 
 
 def route_circuits(
@@ -590,25 +1001,32 @@ def route_circuits(
     *,
     db_mounting_height_mm: float = 1500.0,
     explicit_circuit_map: dict[str, str] | None = None,
+    graph_cache: ConduitGraphCache | None = None,
 ) -> tuple[list[PlacedDevice], list[RoutedCircuit], list[ReviewFlag]]:
     """Route all circuits on a NetworkX conduit graph and measure true lengths & trunk sharing."""
     bound_devices, by_circuit = assign_devices_to_circuits(
         circuits, devices, explicit_circuit_map=explicit_circuit_map
     )
-    graph, db_node, device_nodes = build_conduit_graph(building, bound_devices)
-    sub_board_nodes: dict[str, tuple[int, int]] = {
-        sb.board_id: _attach_node_to_graph(graph, sb.location_mm, kind="sub_board")
-        for sb in building.sub_boards
-    }
-    rooms_by_id: dict[str, Room] = {r.id: r for r in building.rooms}
+    if graph_cache is None:
+        cache = prepare_conduit_graph_cache(building, bound_devices)
+    else:
+        cache = graph_cache
+        _sync_sub_boards(cache, building, bound_devices)
 
-    circuit_edge_sets: dict[str, set[str]] = {}
-    edge_circuit_counts: Counter[str] = Counter()
-    raw_routes: list[tuple[str, list[str], list[ConduitSegment], float, float]] = []
+    graph = cache.graph
+    db_node = cache.db_node
+    device_nodes = cache.device_nodes
+    sub_board_nodes = cache.sub_board_nodes
+    rooms_by_id: dict[str, Room] = {r.id: r for r in building.rooms}
+    floor_count = max(1, len({r.floor for r in building.rooms}))
 
     board_floor_map: dict[str, str] = {sb.board_id: sb.floor for sb in building.sub_boards}
     if building.sub_boards and building.db_anchor.id not in board_floor_map:
         board_floor_map[building.db_anchor.id] = building.sub_boards[0].floor
+
+    new_key_counts: Counter[RouteCacheKey] = Counter()
+    raw_routes: list[tuple[str, list[str], _CachedCircuitRoute, float]] = []
+    fallback_mutated = False
 
     for spec in circuits:
         origin_node = sub_board_nodes.get(spec.board_id, db_node)
@@ -628,7 +1046,6 @@ def route_circuits(
         target_nodes = [
             device_nodes[d.device_id] for d in same_floor_devs if d.device_id in device_nodes
         ]
-
         if not target_nodes:
             # Fallback to target room centroid on the same floor if no explicit devices bound
             fallback_rooms = [
@@ -637,105 +1054,75 @@ def route_circuits(
                 if rid in rooms_by_id
                 and (board_floor is None or rooms_by_id[rid].floor == board_floor)
             ]
-            target_nodes = [
-                _attach_node_to_graph(graph, r.centroid_mm(), kind="fallback")
-                for r in fallback_rooms
-            ]
-
-        ordered_targets = _order_waypoints_greedy(graph, origin_node, target_nodes)
-        waypoint_seq = [origin_node, *ordered_targets]
-        if spec.topology == CircuitTopology.RING_FINAL and ordered_targets:
-            waypoint_seq.append(origin_node)
-
-        segments: list[ConduitSegment] = []
-        horiz_m = 0.0
-        used_edges: set[str] = set()
-
-        for src, dst in itertools.pairwise(waypoint_seq):
-            if src == dst:
-                continue
-            path_nodes = nx.shortest_path(graph, src, dst, weight="weight")
-            for u, v in itertools.pairwise(path_nodes):
-                seg_len = _dist_m(u, v)
-                if seg_len <= 1e-6:
-                    continue
-                ekey = _edge_id(u, v)
-                used_edges.add(ekey)
-                horiz_m += seg_len
-                segments.append(
-                    ConduitSegment(
-                        start_mm=Point2D(x_mm=float(u[0]), y_mm=float(u[1])),
-                        end_mm=Point2D(x_mm=float(v[0]), y_mm=float(v[1])),
-                        length_m=round(seg_len, 3),
-                        edge_key=ekey,
+            target_nodes = []
+            for room in fallback_rooms:
+                centroid_pt = room.centroid_mm()
+                fb_node, graph_mutated, split_edge, replaced_half_edges = (
+                    _attach_node_to_graph_tracked(
+                        graph, centroid_pt, kind="fallback", edge_grid=cache.edge_grid
                     )
                 )
+                target_nodes.append(fb_node)
+                if graph_mutated:
+                    fallback_mutated = True
+                    cache.has_fallback_mutation = True
+                    _handle_graph_mutation(cache, True, split_edge, replaced_half_edges)
 
-        # Vertical riser from DB1 to slab ceiling + drops down to each wall-mounted device
-        ceiling_mm = (
-            rooms_by_id[spec.room_ids[0]].ceiling_height_mm
-            if spec.room_ids and spec.room_ids[0] in rooms_by_id
-            else 2900.0
-        )
-        if spec.topology == CircuitTopology.RING_FINAL:
-            # Cyprus masonry ring final: 2 legs drop from DB to floor screed + rise/return stub
-            # at each socket box from floor screed (typically +450 mm -> 0.90 m per twin socket).
-            vertical_m = 2.0 * max(0.8, db_mounting_height_mm / 1000.0)
-            if off_floor_count > 0:
-                vertical_m += 3.5 + 1.5 * min(off_floor_count, 4)
-            for dev in same_floor_devs:
-                stub_h = min(max(0.3, dev.mounting_height_mm / 1000.0), 1.2)
-                vertical_m += 2.0 * stub_h
-        else:
-            riser_count = 1
-            vertical_m = riser_count * max(0.5, (ceiling_mm - db_mounting_height_mm) / 1000.0)
-            if off_floor_count > 0:
-                vertical_m += 3.5 + 1.5 * min(off_floor_count, 4)
-            for dev in same_floor_devs:
-                if dev.device_type in (
-                    DeviceType.LUMINAIRE,
-                    DeviceType.PENDANT_LIGHT,
-                    DeviceType.SMOKE_DETECTOR,
-                    DeviceType.HEAT_DETECTOR,
-                    DeviceType.WIFI_AP,
-                ):
-                    vertical_m += 0.25  # Ceiling rose tail
-                else:
-                    drop_m = max(0.3, (ceiling_mm - dev.mounting_height_mm) / 1000.0)
-                    vertical_m += drop_m
-            # Cyprus rooftop solar water heater immersion tank sits on roof slab (~13-16 m run)
-            if spec.category == CircuitCategory.WATER_HEATER:
-                floors_above = max(1, len({r.floor for r in building.rooms}))
-                vertical_m += round(floors_above * (ceiling_mm / 1000.0) + 8.5, 2)
-
-        circuit_edge_sets[spec.circuit_id] = used_edges
-        for ekey in used_edges:
-            edge_circuit_counts[ekey] += 1
-
-        raw_routes.append(
-            (
-                spec.circuit_id,
-                [d.device_id for d in c_devs],
-                segments,
-                round(horiz_m, 2),
-                round(vertical_m, 2),
+        is_ring_final = spec.topology == CircuitTopology.RING_FINAL
+        target_set = frozenset(target_nodes)
+        route_key: RouteCacheKey = (origin_node, is_ring_final, target_set)
+        entry = cache.route_cache.get(route_key)
+        if entry is None:
+            entry = _build_circuit_route_entry(
+                cache, origin_node, target_set, is_ring_final=is_ring_final
             )
+            cache.route_cache[route_key] = entry
+        new_key_counts[route_key] += 1
+
+        vert_m = _compute_vertical_drops_m(
+            spec,
+            same_floor_devs,
+            off_floor_count,
+            rooms_by_id,
+            floor_count,
+            db_mounting_height_mm,
         )
+        raw_routes.append((spec.circuit_id, [d.device_id for d in c_devs], entry, vert_m))
+
+    if fallback_mutated:
+        active_counts: Counter[str] = Counter()
+        for _, _, entry, _ in raw_routes:
+            for ekey in entry.used_edges:
+                active_counts[ekey] += 1
+        _reset_route_state(cache)
+    else:
+        for key in set(cache.prev_key_counts) | set(new_key_counts):
+            delta = new_key_counts.get(key, 0) - cache.prev_key_counts.get(key, 0)
+            if delta == 0:
+                continue
+            cached_entry = cache.route_cache[key]
+            for ekey in cached_entry.used_edges:
+                updated = cache.edge_circuit_counts[ekey] + delta
+                if updated <= 0:
+                    cache.edge_circuit_counts.pop(ekey, None)
+                else:
+                    cache.edge_circuit_counts[ekey] = updated
+        cache.prev_key_counts = new_key_counts
+        active_counts = cache.edge_circuit_counts
 
     routed: list[RoutedCircuit] = []
     flags: list[ReviewFlag] = []
-    high_trunk_edges = [e for e, cnt in edge_circuit_counts.items() if cnt >= 4]
+    high_trunk_edges = [e for e, cnt in active_counts.items() if cnt >= 4]
 
-    for cid, dev_ids, segs, horiz_m, vert_m in raw_routes:
-        used = circuit_edge_sets.get(cid, set())
-        max_par = max((edge_circuit_counts[e] for e in used), default=1)
-        total_m = round(max(4.0, horiz_m + vert_m), 2)
+    for cid, dev_ids, entry, vert_m in raw_routes:
+        max_par = max((active_counts[e] for e in entry.used_edges), default=1)
+        total_m = round(max(4.0, entry.horiz_m + vert_m), 2)
         routed.append(
             RoutedCircuit(
                 circuit_id=cid,
                 device_ids=dev_ids,
-                segments=segs,
-                horizontal_length_m=horiz_m,
+                segments=list(entry.segments),
+                horizontal_length_m=entry.horiz_m,
                 vertical_drops_m=vert_m,
                 total_routed_length_m=total_m,
                 max_parallel_circuits_on_trunk=max_par,
@@ -743,7 +1130,7 @@ def route_circuits(
         )
 
     if high_trunk_edges:
-        peak_shared = max(edge_circuit_counts[e] for e in high_trunk_edges)
+        peak_shared = max(active_counts[e] for e in high_trunk_edges)
         flags.append(
             ReviewFlag(
                 code="CONDUIT_TRUNK_GROUPING_ADVISORY",

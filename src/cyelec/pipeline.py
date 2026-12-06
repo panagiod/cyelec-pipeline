@@ -53,6 +53,7 @@ from cyelec.render.cyprus_sheets import export_cyprus_sheets_deliverables
 from cyelec.render.details_dxf import export_details_notes
 from cyelec.render.eac_forms import export_eac_application_form
 from cyelec.render.eac_pack import (
+    FileDigestCache,
     render_eac_submission_pack_html,
     write_deliverables_manifest,
 )
@@ -91,7 +92,7 @@ from cyelec.solver.tree_overrides import (
     apply_switch_group_overrides,
 )
 from cyelec.spatial.placement import build_switch_legs, place_electrical_devices
-from cyelec.spatial.router import route_circuits
+from cyelec.spatial.router import prepare_conduit_graph_cache, route_circuits
 from cyelec.spatial.wet_zones import compute_building_wet_zones
 from cyelec.standards_loader import StandardsBundle, load_standards
 from cyelec.text_clean import sanitize_model_utf8
@@ -346,6 +347,35 @@ def _ensure_roof_garden_subboard(
     return building.model_copy(update={"sub_boards": [*building.sub_boards, roof_sb]})
 
 
+def _tag_solved_circuits(
+    circuits: list[SolvedCircuit],
+    bound_devices: list[PlacedDevice] | None,
+) -> list[SolvedCircuit]:
+    pt_counts = (
+        count_circuit_load_points(bound_devices, circuits) if bound_devices is not None else None
+    )
+    return assign_cyprus_circuit_tags(circuits, point_counts=pt_counts)
+
+
+def _maybe_generate_boq(
+    result: ElectricalDesignResult,
+    standards: StandardsBundle,
+    overrides: DesignOverrides | None,
+    *,
+    skip_boq: bool,
+) -> ElectricalDesignResult:
+    if skip_boq:
+        return result
+    boq = generate_boq(
+        result,
+        standards,
+        rate_overrides=overrides.boq_rate_overrides if overrides is not None else None,
+        tender_blank_rates=overrides.tender_boq_blank_rates if overrides is not None else False,
+        pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
+    )
+    return result.model_copy(update={"boq": boq})
+
+
 def run_phase1_pipeline(
     building: BuildingModel,
     *,
@@ -354,6 +384,8 @@ def run_phase1_pipeline(
     routed_lengths_m: dict[str, float] | None = None,
     extra_flags: list[ReviewFlag] | None = None,
     precomputed_specs: list[CircuitSpec] | None = None,
+    skip_boq: bool = False,
+    bound_devices: list[PlacedDevice] | None = None,
 ) -> ElectricalDesignResult:
     """Execute stateless Phase 1 pipeline: grouping, MILP balancing, BS 7671 & EAC checks."""
     standards = load_standards(standards_dir)
@@ -544,7 +576,7 @@ def run_phase1_pipeline(
         is_three_phase_supply=is_three_phase_supply,
         sub_mains_by_board={sm.board_id: sm for sm in solved_sub_mains},
     )
-    solved_circuits = assign_cyprus_circuit_tags(solved_circuits)
+    solved_circuits = _tag_solved_circuits(solved_circuits, bound_devices)
 
     # Apply chosen final-circuit protection topology (individual RCBOs vs per-phase RCCB + MCBs)
     prot_flags: list[ReviewFlag] = []
@@ -726,14 +758,7 @@ def run_phase1_pipeline(
             "has_blockers": any(f.severity == ReviewSeverity.BLOCKER for f in all_flags),
         }
     )
-    boq = generate_boq(
-        result,
-        standards,
-        rate_overrides=overrides.boq_rate_overrides if overrides is not None else None,
-        tender_blank_rates=overrides.tender_boq_blank_rates if overrides is not None else False,
-        pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
-    )
-    return result.model_copy(update={"boq": boq})
+    return _maybe_generate_boq(result, standards, overrides, skip_boq=skip_boq)
 
 
 def _apply_building_overrides(
@@ -1394,11 +1419,13 @@ def run_phase2_pipeline(
 
     # 4. Generate circuit list, route on NetworkX conduit graph, and auto-split over-long loops
     specs = generate_circuits(building, standards, overrides=overrides)
+    conduit_cache = prepare_conduit_graph_cache(building, placed_devices)
     bound_devices, routed_circuits, routing_flags = route_circuits(
         building,
         specs,
         placed_devices,
         explicit_circuit_map=explicit_circuit_map or None,
+        graph_cache=conduit_cache,
     )
     routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
@@ -1414,6 +1441,7 @@ def run_phase2_pipeline(
             specs,
             placed_devices,
             explicit_circuit_map=explicit_circuit_map or None,
+            graph_cache=conduit_cache,
         )
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
@@ -1434,6 +1462,7 @@ def run_phase2_pipeline(
             specs,
             placed_devices,
             explicit_circuit_map=explicit_circuit_map or None,
+            graph_cache=conduit_cache,
         )
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
@@ -1460,12 +1489,8 @@ def run_phase2_pipeline(
         routed_lengths_m=routed_lengths_m,
         extra_flags=spatial_flags,
         precomputed_specs=specs,
-    )
-    pt_counts = count_circuit_load_points(bound_devices, design.circuits)
-    design = design.model_copy(
-        update={
-            "circuits": assign_cyprus_circuit_tags(design.circuits, point_counts=pt_counts),
-        }
+        skip_boq=True,
+        bound_devices=bound_devices,
     )
 
     # Keep spatial total conduit length synced with final effective circuit lengths
@@ -1497,31 +1522,34 @@ def run_phase2_pipeline(
 def export_phase1_deliverables(
     result: ElectricalDesignResult,
     out_dir: Path,
+    *,
+    spatial: SpatialLayoutResult | None = None,
+    include_xlsx: bool = True,
 ) -> dict[str, Path]:
     """Write JSON snapshot, formula-backed Excel, CSVs, Markdown, and A4-landscape HTML outputs."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
     json_path = out_dir / "design_result.json"
-    xlsx_path = out_dir / "load_schedule.xlsx"
     csv_path = out_dir / "load_schedule.csv"
     boq_csv_path = out_dir / "boq.csv"
     md_path = out_dir / "calc_report.md"
     html_path = out_dir / "calc_report.html"
 
     json_path.write_text(result.model_dump_json(indent=2), encoding="utf-8")
-    export_load_schedule_xlsx(result, xlsx_path)
+    outputs: dict[str, Path] = {"json": json_path}
+    if include_xlsx:
+        xlsx_path = out_dir / "load_schedule.xlsx"
+        export_load_schedule_xlsx(result, xlsx_path, spatial=spatial)
+        outputs["xlsx"] = xlsx_path
     export_load_schedule_csv(result, csv_path)
     export_boq_csv(result, boq_csv_path)
     export_calc_reports(result, md_path, html_path)
 
-    return {
-        "json": json_path,
-        "xlsx": xlsx_path,
-        "csv": csv_path,
-        "boq_csv": boq_csv_path,
-        "md": md_path,
-        "html": html_path,
-    }
+    outputs["csv"] = csv_path
+    outputs["boq_csv"] = boq_csv_path
+    outputs["md"] = md_path
+    outputs["html"] = html_path
+    return outputs
 
 
 def export_phase2_deliverables(
@@ -1532,9 +1560,7 @@ def export_phase2_deliverables(
     allowed_underlay_dir: Path | None = None,
 ) -> dict[str, Path]:
     """Write all Phase 1 deliverables plus spatial_layout.json and electrical_layout.dxf."""
-    outputs = export_phase1_deliverables(result.design, out_dir)
-    # Refresh Excel Sheet 6 with exact placed luminaires, switches & bathroom accessories
-    export_load_schedule_xlsx(result.design, outputs["xlsx"], spatial=result.spatial)
+    outputs = export_phase1_deliverables(result.design, out_dir, spatial=result.spatial)
 
     spatial_json = out_dir / "spatial_layout.json"
     layout_dxf = out_dir / "electrical_layout.dxf"
@@ -1774,6 +1800,7 @@ def export_phase3_deliverables(
         if qet_status.rendered_output_path is not None:
             outputs["qet_rendered_svg"] = qet_status.rendered_output_path
 
+    digest_cache: FileDigestCache = {}
     pack_html_path = out_dir / "eac_submission_pack.html"
     pack_html_path.write_text(
         render_eac_submission_pack_html(
@@ -1781,6 +1808,7 @@ def export_phase3_deliverables(
             sld_svg=sld_svg_path.read_text(encoding="utf-8"),
             floorplan_svg=floorplan_svg_text,
             deliverables=outputs,
+            digest_cache=digest_cache,
         ),
         encoding="utf-8",
     )
@@ -1875,6 +1903,6 @@ def export_phase3_deliverables(
         outputs.update(export_eac_acroform_pdfs(result, out_dir))
 
     manifest_path = out_dir / "manifest.json"
-    write_deliverables_manifest(result, outputs, manifest_path)
+    write_deliverables_manifest(result, outputs, manifest_path, digest_cache=digest_cache)
     outputs["manifest_json"] = manifest_path
     return outputs

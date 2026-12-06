@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -27,7 +28,9 @@ from cyelec.standards_loader import resolve_standards_dir
 def _load_yaml(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"Knowledge DB YAML file missing: {path}")
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    with path.open("r", encoding="utf-8") as fh:
+        raw = yaml.load(fh, Loader=loader)  # nosec B506
     if not isinstance(raw, dict):
         raise ValueError(f"Expected YAML mapping in {path}")
     return raw
@@ -53,8 +56,9 @@ class EngineeringKnowledgeDB:
         self.room_provisions = room_provisions
         self.circuit_rules = circuit_rules
         self.drafting = drafting
+        self._fts_conn: sqlite3.Connection | None = None
+        self._fts_lock = threading.Lock()
         self._validate_citations()
-        self._fts_conn = self._build_fts_index()
 
     def _validate_citations(self) -> None:
         """Verify every ref_id cited anywhere in the Knowledge DB exists in references.yaml."""
@@ -191,6 +195,14 @@ class EngineeringKnowledgeDB:
         conn.commit()
         return conn
 
+    def close(self) -> None:
+        """Close the lazily created in-memory SQLite FTS5 connection, if open."""
+        with self._fts_lock:
+            conn = self._fts_conn
+            self._fts_conn = None
+            if conn is not None:
+                conn.close()
+
     def search(self, query: str, *, limit: int = 8) -> list[KnowledgeSearchHit]:
         """Full-text search across cited Knowledge DB entries using SQLite FTS5."""
         cleaned = "".join(c if c.isalnum() else " " for c in query)
@@ -198,11 +210,14 @@ class EngineeringKnowledgeDB:
         if not tokens:
             return []
         fts_expr = " OR ".join(f"{t}*" for t in tokens[:8])
-        cur = self._fts_conn.execute(
-            "SELECT entry_id, domain, title, snippet(kb_entries, 3, '[', ']', '...', 24), ref_ids "
-            "FROM kb_entries WHERE kb_entries MATCH ? ORDER BY rank LIMIT ?",
-            (fts_expr, max(1, limit)),
-        )
+        with self._fts_lock:
+            if self._fts_conn is None:
+                self._fts_conn = self._build_fts_index()
+            rows = self._fts_conn.execute(
+                "SELECT entry_id, domain, title, snippet(kb_entries, 3, '[', ']', '...', 24), "
+                "ref_ids FROM kb_entries WHERE kb_entries MATCH ? ORDER BY rank LIMIT ?",
+                (fts_expr, max(1, limit)),
+            ).fetchall()
         return [
             KnowledgeSearchHit(
                 entry_id=str(row[0]),
@@ -211,7 +226,7 @@ class EngineeringKnowledgeDB:
                 snippet=str(row[3]),
                 ref_ids=[r for r in str(row[4]).split(",") if r],
             )
-            for row in cur.fetchall()
+            for row in rows
         ]
 
     # ------------------------------------------------------------------
