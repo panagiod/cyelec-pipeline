@@ -318,5 +318,55 @@ describe('cadOverridesReducer atomic batch actions', () => {
     h = cadOverridesReducer(h, { type: 'REDO' })
     expect(h.present.customDevices).toHaveLength(3)
   })
+
+  it('handles single & batch device rotation overrides, Auto reset & serialization', () => {
+    let h = INITIAL_CAD_HISTORY
+    h = cadOverridesReducer(h, {
+      type: 'ADD_CUSTOM_DEVICE',
+      device: {
+        device_id: 'CUST_SOCK_1',
+        room_id: 'R1',
+        device_type: 'socket_twin',
+        x_mm: 1000,
+        y_mm: 50,
+        wall_angle_deg: 90,
+      },
+    })
+    h = cadOverridesReducer(h, {
+      type: 'SET_DEVICE_ROTATION',
+      deviceId: 'DEV-S1',
+      angleDeg: -90,
+    })
+    expect(h.present.deviceRotationOverridesDeg['DEV-S1']).toBe(270)
+
+    h = cadOverridesReducer(h, {
+      type: 'SET_DEVICES_ROTATION_BATCH',
+      rotations: { 'DEV-S1': 450, CUST_SOCK_1: 180 },
+    })
+    expect(h.present.deviceRotationOverridesDeg).toEqual({
+      'DEV-S1': 90,
+      CUST_SOCK_1: 180,
+    })
+
+    const payload = buildOverridesPayload(sampleForm(), h.present)
+    expect(payload.device_rotation_overrides_deg).toEqual({
+      'DEV-S1': 90,
+      CUST_SOCK_1: 180,
+    })
+
+    // Resetting custom device to Auto (null) also clears its initial locked wall_angle_deg
+    h = cadOverridesReducer(h, {
+      type: 'SET_DEVICE_ROTATION',
+      deviceId: 'CUST_SOCK_1',
+      angleDeg: null,
+    })
+    expect(h.present.deviceRotationOverridesDeg['CUST_SOCK_1']).toBeUndefined()
+    expect(h.present.customDevices[0].wall_angle_deg).toBeUndefined()
+
+    // Single Undo restores locked rotation
+    h = cadOverridesReducer(h, { type: 'UNDO' })
+    expect(h.present.deviceRotationOverridesDeg['CUST_SOCK_1']).toBe(180)
+  })
 })
+
 

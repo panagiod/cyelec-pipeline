@@ -192,6 +192,7 @@ class PlacedDevice(BaseModel):
     location_mm: Point2D
     mounting_height_mm: float = Field(ge=0.0)
     wall_angle_deg: float = 0.0
+    rotation_is_manual: bool = False
     ip_rating: str = "IP20"
     circuit_id: str | None = None
     appliance_key: str | None = None

@@ -15,12 +15,15 @@ import type {
 import {
   DEFAULT_DRAFTING_AIDS,
   type PointMm,
+  type RoomPolyMm,
   type SnapResult,
   type WallSegmentMm,
   computeAngleDeg,
   computeGridArray,
   computeLinearArray,
   computePolylineLengthMm,
+  computeSmartWallAngleMm,
+  extractRoomPolygonsFromSvg,
   extractWallSegmentsFromSvg,
   getEffectiveDeviceCoord,
   resolveSnappedPoint,
@@ -60,6 +63,7 @@ interface SvgSheetViewerProps {
   isFloorplan?: boolean
   activeTool?: CadTool
   placeDeviceType?: string
+  placeAngleDeg?: number | null
   copySourceDeviceId?: string | null
   arrayMode?: ArrayMode
   arrayCount?: number
@@ -84,6 +88,7 @@ interface SvgSheetViewerProps {
   movedDevicesMm?: Record<string, [number, number]>
   deletedDeviceIds?: string[]
   deviceCircuitOverrides?: Record<string, string>
+  deviceRotationOverridesDeg?: Record<string, number>
   switchGroupOverrides?: Record<string, string>
   placedDevices?: PlacedDeviceModel[]
   onSelectEntity?: (sel: CadSelection) => void
@@ -119,6 +124,7 @@ export function SvgSheetViewer({
   isFloorplan = false,
   activeTool = 'select',
   placeDeviceType = 'socket_twin',
+  placeAngleDeg = null,
   copySourceDeviceId = null,
   arrayMode = 'linear',
   arrayCount = 4,
@@ -142,6 +148,7 @@ export function SvgSheetViewer({
   movedDevicesMm = {},
   deletedDeviceIds = [],
   deviceCircuitOverrides = {},
+  deviceRotationOverridesDeg = {},
   switchGroupOverrides = {},
   placedDevices = [],
   onSelectEntity,
@@ -219,9 +226,11 @@ export function SvgSheetViewer({
 
   // Hover snap cursor state for live drafting previews, crosshairs, rubber-band lines
   const [hoverSnap, setHoverSnap] = useState<SnapResult | null>(null)
+  const [hoverAutoAngleDeg, setHoverAutoAngleDeg] = useState<number>(0)
 
-  // Cached architectural wall segments parsed from SVG DOM (ref avoids extra render on sheet load)
+  // Cached architectural wall segments & room polygons parsed from SVG DOM (refs avoid extra renders)
   const wallSegmentsRef = useRef<WallSegmentMm[]>([])
+  const roomPolysRef = useRef<RoomPolyMm[]>([])
 
   const [isPanning, setIsPanning] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
@@ -399,14 +408,16 @@ export function SvgSheetViewer({
     return sanitizeSvgMarkup(raw)
   }, [effectiveViewMode, svgGeom.planBox, svgMarkup])
 
-  // Extract wall segments once per floorplan SVG change for OSNAP
+  // Extract wall segments & room polygons once per floorplan SVG change for OSNAP & smart orientation
   useEffect(() => {
     if (!isFloorplan || !svgGeom.archMeta) {
       wallSegmentsRef.current = []
+      roomPolysRef.current = []
       return
     }
     const svgEl = containerRef.current?.querySelector('.svg-markup-host svg') as SVGSVGElement | null
     wallSegmentsRef.current = extractWallSegmentsFromSvg(svgEl, svgGeom.archMeta)
+    roomPolysRef.current = extractRoomPolygonsFromSvg(svgEl, svgGeom.archMeta)
   }, [displaySvgMarkup, isFloorplan, svgGeom.archMeta])
 
   const allDevicePoints = useMemo<PointMm[]>(() => {
@@ -827,8 +838,19 @@ export function SvgSheetViewer({
     if (isFloorplan) {
       const pt = getSnappedCoords(e.clientX, e.clientY, e.shiftKey, !isDraftingMode)
       if (pt) {
-        if (isDraftingMode) setHoverSnap(pt.snap)
-        else if (hoverSnap) setHoverSnap(null)
+        if (isDraftingMode) {
+          setHoverSnap(pt.snap)
+          if (activeTool === 'place' || activeTool === 'array' || activeTool === 'copy') {
+            const autoRot = computeSmartWallAngleMm(
+              { xMm: pt.xMm, yMm: pt.yMm },
+              wallSegmentsRef.current,
+              roomPolysRef.current,
+            )
+            setHoverAutoAngleDeg(autoRot.angleDeg)
+          }
+        } else if (hoverSnap) {
+          setHoverSnap(null)
+        }
         onCursorMm?.({
           xMm: pt.xMm,
           yMm: pt.yMm,
@@ -1643,6 +1665,71 @@ export function SvgSheetViewer({
             </div>
           )}
 
+          {/* Live orientation ring + inward-facing arrow on selected or pending-rotated devices */}
+          {svgGeom.archMeta && isFloorplan && (() => {
+            const targetIds = new Set<string>()
+            if (selection.kind === 'device' && activeTool !== 'erase') {
+              targetIds.add(selection.deviceId)
+            }
+            for (const id of Object.keys(deviceRotationOverridesDeg)) {
+              const pDev = placedDevices.find((d) => d.device_id === id)
+              if (pDev && Math.abs(((pDev.wall_angle_deg ?? 0) - deviceRotationOverridesDeg[id] + 540) % 360 - 180) > 0.5) {
+                targetIds.add(id)
+              }
+            }
+            if (targetIds.size === 0) return null
+            const rings: Array<{ id: string; leftPct: number; topPct: number; ang: number; isManual: boolean; isSel: boolean }> = []
+            for (const devId of targetIds) {
+              if (deletedDeviceIds.includes(devId)) continue
+              const pt = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
+              if (!pt) continue
+              const placed = placedDevices.find((d) => d.device_id === devId)
+              const custom = pendingCustomDevices.find((d) => d.device_id === devId)
+              const ovr = deviceRotationOverridesDeg[devId]
+              const isManual =
+                ovr !== undefined ||
+                custom?.wall_angle_deg !== undefined ||
+                Boolean(placed?.rotation_is_manual)
+              if (!placed && !isManual) continue
+              const ang = (((ovr ?? custom?.wall_angle_deg ?? placed?.wall_angle_deg ?? 0) % 360) + 360) % 360
+              const { leftPct, topPct } = toPct(pt.xMm, pt.yMm)
+              rings.push({
+                id: devId,
+                leftPct,
+                topPct,
+                ang,
+                isManual,
+                isSel: selection.kind === 'device' && selection.deviceId === devId,
+              })
+            }
+            if (rings.length === 0) return null
+            return (
+              <div className="cad-overlay-layer" aria-hidden="true">
+                {rings.map((r) => (
+                  <div key={r.id}>
+                    <span
+                      className={`cad-dir-ring ${r.isSel ? 'is-selected' : ''} ${r.isManual ? 'is-manual' : ''}`}
+                      style={{
+                        left: `${r.leftPct}%`,
+                        top: `${r.topPct}%`,
+                        transform: `translate(-50%, -50%) rotate(${-r.ang}deg)`,
+                      }}
+                    >
+                      <span className="cad-dir-arrow" />
+                      <span className="cad-dir-wallbar" />
+                    </span>
+                    <span
+                      className="cad-rot-tag mono"
+                      style={{ left: `${r.leftPct}%`, top: `${r.topPct}%` }}
+                    >
+                      {Math.round(r.ang)}°{r.isManual ? '' : ' A'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )
+          })()}
+
           {/* Pending reassigned circuit badges */}
           {svgGeom.archMeta && reassignedEntries.length > 0 && (
             <div className="cad-overlay-layer" aria-hidden="true">
@@ -1972,6 +2059,12 @@ export function SvgSheetViewer({
                     : '#0c5ca8'
             const gx = hoverSnap.guideXMm !== undefined ? toPct(hoverSnap.guideXMm, 0).leftPct : null
             const gy = hoverSnap.guideYMm !== undefined ? toPct(0, hoverSnap.guideYMm).topPct : null
+            const showCursorGhost =
+              activeTool === 'place' ||
+              (activeTool === 'copy' && copySourceDeviceId) ||
+              (activeTool === 'array' && !arrayStart)
+            const liveGhostAngle = placeAngleDeg ?? hoverAutoAngleDeg
+            const liveGhostManual = placeAngleDeg !== null
             const hudDetail =
               movePreviewVec
                 ? (() => {
@@ -1981,9 +2074,11 @@ export function SvgSheetViewer({
                 : activeTool === 'array' && arrayStart && arrayPreviewPoints.length >= 2
                   ? (() => {
                       const d = measureDistanceMm(arrayPreviewPoints[0], arrayPreviewPoints[1])
-                      return `${arrayPreviewPoints.length}× · Δ${d.m.toFixed(2)}m`
+                      return `${arrayPreviewPoints.length}× · Δ${d.m.toFixed(2)}m · ${Math.round(liveGhostAngle)}°`
                     })()
-                  : `${hoverSnap.xMm}, ${hoverSnap.yMm}`
+                  : showCursorGhost
+                    ? `${hoverSnap.xMm}, ${hoverSnap.yMm} · ${Math.round(liveGhostAngle)}° ${liveGhostManual ? 'LOCK' : 'AUTO'}`
+                    : `${hoverSnap.xMm}, ${hoverSnap.yMm}`
             return (
               <>
                 <svg
@@ -2069,15 +2164,26 @@ export function SvgSheetViewer({
                   )}
                 </svg>
                 <div className="cad-overlay-layer" aria-hidden="true">
-                  {(activeTool === 'place' ||
-                    (activeTool === 'copy' && copySourceDeviceId) ||
-                    (activeTool === 'array' && !arrayStart)) && (
-                    <span
-                      className="cad-ghost-pin is-cursor"
-                      style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
-                    >
-                      {activeGhostCode}
-                    </span>
+                  {showCursorGhost && (
+                    <>
+                      <span
+                        className={`cad-dir-ring ${liveGhostManual ? 'is-manual' : ''}`}
+                        style={{
+                          left: `${p.leftPct}%`,
+                          top: `${p.topPct}%`,
+                          transform: `translate(-50%, -50%) rotate(${-liveGhostAngle}deg)`,
+                        }}
+                      >
+                        <span className="cad-dir-arrow" />
+                        <span className="cad-dir-wallbar" />
+                      </span>
+                      <span
+                        className="cad-ghost-pin is-cursor"
+                        style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
+                      >
+                        {activeGhostCode}
+                      </span>
+                    </>
                   )}
                   <span
                     className={`cad-cursor-hud mono ${hoverSnap.kind !== 'none' ? `snap-${hoverSnap.kind}` : ''}`}

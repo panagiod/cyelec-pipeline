@@ -19,6 +19,7 @@ import { AppNavSidebar } from './components/AppNavSidebar'
 import { AuthModal } from './components/AuthModal'
 import { BlueprintReviewModal } from './components/BlueprintReviewModal'
 import {
+  IconAutoSync,
   IconCrosshair,
   IconGridDots,
   IconOrthoAngle,
@@ -52,6 +53,7 @@ import {
   GRID_STEP_OPTIONS,
   computeAlignedCoords,
   getEffectiveDeviceCoord,
+  normalizeAngleDeg,
 } from './utils/cadGeometry'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
 import type {
@@ -229,6 +231,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [placeDeviceType, setPlaceDeviceType] = useState<string>('socket_twin')
   const [placeCircuitId, setPlaceCircuitId] = useState<string>('')
   const [placeHeightMm, setPlaceHeightMm] = useState<string>('')
+  const [placeAngleDeg, setPlaceAngleDeg] = useState<number | null>(null)
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(true)
+  const inFlightOverridesKeyRef = useRef<string | null>(null)
+  const autoSyncTimerRef = useRef<number | null>(null)
   const [rawCopySourceDeviceId, setCopySourceDeviceId] = useState<string | null>(null)
   const [arrayMode, setArrayMode] = useState<ArrayMode>('linear')
   const [arrayCount, setArrayCount] = useState<number>(4)
@@ -369,6 +375,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       overrideCad?: CadOverridesState,
       opts?: { navigateToDrawingsOnSuccess?: boolean; resetFloorToPrimary?: boolean },
     ) => {
+      if (autoSyncTimerRef.current !== null) {
+        window.clearTimeout(autoSyncTimerRef.current)
+        autoSyncTimerRef.current = null
+      }
       initAbortRef.current?.abort()
       solveAbortRef.current?.abort()
       const ac = new AbortController()
@@ -378,6 +388,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       setStatus({ msg: dict.solvingBtn, tone: '' })
       const activeForm = overrideForm ?? form
       const activeCad = overrideCad ?? cad.overrides
+      const activeCadKey = JSON.stringify(activeCad)
+      inFlightOverridesKeyRef.current = activeCadKey
       const payload = buildOverridesPayload(activeForm, activeCad)
       try {
         const res =
@@ -401,7 +413,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         )
         setHasSolvedUpload(target.kind === 'cad' || target.kind === 'building')
         setIsDirty(false)
-        setAppliedOverridesKey(JSON.stringify(activeCad))
+        setAppliedOverridesKey(activeCadKey)
         if (opts?.navigateToDrawingsOnSuccess) {
           setActiveTab('drawings')
         }
@@ -417,7 +429,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           tone: 'err',
         })
       } finally {
-        if (!ac.signal.aborted) setIsSolving(false)
+        if (!ac.signal.aborted) {
+          if (inFlightOverridesKeyRef.current === activeCadKey) {
+            inFlightOverridesKeyRef.current = null
+          }
+          setIsSolving(false)
+        }
       }
     },
     [form, cad.overrides, session, dict, syncFloorSelectionForEnvelope],
@@ -656,6 +673,48 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         } else if (k === 'r') {
           setRelocateMode(false)
           setActiveTool('measure')
+        } else if (k === 'q' || k === 'e' || k === 'f' || k === 'o') {
+          const isPlacing =
+            activeTool === 'place' ||
+            activeTool === 'array' ||
+            (activeTool === 'copy' && Boolean(copySourceDeviceId))
+          const step = e.shiftKey ? 45 : 90
+          const delta = k === 'q' ? step : k === 'e' ? -step : 180
+          if (isPlacing) {
+            e.preventDefault()
+            if (k === 'o') {
+              setPlaceAngleDeg(null)
+            } else {
+              setPlaceAngleDeg((prev) => normalizeAngleDeg((prev ?? 0) + delta))
+            }
+          } else {
+            const ids =
+              selectedDeviceIds.length > 0
+                ? selectedDeviceIds
+                : selection.kind === 'device'
+                  ? [selection.deviceId]
+                  : []
+            if (ids.length > 0) {
+              e.preventDefault()
+              if (k === 'o') {
+                const map: Record<string, number | null> = {}
+                for (const id of ids) map[id] = null
+                cad.setDevicesRotationBatch(map)
+              } else {
+                const placed = result?.result.spatial.devices ?? []
+                const map: Record<string, number | null> = {}
+                for (const id of ids) {
+                  const cur =
+                    cad.overrides.deviceRotationOverridesDeg[id] ??
+                    cad.overrides.customDevices.find((d) => d.device_id === id)?.wall_angle_deg ??
+                    placed.find((d) => d.device_id === id)?.wall_angle_deg ??
+                    0
+                  map[id] = normalizeAngleDeg(cur + delta)
+                }
+                cad.setDevicesRotationBatch(map)
+              }
+            }
+          }
         }
       }
     }
@@ -665,6 +724,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     activeTab,
     activeTool,
     cad,
+    copySourceDeviceId,
     draftingAids.gridStepMm,
     draftingAids.snapEnabled,
     measureMode,
@@ -1190,8 +1250,64 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }
 
-  const hasUnappliedOverrides = JSON.stringify(cad.overrides) !== appliedOverridesKey
+  const overridesKey = useMemo(() => JSON.stringify(cad.overrides), [cad.overrides])
+  const hasUnappliedOverrides = overridesKey !== appliedOverridesKey
   const unappliedPendingCount = hasUnappliedOverrides ? Math.max(1, cad.pendingCount) : 0
+
+  const handleDiscardOverrides = useCallback(() => {
+    const emptyKey = JSON.stringify(EMPTY_CAD_OVERRIDES)
+    const hadApplied = appliedOverridesKey !== emptyKey
+    cad.resetAll()
+    setSelection({ kind: 'none' })
+    setSelectedDeviceIds([])
+    setCopySourceDeviceId(null)
+    setActiveTool('select')
+    if (hadApplied && result) {
+      void runCurrentTargetWithOverrides(EMPTY_CAD_OVERRIDES)
+    } else {
+      setAppliedOverridesKey(emptyKey)
+    }
+  }, [appliedOverridesKey, cad, result, runCurrentTargetWithOverrides])
+
+  // Automatic live recalculation for all CAD edits (add, move, drag, rotate, erase, circuit, switch, undo/redo)
+  useEffect(() => {
+    if (autoSyncTimerRef.current !== null) {
+      window.clearTimeout(autoSyncTimerRef.current)
+      autoSyncTimerRef.current = null
+    }
+    if (!autoSyncEnabled || !hasUnappliedOverrides || !result) return
+    const targetSolved =
+      stage.kind === 'benchmark' ||
+      stage.kind === 'saved_revision' ||
+      (hasSolvedUpload &&
+        (stage.kind === 'cad_ready' ||
+          stage.kind === 'traced_cad_ready' ||
+          stage.kind === 'pdf_vector_single'))
+    if (!targetSolved) return
+    if (inFlightOverridesKeyRef.current === overridesKey) return
+
+    const snapshotCad = cad.overrides
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      autoSyncTimerRef.current = null
+      void runCurrentTargetWithOverrides(snapshotCad)
+    }, 380)
+
+    return () => {
+      if (autoSyncTimerRef.current !== null) {
+        window.clearTimeout(autoSyncTimerRef.current)
+        autoSyncTimerRef.current = null
+      }
+    }
+  }, [
+    autoSyncEnabled,
+    cad.overrides,
+    hasSolvedUpload,
+    hasUnappliedOverrides,
+    overridesKey,
+    result,
+    runCurrentTargetWithOverrides,
+    stage.kind,
+  ])
 
   const primaryButtonText = (() => {
     if (isSolving) return dict.solvingBtn
@@ -1248,14 +1364,21 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       y_mm: yMm,
       circuit_id: placeCircuitId || undefined,
       mounting_height_mm: parsedPlaceHeightMm,
+      wall_angle_deg: placeAngleDeg ?? undefined,
     })
     setSelectedDeviceIds([])
     setSelection({ kind: 'device', deviceId })
     setShowInspector(true)
+    const orientNote =
+      placeAngleDeg !== null
+        ? `${Math.round(placeAngleDeg)}°`
+        : isEl
+          ? 'αυτ. τοίχος'
+          : 'auto wall'
     setStatus({
       msg: isEl
-        ? `Τοποθετήθηκε ${formatDeviceType(placeDeviceType, true)} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για δρομολόγηση & BOQ.`
-        : `Placed ${placeDeviceType.replace(/_/g, ' ')} at (${xMm}, ${yMm} mm) — click Apply & Re-Solve to route & update BOQ.`,
+        ? `Τοποθετήθηκε ${formatDeviceType(placeDeviceType, true)} (${xMm}, ${yMm} mm · ${orientNote}) — ${autoSyncEnabled ? 'αυτόματη ενημέρωση…' : `πατήστε «${dict.applyOverrides}».`}`
+        : `Placed ${placeDeviceType.replace(/_/g, ' ')} at (${xMm}, ${yMm} mm · ${orientNote}) — ${autoSyncEnabled ? 'updating automatically…' : 'click Apply & Recalculate.'}`,
       tone: 'ok',
     })
   }
@@ -1273,6 +1396,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         y_mm: pt.yMm,
         circuit_id: placeCircuitId || undefined,
         mounting_height_mm: parsedPlaceHeightMm,
+        wall_angle_deg: placeAngleDeg ?? undefined,
       }
     })
     cad.addCustomDevicesBatch(drafts)
@@ -1281,8 +1405,69 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setSelection({ kind: 'device', deviceId: ids[0] })
     setStatus({
       msg: isEl
-        ? `Τοποθετήθηκαν ${drafts.length}× ${formatDeviceType(placeDeviceType, true)} σε σειρά/πλέγμα (1 βήμα Ctrl+Z).`
-        : `Stamped ${drafts.length}× ${placeDeviceType.replace(/_/g, ' ')} array (single Ctrl+Z step).`,
+        ? `Τοποθετήθηκαν ${drafts.length}× ${formatDeviceType(placeDeviceType, true)} (1 βήμα Ctrl+Z)${autoSyncEnabled ? ' — αυτόματη ενημέρωση…' : ''}.`
+        : `Stamped ${drafts.length}× ${placeDeviceType.replace(/_/g, ' ')} array (single Ctrl+Z step)${autoSyncEnabled ? ' — updating automatically…' : ''}.`,
+      tone: 'ok',
+    })
+  }
+
+  const handleRotateDevices = (deviceIds: string[], deltaDeg: number) => {
+    if (deviceIds.length === 0) return
+    const placed = result?.result.spatial.devices ?? []
+    const rotations: Record<string, number | null> = {}
+    for (const id of deviceIds) {
+      const cur =
+        cad.overrides.deviceRotationOverridesDeg[id] ??
+        cad.overrides.customDevices.find((d) => d.device_id === id)?.wall_angle_deg ??
+        placed.find((d) => d.device_id === id)?.wall_angle_deg ??
+        0
+      rotations[id] = normalizeAngleDeg(cur + deltaDeg)
+    }
+    if (deviceIds.length === 1) {
+      const only = deviceIds[0]
+      cad.setDeviceRotation(only, rotations[only])
+      setStatus({
+        msg: isEl
+          ? `Περιστράφηκε το ${only} στις ${Math.round(rotations[only] ?? 0)}°.`
+          : `Rotated ${only} to ${Math.round(rotations[only] ?? 0)}°.`,
+        tone: 'ok',
+      })
+    } else {
+      cad.setDevicesRotationBatch(rotations)
+      setStatus({
+        msg: isEl
+          ? `Περιστράφηκαν ${deviceIds.length} συσκευές (${deltaDeg > 0 ? '+' : ''}${deltaDeg}°).`
+          : `Rotated ${deviceIds.length} devices (${deltaDeg > 0 ? '+' : ''}${deltaDeg}°).`,
+        tone: 'ok',
+      })
+    }
+  }
+
+  const handleSetDeviceRotation = (deviceId: string, angleDeg: number | null) => {
+    const next = angleDeg === null ? null : normalizeAngleDeg(angleDeg)
+    cad.setDeviceRotation(deviceId, next)
+    setStatus({
+      msg:
+        next === null
+          ? isEl
+            ? `Αυτόματος προσανατολισμός τοίχου για ${deviceId}.`
+            : `Reset ${deviceId} to auto wall orientation.`
+          : isEl
+            ? `Προσανατολισμός ${deviceId} → ${Math.round(next)}°.`
+            : `Oriented ${deviceId} → ${Math.round(next)}°.`,
+      tone: 'ok',
+    })
+  }
+
+  const handleAutoOrientDevices = (deviceIds: string[]) => {
+    if (deviceIds.length === 0) return
+    const map: Record<string, number | null> = {}
+    for (const id of deviceIds) map[id] = null
+    cad.setDevicesRotationBatch(map)
+    setStatus({
+      msg: isEl
+        ? `Επαναφορά σε αυτόματο προσανατολισμό τοίχου (${deviceIds.length}).`
+        : `Auto-oriented ${deviceIds.length} device(s) to nearest wall.`,
       tone: 'ok',
     })
   }
@@ -1412,6 +1597,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       y_mm: yMm,
       circuit_id: meta.circuitId,
       mounting_height_mm: meta.heightMm,
+      wall_angle_deg: placeAngleDeg ?? undefined,
       label: meta.label,
     })
     setSelection({ kind: 'device', deviceId: newId })
@@ -1875,6 +2061,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         downloadDisabled={downloadDisabled}
         draftingAids={draftingAids}
         onToggleDraftingAid={handleToggleDraftingAid}
+        autoSyncEnabled={autoSyncEnabled}
+        onToggleAutoSync={() => setAutoSyncEnabled((v) => !v)}
         onTriggerUpload={handleTriggerFilePicker}
         onSelectDemo={handleSelectDemo}
         onClearUpload={handleClearFiles}
@@ -1899,7 +2087,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         onUndo={cad.undo}
         onRedo={cad.redo}
         onRecalculate={() => void handlePrimaryCtaClick()}
-        onResetOverrides={clearOverrides}
+        onResetOverrides={handleDiscardOverrides}
         onDownloadZip={() => void handleDownloadZip()}
         onOpenHowToUse={() => setHowToUseOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
@@ -2027,6 +2215,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           }}
           onPlaceCircuitChange={setPlaceCircuitId}
           onPlaceHeightChange={setPlaceHeightMm}
+          placeAngleDeg={placeAngleDeg}
+          onPlaceAngleChange={setPlaceAngleDeg}
+          autoSyncEnabled={autoSyncEnabled}
+          onRotateDevices={handleRotateDevices}
+          onSetDeviceRotation={handleSetDeviceRotation}
+          onAutoOrientDevices={handleAutoOrientDevices}
           onArrayModeChange={setArrayMode}
           onArrayCountChange={setArrayCount}
           onArrayColsChange={setArrayCols}
@@ -2076,7 +2270,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onStartRelocateAnchor={handleStartRelocate}
           onPatchCircuit={cad.patchCircuit}
           onApplyOverrides={() => void handlePrimaryCtaClick()}
-          onResetOverrides={clearOverrides}
+          onResetOverrides={handleDiscardOverrides}
           onUndo={cad.undo}
           onRedo={cad.redo}
           onPlaceAt={handlePlaceAt}
@@ -2209,6 +2403,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               onPatchCircuit={cad.patchCircuit}
               onDeleteCircuit={cad.deleteCircuit}
               onReassignDeviceCircuit={cad.reassignDeviceCircuit}
+              onSetDeviceRotation={handleSetDeviceRotation}
               onSetSwitchGroup={cad.setSwitchGroup}
               onStartMoveDevice={(devId) => {
                 setRelocateMode(false)
@@ -2225,8 +2420,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 cad.deleteDevice(devId)
                 setStatus({
                   msg: isEl
-                    ? `Επισημάνθηκε το ${devId} προς διαγραφή — πατήστε «${dict.applyOverrides}» (ή Αναίρεση).`
-                    : `Marked ${devId} for deletion — click Apply & Recalculate (or Undo).`,
+                    ? `Διαγράφηκε το ${devId} — ${autoSyncEnabled ? 'αυτόματη ενημέρωση σχεδίου…' : `πατήστε «${dict.applyOverrides}» (ή Αναίρεση).`}`
+                    : `Deleted ${devId} — ${autoSyncEnabled ? 'updating plan automatically…' : 'click Apply & Recalculate (or Undo).'}`,
                   tone: 'ok',
                 })
               }}
@@ -2261,6 +2456,25 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           {status.msg || `v${config.version} · ${dict.metaStandard}`}
         </div>
         <div className="sb-right">
+          <button
+            type="button"
+            id="btnAidAutoSync"
+            className={`sb-aid-btn${autoSyncEnabled ? ' is-auto-on' : ''}`}
+            aria-pressed={autoSyncEnabled}
+            title={
+              isEl
+                ? 'Αυτόματη ενημέρωση σχεδίου & BOQ σε κάθε αλλαγή (χωρίς πάτημα Εφαρμογή)'
+                : 'Auto-apply all CAD device & circuit edits automatically (no Apply button needed)'
+            }
+            onClick={() => setAutoSyncEnabled((v) => !v)}
+          >
+            {autoSyncEnabled && (isSolving || hasUnappliedOverrides) ? (
+              <span className="sb-sync-dot" aria-hidden="true" />
+            ) : (
+              <IconAutoSync size={11} />
+            )}
+            <span>{isEl ? 'ΑΥΤ.' : 'AUTO'}</span>
+          </button>
           {activeTab === 'drawings' && (
             <div
               className="sb-aids-group"

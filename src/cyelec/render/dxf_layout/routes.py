@@ -582,7 +582,11 @@ def _dxf_device_block_layer_rot(dev: PlacedDevice) -> tuple[str, str, float]:
         if dev.device_type in types:
             rot = (
                 dev.wall_angle_deg
-                if (use_wall_angle or dev.device_type == DeviceType.MIRROR_LIGHT)
+                if (
+                    use_wall_angle
+                    or dev.rotation_is_manual
+                    or dev.device_type == DeviceType.MIRROR_LIGHT
+                )
                 else 0.0
             )
             return blk_name, layer, rot

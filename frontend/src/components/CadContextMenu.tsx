@@ -7,10 +7,14 @@ import {
   IconCopyClone,
   IconCursorSelect,
   IconEraser,
+  IconFlip180,
   IconLayers,
   IconMoveAxes,
   IconRestore,
+  IconRotateCcw,
+  IconRotateCw,
   IconRuler,
+  IconSnapMagnet,
   IconStampAdd,
   IconSwitchLink,
 } from './CadIcons'
@@ -36,6 +40,8 @@ interface CadContextMenuProps {
   onClose: () => void
   onInspectDevice: (deviceId: string) => void
   onMoveDevice: (deviceId: string) => void
+  onRotateDevice?: (deviceId: string, deltaDeg: number) => void
+  onAutoOrientDevice?: (deviceId: string) => void
   onCopyDevice: (deviceId: string) => void
   onDuplicateOffset: (deviceId: string, dxMm: number, dyMm: number) => void
   onStartCircuitBrush: (circuitId: string | null) => void
@@ -61,6 +67,8 @@ export function CadContextMenu({
   onClose,
   onInspectDevice,
   onMoveDevice,
+  onRotateDevice,
+  onAutoOrientDevice,
   onCopyDevice,
   onDuplicateOffset,
   onStartCircuitBrush,
@@ -178,6 +186,53 @@ export function CadContextMenu({
             <IconCopyClone size={13} />
             <span>{isEl ? 'Διπλασιασμός +300 mm δεξιά' : 'Duplicate +300 mm Right'}</span>
           </button>
+          {onRotateDevice && (
+            <>
+              <div className="cad-ctx-sep" />
+              <button
+                type="button"
+                className="cad-ctx-item"
+                role="menuitem"
+                onClick={() => run(() => onRotateDevice(target.deviceId!, -90))}
+              >
+                <IconRotateCw size={13} />
+                <span>{isEl ? 'Περιστροφή +90° Δεξιά' : 'Rotate 90° CW'}</span>
+                <kbd>E</kbd>
+              </button>
+              <button
+                type="button"
+                className="cad-ctx-item"
+                role="menuitem"
+                onClick={() => run(() => onRotateDevice(target.deviceId!, 90))}
+              >
+                <IconRotateCcw size={13} />
+                <span>{isEl ? 'Περιστροφή 90° Αριστερά' : 'Rotate 90° CCW'}</span>
+                <kbd>Q</kbd>
+              </button>
+              <button
+                type="button"
+                className="cad-ctx-item"
+                role="menuitem"
+                onClick={() => run(() => onRotateDevice(target.deviceId!, 180))}
+              >
+                <IconFlip180 size={13} />
+                <span>{isEl ? 'Αναστροφή 180°' : 'Flip 180°'}</span>
+                <kbd>F</kbd>
+              </button>
+              {onAutoOrientDevice && (
+                <button
+                  type="button"
+                  className="cad-ctx-item"
+                  role="menuitem"
+                  onClick={() => run(() => onAutoOrientDevice(target.deviceId!))}
+                >
+                  <IconSnapMagnet size={13} />
+                  <span>{isEl ? 'Αυτόματος Προσανατ. σε Τοίχο' : 'Auto-Orient to Wall'}</span>
+                  <kbd>O</kbd>
+                </button>
+              )}
+            </>
+          )}
           <div className="cad-ctx-sep" />
           <button
             type="button"

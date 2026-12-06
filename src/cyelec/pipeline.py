@@ -929,8 +929,11 @@ def _apply_device_overrides(
     if overrides is None:
         return placed_devices, {}, []
 
+    from cyelec.spatial.placing.decollision import compute_smart_wall_angle_deg
+
     flags: list[ReviewFlag] = []
     explicit_circuit_map: dict[str, str] = dict(overrides.device_circuit_overrides)
+    rotation_map = overrides.device_rotation_overrides_deg
     deleted_set = set(overrides.deleted_device_ids)
     moved_map = overrides.moved_devices_mm
     rooms_by_id = {r.id: r for r in building.rooms}
@@ -938,11 +941,13 @@ def _apply_device_overrides(
     out: list[PlacedDevice] = []
     removed_ids: list[str] = []
     moved_ids: list[str] = []
+    rotated_ids: list[str] = []
 
     for dev in placed_devices:
         if dev.device_id in deleted_set:
             removed_ids.append(dev.device_id)
             continue
+        has_rot_ovr = dev.device_id in rotation_map
         if dev.device_id in moved_map:
             new_pt = moved_map[dev.device_id]
             orig_room = rooms_by_id.get(dev.room_id)
@@ -950,8 +955,33 @@ def _apply_device_overrides(
             new_rid = _resolve_room_id_for_point(
                 building, "", new_pt.x_mm, new_pt.y_mm, floor_filter=orig_floor
             )
-            out.append(dev.model_copy(update={"location_mm": new_pt, "room_id": new_rid}))
+            new_room = rooms_by_id.get(new_rid)
+            if has_rot_ovr:
+                new_ang = round(float(rotation_map[dev.device_id]) % 360.0, 1)
+                rotated_ids.append(dev.device_id)
+            else:
+                new_ang = compute_smart_wall_angle_deg(
+                    building, new_room, new_pt.x_mm, new_pt.y_mm, floor_filter=orig_floor
+                )
+            out.append(
+                dev.model_copy(
+                    update={
+                        "location_mm": new_pt,
+                        "room_id": new_rid,
+                        "wall_angle_deg": new_ang,
+                        "rotation_is_manual": has_rot_ovr,
+                    }
+                )
+            )
             moved_ids.append(dev.device_id)
+        elif has_rot_ovr:
+            new_ang = round(float(rotation_map[dev.device_id]) % 360.0, 1)
+            out.append(
+                dev.model_copy(
+                    update={"wall_angle_deg": new_ang, "rotation_is_manual": True}
+                )
+            )
+            rotated_ids.append(dev.device_id)
         else:
             out.append(dev)
 
@@ -1015,6 +1045,19 @@ def _apply_device_overrides(
             dev_id = f"{dev_id}_c{len(added_ids) + 1}"
         existing_ids.add(dev_id)
 
+        if dev_id in rotation_map:
+            wall_ang = round(float(rotation_map[dev_id]) % 360.0, 1)
+            rot_manual = True
+            rotated_ids.append(dev_id)
+        elif spec.wall_angle_deg is not None:
+            wall_ang = round(float(spec.wall_angle_deg) % 360.0, 1)
+            rot_manual = True
+        else:
+            wall_ang = compute_smart_wall_angle_deg(
+                building, room, spec.x_mm, spec.y_mm, floor_filter=spec.floor
+            )
+            rot_manual = False
+
         is_light = dt in (
             DeviceType.LUMINAIRE,
             DeviceType.PENDANT_LIGHT,
@@ -1028,6 +1071,8 @@ def _apply_device_overrides(
             label=spec.label or dt.value.replace("_", " ").title(),
             location_mm=Point2D(x_mm=spec.x_mm, y_mm=spec.y_mm),
             mounting_height_mm=mh,
+            wall_angle_deg=wall_ang,
+            rotation_is_manual=rot_manual,
             ip_rating=ip,
             luminaire_wattage_w=12.0 if is_light else None,
             luminaire_fixture_type="LED Downlight (Engineer Added)" if is_light else None,
@@ -1037,6 +1082,19 @@ def _apply_device_overrides(
         added_ids.append(dev_id)
         if spec.circuit_id:
             explicit_circuit_map[dev_id] = spec.circuit_id
+
+    if rotated_ids:
+        flags.append(
+            ReviewFlag(
+                code="DEVICE_ROTATED_BY_ENGINEER",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Engineer manually oriented {len(rotated_ids)} symbol(s) on plan "
+                    f"({', '.join(rotated_ids[:8])}{'…' if len(rotated_ids) > 8 else ''})."
+                ),
+            )
+        )
 
     if added_ids:
         flags.append(

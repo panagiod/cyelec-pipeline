@@ -285,6 +285,8 @@ export interface PlacedDeviceModel {
   label: string
   location_mm: { x_mm: number; y_mm: number }
   mounting_height_mm: number
+  wall_angle_deg?: number
+  rotation_is_manual?: boolean
   ip_rating: string
   circuit_id?: string | null
   switch_group?: string | null
@@ -565,6 +567,7 @@ export interface CustomDeviceDraft {
   x_mm: number
   y_mm: number
   mounting_height_mm?: number
+  wall_angle_deg?: number
   circuit_id?: string
   label?: string
 }
@@ -582,6 +585,7 @@ export interface CadOverridesState {
   movedDevicesMm: Record<string, [number, number]>
   deletedDeviceIds: string[]
   deviceCircuitOverrides: Record<string, string>
+  deviceRotationOverridesDeg: Record<string, number>
   switchGroupOverrides: Record<string, string>
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { knowledgeRoomApi } from '../api/client'
 import type { I18nDict } from '../i18n'
+import { IconFlip180, IconRotateCcw, IconRotateCw, IconSnapMagnet } from './CadIcons'
 import {
   formatCircuitDescription,
   formatDeviceType,
@@ -45,6 +46,7 @@ interface PropertyInspectorProps {
   onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
   onDeleteCircuit?: (circuitId: string) => void
   onReassignDeviceCircuit: (deviceId: string, circuitId: string | null) => void
+  onSetDeviceRotation?: (deviceId: string, angleDeg: number | null) => void
   onSetSwitchGroup?: (deviceId: string, group: string | null) => void
   onStartMoveDevice: (deviceId: string) => void
   onDeleteDevice: (deviceId: string) => void
@@ -89,6 +91,7 @@ export function PropertyInspector({
   onPatchCircuit,
   onDeleteCircuit,
   onReassignDeviceCircuit,
+  onSetDeviceRotation,
   onSetSwitchGroup,
   onStartMoveDevice,
   onDeleteDevice,
@@ -530,6 +533,106 @@ export function PropertyInspector({
               </select>
             </div>
           )}
+
+          {onSetDeviceRotation && (() => {
+            const ovrAng = overrides.deviceRotationOverridesDeg[devId]
+            const isManualAng =
+              ovrAng !== undefined ||
+              custom?.wall_angle_deg !== undefined ||
+              Boolean(placed?.rotation_is_manual)
+            const curAng = Math.round(
+              (((ovrAng ?? custom?.wall_angle_deg ?? placed?.wall_angle_deg ?? 0) % 360) + 360) % 360,
+            )
+            const stepRot = (delta: number) => {
+              const next = (((curAng + delta) % 360) + 360) % 360
+              onSetDeviceRotation(devId, next)
+            }
+            return (
+              <div style={{ marginTop: '10px' }} id="inspDeviceOrientationBox">
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                  }}
+                >
+                  <label className="field-label" htmlFor="inspDeviceAngleInput" style={{ margin: 0 }}>
+                    {isEl ? 'Προσανατολισμός Συμβόλου' : 'Symbol Orientation'}
+                  </label>
+                  <span className="mono" style={{ fontSize: '10.5px', color: isManualAng ? '#0c5ca8' : '#64748b' }}>
+                    {curAng}° · {isManualAng ? (isEl ? 'Χειροκ.' : 'Manual') : isEl ? 'Αυτ. Τοίχος' : 'Auto Wall'}
+                  </span>
+                </div>
+                <div className="insp-rot-row">
+                  <button
+                    type="button"
+                    id="inspBtnRotCcw"
+                    className="btn btn-secondary btn-xs"
+                    title={isEl ? 'Περιστροφή 90° αριστερά (Q)' : 'Rotate 90° CCW (Q)'}
+                    onClick={() => stepRot(90)}
+                  >
+                    <IconRotateCcw size={12} /> 90°
+                  </button>
+                  <button
+                    type="button"
+                    id="inspBtnRotCw"
+                    className="btn btn-secondary btn-xs"
+                    title={isEl ? 'Περιστροφή 90° δεξιά (E)' : 'Rotate 90° CW (E)'}
+                    onClick={() => stepRot(-90)}
+                  >
+                    <IconRotateCw size={12} /> 90°
+                  </button>
+                  <button
+                    type="button"
+                    id="inspBtnRotFlip"
+                    className="btn btn-secondary btn-xs"
+                    title={isEl ? 'Αναστροφή 180° (F)' : 'Flip 180° (F)'}
+                    onClick={() => stepRot(180)}
+                  >
+                    <IconFlip180 size={12} /> 180°
+                  </button>
+                  <button
+                    type="button"
+                    id="inspBtnRotAuto"
+                    className={`btn btn-xs ${!isManualAng ? 'btn-accent' : 'btn-secondary'}`}
+                    title={isEl ? 'Αυτόματος προσανατολισμός σε τοίχο (O)' : 'Auto-orient to nearest wall (O)'}
+                    onClick={() => onSetDeviceRotation(devId, null)}
+                  >
+                    <IconSnapMagnet size={11} /> {isEl ? 'Αυτ.' : 'Auto'}
+                  </button>
+                </div>
+                <div className="insp-rot-input-row">
+                  <input
+                    id="inspDeviceAngleInput"
+                    type="number"
+                    className="input mono"
+                    min={0}
+                    max={359}
+                    step={15}
+                    value={curAng}
+                    onChange={(e) => {
+                      const v = Number.parseFloat(e.target.value)
+                      if (Number.isFinite(v)) {
+                        onSetDeviceRotation(devId, (((v % 360) + 360) % 360))
+                      }
+                    }}
+                  />
+                  <span className="mono" style={{ fontSize: '11px', color: '#64748b', flexShrink: 0 }}>°</span>
+                  {([0, 90, 180, 270] as const).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`btn btn-xs ${curAng === preset && isManualAng ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => onSetDeviceRotation(devId, preset)}
+                    >
+                      {preset}°
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          })()}
 
           <div className="insp-btn-row" style={{ marginTop: '10px' }}>
             <button

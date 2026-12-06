@@ -7,9 +7,12 @@ import {
   computeGridArray,
   computeLinearArray,
   computePolylineLengthMm,
+  computeSmartWallAngleMm,
   DEFAULT_DRAFTING_AIDS,
   getEffectiveDeviceCoord,
+  normalizeAngleDeg,
   resolveSnappedPoint,
+  type RoomPolyMm,
   type WallSegmentMm,
 } from '../utils/cadGeometry'
 
@@ -202,3 +205,43 @@ describe('symbolCatalog integrity', () => {
     expect(SYMBOL_BY_TYPE['emergency_luminaire']).toBeDefined()
   })
 })
+
+describe('smart inward wall orientation engine', () => {
+  const ccwRoom: RoomPolyMm = {
+    roomId: 'R1',
+    cx: 2000,
+    cy: 1500,
+    points: [
+      { xMm: 0, yMm: 0 },
+      { xMm: 4000, yMm: 0 },
+      { xMm: 4000, yMm: 3000 },
+      { xMm: 0, yMm: 3000 },
+    ],
+  }
+  const cwRoom: RoomPolyMm = {
+    ...ccwRoom,
+    points: [...ccwRoom.points].reverse(),
+  }
+
+  it('normalizes arbitrary angles cleanly into [0, 360)', () => {
+    expect(normalizeAngleDeg(-90)).toBe(270)
+    expect(normalizeAngleDeg(450)).toBe(90)
+    expect(normalizeAngleDeg(360)).toBe(0)
+    expect(normalizeAngleDeg(359.99)).toBe(0)
+  })
+
+  it('orients interior points inward for both CCW and CW room polygons', () => {
+    for (const room of [ccwRoom, cwRoom]) {
+      expect(computeSmartWallAngleMm({ xMm: 2000, yMm: 50 }, [], [room]).angleDeg).toBe(0)
+      expect(computeSmartWallAngleMm({ xMm: 3950, yMm: 1500 }, [], [room]).angleDeg).toBe(90)
+      expect(computeSmartWallAngleMm({ xMm: 2000, yMm: 2950 }, [], [room]).angleDeg).toBe(180)
+      expect(computeSmartWallAngleMm({ xMm: 50, yMm: 1500 }, [], [room]).angleDeg).toBe(270)
+    }
+  })
+
+  it('orients exterior points outside the footprint outward away from the nearest facade', () => {
+    expect(computeSmartWallAngleMm({ xMm: 4600, yMm: 1500 }, [], [ccwRoom]).angleDeg).toBe(270)
+    expect(computeSmartWallAngleMm({ xMm: 2000, yMm: -500 }, [], [ccwRoom]).angleDeg).toBe(180)
+  })
+})
+

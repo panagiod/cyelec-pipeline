@@ -22,6 +22,7 @@ export const EMPTY_CAD_OVERRIDES: CadOverridesState = {
   movedDevicesMm: {},
   deletedDeviceIds: [],
   deviceCircuitOverrides: {},
+  deviceRotationOverridesDeg: {},
   switchGroupOverrides: {},
 }
 
@@ -55,6 +56,8 @@ export type CadOverrideAction =
   | { type: 'RESTORE_DEVICE'; deviceId: string }
   | { type: 'REASSIGN_DEVICE_CIRCUIT'; deviceId: string; circuitId: string | null }
   | { type: 'REASSIGN_DEVICES_CIRCUIT_BATCH'; deviceIds: string[]; circuitId: string | null }
+  | { type: 'SET_DEVICE_ROTATION'; deviceId: string; angleDeg: number | null }
+  | { type: 'SET_DEVICES_ROTATION_BATCH'; rotations: Record<string, number | null> }
   | { type: 'SET_SWITCH_GROUP'; deviceId: string; switchGroup: string | null }
   | { type: 'UNDO' }
   | { type: 'REDO' }
@@ -359,6 +362,53 @@ export function cadOverridesReducer(
       }
       return pushHistory(state, { ...cur, deviceCircuitOverrides: nextMap })
     }
+    case 'SET_DEVICE_ROTATION': {
+      const nextMap = { ...cur.deviceRotationOverridesDeg }
+      let nextCustom = cur.customDevices
+      if (action.angleDeg === null || !Number.isFinite(action.angleDeg)) {
+        delete nextMap[action.deviceId]
+        // Also clear initial locked angle on custom devices so backend auto-orients to wall
+        if (nextCustom.some((d) => d.device_id === action.deviceId && d.wall_angle_deg !== undefined)) {
+          nextCustom = nextCustom.map((d) =>
+            d.device_id === action.deviceId ? { ...d, wall_angle_deg: undefined } : d,
+          )
+        }
+      } else {
+        const norm = Math.round((((action.angleDeg % 360) + 360) % 360) * 10) / 10
+        nextMap[action.deviceId] = norm >= 360 ? 0 : norm
+      }
+      return pushHistory(state, {
+        ...cur,
+        customDevices: nextCustom,
+        deviceRotationOverridesDeg: nextMap,
+      })
+    }
+    case 'SET_DEVICES_ROTATION_BATCH': {
+      const entries = Object.entries(action.rotations)
+      if (entries.length === 0) return state
+      const nextMap = { ...cur.deviceRotationOverridesDeg }
+      const clearedCustom = new Set<string>()
+      for (const [id, deg] of entries) {
+        if (deg === null || !Number.isFinite(deg)) {
+          delete nextMap[id]
+          clearedCustom.add(id)
+        } else {
+          const norm = Math.round((((deg % 360) + 360) % 360) * 10) / 10
+          nextMap[id] = norm >= 360 ? 0 : norm
+        }
+      }
+      const nextCustom =
+        clearedCustom.size > 0
+          ? cur.customDevices.map((d) =>
+              clearedCustom.has(d.device_id) ? { ...d, wall_angle_deg: undefined } : d,
+            )
+          : cur.customDevices
+      return pushHistory(state, {
+        ...cur,
+        customDevices: nextCustom,
+        deviceRotationOverridesDeg: nextMap,
+      })
+    }
     case 'SET_SWITCH_GROUP': {
       const nextMap = { ...cur.switchGroupOverrides }
       if (!action.switchGroup?.trim()) delete nextMap[action.deviceId]
@@ -386,6 +436,7 @@ export function countPendingOverrides(ov: CadOverridesState): number {
     Object.keys(ov.movedDevicesMm).length +
     ov.deletedDeviceIds.length +
     Object.keys(ov.deviceCircuitOverrides).length +
+    Object.keys(ov.deviceRotationOverridesDeg).length +
     Object.keys(ov.switchGroupOverrides).length
   )
 }
@@ -482,6 +533,16 @@ export function useCadOverrides() {
       dispatch({ type: 'REASSIGN_DEVICES_CIRCUIT_BATCH', deviceIds, circuitId }),
     [],
   )
+  const setDeviceRotation = useCallback(
+    (deviceId: string, angleDeg: number | null) =>
+      dispatch({ type: 'SET_DEVICE_ROTATION', deviceId, angleDeg }),
+    [],
+  )
+  const setDevicesRotationBatch = useCallback(
+    (rotations: Record<string, number | null>) =>
+      dispatch({ type: 'SET_DEVICES_ROTATION_BATCH', rotations }),
+    [],
+  )
   const setSwitchGroup = useCallback(
     (deviceId: string, switchGroup: string | null) =>
       dispatch({ type: 'SET_SWITCH_GROUP', deviceId, switchGroup }),
@@ -521,6 +582,8 @@ export function useCadOverrides() {
       restoreDevice,
       reassignDeviceCircuit,
       reassignDevicesCircuitBatch,
+      setDeviceRotation,
+      setDevicesRotationBatch,
       setSwitchGroup,
       undo,
       redo,
@@ -548,6 +611,8 @@ export function useCadOverrides() {
       restoreDevice,
       reassignDeviceCircuit,
       reassignDevicesCircuitBatch,
+      setDeviceRotation,
+      setDevicesRotationBatch,
       setSwitchGroup,
       undo,
       redo,

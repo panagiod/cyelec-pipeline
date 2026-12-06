@@ -175,13 +175,12 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert "undefined" not in phot_txt and "NaN" not in phot_txt
         page.click("#stage5EngSummary details summary")
 
-        # 2. Interactive circuit override + Apply & Recalculate
+        # 2. Interactive circuit override auto-recalculates live (Auto-Sync ON by default)
+        assert page.get_attribute("#btnAidAutoSync", "aria-pressed") == "true"
+        prev_st = page.locator("#statusLine").text_content() or ""
         page.locator("#circuitsBody select").first.select_option("L3")
         cg_inp = page.locator("#circuitsBody input[type='number']").first
         cg_inp.fill("2")
-        assert page.locator("#pendingEditsBar").is_visible()
-        prev_st = page.locator("#statusLine").text_content() or ""
-        page.click("#pendingEditsBar button:has-text('Apply')")
         page.wait_for_function(
             "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
             "return t !== prev && t.includes('Solved cleanly'); }",
@@ -739,7 +738,9 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert "Voltage Drop" in calc_txt
         page.screenshot(path=str(shot_dir / "07_v2_circuit_inspector.png"), full_page=False)
 
-        # 2. Inline Breaker override + Undo / Redo verification
+        # 2. Breaker override + manual batch Undo/Redo + Apply (toggle Auto-Sync OFF, then ON)
+        page.click("#btnAidAutoSync")
+        assert page.get_attribute("#btnAidAutoSync", "aria-pressed") == "false"
         page.select_option("#inspCircBreaker", "16")
         assert page.locator("#pendingEditsBar").is_visible()
         page.click("#btnUndo")
@@ -754,6 +755,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             arg=prev_st,
             timeout=45000,
         )
+        page.click("#btnAidAutoSync")
+        assert page.get_attribute("#btnAidAutoSync", "aria-pressed") == "true"
 
         # 3. Model Tree -> click Room -> Drawing Set + Room Inspector + live Knowledge DB card
         page.click("#railBtn_tree")
@@ -764,7 +767,7 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert "Target:" in kb_room_txt
         page.screenshot(path=str(shot_dir / "08_v2_model_tree_room_cad.png"), full_page=False)
 
-        # 4. CAD Layers (0ms instant toggle) + Left Relocate Anchor + Symbol Place + Apply
+        # 4. CAD Layers (0ms toggle) + Anchor Relocate + Auto-Applied Symbol Place & Rotation
         page.click("#railBtn_cad")
         page.wait_for_selector("#layersPalettePanel", timeout=10000)
         page.locator("#layersPalettePanel button:has-text('Meter')").click()
@@ -789,18 +792,34 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             svg_box["x"] + svg_box["width"] * 0.35,
             svg_box["y"] + svg_box["height"] * 0.42,
         )
-        page.wait_for_selector(".cad-ghost-pin", timeout=10000)
         assert page.locator("#propertyInspector").get_attribute("data-inspector-kind") == "device"
-        page.screenshot(path=str(shot_dir / "09_v2_layers_symbol_place.png"), full_page=False)
-
-        prev_st = page.locator("#statusLine").text_content() or ""
-        page.click("#pendingEditsBar button:has-text('Apply')")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
+        # Auto-Sync applies the new symbol into the real solved SVG with ZERO click on Apply!
+        page.wait_for_selector(
+            "#floorplanSvg svg [data-device-id^='CUST_EMERGE']",
             timeout=45000,
         )
+        ang_before = (
+            page.locator("#floorplanSvg svg [data-device-id^='CUST_EMERGE']")
+            .first.get_attribute("data-wall-angle")
+            or "0.0"
+        )
+        # Rotate 90° CW from Device Inspector and verify automatic SVG re-render
+        page.click("#inspBtnRotCw")
+        page.wait_for_function(
+            """(prev) => {
+                const el = document.querySelector(
+                    "#floorplanSvg svg [data-device-id^='CUST_EMERGE']"
+                );
+                return Boolean(
+                    el &&
+                    el.getAttribute('data-wall-angle') !== prev &&
+                    el.getAttribute('data-rot-manual') === '1'
+                );
+            }""",
+            arg=ang_before,
+            timeout=45000,
+        )
+        page.screenshot(path=str(shot_dir / "09_v2_layers_symbol_place.png"), full_page=False)
 
         # 5. Interactive Ruler tool + Split Floorplan & SLD view
         page.click("#cadToolMeasure")

@@ -127,8 +127,9 @@ class _FloorplanCanvas:
         h: float = 10.5,
         anchor: str | None = None,
         font_px: float = 5.8,
+        rotate_deg: float | None = None,
     ) -> tuple[float, float]:
-        """Draw a collision-free rectangular text badge (with leader line if shifted)."""
+        """Draw a collision-free rectangular text badge (with optional manual wall rotation)."""
         est_w, _ = estimate_text_size(text, font_px, bold=True)
         h_pad = 9.5 if any(ch in text for ch in "↑↓↕→←") or len(text) >= 10 else 5.0
         eff_w = max(w, est_w + h_pad)
@@ -145,14 +146,32 @@ class _FloorplanCanvas:
                 'style="pointer-events:none;" />'
             )
         a_attr = f' data-anchor="{anchor}"' if anchor else ""
+        box_rot_attr = ""
+        txt_rot_attr = ""
+        if rotate_deg is not None:
+            svg_ang = (-rotate_deg) % 360.0
+            if abs(svg_ang) > 0.05 and abs(svg_ang - 360.0) > 0.05:
+                box_rot_attr = f' transform="rotate({svg_ang:.1f} {fx:.1f} {fy:.1f})"'
+            # Keep text auto-upright so labels are never rendered upside down
+            readable_ang = (svg_ang + 180.0) % 360.0 if 90.0 < svg_ang < 270.0 else svg_ang
+            if abs(readable_ang) > 0.05 and abs(readable_ang - 360.0) > 0.05:
+                txt_rot_attr = f' transform="rotate({readable_ang:.1f} {fx:.1f} {fy:.1f})"'
         self.parts.append(
-            f'  <rect{a_attr} x="{fx - eff_w / 2:.1f}" y="{fy - eff_h / 2:.1f}" '
+            f'  <rect{a_attr}{box_rot_attr} x="{fx - eff_w / 2:.1f}" y="{fy - eff_h / 2:.1f}" '
             f'width="{eff_w:.1f}" height="{eff_h:.1f}" fill="{fill}" stroke="{stroke}" '
             'stroke-width="1.35" rx="2" />'
         )
+        if rotate_deg is not None:
+            # Subtle base-mount indicator tick on the wall side (shows exact 0/90/180/270 facing)
+            base_y = fy + eff_h / 2
+            self.parts.append(
+                f'  <line{box_rot_attr} x1="{fx - eff_w * 0.36:.1f}" y1="{base_y:.1f}" '
+                f'x2="{fx + eff_w * 0.36:.1f}" y2="{base_y:.1f}" '
+                f'stroke="{stroke}" stroke-width="2.4" style="pointer-events:none;" />'
+            )
         self.parts.append(
-            f'  <text x="{fx:.1f}" y="{fy + font_px * 0.36:.1f}" text-anchor="middle" '
-            f'class="badge-txt" style="fill:{fg};font-size:{font_px:.1f}px;'
+            f'  <text{txt_rot_attr} x="{fx:.1f}" y="{fy + font_px * 0.36:.1f}" '
+            f'text-anchor="middle" class="badge-txt" style="fill:{fg};font-size:{font_px:.1f}px;'
             f'font-weight:700;pointer-events:none;">{_esc(text)}</text>'
         )
         return fx, fy

@@ -21,10 +21,14 @@ import {
   IconDistributeH,
   IconDistributeV,
   IconEraser,
+  IconFlip180,
   IconHandPan,
   IconMoveAxes,
   IconPolyline,
+  IconRotateCcw,
+  IconRotateCw,
   IconRuler,
+  IconSnapMagnet,
   IconStampAdd,
   IconSwitchLink,
 } from './CadIcons'
@@ -386,6 +390,13 @@ interface CadContextOptionsBarProps {
   onBatchDeleteSelected: () => void
   onStartMoveSelected: () => void
   onClearMultiSelect: () => void
+  placeAngleDeg?: number | null
+  onPlaceAngleChange?: (angleDeg: number | null) => void
+  selectedDeviceAngleDeg?: number | null
+  selectedDeviceAngleManual?: boolean
+  onRotateSelected?: (deltaDeg: number) => void
+  onAutoOrientSelected?: () => void
+  onSetSelectedAngle?: (angleDeg: number | null) => void
 }
 
 export function CadContextOptionsBar({
@@ -425,12 +436,24 @@ export function CadContextOptionsBar({
   onBatchDeleteSelected,
   onStartMoveSelected,
   onClearMultiSelect,
+  placeAngleDeg = null,
+  onPlaceAngleChange,
+  selectedDeviceAngleDeg = null,
+  selectedDeviceAngleManual = false,
+  onRotateSelected,
+  onAutoOrientSelected,
+  onSetSelectedAngle,
 }: CadContextOptionsBarProps) {
   const [nudgeDx, setNudgeDx] = useState('0')
   const [nudgeDy, setNudgeDy] = useState('0')
   const [batchCct, setBatchCct] = useState('')
 
   const showMulti = selectedDeviceIds.length >= 2 && activeTool === 'select'
+  const showSingleSel =
+    !showMulti &&
+    activeTool === 'select' &&
+    singleSelectedDeviceId !== null &&
+    Boolean(onRotateSelected)
   const showToolOpts =
     activeTool === 'place' ||
     activeTool === 'array' ||
@@ -441,12 +464,189 @@ export function CadContextOptionsBar({
     activeTool === 'erase' ||
     (activeTool === 'move' && (singleSelectedDeviceId !== null || selectedDeviceIds.length > 0))
 
-  if (!showMulti && !showToolOpts) return null
+  if (!showMulti && !showSingleSel && !showToolOpts) return null
 
   const activeSymMeta = SYMBOL_BY_TYPE[placeDeviceType]
 
+  const normAng = (d: number) => {
+    const n = ((d % 360) + 360) % 360
+    const r = Math.round(n * 10) / 10
+    return r >= 360 ? 0 : r
+  }
+
+  const renderPlaceAngleControls = () => {
+    if (!onPlaceAngleChange) return null
+    const base = placeAngleDeg ?? 0
+    return (
+      <div
+        className="cad-rot-group"
+        role="group"
+        aria-label={isEl ? 'Προσανατολισμός συμβόλου' : 'Symbol orientation'}
+      >
+        <button
+          type="button"
+          id="btnPlaceAngleAuto"
+          className={`btn btn-xs ${placeAngleDeg === null ? 'btn-accent' : 'btn-secondary'}`}
+          title={
+            isEl
+              ? 'Αυτόματος προσανατολισμός σε τοίχο (O)'
+              : 'Auto-orient perpendicular to nearest wall (O)'
+          }
+          onClick={() => onPlaceAngleChange(null)}
+        >
+          <IconSnapMagnet size={11} /> {isEl ? 'Αυτ.' : 'Auto'}
+        </button>
+        <button
+          type="button"
+          id="btnPlaceAngleCcw"
+          className="btn btn-secondary btn-xs"
+          title={isEl ? 'Περιστροφή 90° αριστερά (Q)' : 'Rotate 90° CCW (Q · Shift+Q 45°)'}
+          onClick={() => onPlaceAngleChange(normAng(base + 90))}
+        >
+          <IconRotateCcw size={11} />
+        </button>
+        <button
+          type="button"
+          id="btnPlaceAngleCw"
+          className="btn btn-secondary btn-xs"
+          title={isEl ? 'Περιστροφή 90° δεξιά (E)' : 'Rotate 90° CW (E · Shift+E 45°)'}
+          onClick={() => onPlaceAngleChange(normAng(base - 90))}
+        >
+          <IconRotateCw size={11} />
+        </button>
+        <button
+          type="button"
+          id="btnPlaceAngleFlip"
+          className="btn btn-secondary btn-xs"
+          title={isEl ? 'Αναστροφή 180° (F)' : 'Flip 180° (F)'}
+          onClick={() => onPlaceAngleChange(normAng(base + 180))}
+        >
+          <IconFlip180 size={11} />
+        </button>
+        <input
+          id="placeAngleInput"
+          type="number"
+          className="input cad-ctx-num cad-ang-num mono"
+          min={0}
+          max={359}
+          step={15}
+          value={placeAngleDeg === null ? '' : String(Math.round(placeAngleDeg))}
+          placeholder={isEl ? 'Τοίχος' : 'Wall'}
+          aria-label={isEl ? 'Γωνία τοποθέτησης (°)' : 'Placement angle (°)'}
+          onChange={(e) => {
+            const raw = e.target.value.trim()
+            if (!raw) {
+              onPlaceAngleChange(null)
+              return
+            }
+            const parsed = Number.parseFloat(raw)
+            if (Number.isFinite(parsed)) onPlaceAngleChange(normAng(parsed))
+          }}
+        />
+        <span className="cad-ctx-unit">°</span>
+      </div>
+    )
+  }
+
+  const renderSelectedAngleControls = (compact = false) => {
+    if (!onRotateSelected) return null
+    return (
+      <div
+        className="cad-rot-group"
+        role="group"
+        aria-label={isEl ? 'Περιστροφή επιλογής' : 'Rotate selection'}
+      >
+        <button
+          type="button"
+          id="btnRotSelCcw"
+          className="btn btn-secondary btn-xs"
+          title={isEl ? 'Περιστροφή 90° αριστερά (Q)' : 'Rotate 90° CCW (Q · Shift+Q 45°)'}
+          onClick={() => onRotateSelected(90)}
+        >
+          <IconRotateCcw size={11} />
+          {!compact && <span>90°</span>}
+        </button>
+        <button
+          type="button"
+          id="btnRotSelCw"
+          className="btn btn-secondary btn-xs"
+          title={isEl ? 'Περιστροφή 90° δεξιά (E)' : 'Rotate 90° CW (E · Shift+E 45°)'}
+          onClick={() => onRotateSelected(-90)}
+        >
+          <IconRotateCw size={11} />
+          {!compact && <span>90°</span>}
+        </button>
+        <button
+          type="button"
+          id="btnRotSelFlip"
+          className="btn btn-secondary btn-xs"
+          title={isEl ? 'Αναστροφή 180° (F)' : 'Flip 180° (F)'}
+          onClick={() => onRotateSelected(180)}
+        >
+          <IconFlip180 size={11} />
+        </button>
+        {onAutoOrientSelected && (
+          <button
+            type="button"
+            id="btnRotSelAuto"
+            className={`btn btn-xs ${!compact && !selectedDeviceAngleManual ? 'btn-accent' : 'btn-secondary'}`}
+            title={
+              isEl
+                ? 'Αυτόματος προσανατολισμός σε πλησιέστερο τοίχο (O)'
+                : 'Auto-orient to nearest wall (O)'
+            }
+            onClick={onAutoOrientSelected}
+          >
+            <IconSnapMagnet size={11} /> {isEl ? 'Αυτ.' : 'Auto'}
+          </button>
+        )}
+        {!compact && onSetSelectedAngle && selectedDeviceAngleDeg !== null && (
+          <>
+            <input
+              id="selAngleInput"
+              type="number"
+              className="input cad-ctx-num cad-ang-num mono"
+              min={0}
+              max={359}
+              step={15}
+              value={String(Math.round(selectedDeviceAngleDeg))}
+              aria-label={isEl ? 'Γωνία συμβόλου (°)' : 'Symbol angle (°)'}
+              onChange={(e) => {
+                const parsed = Number.parseFloat(e.target.value)
+                if (Number.isFinite(parsed)) onSetSelectedAngle(normAng(parsed))
+              }}
+            />
+            <span className="cad-ctx-unit">°</span>
+          </>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="cad-ctx-bar" id="cadContextBar" role="region" aria-label="Tool Options">
+      {showSingleSel && (
+        <>
+          <span className="cad-ctx-pill mono">
+            <strong>{singleSelectedDeviceId}</strong>
+          </span>
+          <span className="tb-sep" aria-hidden="true" />
+          <span className="cad-ctx-lbl">
+            <span>{isEl ? 'Γωνία' : 'Orient'}</span>
+          </span>
+          {renderSelectedAngleControls(false)}
+          <span className="tb-sep" aria-hidden="true" />
+          <button type="button" className="btn btn-secondary btn-xs" onClick={onStartMoveSelected}>
+            <IconMoveAxes size={11} /> {isEl ? 'Μετακ.' : 'Move'}
+          </button>
+          <span className="cad-ctx-hint">
+            {isEl
+              ? 'Q/E ±90° · Shift ±45° · F αναστροφή · O τοίχος · Βελάκια μετατόπιση · Del διαγραφή'
+              : 'Q/E ±90° · Shift ±45° · F flip · O auto wall · Arrows nudge · Del delete'}
+          </span>
+        </>
+      )}
+
       {showMulti && (
         <>
           <span className="cad-ctx-pill mono">
@@ -491,6 +691,8 @@ export function CadContextOptionsBar({
           >
             <IconDistributeV size={12} /> {isEl ? 'Κατ. V' : 'Dist V'}
           </button>
+          <span className="tb-sep" aria-hidden="true" />
+          {renderSelectedAngleControls(true)}
           <span className="tb-sep" aria-hidden="true" />
           <select
             className="select cad-ctx-sel"
@@ -563,10 +765,12 @@ export function CadContextOptionsBar({
             />
             <span className="cad-ctx-unit">mm</span>
           </label>
+          <span className="tb-sep" aria-hidden="true" />
+          {renderPlaceAngleControls()}
           <span className="cad-ctx-hint">
             {isEl
-              ? 'Κλικ στην κάτοψη για τοποθέτηση · Κρατήστε Shift για Ortho · F3 OSNAP'
-              : 'Click plan to stamp · Hold Shift for Ortho · F3 toggles Wall OSNAP'}
+              ? 'Q/E ±90° · F αναστρ. · O αυτόμ. τοίχος · Shift Ortho'
+              : 'Q/E ±90° · F flip · O auto wall · Shift Ortho'}
           </span>
         </>
       )}
@@ -641,10 +845,12 @@ export function CadContextOptionsBar({
               </label>
             </>
           )}
+          <span className="tb-sep" aria-hidden="true" />
+          {renderPlaceAngleControls()}
           <span className="cad-ctx-hint">
             {isEl
-              ? 'Κλικ 1ο σημείο → κλικ 2ο σημείο · [ / ] αλλαγή πλήθους'
-              : 'Click start → click end · Press [ or ] to adjust count'}
+              ? 'Κλικ 1ο → 2ο σημείο · [ / ] πλήθος · Q/E γωνία'
+              : 'Click start → end · [ / ] count · Q/E rotate'}
           </span>
         </>
       )}
@@ -691,10 +897,12 @@ export function CadContextOptionsBar({
           >
             {isEl ? 'Μετατόπιση' : 'Apply Δ'}
           </button>
+          <span className="tb-sep" aria-hidden="true" />
+          {renderSelectedAngleControls(true)}
           <span className="cad-ctx-hint">
             {isEl
-              ? 'Σύρετε, κλικ προορισμό ή βελάκια (Shift+βέλος = ×5)'
-              : 'Drag, click target, or Arrow keys (Shift+Arrow = 5× step)'}
+              ? 'Σύρετε, βελάκια (Shift×5) ή Q/E περιστροφή'
+              : 'Drag, Arrows (Shift×5), or Q/E rotate'}
           </span>
         </>
       )}
@@ -721,10 +929,12 @@ export function CadContextOptionsBar({
               >
                 {isEl ? 'Αλλαγή πηγής' : 'Pick other'}
               </button>
+              <span className="tb-sep" aria-hidden="true" />
+              {renderPlaceAngleControls()}
               <span className="cad-ctx-hint">
                 {isEl
-                  ? 'Κάντε κλικ οπουδήποτε για πολλαπλά αντίγραφα · Esc για έξοδο'
-                  : 'Click anywhere to stamp clones repeatedly · Esc to finish'}
+                  ? 'Κλικ για αντίγραφα · Q/E γωνία · Esc έξοδος'
+                  : 'Click to stamp clones · Q/E rotate · Esc done'}
               </span>
             </>
           )}

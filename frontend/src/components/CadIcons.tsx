@@ -728,3 +728,44 @@ export function IconRestore(props: CadIconProps) {
     </SvgBase>
   )
 }
+
+/** Rotate symbol counter-clockwise (-90°) */
+export function IconRotateCcw(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M3.5 6.5A4.75 4.75 0 1 1 3.7 10" />
+      <path d="M3.2 3.2v3.6h3.6" />
+    </SvgBase>
+  )
+}
+
+/** Rotate symbol clockwise (+90°) */
+export function IconRotateCw(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M12.5 6.5A4.75 4.75 0 1 0 12.3 10" />
+      <path d="M12.8 3.2v3.6H9.2" />
+    </SvgBase>
+  )
+}
+
+/** Flip symbol 180° */
+export function IconFlip180(props: CadIconProps) {
+  return (
+    <SvgBase {...props}>
+      <path d="M8 2.5v11" strokeDasharray="1.6 1.6" />
+      <path d="M2.5 5.5L6 8l-3.5 2.5z" />
+      <path d="M13.5 5.5L10 8l3.5 2.5z" />
+    </SvgBase>
+  )
+}
+
+/** Live auto-sync bolt / refresh ring */
+export function IconAutoSync(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <path d="M9.2 1.8L4.2 8.5h3.5l-.9 5.7 5-6.7H8.3l.9-5.7z" />
+    </SvgBase>
+  )
+}
+

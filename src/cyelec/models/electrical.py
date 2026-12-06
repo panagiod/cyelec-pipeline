@@ -520,6 +520,7 @@ class CustomDeviceSpec(BaseModel):
     x_mm: float
     y_mm: float
     mounting_height_mm: float | None = Field(default=None, ge=0.0, le=6000.0)
+    wall_angle_deg: float | None = Field(default=None, ge=-360.0, le=360.0)
     circuit_id: str | None = None
     label: str | None = Field(default=None, max_length=120)
 
@@ -604,6 +605,7 @@ class DesignOverrides(BaseModel):
     moved_devices_mm: dict[str, Point2D] = Field(default_factory=dict)
     deleted_device_ids: list[str] = Field(default_factory=list)
     device_circuit_overrides: dict[str, str] = Field(default_factory=dict)
+    device_rotation_overrides_deg: dict[str, float] = Field(default_factory=dict)
     switch_group_overrides: dict[str, str] = Field(default_factory=dict)
     db_location_override_mm: Point2D | None = None
     meter_location_override_mm: Point2D | None = None

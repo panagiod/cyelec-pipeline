@@ -257,6 +257,14 @@ def carry_forward_overrides(
         **prev_overrides.device_circuit_overrides,
         **new_overrides.device_circuit_overrides,
     }
+    merged_dev_rots = {
+        **prev_overrides.device_rotation_overrides_deg,
+        **new_overrides.device_rotation_overrides_deg,
+    }
+    merged_sw_groups = {
+        **prev_overrides.switch_group_overrides,
+        **new_overrides.switch_group_overrides,
+    }
     custom_by_id = {d.device_id: d for d in prev_overrides.custom_devices}
     for d in new_overrides.custom_devices:
         custom_by_id[d.device_id] = d
@@ -294,6 +302,8 @@ def carry_forward_overrides(
         moved_devices_mm=merged_moved,
         deleted_device_ids=merged_deleted,
         device_circuit_overrides=merged_dev_ccts,
+        device_rotation_overrides_deg=merged_dev_rots,
+        switch_group_overrides=merged_sw_groups,
         db_location_override_mm=_pick(
             new_overrides.db_location_override_mm,
             prev_overrides.db_location_override_mm,

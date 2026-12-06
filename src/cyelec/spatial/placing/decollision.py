@@ -110,22 +110,125 @@ def _wall_priority(dev: PlacedDevice, *, has_telecom_override: bool) -> int:
     return 3
 
 
+def _orient_edge_inward(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+    poly: Polygon | None,
+    ref_x: float,
+    ref_y: float,
+    *,
+    face_inward: bool = True,
+) -> float:
+    """Return tangent angle (deg in [0, 360)) whose left normal (-sin, cos) faces room interior."""
+    dx, dy = bx - ax, by - ay
+    length = math.hypot(dx, dy)
+    if length < 1e-3:
+        return 0.0
+    tx_u, ty_u = dx / length, dy / length
+    # Left normal in Y-up architectural coords (matches DXF CYELEC_SOCKET_13A & SVG symbols)
+    nx_l, ny_l = -ty_u, tx_u
+    mx, my = (ax + bx) * 0.5, (ay + by) * 0.5
+    ang = math.degrees(math.atan2(dy, dx)) % 360.0
+
+    if poly is not None and poly.is_valid and not poly.is_empty:
+        probe_d = min(120.0, max(25.0, length * 0.1))
+        in_left = poly.contains(Point(mx + nx_l * probe_d, my + ny_l * probe_d))
+        in_right = poly.contains(Point(mx - nx_l * probe_d, my - ny_l * probe_d))
+        if in_left != in_right:
+            want_left = in_left if face_inward else in_right
+            return round((ang if want_left else (ang + 180.0)) % 360.0, 1)
+
+    # Fallback: dot product toward/away from room centroid
+    dot = (ref_x - mx) * nx_l + (ref_y - my) * ny_l
+    want_left = dot >= 0.0 if face_inward else dot <= 0.0
+    return round((ang if want_left else (ang + 180.0)) % 360.0, 1)
+
+
 def _local_wall_angle(room: Room, x_mm: float, y_mm: float) -> float:
     pts = room.polygon_mm
     n = len(pts)
     if n < 2:
         return 0.0
     pt = Point(x_mm, y_mm)
+    poly = Polygon([(p.x_mm, p.y_mm) for p in pts]) if n >= 3 else None
+    cen = room.centroid_mm()
     best_d = float("inf")
-    best_ang = 0.0
+    best_edge: tuple[float, float, float, float] | None = None
     for i in range(n):
         a, b = pts[i], pts[(i + 1) % n]
+        if math.hypot(b.x_mm - a.x_mm, b.y_mm - a.y_mm) < 20.0:
+            continue
         seg = LineString([(a.x_mm, a.y_mm), (b.x_mm, b.y_mm)])
         d = float(seg.distance(pt))
         if d < best_d:
             best_d = d
-            best_ang = math.degrees(math.atan2(b.y_mm - a.y_mm, b.x_mm - a.x_mm)) % 360.0
-    return round(best_ang, 1)
+            best_edge = (a.x_mm, a.y_mm, b.x_mm, b.y_mm)
+    if best_edge is None:
+        return 0.0
+    return _orient_edge_inward(*best_edge, poly, cen.x_mm, cen.y_mm, face_inward=True)
+
+
+def compute_smart_wall_angle_deg(
+    building: BuildingModel,
+    room: Room | None,
+    x_mm: float,
+    y_mm: float,
+    *,
+    floor_filter: str | None = None,
+) -> float:
+    """Auto-orient a placed/moved symbol perpendicular to its nearest wall facing into the room.
+
+    Handles both CCW and CW room polygons, plus exterior devices placed outside all rooms
+    (which are oriented facing outward away from the nearest facade wall).
+    """
+    pt = Point(x_mm, y_mm)
+    if room is not None and len(room.polygon_mm) >= 3:
+        rpoly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
+        # If point lies inside (or on/near within 180 mm of) this room, face inward into the room
+        if rpoly.is_valid and not rpoly.is_empty and rpoly.distance(pt) <= 180.0:
+            return _local_wall_angle(room, x_mm, y_mm)
+
+    candidates = [
+        r for r in building.rooms if floor_filter is None or r.floor == floor_filter
+    ] or building.rooms
+    best_d = float("inf")
+    best_room: Room | None = None
+    best_edge: tuple[float, float, float, float] | None = None
+    best_poly: Polygon | None = None
+    inside_any = False
+
+    for r in candidates:
+        pts = r.polygon_mm
+        if len(pts) < 3:
+            continue
+        rp = Polygon([(p.x_mm, p.y_mm) for p in pts])
+        if rp.is_valid and rp.covers(pt):
+            inside_any = True
+            return _local_wall_angle(r, x_mm, y_mm)
+        for i in range(len(pts)):
+            a, b = pts[i], pts[(i + 1) % len(pts)]
+            if math.hypot(b.x_mm - a.x_mm, b.y_mm - a.y_mm) < 20.0:
+                continue
+            d = float(LineString([(a.x_mm, a.y_mm), (b.x_mm, b.y_mm)]).distance(pt))
+            if d < best_d:
+                best_d = d
+                best_room = r
+                best_edge = (a.x_mm, a.y_mm, b.x_mm, b.y_mm)
+                best_poly = rp
+
+    if best_edge is not None and best_room is not None:
+        cen = best_room.centroid_mm()
+        # Exterior point strictly outside every room polygon faces outward away from the building
+        return _orient_edge_inward(
+            *best_edge,
+            best_poly,
+            cen.x_mm,
+            cen.y_mm,
+            face_inward=inside_any or best_d <= 150.0,
+        )
+    return 0.0
 
 
 def _decollide_ceiling_devices(
@@ -463,6 +566,41 @@ def _decollide_placed_devices(
         meter_override=meter_override,
         earth_pit_override=earth_pit_override,
     )
+    # Pass D: Normalize auto-placed interior wall symbols so left normal faces inward into host room
+    _inward_wall_types = (
+        DeviceType.SOCKET_TWIN,
+        DeviceType.SWITCH,
+        DeviceType.DIMMER_SWITCH,
+        DeviceType.MIRROR_LIGHT,
+        DeviceType.WALL_SCONCE,
+        DeviceType.FAN_ISOLATOR_3P,
+    )
+    for idx, dev in enumerate(updated):
+        if dev.rotation_is_manual or dev.device_type not in _inward_wall_types:
+            continue
+        pt = Point(dev.location_mm.x_mm, dev.location_mm.y_mm)
+        room = rooms_by_id.get(dev.room_id)
+        rpoly = rpoly_by_id.get(dev.room_id)
+        # Section 701 bathroom switches/fan isolators sit outside the wet room in corridor/bedroom:
+        # orient them into the room where the user physically stands!
+        phys_room = room
+        if rpoly is None or not rpoly.is_valid or not rpoly.covers(pt):
+            floor_match = room.floor if room is not None else None
+            for cand_id, cand_poly in rpoly_by_id.items():
+                cand_r = rooms_by_id.get(cand_id)
+                if cand_r is None or (floor_match is not None and cand_r.floor != floor_match):
+                    continue
+                if cand_poly.is_valid and cand_poly.covers(pt):
+                    phys_room = cand_r
+                    break
+        if phys_room is None or len(phys_room.polygon_mm) < 3:
+            continue
+        phys_poly = rpoly_by_id.get(phys_room.id)
+        if phys_poly is None or not phys_poly.is_valid or phys_poly.distance(pt) > 250.0:
+            continue
+        inward_ang = _local_wall_angle(phys_room, dev.location_mm.x_mm, dev.location_mm.y_mm)
+        if abs((inward_ang - dev.wall_angle_deg + 180.0) % 360.0 - 180.0) > 1.0:
+            updated[idx] = dev.model_copy(update={"wall_angle_deg": inward_ang})
     return updated
 
 

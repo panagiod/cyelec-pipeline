@@ -133,6 +133,13 @@ def _render_placed_devices_and_tags(
         cid_short = short_tag_map.get(cid_attr, cid_raw)
         dt = dev.device_type
         s_dev = len(parts)
+        rot_manual_deg = dev.wall_angle_deg if dev.rotation_is_manual else None
+        norm_wall_ang = dev.wall_angle_deg % 360.0
+        wall_rot_attr = (
+            f' transform="rotate({-norm_wall_ang:.1f} {dx:.1f} {dy:.1f})"'
+            if abs(norm_wall_ang) > 0.05 and abs(norm_wall_ang - 360.0) > 0.05
+            else ""
+        )
         badge_spec = _DEVICE_BADGE_SPECS.get(dt)
         if badge_spec is not None:
             b_lbl, b_fill, b_stroke, b_fg, b_w, b_h, b_anchor = badge_spec
@@ -146,6 +153,7 @@ def _render_placed_devices_and_tags(
                 w=b_w,
                 h=b_h,
                 anchor=b_anchor,
+                rotate_deg=rot_manual_deg,
             )
             if is_cyprus_clean_power and cid_attr:
                 if dt == DeviceType.EXTERIOR_SOCKET_IP65:
@@ -166,16 +174,17 @@ def _render_placed_devices_and_tags(
                 deferred_tags.append((dx, dy, cid_short, "#92400e", cid_attr))
         elif dt == DeviceType.LUMINAIRE:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
+            lum_rot = wall_rot_attr if dev.rotation_is_manual else ""
             parts.append(
                 f'  <circle cx="{dx:.1f}" cy="{dy:.1f}" r="5.6" '
                 'fill="#fefce8" stroke="#92400e" stroke-width="1.45" />'
             )
             parts.append(
-                f'  <line x1="{dx - 3.9:.1f}" y1="{dy - 3.9:.1f}" '
+                f'  <line{lum_rot} x1="{dx - 3.9:.1f}" y1="{dy - 3.9:.1f}" '
                 f'x2="{dx + 3.9:.1f}" y2="{dy + 3.9:.1f}" stroke="#92400e" stroke-width="1.2" />'
             )
             parts.append(
-                f'  <line x1="{dx - 3.9:.1f}" y1="{dy + 3.9:.1f}" '
+                f'  <line{lum_rot} x1="{dx - 3.9:.1f}" y1="{dy + 3.9:.1f}" '
                 f'x2="{dx + 3.9:.1f}" y2="{dy - 3.9:.1f}" stroke="#92400e" stroke-width="1.2" />'
             )
             if discipline == "lighting" and dev.switch_group:
@@ -205,10 +214,15 @@ def _render_placed_devices_and_tags(
                 (dx, dy, f"BOL/{cid_short}" if cid_attr else "BOL", "#92400e", cid_attr)
             )
         elif dt == DeviceType.MIRROR_LIGHT:
-            layout.register_obstacle((dx - 7.0, dy - 5.0, dx + 7.0, dy + 5.0))
+            layout.register_obstacle((dx - 7.0, dy - 7.0, dx + 7.0, dy + 7.0))
             parts.append(
-                f'  <rect x="{dx - 6:.1f}" y="{dy - 3.2:.1f}" width="12" height="6.4" '
+                f'  <rect{wall_rot_attr} x="{dx - 6:.1f}" y="{dy - 3.2:.1f}" '
+                'width="12" height="6.4" '
                 'fill="#fef08a" stroke="#a16207" stroke-width="1.35" rx="1.5" />'
+            )
+            parts.append(
+                f'  <line{wall_rot_attr} x1="{dx - 5.2:.1f}" y1="{dy + 3.2:.1f}" '
+                f'x2="{dx + 5.2:.1f}" y2="{dy + 3.2:.1f}" stroke="#92400e" stroke-width="2.0" />'
             )
             deferred_tags.append((dx, dy, "ML(b)", "#92400e", cid_attr))
         elif dt == DeviceType.WALL_SCONCE:
@@ -218,8 +232,16 @@ def _render_placed_devices_and_tags(
                 'fill="#fde68a" stroke="#b45309" stroke-width="1.45" />'
             )
             parts.append(
-                f'  <line x1="{dx - 4.8:.1f}" y1="{dy:.1f}" x2="{dx + 4.8:.1f}" y2="{dy:.1f}" '
-                'stroke="#92400e" stroke-width="1.2" />'
+                f'  <line{wall_rot_attr} x1="{dx - 5.2:.1f}" y1="{dy + 4.2:.1f}" '
+                f'x2="{dx + 5.2:.1f}" y2="{dy + 4.2:.1f}" stroke="#92400e" stroke-width="1.9" />'
+            )
+            parts.append(
+                f'  <line{wall_rot_attr} x1="{dx - 3.4:.1f}" y1="{dy - 2.6:.1f}" '
+                f'x2="{dx + 3.4:.1f}" y2="{dy + 2.6:.1f}" stroke="#92400e" stroke-width="1.05" />'
+            )
+            parts.append(
+                f'  <line{wall_rot_attr} x1="{dx - 3.4:.1f}" y1="{dy + 2.6:.1f}" '
+                f'x2="{dx + 3.4:.1f}" y2="{dy - 2.6:.1f}" stroke="#92400e" stroke-width="1.05" />'
             )
             if discipline == "lighting":
                 deferred_tags.append(
@@ -234,6 +256,7 @@ def _render_placed_devices_and_tags(
                     dy,
                     switch_type=st,
                     is_dimmer=(dt == DeviceType.DIMMER_SWITCH),
+                    wall_angle_deg=dev.wall_angle_deg,
                 )
             )
             if discipline == "lighting":
@@ -242,11 +265,12 @@ def _render_placed_devices_and_tags(
         elif dt == DeviceType.FAN_ISOLATOR_3P:
             layout.register_obstacle((dx - 6.0, dy - 6.0, dx + 6.0, dy + 6.0))
             parts.append(
-                f'  <rect x="{dx - 4.8:.1f}" y="{dy - 4.8:.1f}" width="9.6" height="9.6" '
+                f'  <rect{wall_rot_attr} x="{dx - 4.8:.1f}" y="{dy - 4.8:.1f}" '
+                'width="9.6" height="9.6" '
                 'fill="#dcfce7" stroke="#166534" stroke-width="1.35" />'
             )
             parts.append(
-                f'  <line x1="{dx - 3.2:.1f}" y1="{dy + 3.2:.1f}" '
+                f'  <line{wall_rot_attr} x1="{dx - 3.2:.1f}" y1="{dy + 3.2:.1f}" '
                 f'x2="{dx + 3.2:.1f}" y2="{dy - 3.2:.1f}" stroke="#166534" stroke-width="1.15" />'
             )
             deferred_tags.append((dx, dy, "3P-FAN", "#166534", cid_attr))
@@ -260,27 +284,37 @@ def _render_placed_devices_and_tags(
                     deferred_tags.append((dx, dy, cid_short, "#0f766e", cid_attr))
                     prev_pts.append((dx, dy))
         elif dt == DeviceType.SPLIT_AC:
-            fx, fy = _badge(dx, dy, "AC", fill="#ebf8ff", stroke="#2b6cb0", fg="#2b6cb0", w=18.0)
+            fx, fy = _badge(
+                dx,
+                dy,
+                "AC",
+                fill="#ebf8ff",
+                stroke="#2b6cb0",
+                fg="#2b6cb0",
+                w=18.0,
+                rotate_deg=rot_manual_deg,
+            )
             deferred_tags.append((fx, fy, cid, "#1d4ed8", cid_attr))
         else:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
-                f'  <rect x="{dx - 5.5:.1f}" y="{dy - 5.5:.1f}" width="11" height="11" '
+                f'  <rect{wall_rot_attr} x="{dx - 5.5:.1f}" y="{dy - 5.5:.1f}" '
+                'width="11" height="11" '
                 'fill="#faf5ff" stroke="#6b46c1" stroke-width="1.5" />'
             )
             deferred_tags.append((dx, dy, cid, "#6b46c1", cid_attr))
 
-        _tag_svg_lines(
-            parts,
-            s_dev,
-            {
-                "data-layer": _device_layer_name(dt),
-                "data-device-id": dev.device_id,
-                "data-device-type": dt.value,
-                "data-room-id": dev.room_id,
-                "data-circuit-id": cid_attr,
-            },
-        )
+        dev_attrs = {
+            "data-layer": _device_layer_name(dt),
+            "data-device-id": dev.device_id,
+            "data-device-type": dt.value,
+            "data-room-id": dev.room_id,
+            "data-circuit-id": cid_attr,
+            "data-wall-angle": f"{norm_wall_ang:.1f}",
+        }
+        if dev.rotation_is_manual:
+            dev_attrs["data-rot-manual"] = "1"
+        _tag_svg_lines(parts, s_dev, dev_attrs)
 
     # 8b. Place Room Bilingual Titles + Area via LabelLayoutEngine (avoiding DB1, badges & lights!)
     lang = ctx.result.design.report_language

@@ -15,6 +15,7 @@ import type {
 import {
   IconAnchorPin,
   IconArrayGrid,
+  IconAutoSync,
   IconBoq,
   IconBuilding,
   IconCircuitBrush,
@@ -90,6 +91,8 @@ interface TopMenuBarProps {
   downloadDisabled: boolean
   draftingAids?: DraftingAids
   onToggleDraftingAid?: (key: 'gridVisible' | 'snapEnabled' | 'orthoEnabled' | 'osnapEnabled') => void
+  autoSyncEnabled?: boolean
+  onToggleAutoSync?: () => void
   onTriggerUpload: () => void
   onSelectDemo: (id: BenchmarkId) => void
   onClearUpload: () => void
@@ -121,6 +124,8 @@ export function TopMenuBar({
   downloadDisabled,
   draftingAids,
   onToggleDraftingAid,
+  autoSyncEnabled,
+  onToggleAutoSync,
   onTriggerUpload,
   onSelectDemo,
   onClearUpload,
@@ -498,6 +503,18 @@ export function TopMenuBar({
                 shortcut: 'F9',
                 onClick: () => onToggleDraftingAid('snapEnabled'),
               },
+              ...(onToggleAutoSync
+                ? [
+                    {
+                      icon: <IconAutoSync size={14} />,
+                      label: `${isEl ? 'Αυτόματη Ενημέρωση Σχεδίου' : 'Auto-Apply CAD Edits'} (${autoSyncEnabled ? 'ON' : 'OFF'})`,
+                      desc: isEl
+                        ? 'Άμεση επανεπίλυση σε προσθήκη, αλλαγή, περιστροφή & διαγραφή'
+                        : 'Automatically recalculate plan, conduits & BOQ on every edit',
+                      onClick: onToggleAutoSync,
+                    },
+                  ]
+                : []),
             ]
           : []),
         { kind: 'divider' },

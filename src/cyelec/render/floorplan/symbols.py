@@ -90,10 +90,17 @@ def _render_iec_switch(
     *,
     switch_type: str,
     is_dimmer: bool,
+    wall_angle_deg: float = 0.0,
 ) -> list[str]:
-    """Render authentic IEC 60617 / Cyprus switch symbol (1G1W, 2G1W, 1G2W αλέ-ρετούρ, Dimmer)."""
+    """Render authentic IEC 60617 / Cyprus switch symbol oriented perpendicular to its host wall."""
     stroke = "#15803d"
     fill = "#d9f99d" if is_dimmer else "#ffffff"
+    norm_ang = wall_angle_deg % 360.0
+    rot_attr = (
+        f' transform="rotate({-norm_ang:.1f} {dx:.1f} {dy:.1f})"'
+        if abs(norm_ang) > 0.05 and abs(norm_ang - 360.0) > 0.05
+        else ""
+    )
     out: list[str] = [
         f'  <circle cx="{dx:.1f}" cy="{dy:.1f}" r="3.4" '
         f'fill="{fill}" stroke="{stroke}" stroke-width="1.45" />'
@@ -105,97 +112,97 @@ def _render_iec_switch(
             x1, y1 = dx + sx_d * 2.2, dy + sy_d * 2.4
             x2, y2 = dx + sx_d * 6.8, dy + sy_d * 7.4
             out.append(
-                f'  <line x1="{x1:.1f}" y1="{y1:.1f}" '
+                f'  <line{rot_attr} x1="{x1:.1f}" y1="{y1:.1f}" '
                 f'x2="{x2:.1f}" y2="{y2:.1f}" stroke="{stroke}" stroke-width="1.3" />'
             )
             # Short perpendicular tick at tip
             tx_p, ty_p = -sy_d * 1.8, sx_d * 1.8
             out.append(
-                f'  <line x1="{x2 - tx_p:.1f}" y1="{y2 - ty_p:.1f}" '
+                f'  <line{rot_attr} x1="{x2 - tx_p:.1f}" y1="{y2 - ty_p:.1f}" '
                 f'x2="{x2 + tx_p:.1f}" y2="{y2 + ty_p:.1f}" stroke="{stroke}" stroke-width="1.2" />'
             )
     elif "2W" in st_up and ("2G" in st_up or "3G" in st_up):
         # Authentic IEC 60617 2-Gang / 3-Gang 2-Way (αλέ-ρετούρ): opposing stems + multi-gang ticks
         out.append(
-            f'  <line x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
             f'x2="{dx + 7.8:.1f}" y2="{dy - 8.8:.1f}" stroke="{stroke}" stroke-width="1.35" />'
         )
         out.append(
-            f'  <line x1="{dx + 4.4:.1f}" y1="{dy - 7.2:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 4.4:.1f}" y1="{dy - 7.2:.1f}" '
             f'x2="{dx + 7.4:.1f}" y2="{dy - 4.8:.1f}" stroke="{stroke}" stroke-width="1.25" />'
         )
         out.append(
-            f'  <line x1="{dx + 6.0:.1f}" y1="{dy - 9.2:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 6.0:.1f}" y1="{dy - 9.2:.1f}" '
             f'x2="{dx + 9.0:.1f}" y2="{dy - 6.8:.1f}" stroke="{stroke}" stroke-width="1.25" />'
         )
         out.append(
-            f'  <line x1="{dx - 2.2:.1f}" y1="{dy + 2.6:.1f}" '
+            f'  <line{rot_attr} x1="{dx - 2.2:.1f}" y1="{dy + 2.6:.1f}" '
             f'x2="{dx - 7.2:.1f}" y2="{dy + 8.2:.1f}" stroke="{stroke}" stroke-width="1.35" />'
         )
         out.append(
-            f'  <line x1="{dx - 5.2:.1f}" y1="{dy + 9.2:.1f}" '
+            f'  <line{rot_attr} x1="{dx - 5.2:.1f}" y1="{dy + 9.2:.1f}" '
             f'x2="{dx - 8.6:.1f}" y2="{dy + 6.8:.1f}" stroke="{stroke}" stroke-width="1.3" />'
         )
     elif "2W" in st_up:
         # Authentic IEC 60617 2-way (αλέ-ρετούρ): opposing angled actuator stems with ticks
         out.append(
-            f'  <line x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
             f'x2="{dx + 7.2:.1f}" y2="{dy - 8.2:.1f}" stroke="{stroke}" stroke-width="1.35" />'
         )
         out.append(
-            f'  <line x1="{dx + 5.2:.1f}" y1="{dy - 9.2:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 5.2:.1f}" y1="{dy - 9.2:.1f}" '
             f'x2="{dx + 8.6:.1f}" y2="{dy - 6.8:.1f}" stroke="{stroke}" stroke-width="1.3" />'
         )
         out.append(
-            f'  <line x1="{dx - 2.2:.1f}" y1="{dy + 2.6:.1f}" '
+            f'  <line{rot_attr} x1="{dx - 2.2:.1f}" y1="{dy + 2.6:.1f}" '
             f'x2="{dx - 7.2:.1f}" y2="{dy + 8.2:.1f}" stroke="{stroke}" stroke-width="1.35" />'
         )
         out.append(
-            f'  <line x1="{dx - 5.2:.1f}" y1="{dy + 9.2:.1f}" '
+            f'  <line{rot_attr} x1="{dx - 5.2:.1f}" y1="{dy + 9.2:.1f}" '
             f'x2="{dx - 8.6:.1f}" y2="{dy + 6.8:.1f}" stroke="{stroke}" stroke-width="1.3" />'
         )
     elif "2G" in st_up or "3G" in st_up:
         # 2-Gang / 3-Gang switch: angled stem with twin parallel ticks
         out.append(
-            f'  <line x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
             f'x2="{dx + 7.8:.1f}" y2="{dy - 8.8:.1f}" stroke="{stroke}" stroke-width="1.35" />'
         )
         out.append(
-            f'  <line x1="{dx + 4.4:.1f}" y1="{dy - 7.2:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 4.4:.1f}" y1="{dy - 7.2:.1f}" '
             f'x2="{dx + 7.4:.1f}" y2="{dy - 4.8:.1f}" stroke="{stroke}" stroke-width="1.25" />'
         )
         out.append(
-            f'  <line x1="{dx + 6.0:.1f}" y1="{dy - 9.2:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 6.0:.1f}" y1="{dy - 9.2:.1f}" '
             f'x2="{dx + 9.0:.1f}" y2="{dy - 6.8:.1f}" stroke="{stroke}" stroke-width="1.25" />'
         )
     else:
         # 1G1W standard IEC switch: single angled stem + tick
         out.append(
-            f'  <line x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 2.2:.1f}" y1="{dy - 2.6:.1f}" '
             f'x2="{dx + 7.6:.1f}" y2="{dy - 8.4:.1f}" stroke="{stroke}" stroke-width="1.35" />'
         )
         out.append(
-            f'  <line x1="{dx + 5.6:.1f}" y1="{dy - 9.4:.1f}" '
+            f'  <line{rot_attr} x1="{dx + 5.6:.1f}" y1="{dy - 9.4:.1f}" '
             f'x2="{dx + 8.8:.1f}" y2="{dy - 7.0:.1f}" stroke="{stroke}" stroke-width="1.3" />'
         )
     if is_dimmer:
         # Diagonal arrow across stem denoting rotary/LED dimmer
         out.append(
-            f'  <line x1="{dx - 4.5:.1f}" y1="{dy + 3.5:.1f}" '
+            f'  <line{rot_attr} x1="{dx - 4.5:.1f}" y1="{dy + 3.5:.1f}" '
             f'x2="{dx + 5.5:.1f}" y2="{dy - 4.5:.1f}" stroke="#166534" stroke-width="1.15" />'
         )
     return out
 
 
 def _render_iec_twin_socket(dx: float, dy: float, wall_angle_deg: float) -> list[str]:
-    """Render authentic IEC 60617 / Cyprus twin 13A BS 1363 socket symbol oriented to wall."""
-    # Map architectural wall angle (Y-up) into SVG screen angle (Y-down)
+    """Render IEC 60617 / Cyprus twin 13A BS 1363 socket symbol oriented into host room."""
+    # Map architectural wall tangent angle (Y-up CCW) into SVG screen angle (Y-down):
+    # Left normal (-sin θ, cos θ) in Y-up becomes (-sin θ, -cos θ) = (sin(-θ), -cos(-θ)) in SVG.
     rad = math.radians(-wall_angle_deg)
-    # Normal unit vector pointing off wall
-    nx, ny = -math.sin(rad), math.cos(rad)
+    nx, ny = math.sin(rad), -math.cos(rad)
     tx_u, ty_u = math.cos(rad), math.sin(rad)
     stroke = "#0f766e"
-    # Base tick + stem + semicircular arc + twin bars (2x13A)
+    # Base tick + stem + semicircular arc + twin bars (2x13A) facing inward along (nx, ny)
     r = 4.2
     cx, cy = dx + nx * 4.5, dy + ny * 4.5
     p_l = (cx - tx_u * r, cy - ty_u * r)

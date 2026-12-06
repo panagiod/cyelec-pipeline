@@ -4118,6 +4118,177 @@
   margin-left: 4px;
 }
 
+/* Symbol orientation controls (context bar & inspector) */
+.cad-rot-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.cad-ang-num {
+  width: 48px !important;
+  text-align: right;
+  padding: 1px 4px !important;
+}
+
+.insp-rot-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.insp-rot-row .btn {
+  justify-content: center;
+  padding: 3px 4px;
+}
+
+.insp-rot-input-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 5px;
+  min-width: 0;
+}
+
+.insp-rot-input-row .input {
+  width: 48px;
+  min-width: 0;
+  flex: 0 0 48px;
+  height: 24px;
+  padding: 2px 4px;
+  font-size: 11px;
+  text-align: right;
+}
+
+.insp-rot-input-row .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: center;
+  padding: 2px 3px;
+  font-size: 10.5px;
+}
+
+/* Live inward-facing directional orientation ring & wall base tick */
+.cad-dir-ring {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
+  z-index: 6;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(12, 92, 168, 0.72);
+  background: rgba(14, 165, 233, 0.06);
+}
+
+.cad-dir-ring.is-selected {
+  width: 32px;
+  height: 32px;
+  border-color: rgba(2, 132, 199, 0.88);
+  border-style: solid;
+}
+
+.cad-dir-ring.is-manual {
+  border-color: rgba(217, 119, 6, 0.9);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.cad-dir-wallbar {
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  width: 18px;
+  height: 3px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: #0c5ca8;
+}
+
+.cad-dir-ring.is-manual .cad-dir-wallbar {
+  background: #d97706;
+}
+
+.cad-dir-arrow {
+  position: absolute;
+  left: 50%;
+  top: -6px;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border-left: 4.5px solid transparent;
+  border-right: 4.5px solid transparent;
+  border-bottom: 7px solid #0c5ca8;
+}
+
+.cad-dir-ring.is-manual .cad-dir-arrow {
+  border-bottom-color: #d97706;
+}
+
+.cad-rot-tag {
+  position: absolute;
+  transform: translate(-50%, 16px);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 7;
+}
+
+/* Auto-Sync status bar button & pulsing live dot */
+.sb-aid-btn.is-auto-on {
+  background: #0f766e;
+  border-color: #115e59;
+  color: #ffffff;
+}
+
+.sb-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5eead4;
+  display: inline-block;
+  animation: cySyncPulse 0.9s ease-in-out infinite;
+}
+
+@keyframes cySyncPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.75);
+  }
+}
+
+/* Zero-layout-jump floating Auto-Sync pill on Floorplan CAD tab */
+.pending-bar.is-auto-floating {
+  position: fixed;
+  right: 14px;
+  bottom: 34px;
+  z-index: 55;
+  margin: 0;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: rgba(240, 249, 255, 0.96);
+  border: 1px solid #7dd3fc;
+  color: #0c4a6e;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+  font-size: 11.5px;
+  backdrop-filter: blur(4px);
+}
+
+.pending-bar.is-auto-floating .sb-sync-dot {
+  background: #0284c7;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
 @media (max-width: 900px) {
   .cad-ctx-hint {
     display: none;
@@ -4135,5 +4306,11 @@
   .sb-aids-group {
     display: none;
   }
+  .pending-bar.is-auto-floating {
+    left: 8px;
+    right: 8px;
+    bottom: 32px;
+  }
 }
+
 

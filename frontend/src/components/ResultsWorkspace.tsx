@@ -119,6 +119,12 @@ interface ResultsWorkspaceProps {
   onToolChange: (tool: CadTool) => void
   onPlaceCircuitChange?: (cid: string) => void
   onPlaceHeightChange?: (h: string) => void
+  placeAngleDeg?: number | null
+  onPlaceAngleChange?: (angleDeg: number | null) => void
+  autoSyncEnabled?: boolean
+  onRotateDevices?: (deviceIds: string[], deltaDeg: number) => void
+  onSetDeviceRotation?: (deviceId: string, angleDeg: number | null) => void
+  onAutoOrientDevices?: (deviceIds: string[]) => void
   onArrayModeChange?: (m: ArrayMode) => void
   onArrayCountChange?: (n: number) => void
   onArrayColsChange?: (n: number) => void
@@ -266,6 +272,12 @@ export function ResultsWorkspace({
   onToolChange,
   onPlaceCircuitChange,
   onPlaceHeightChange,
+  placeAngleDeg = null,
+  onPlaceAngleChange,
+  autoSyncEnabled = true,
+  onRotateDevices,
+  onSetDeviceRotation,
+  onAutoOrientDevices,
   onArrayModeChange,
   onArrayCountChange,
   onArrayColsChange,
@@ -1104,11 +1116,20 @@ export function ResultsWorkspace({
         </div>
       )}
 
-      {/* Pinned Pending CAD Overrides Bar */}
+      {/* Pinned Pending CAD Overrides Bar (floating zero-jump pill when Auto-Sync is ON) */}
       {pendingEditsCount > 0 && (
-        <div id="pendingEditsBar" className="alert-card alert-warn pending-bar">
+        <div
+          id="pendingEditsBar"
+          className={`alert-card pending-bar ${autoSyncEnabled ? 'is-auto-floating' : 'alert-warn'}`}
+        >
           <span>
-            <strong>{pendingEditsCount}</strong> {dict.pendingOverrides}
+            {autoSyncEnabled && <span className="sb-sync-dot" aria-hidden="true" />}
+            <strong>{pendingEditsCount}</strong>{' '}
+            {autoSyncEnabled
+              ? isEl
+                ? 'αυτόματη ενημέρωση σχεδίου & BOQ…'
+                : 'auto-updating plan & BOQ…'
+              : dict.pendingOverrides}
           </span>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <button
@@ -1133,7 +1154,7 @@ export function ResultsWorkspace({
               style={{ width: 'auto' }}
               onClick={onApplyOverrides}
             >
-              {dict.applyOverrides}
+              {autoSyncEnabled ? (isEl ? 'Εφαρμογή τώρα' : 'Apply now') : dict.applyOverrides}
             </button>
             <button type="button" className="btn btn-secondary btn-xs" onClick={onResetOverrides}>
               {dict.clearOverrides}
@@ -1569,6 +1590,50 @@ export function ResultsWorkspace({
                   selectedDeviceIds={selectedDeviceIds}
                   singleSelectedDeviceId={selection.kind === 'device' ? selection.deviceId : null}
                   circuits={design?.circuits ?? []}
+                  placeAngleDeg={placeAngleDeg}
+                  onPlaceAngleChange={onPlaceAngleChange}
+                  selectedDeviceAngleDeg={(() => {
+                    if (selection.kind !== 'device') return null
+                    const did = selection.deviceId
+                    const ovr = overrides.deviceRotationOverridesDeg[did]
+                    if (ovr !== undefined) return ovr
+                    const cust = overrides.customDevices.find((d) => d.device_id === did)
+                    if (cust?.wall_angle_deg !== undefined) return cust.wall_angle_deg
+                    const pl = spatial?.devices.find((d) => d.device_id === did)
+                    return pl?.wall_angle_deg ?? 0
+                  })()}
+                  selectedDeviceAngleManual={(() => {
+                    if (selection.kind !== 'device') return false
+                    const did = selection.deviceId
+                    if (overrides.deviceRotationOverridesDeg[did] !== undefined) return true
+                    const cust = overrides.customDevices.find((d) => d.device_id === did)
+                    if (cust?.wall_angle_deg !== undefined) return true
+                    const pl = spatial?.devices.find((d) => d.device_id === did)
+                    return Boolean(pl?.rotation_is_manual)
+                  })()}
+                  onRotateSelected={(deltaDeg) => {
+                    const ids =
+                      selectedDeviceIds.length > 0
+                        ? selectedDeviceIds
+                        : selection.kind === 'device'
+                          ? [selection.deviceId]
+                          : []
+                    if (ids.length > 0) onRotateDevices?.(ids, deltaDeg)
+                  }}
+                  onAutoOrientSelected={() => {
+                    const ids =
+                      selectedDeviceIds.length > 0
+                        ? selectedDeviceIds
+                        : selection.kind === 'device'
+                          ? [selection.deviceId]
+                          : []
+                    if (ids.length > 0) onAutoOrientDevices?.(ids)
+                  }}
+                  onSetSelectedAngle={(angleDeg) => {
+                    if (selection.kind === 'device') {
+                      onSetDeviceRotation?.(selection.deviceId, angleDeg)
+                    }
+                  }}
                   onPlaceCircuitChange={(cid) => onPlaceCircuitChange?.(cid)}
                   onPlaceHeightChange={(h) => onPlaceHeightChange?.(h)}
                   onArrayModeChange={(m) => onArrayModeChange?.(m)}
@@ -1616,6 +1681,7 @@ export function ResultsWorkspace({
                     isFloorplan
                     activeTool={activeTool}
                     placeDeviceType={placeDeviceType}
+                    placeAngleDeg={placeAngleDeg}
                     copySourceDeviceId={copySourceDeviceId}
                     arrayMode={arrayMode}
                     arrayCount={arrayCount}
@@ -1640,6 +1706,7 @@ export function ResultsWorkspace({
                     movedDevicesMm={overrides.movedDevicesMm}
                     deletedDeviceIds={overrides.deletedDeviceIds}
                     deviceCircuitOverrides={overrides.deviceCircuitOverrides}
+                    deviceRotationOverridesDeg={overrides.deviceRotationOverridesDeg}
                     switchGroupOverrides={overrides.switchGroupOverrides}
                     placedDevices={spatial?.devices ?? []}
                     onSelectEntity={onSelect}
@@ -1675,6 +1742,20 @@ export function ResultsWorkspace({
                       onSelect({ kind: 'device', deviceId: devId })
                       onToggleRelocateMode(false)
                       onToolChange('move')
+                    }}
+                    onRotateDevice={(devId, deltaDeg) => {
+                      const ids =
+                        selectedDeviceIds.length > 1 && selectedDeviceIds.includes(devId)
+                          ? selectedDeviceIds
+                          : [devId]
+                      onRotateDevices?.(ids, deltaDeg)
+                    }}
+                    onAutoOrientDevice={(devId) => {
+                      const ids =
+                        selectedDeviceIds.length > 1 && selectedDeviceIds.includes(devId)
+                          ? selectedDeviceIds
+                          : [devId]
+                      onAutoOrientDevices?.(ids)
                     }}
                     onCopyDevice={(devId) => {
                       onToggleRelocateMode(false)

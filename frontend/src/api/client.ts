@@ -148,6 +148,7 @@ export function buildOverridesPayload(
     moved_devices_mm: movedDevicesMm,
     deleted_device_ids: cadOverrides.deletedDeviceIds,
     device_circuit_overrides: cadOverrides.deviceCircuitOverrides,
+    device_rotation_overrides_deg: cadOverrides.deviceRotationOverridesDeg,
     switch_group_overrides: cadOverrides.switchGroupOverrides,
     boq_rate_overrides: {
       vat_rate: form.vatRate,

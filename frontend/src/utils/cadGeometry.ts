@@ -415,3 +415,184 @@ export function computeAngleDeg(a: PointMm, b: PointMm): number {
   const deg = (rad * 180) / Math.PI
   return Number((((deg % 360) + 360) % 360).toFixed(1))
 }
+
+/** Normalize any degree angle into [0, 360) rounded to 0.1°. */
+export function normalizeAngleDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0
+  const n = ((deg % 360) + 360) % 360
+  const r = Math.round(n * 10) / 10
+  return r >= 360 ? 0 : r
+}
+
+export interface RoomPolyMm {
+  roomId: string
+  points: PointMm[]
+  cx: number
+  cy: number
+}
+
+/** Parse room polygons from rendered floorplan SVG into architectural millimeter space. */
+export function extractRoomPolygonsFromSvg(
+  svgEl: SVGSVGElement | null,
+  meta: ArchTransformMeta | null,
+): RoomPolyMm[] {
+  if (!svgEl || !meta || meta.scale <= 0) return []
+  const out: RoomPolyMm[] = []
+  const polys = svgEl.querySelectorAll('polygon.room-poly')
+  for (const poly of polys) {
+    const raw = (poly.getAttribute('points') ?? '').trim()
+    if (!raw) continue
+    const nums = raw
+      .split(/[\s,]+/)
+      .map((v) => Number.parseFloat(v))
+      .filter((v) => Number.isFinite(v))
+    const n = Math.floor(nums.length / 2)
+    if (n < 3) continue
+    const points: PointMm[] = []
+    let sx = 0
+    let sy = 0
+    for (let i = 0; i < n; i += 1) {
+      const xMm = meta.minx + (nums[i * 2] - meta.padLeft) / meta.scale
+      const yMm = meta.maxy - (nums[i * 2 + 1] - meta.padTop) / meta.scale
+      points.push({ xMm, yMm })
+      sx += xMm
+      sy += yMm
+    }
+    out.push({
+      roomId: poly.getAttribute('data-room-id') ?? '',
+      points,
+      cx: sx / n,
+      cy: sy / n,
+    })
+  }
+  return out
+}
+
+function pointInPolygonMm(px: number, py: number, pts: PointMm[]): boolean {
+  let inside = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+    const xi = pts[i].xMm
+    const yi = pts[i].yMm
+    const xj = pts[j].xMm
+    const yj = pts[j].yMm
+    const intersect =
+      yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+function orientEdgeAngleMm(
+  seg: WallSegmentMm,
+  poly: RoomPolyMm | null,
+  faceInward: boolean,
+): number {
+  const dx = seg.x2 - seg.x1
+  const dy = seg.y2 - seg.y1
+  const len = Math.hypot(dx, dy)
+  if (len < 1e-3) return 0
+  const tx = dx / len
+  const ty = dy / len
+  // Left normal in Y-up architectural coords (-sin, cos) matches DXF & SVG symbols
+  const nx = -ty
+  const ny = tx
+  const mx = (seg.x1 + seg.x2) * 0.5
+  const my = (seg.y1 + seg.y2) * 0.5
+  const ang = (Math.atan2(dy, dx) * 180) / Math.PI
+  if (poly && poly.points.length >= 3) {
+    const probe = Math.min(120, Math.max(25, len * 0.1))
+    const inL = pointInPolygonMm(mx + nx * probe, my + ny * probe, poly.points)
+    const inR = pointInPolygonMm(mx - nx * probe, my - ny * probe, poly.points)
+    if (inL !== inR) {
+      const wantL = faceInward ? inL : inR
+      return normalizeAngleDeg(wantL ? ang : ang + 180)
+    }
+    const dot = (poly.cx - mx) * nx + (poly.cy - my) * ny
+    const wantL = faceInward ? dot >= 0 : dot <= 0
+    return normalizeAngleDeg(wantL ? ang : ang + 180)
+  }
+  return normalizeAngleDeg(ang)
+}
+
+/**
+ * Compute smart wall tangent orientation (deg in [0, 360)) at `pt` so the symbol's
+ * inward normal (-sin θ, cos θ) points into its host room (or outward away from
+ * facade walls when placed outside the building footprint).
+ */
+export function computeSmartWallAngleMm(
+  pt: PointMm,
+  wallSegments: WallSegmentMm[],
+  roomPolys: RoomPolyMm[],
+  fallbackDeg = 0,
+): { angleDeg: number; source: 'wall' | 'default' } {
+  // 1. Prefer room containing `pt`
+  let hostPoly: RoomPolyMm | null = null
+  for (const rp of roomPolys) {
+    if (pointInPolygonMm(pt.xMm, pt.yMm, rp.points)) {
+      hostPoly = rp
+      break
+    }
+  }
+  if (hostPoly) {
+    let bestD = Infinity
+    let bestSeg: WallSegmentMm | null = null
+    const pts = hostPoly.points
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i]
+      const b = pts[(i + 1) % pts.length]
+      if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 20) continue
+      const seg: WallSegmentMm = { x1: a.xMm, y1: a.yMm, x2: b.xMm, y2: b.yMm }
+      const d = projectPointToSegment(pt.xMm, pt.yMm, seg).dist
+      if (d < bestD) {
+        bestD = d
+        bestSeg = seg
+      }
+    }
+    if (bestSeg) {
+      return { angleDeg: orientEdgeAngleMm(bestSeg, hostPoly, true), source: 'wall' }
+    }
+  }
+
+  // 2. Otherwise check nearest room polygon edge (interior if within 150 mm, else exterior outward)
+  let bestD = Infinity
+  let bestPoly: RoomPolyMm | null = null
+  let bestSeg: WallSegmentMm | null = null
+  for (const rp of roomPolys) {
+    const pts = rp.points
+    for (let i = 0; i < pts.length; i += 1) {
+      const a = pts[i]
+      const b = pts[(i + 1) % pts.length]
+      if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 20) continue
+      const seg: WallSegmentMm = { x1: a.xMm, y1: a.yMm, x2: b.xMm, y2: b.yMm }
+      const d = projectPointToSegment(pt.xMm, pt.yMm, seg).dist
+      if (d < bestD) {
+        bestD = d
+        bestPoly = rp
+        bestSeg = seg
+      }
+    }
+  }
+  if (bestSeg && bestPoly) {
+    return {
+      angleDeg: orientEdgeAngleMm(bestSeg, bestPoly, bestD <= 150),
+      source: 'wall',
+    }
+  }
+
+  // 3. Fallback to standalone wall lines
+  let bestWallD = Infinity
+  let bestWall: WallSegmentMm | null = null
+  for (const seg of wallSegments) {
+    const d = projectPointToSegment(pt.xMm, pt.yMm, seg).dist
+    if (d < bestWallD) {
+      bestWallD = d
+      bestWall = seg
+    }
+  }
+  if (bestWall) {
+    const ang = (Math.atan2(bestWall.y2 - bestWall.y1, bestWall.x2 - bestWall.x1) * 180) / Math.PI
+    return { angleDeg: normalizeAngleDeg(ang), source: 'wall' }
+  }
+  return { angleDeg: normalizeAngleDeg(fallbackDeg), source: 'default' }
+}
+
