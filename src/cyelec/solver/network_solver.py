@@ -60,15 +60,58 @@ def _dist_m(a: tuple[int, int], b: tuple[int, int]) -> float:
 def _nearest_graph_node(
     graph: nx.Graph,
     pt: Point2D,
+    *,
+    all_on_10mm_grid: bool = False,
+    node_order: dict[tuple[int, int], int] | None = None,
 ) -> tuple[int, int]:
     target = _pt_key(pt)
     if target in graph:
         return target
-    best: tuple[int, int] = min(
-        (tuple(n) for n in graph.nodes),
-        key=lambda n: _dist_m((int(n[0]), int(n[1])), target),
-    )
-    return (int(best[0]), int(best[1]))
+    tx, ty = target
+    if all_on_10mm_grid:
+        rx = tx % 10
+        ry = ty % 10
+        if rx != 5 and ry != 5:
+            snapped = (((tx + 4) // 10) * 10, ((ty + 4) // 10) * 10)
+            if snapped in graph:
+                return snapped
+        elif node_order is not None:
+            xs: tuple[int, ...] = (tx - 5, tx + 5) if rx == 5 else (((tx + 4) // 10) * 10,)
+            ys: tuple[int, ...] = (ty - 5, ty + 5) if ry == 5 else (((ty + 4) // 10) * 10,)
+            best_corner: tuple[int, int] | None = None
+            best_ord = -1
+            ambiguous = False
+            for cx in xs:
+                for cy in ys:
+                    corner = (cx, cy)
+                    if corner not in graph:
+                        continue
+                    order = node_order.get(corner)
+                    if order is None or (best_corner is not None and order == best_ord):
+                        ambiguous = True
+                        break
+                    if best_corner is None or order < best_ord:
+                        best_corner = corner
+                        best_ord = order
+                if ambiguous:
+                    break
+            if not ambiguous and best_corner is not None:
+                return best_corner
+
+    best_node: tuple[int, int] | None = None
+    best_d_sq = -1
+    for n in graph.nodes:
+        nx_i = int(n[0])
+        ny_i = int(n[1])
+        dx = nx_i - tx
+        dy = ny_i - ty
+        d_sq = dx * dx + dy * dy
+        if best_node is None or d_sq < best_d_sq:
+            best_d_sq = d_sq
+            best_node = (nx_i, ny_i)
+    if best_node is None:
+        raise ValueError("Cannot find nearest node in an empty graph.")
+    return best_node
 
 
 def compute_radial_distributed_metrics(
@@ -97,6 +140,8 @@ def compute_radial_distributed_metrics(
 
     # Build undirected weighted graph from actual routed conduit segments
     g: nx.Graph = nx.Graph()
+    all_on_10mm_grid = True
+    node_order: dict[tuple[int, int], int] = {}
     for seg in route.segments:
         u = _pt_key(seg.start_mm)
         v = _pt_key(seg.end_mm)
@@ -107,6 +152,14 @@ def compute_radial_distributed_metrics(
             if w < g[u][v]["weight"]:
                 g[u][v]["weight"] = w
         else:
+            if u not in node_order:
+                node_order[u] = len(node_order)
+                if u[0] % 10 != 0 or u[1] % 10 != 0:
+                    all_on_10mm_grid = False
+            if v not in node_order:
+                node_order[v] = len(node_order)
+                if v[0] % 10 != 0 or v[1] % 10 != 0:
+                    all_on_10mm_grid = False
             g.add_edge(u, v, weight=w)
 
     if g.number_of_nodes() < 2:
@@ -118,7 +171,9 @@ def compute_radial_distributed_metrics(
             worst_case_node_id=load_devs[-1].device_id,
         )
 
-    root = _nearest_graph_node(g, db_loc)
+    root = _nearest_graph_node(
+        g, db_loc, all_on_10mm_grid=all_on_10mm_grid, node_order=node_order
+    )
     lengths_map, paths_map = nx.single_source_dijkstra(g, root, weight="weight")
 
     # Assign proportional load shares (exact luminaire watts if known, else uniform)
@@ -137,7 +192,9 @@ def compute_radial_distributed_metrics(
     db_riser_m = max(0.5, ceiling_height_m - 1.6)
 
     for dev, i_dev in zip(load_devs, dev_currents, strict=True):
-        node = _nearest_graph_node(g, dev.location_mm)
+        node = _nearest_graph_node(
+            g, dev.location_mm, all_on_10mm_grid=all_on_10mm_grid, node_order=node_order
+        )
         if node not in paths_map:
             # Disconnected fallback: straight-line distance to DB
             straight_m = max(1.0, _dist_m(root, _pt_key(dev.location_mm)))
@@ -251,14 +308,26 @@ def compute_ring_kirchhoff_metrics(
     max_zs_eff = 0.0
     worst_node_id = ordered[0].device_id
 
+    prefix_d_sum = 0.0
+    prefix_d_comp = 0.0
+
     for idx, (dev, di) in enumerate(zip(ordered, d_pos, strict=True)):
-        moment_i = i_leg_a * di - sum(i_each * (di - d_pos[j]) for j in range(idx))
+        prefix_d = prefix_d_sum + prefix_d_comp
+        delta_sum = max(0.0, idx * di - prefix_d)
+        moment_i = i_leg_a * di - i_each * delta_sum
         zs_eff_i = (di * (total_l - di)) / total_l
         if moment_i > max_moment:
             max_moment = moment_i
             worst_node_id = dev.device_id
         if zs_eff_i > max_zs_eff:
             max_zs_eff = zs_eff_i
+        # Neumaier-compensated running sum of d_pos[0..idx]
+        t = prefix_d_sum + di
+        if abs(prefix_d_sum) >= abs(di):
+            prefix_d_comp += (prefix_d_sum - t) + di
+        else:
+            prefix_d_comp += (di - t) + prefix_d_sum
+        prefix_d_sum = t
 
     # Ensure conservative floor of at least L/4 when ring has >=2 outlets near midpoint
     elec_zs_len = round(max(1.0, min(total_l / 4.0, max_zs_eff)), 2)

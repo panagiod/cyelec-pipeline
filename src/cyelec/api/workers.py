@@ -20,7 +20,7 @@ from fastapi import HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from cyelec.api.schemas import SolvePreviewEnvelope
-from cyelec.ingest import dwg_bridge
+from cyelec.ingest import dwg_bridge, dxf_ingest
 from cyelec.ingest.dxf_ingest import ingest_multi_floor_dxf, inspect_dxf_layers
 from cyelec.models.building import (
     BenchmarkTemplate,
@@ -41,8 +41,12 @@ from cyelec.render.riser_dxf import render_riser_and_db_svg
 from cyelec.render.selectivity_svg import render_selectivity_curves_svg
 from cyelec.render.site_plan_dxf import render_site_plan_svg
 from cyelec.render.sld import render_sld_svg
+from cyelec.session_cache import get_or_convert_dwg_to_dxf, get_or_ingest_multifloor_dxf
 from cyelec.synth.benchmarks import generate_benchmark_dxf
 from cyelec.text_clean import sanitize_model_utf8
+
+_ORIG_INGEST_MULTI_FLOOR_DXF = ingest_multi_floor_dxf
+_ORIG_INGEST_DXF = dxf_ingest.ingest_dxf
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB hard cap per DXF/DWG/IFC upload
 MAX_MULTIFLOOR_FILES = 12
@@ -465,7 +469,11 @@ def inspect_dxf_layers_sync(data: bytes, suffix: str = ".dxf") -> list[DxfLayerI
         in_path = tmp / f"plan{suffix}"
         in_path.write_bytes(data)
         if suffix == ".dwg":
-            in_path, _ = dwg_bridge.convert_dwg_to_dxf(in_path, tmp / "dwg_conv")
+            in_path, _ = get_or_convert_dwg_to_dxf(
+                in_path,
+                tmp / "dwg_conv",
+                convert_fn=dwg_bridge.convert_dwg_to_dxf,
+            )
         return inspect_dxf_layers(in_path)
 
 
@@ -559,7 +567,11 @@ def solve_dxf_bundle_sync(
                 extra_flags = []
                 source_dxf: Path | None = None
                 if suffix == ".dwg":
-                    conv_dxf, dwg_flag = dwg_bridge.convert_dwg_to_dxf(in_path, tmp / "dwg_conv")
+                    conv_dxf, dwg_flag = get_or_convert_dwg_to_dxf(
+                        in_path,
+                        tmp / "dwg_conv",
+                        convert_fn=dwg_bridge.convert_dwg_to_dxf,
+                    )
                     extra_flags.append(dwg_flag)
                     solve_path = conv_dxf
                     source_dxf = conv_dxf
@@ -602,13 +614,19 @@ def _run_multifloor_in_dir(
         raw_p = tmp / f"floor_{idx:02d}{suffix}"
         raw_p.write_bytes(data)
         if suffix == ".dwg":
-            conv_p, dwg_flag = dwg_bridge.convert_dwg_to_dxf(raw_p, tmp / f"dwg_{idx:02d}")
+            conv_p, dwg_flag = get_or_convert_dwg_to_dxf(
+                raw_p,
+                tmp / f"dwg_{idx:02d}",
+                convert_fn=dwg_bridge.convert_dwg_to_dxf,
+            )
             dwg_flags.append(dwg_flag)
             floor_files.append((safe_label, conv_p))
         else:
             floor_files.append((safe_label, raw_p))
-    model, mf_flags = ingest_multi_floor_dxf(
+    model, mf_flags = get_or_ingest_multifloor_dxf(
         floor_files,
+        ingest_fn=ingest_multi_floor_dxf,
+        orig_ingest_fn=_ORIG_INGEST_MULTI_FLOOR_DXF,
         submain_lengths_m=submain_lengths_m,
         building_type=building_type,
         pv_capacity_kva=(
@@ -617,6 +635,7 @@ def _run_multifloor_in_dir(
             else 0.0
         ),
         layer_mapping=layer_mapping,
+        use_cache=dxf_ingest.ingest_dxf is _ORIG_INGEST_DXF,
     )
     return run_phase2_pipeline(model, overrides=overrides, extra_flags=[*dwg_flags, *mf_flags])
 

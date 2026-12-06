@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from cyelec.models.electrical import (
     CircuitSpec,
     DesignOverrides,
     EacProfile,
+    EacProjectMetadata,
     EarthingSystem,
     ElectricalDesignResult,
     PhaseAssignment,
@@ -44,6 +46,7 @@ from cyelec.models.spatial import (
     DeviceType,
     Phase2DesignResult,
     PlacedDevice,
+    RoomWetZones,
     RoutedCircuit,
     SpatialLayoutResult,
 )
@@ -71,6 +74,42 @@ from cyelec.render.selectivity_svg import export_selectivity_deliverables
 from cyelec.render.site_plan_dxf import export_site_plan_deliverables
 from cyelec.render.sld import export_sld_deliverables
 from cyelec.render.tender_boq_xlsx import export_tender_boq_10section_xlsx
+from cyelec.session_cache import (
+    ALL_KNOWN_EAC_METADATA_FIELDS,
+    S0_FILE_CACHE,
+    S1_CACHE,
+    S2_CACHE,
+    S2_GRAPH_POOL,
+    S3_CACHE,
+    S4_CACHE,
+    S5_CACHE,
+    S6_EAC_METADATA_FIELDS,
+    S0FileCheckpoint,
+    S1Checkpoint,
+    S2Checkpoint,
+    S3Checkpoint,
+    S4Checkpoint,
+    S5Checkpoint,
+    build_stage_keys,
+    canonical_layer_mapping_key,
+    canonical_sha256,
+    compute_file_sha256,
+    deep_clone,
+    get_or_convert_dwg_to_dxf,
+    is_dwg_bridge_patched,
+    record_s6_hit,
+    resolve_dwg_converter_key,
+    standards_fingerprint,
+)
+from cyelec.session_cache import (
+    classify_dirty_stage as classify_dirty_stage,
+)
+from cyelec.session_cache import (
+    clear_session_caches as clear_session_caches,
+)
+from cyelec.session_cache import (
+    get_session_cache_stats as get_session_cache_stats,
+)
 from cyelec.solver.balancer import balance_three_phase_loads
 from cyelec.solver.boq import generate_boq
 from cyelec.solver.bs7671 import _apply_circuit_override, solve_circuit
@@ -761,47 +800,54 @@ def run_phase1_pipeline(
     return _maybe_generate_boq(result, standards, overrides, skip_boq=skip_boq)
 
 
-def _apply_building_overrides(
+def _apply_s1_room_type_overrides(
     building: BuildingModel,
     overrides: DesignOverrides | None,
     standards: StandardsBundle,
 ) -> tuple[BuildingModel, list[ReviewFlag]]:
-    """Apply Pass-2 room-type and DB/anchor overrides before spatial & electrical solving."""
+    """Apply room-type reclassification overrides (invalidates S1 wet zones onward)."""
+    if overrides is None or not overrides.room_type_overrides:
+        return building, []
+    flags: list[ReviewFlag] = []
+    new_rooms = []
+    for room in building.rooms:
+        new_type = overrides.room_type_overrides.get(room.id)
+        if new_type is not None and new_type != room.normalized_type:
+            tmpl = standards.room_templates.rooms[new_type]
+            new_rooms.append(
+                room.model_copy(
+                    update={
+                        "normalized_type": new_type,
+                        "is_wet_room": tmpl.is_wet_room,
+                        "is_outdoor": tmpl.is_outdoor,
+                    }
+                )
+            )
+            flags.append(
+                ReviewFlag(
+                    code="ROOM_TYPE_OVERRIDDEN",
+                    severity=ReviewSeverity.INFO,
+                    category="geometry",
+                    message=(
+                        f"Room {room.id} ('{room.raw_label}') reclassified by engineer "
+                        f"override: {room.normalized_type.value} -> {new_type.value}."
+                    ),
+                )
+            )
+        else:
+            new_rooms.append(room)
+    return building.model_copy(update={"rooms": new_rooms}), flags
+
+
+def _apply_s2_building_overrides(
+    building: BuildingModel,
+    overrides: DesignOverrides | None,
+) -> tuple[BuildingModel, list[ReviewFlag]]:
+    """Apply ceiling-height, DB anchor, and service-anchor overrides (invalidates S2 onward)."""
     if overrides is None:
         return building, []
-
     flags: list[ReviewFlag] = []
     updated = building
-
-    if overrides.room_type_overrides:
-        new_rooms = []
-        for room in updated.rooms:
-            new_type = overrides.room_type_overrides.get(room.id)
-            if new_type is not None and new_type != room.normalized_type:
-                tmpl = standards.room_templates.rooms[new_type]
-                new_rooms.append(
-                    room.model_copy(
-                        update={
-                            "normalized_type": new_type,
-                            "is_wet_room": tmpl.is_wet_room,
-                            "is_outdoor": tmpl.is_outdoor,
-                        }
-                    )
-                )
-                flags.append(
-                    ReviewFlag(
-                        code="ROOM_TYPE_OVERRIDDEN",
-                        severity=ReviewSeverity.INFO,
-                        category="geometry",
-                        message=(
-                            f"Room {room.id} ('{room.raw_label}') reclassified by engineer "
-                            f"override: {room.normalized_type.value} -> {new_type.value}."
-                        ),
-                    )
-                )
-            else:
-                new_rooms.append(room)
-        updated = updated.model_copy(update={"rooms": new_rooms})
 
     if overrides.room_ceiling_overrides_mm:
         new_rooms = []
@@ -864,6 +910,19 @@ def _apply_building_overrides(
             )
 
     return updated, flags
+
+
+def _apply_building_overrides(
+    building: BuildingModel,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+) -> tuple[BuildingModel, list[ReviewFlag]]:
+    """Apply Pass-2 room-type and DB/anchor overrides before spatial & electrical solving."""
+    if overrides is None:
+        return building, []
+    b1, f1 = _apply_s1_room_type_overrides(building, overrides, standards)
+    b2, f2 = _apply_s2_building_overrides(b1, overrides)
+    return b2, [*f1, *f2]
 
 
 def _point_in_poly_mm(x_mm: float, y_mm: float, poly: list[Point2D]) -> bool:
@@ -1291,106 +1350,835 @@ def _apply_corridor_containment_grouping(
     return specs, flags
 
 
-def run_phase2_pipeline(
-    source: Path | BuildingModel,
+_MISSING_MOD: object = object()
+_PRE_ROTATION_DEV_FLAG_CODES: frozenset[str] = frozenset(
+    {
+        "DEVICE_DELETED_BY_ENGINEER",
+        "DEVICE_MOVED_BY_ENGINEER",
+        "CUSTOM_DEVICE_TYPE_INVALID",
+    }
+)
+_AUTO_SPLIT_MAX_LIGHTING_M = 95.0
+_AUTO_SPLIT_MAX_RING_M = 120.0
+
+# Original stage-function references captured at import time for monkeypatch bypass safety.
+_ORIG_INGEST_DXF = ingest_dxf
+_ORIG_INGEST_IFC = ingest_ifc
+_ORIG_INGEST_VECTOR_PDF = ingest_vector_pdf
+_ORIG_CONVERT_DWG_TO_DXF = convert_dwg_to_dxf
+_ORIG_COMPUTE_WET_ZONES = compute_building_wet_zones
+_ORIG_PLACE_DEVICES = place_electrical_devices
+_ORIG_GENERATE_CIRCUITS = generate_circuits
+_ORIG_PREPARE_CONDUIT_CACHE = prepare_conduit_graph_cache
+_ORIG_ROUTE_CIRCUITS = route_circuits
+_ORIG_SPLIT_CIRCUITS = split_oversized_routed_circuits
+_ORIG_APPLY_SUB_BOARDS = apply_sub_board_overrides
+_ORIG_APPLY_CIRCUIT_TREE = apply_circuit_tree_overrides
+_ORIG_APPLY_SWITCH_GROUPS = apply_switch_group_overrides
+_ORIG_COMPUTE_LUMEN_CHECKS = compute_room_lumen_checks
+_ORIG_ENRICH_NETWORK = enrich_specs_with_distributed_network
+_ORIG_BUILD_SWITCH_LEGS = build_switch_legs
+_ORIG_RUN_PHASE1 = run_phase1_pipeline
+_ORIG_ASSIGN_CYPRUS_TAGS = assign_cyprus_circuit_tags
+_ORIG_COUNT_LOAD_POINTS = count_circuit_load_points
+_ORIG_EVAL_FAULT_SELECTIVITY = evaluate_fault_and_selectivity
+_ORIG_EVAL_EAC_COMPLIANCE = evaluate_eac_compliance
+_ORIG_COMPUTE_DIN_RAIL = compute_din_rail_layouts
+_ORIG_BALANCE_THREE_PHASE = balance_three_phase_loads
+_ORIG_SOLVE_CIRCUIT = solve_circuit
+_ORIG_APPLY_CIRCUIT_OVERRIDE = _apply_circuit_override
+_ORIG_SOLVE_SUBMAIN = solve_submain
+_ORIG_FINALIZE_SUBMAIN_VD = finalize_submain_cumulative_vd
+_ORIG_COMPUTE_LIGHTNING = compute_lightning_risk_iec62305
+_ORIG_COMPUTE_PV_STORAGE = compute_pv_and_storage_engineering
+_ORIG_GENERATE_BOQ = generate_boq
+
+
+def _stage_cache_eligibility(
     *,
-    overrides: DesignOverrides | None = None,
-    standards_dir: Path | None = None,
-    building_type: BuildingType | None = None,
-    project_name: str | None = None,
-    tier2_fallback: RoomClassifierFallback | None = None,
-    layer_mapping: DxfLayerMapping | None = None,
-    extra_flags: list[ReviewFlag] | None = None,
-) -> Phase2DesignResult:
-    """Execute stateless Phase 2 pipeline: DXF/IFC ingest, wet zones, placement, routing, solve."""
-    standards = load_standards(standards_dir)
-    eac_profile: EacProfile = (
-        overrides.eac_profile
-        if (overrides is not None and overrides.eac_profile is not None)
-        else standards.eac_rules.default_profile
+    use_cache: bool,
+    defer_ambient: bool,
+) -> tuple[bool, bool, bool, bool, bool]:
+    if not use_cache:
+        return (False, False, False, False, False)
+    s1_ok = compute_building_wet_zones is _ORIG_COMPUTE_WET_ZONES
+    s2_ok = s1_ok and place_electrical_devices is _ORIG_PLACE_DEVICES
+    s3_ok = (
+        s2_ok
+        and defer_ambient
+        and generate_circuits is _ORIG_GENERATE_CIRCUITS
+        and prepare_conduit_graph_cache is _ORIG_PREPARE_CONDUIT_CACHE
+        and route_circuits is _ORIG_ROUTE_CIRCUITS
+        and split_oversized_routed_circuits is _ORIG_SPLIT_CIRCUITS
+        and apply_sub_board_overrides is _ORIG_APPLY_SUB_BOARDS
+        and apply_circuit_tree_overrides is _ORIG_APPLY_CIRCUIT_TREE
+        and apply_switch_group_overrides is _ORIG_APPLY_SWITCH_GROUPS
+        and compute_room_lumen_checks is _ORIG_COMPUTE_LUMEN_CHECKS
+        and enrich_specs_with_distributed_network is _ORIG_ENRICH_NETWORK
+        and build_switch_legs is _ORIG_BUILD_SWITCH_LEGS
     )
+    s4_ok = (
+        s3_ok
+        and run_phase1_pipeline is _ORIG_RUN_PHASE1
+        and assign_cyprus_circuit_tags is _ORIG_ASSIGN_CYPRUS_TAGS
+        and count_circuit_load_points is _ORIG_COUNT_LOAD_POINTS
+        and evaluate_fault_and_selectivity is _ORIG_EVAL_FAULT_SELECTIVITY
+        and evaluate_eac_compliance is _ORIG_EVAL_EAC_COMPLIANCE
+        and compute_din_rail_layouts is _ORIG_COMPUTE_DIN_RAIL
+        and balance_three_phase_loads is _ORIG_BALANCE_THREE_PHASE
+        and solve_circuit is _ORIG_SOLVE_CIRCUIT
+        and _apply_circuit_override is _ORIG_APPLY_CIRCUIT_OVERRIDE
+        and solve_submain is _ORIG_SOLVE_SUBMAIN
+        and finalize_submain_cumulative_vd is _ORIG_FINALIZE_SUBMAIN_VD
+        and compute_lightning_risk_iec62305 is _ORIG_COMPUTE_LIGHTNING
+        and compute_pv_and_storage_engineering is _ORIG_COMPUTE_PV_STORAGE
+    )
+    s5_ok = s4_ok and generate_boq is _ORIG_GENERATE_BOQ
+    return (s1_ok, s2_ok, s3_ok, s4_ok, s5_ok)
 
-    spatial_flags: list[ReviewFlag] = list(extra_flags) if extra_flags else []
 
-    # 1. Architectural ingestion (DXF / DWG / IFC) or direct BuildingModel
-    if isinstance(source, Path):
-        suffix = source.suffix.lower()
-        if suffix == ".dxf":
-            building, ingest_flags = ingest_dxf(
+def _ingest_source_raw(
+    source: Path,
+    suffix: str,
+    *,
+    standards: StandardsBundle,
+    building_type: BuildingType | None,
+    project_name: str | None,
+    tier2_fallback: RoomClassifierFallback | None,
+    layer_mapping: DxfLayerMapping | None,
+    use_dwg_cache: bool,
+    dwg_sha256: str | None = None,
+) -> tuple[BuildingModel, list[ReviewFlag]]:
+    if suffix == ".dxf":
+        return ingest_dxf(
+            source,
+            standards=standards,
+            project_name=project_name,
+            building_type=building_type,
+            tier2_fallback=tier2_fallback,
+            layer_mapping=layer_mapping,
+        )
+    if suffix == ".dwg":
+        with tempfile.TemporaryDirectory(prefix="cyelec_dwg_") as dwg_tmp:
+            converted_dxf, dwg_flag = get_or_convert_dwg_to_dxf(
                 source,
+                Path(dwg_tmp),
+                convert_fn=convert_dwg_to_dxf,
+                dwg_sha256=dwg_sha256,
+                use_cache=use_dwg_cache,
+            )
+            building, ingest_flags = ingest_dxf(
+                converted_dxf,
                 standards=standards,
-                project_name=project_name,
+                project_name=project_name or source.stem.replace("_", " ").title(),
                 building_type=building_type,
                 tier2_fallback=tier2_fallback,
                 layer_mapping=layer_mapping,
             )
-            spatial_flags.extend(ingest_flags)
-        elif suffix == ".dwg":
-            with tempfile.TemporaryDirectory(prefix="cyelec_dwg_") as dwg_tmp:
-                converted_dxf, dwg_flag = convert_dwg_to_dxf(source, Path(dwg_tmp))
-                spatial_flags.append(dwg_flag)
-                building, ingest_flags = ingest_dxf(
-                    converted_dxf,
-                    standards=standards,
-                    project_name=project_name or source.stem.replace("_", " ").title(),
-                    building_type=building_type,
-                    tier2_fallback=tier2_fallback,
-                    layer_mapping=layer_mapping,
-                )
-                building = building.model_copy(update={"source_file": str(source)})
-                spatial_flags.extend(ingest_flags)
-        elif suffix == ".ifc":
-            building, ingest_flags = ingest_ifc(
-                source,
-                standards=standards,
-                project_name=project_name,
-                building_type=building_type,
-                tier2_fallback=tier2_fallback,
-            )
-            spatial_flags.extend(ingest_flags)
-        elif suffix == ".pdf":
-            building, ingest_flags = ingest_vector_pdf(
-                source,
-                standards=standards,
-                project_name=project_name,
-                building_type=building_type,
-            )
-            spatial_flags.extend(ingest_flags)
+            building = building.model_copy(update={"source_file": str(source)})
+            return building, [dwg_flag, *ingest_flags]
+    if suffix == ".ifc":
+        return ingest_ifc(
+            source,
+            standards=standards,
+            project_name=project_name,
+            building_type=building_type,
+            tier2_fallback=tier2_fallback,
+        )
+    if suffix == ".pdf":
+        return ingest_vector_pdf(
+            source,
+            standards=standards,
+            project_name=project_name,
+            building_type=building_type,
+        )
+    raise ValueError(
+        f"Unsupported architectural input format: '{suffix}' "
+        "(use .dxf / .dwg / .ifc / vector .pdf)"
+    )
+
+
+def _s0_cache_key_for_path(
+    source: Path,
+    suffix: str,
+    *,
+    standards: StandardsBundle,
+    standards_dir: Path | None,
+    building_type: BuildingType | None,
+    project_name: str | None,
+    tier2_fallback: RoomClassifierFallback | None,
+    layer_mapping: DxfLayerMapping | None,
+    use_cache: bool,
+) -> tuple[str | None, str | None]:
+    if not use_cache or tier2_fallback is not None:
+        return None, None
+    if suffix == ".ifc" and sys.modules.get("ifcopenshell", _MISSING_MOD) is None:
+        return None, None
+    fn_ok = (
+        (suffix == ".dxf" and ingest_dxf is _ORIG_INGEST_DXF)
+        or (
+            suffix == ".dwg"
+            and ingest_dxf is _ORIG_INGEST_DXF
+            and convert_dwg_to_dxf is _ORIG_CONVERT_DWG_TO_DXF
+            and not is_dwg_bridge_patched(convert_dwg_to_dxf)
+        )
+        or (suffix == ".ifc" and ingest_ifc is _ORIG_INGEST_IFC)
+        or (suffix == ".pdf" and ingest_vector_pdf is _ORIG_INGEST_VECTOR_PDF)
+    )
+    if not fn_ok or not source.is_file():
+        return None, None
+    conv_key: str | None = None
+    if suffix == ".dwg":
+        conv_key = resolve_dwg_converter_key()
+        if conv_key is None:
+            return None, None
+    try:
+        file_sha = compute_file_sha256(source)
+    except OSError:
+        return None, None
+    std_fp = standards_fingerprint(standards, standards_dir)
+    bt_val = building_type.value if building_type is not None else None
+    lm_key = canonical_layer_mapping_key(layer_mapping) if suffix in (".dxf", ".dwg") else None
+    eff_proj = (
+        project_name or source.stem.replace("_", " ").title()
+        if suffix == ".dwg"
+        else project_name
+    )
+    cache_key = canonical_sha256(
+        (suffix, file_sha, conv_key, std_fp, lm_key, bt_val, eff_proj, source.name)
+    )
+    return cache_key, file_sha
+
+
+def _ingest_source_s0(
+    source: Path | BuildingModel,
+    *,
+    standards: StandardsBundle,
+    standards_dir: Path | None,
+    building_type: BuildingType | None,
+    project_name: str | None,
+    tier2_fallback: RoomClassifierFallback | None,
+    layer_mapping: DxfLayerMapping | None,
+    use_cache: bool,
+) -> tuple[BuildingModel, list[ReviewFlag]]:
+    if not isinstance(source, Path):
+        return source, []
+    suffix = source.suffix.lower()
+    if suffix not in (".dxf", ".dwg", ".ifc", ".pdf"):
+        raise ValueError(
+            f"Unsupported architectural input format: '{suffix}' "
+            "(use .dxf / .dwg / .ifc / vector .pdf)"
+        )
+    cache_key, file_sha = _s0_cache_key_for_path(
+        source,
+        suffix,
+        standards=standards,
+        standards_dir=standards_dir,
+        building_type=building_type,
+        project_name=project_name,
+        tier2_fallback=tier2_fallback,
+        layer_mapping=layer_mapping,
+        use_cache=use_cache,
+    )
+    if cache_key is not None:
+        cached = S0_FILE_CACHE.get(cache_key)
+        if cached is not None:
+            bldg = deep_clone(cached.building).model_copy(update={"source_file": str(source)})
+            flags = [f.model_copy() for f in cached.flags]
+            return bldg, flags
+
+    building, ingest_flags = _ingest_source_raw(
+        source,
+        suffix,
+        standards=standards,
+        building_type=building_type,
+        project_name=project_name,
+        tier2_fallback=tier2_fallback,
+        layer_mapping=layer_mapping,
+        use_dwg_cache=use_cache,
+        dwg_sha256=file_sha,
+    )
+    if cache_key is not None:
+        S0_FILE_CACHE.put(
+            cache_key,
+            S0FileCheckpoint(
+                building=deep_clone(building),
+                flags=tuple(f.model_copy() for f in ingest_flags),
+            ),
+        )
+    return building, ingest_flags
+
+
+_EPHEMERAL_BLDG_FIELDS_SET: frozenset[str] = frozenset(
+    {"source_file", "source_sha256", "floor_underlays", "arch_underlay_lines"}
+)
+_DEFAULT_EAC_METADATA = EacProjectMetadata()
+
+
+def _strip_ephemeral_building_fields(building: BuildingModel) -> BuildingModel:
+    stripped = building.model_copy(
+        update={
+            "source_file": None,
+            "source_sha256": None,
+            "floor_underlays": [],
+            "arch_underlay_lines": [],
+        }
+    )
+    object.__setattr__(
+        stripped,
+        "__pydantic_fields_set__",
+        building.__pydantic_fields_set__ - _EPHEMERAL_BLDG_FIELDS_SET,
+    )
+    return stripped
+
+
+def _wet_room_missing_fixture_flags(
+    building: BuildingModel,
+    wet_zones: list[RoomWetZones],
+) -> list[ReviewFlag]:
+    wz_room_ids = {w.room_id for w in wet_zones}
+    return [
+        ReviewFlag(
+            code="WET_ROOM_NO_FIXTURE_GEOMETRY",
+            severity=ReviewSeverity.WARNING,
+            category="bs7671",
+            regulation_ref="BS 7671 Section 701",
+            message=(
+                f"Wet room {room.id} ('{room.raw_label}') has no bathtub/shower fixture "
+                "polygon in the source CAD; Section 701 Zone 0/1/2 boundaries could not "
+                "be verified automatically — confirm fixture & IP44/socket clearances."
+            ),
+        )
+        for room in building.rooms
+        if room.normalized_type in (RoomType.BATHROOM, RoomType.ENSUITE)
+        and room.id not in wz_room_ids
+    ]
+
+
+def _compute_s1_stage(
+    base_building: BuildingModel,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+    eac_profile: EacProfile,
+) -> S1Checkpoint:
+    b1, room_type_flags = _apply_s1_room_type_overrides(base_building, overrides, standards)
+    wet_zones = compute_building_wet_zones(b1, standards, eac_profile=eac_profile)
+    wz_flags = _wet_room_missing_fixture_flags(b1, wet_zones)
+    return S1Checkpoint(
+        building_s1=b1,
+        room_type_flags=tuple(room_type_flags),
+        wet_zones=tuple(wet_zones),
+        wet_zone_flags=tuple(wz_flags),
+    )
+
+
+def _compute_s2_stage(
+    s1: S1Checkpoint,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+) -> S2Checkpoint:
+    b2, s2_ov_flags = _apply_s2_building_overrides(s1.building_s1, overrides)
+    residential_brief = (
+        overrides.residential_brief
+        if (overrides is not None and overrides.residential_brief is not None)
+        else ResidentialSystemsBrief()
+    )
+    placed_devices, placement_flags = place_electrical_devices(
+        b2,
+        list(s1.wet_zones),
+        standards,
+        brief=residential_brief,
+        meter_override=overrides.meter_location_override_mm if overrides is not None else None,
+        earth_pit_override=(
+            overrides.earth_pit_location_override_mm if overrides is not None else None
+        ),
+        telecom_override=(
+            overrides.telecom_location_override_mm if overrides is not None else None
+        ),
+    )
+    # Preserve exact cold flag order: room-type, ceiling/DB/anchor, wet-zone, placement.
+    s2_flags = (*s1.room_type_flags, *s2_ov_flags, *s1.wet_zone_flags, *placement_flags)
+    return S2Checkpoint(
+        building_s2=b2,
+        wet_zones=s1.wet_zones,
+        placed_devices=tuple(placed_devices),
+        s2_flags=s2_flags,
+    )
+
+
+def _oversized_split_candidates(
+    building: BuildingModel,
+    specs: list[CircuitSpec],
+    routed_lengths_m: dict[str, float],
+    overrides: DesignOverrides | None,
+) -> frozenset[str]:
+    """Identify circuits eligible for auto-split ignoring ``circuit_overrides`` protection."""
+    base_protected: set[str] = set()
+    if overrides is not None:
+        base_protected.update(c.circuit_id.strip() for c in overrides.custom_circuits)
+        base_protected.update(cid.strip() for cid in overrides.deleted_circuit_ids)
+    room_ids = {r.id for r in building.rooms}
+    candidates: set[str] = set()
+    for spec in specs:
+        if spec.circuit_id in base_protected:
+            continue
+        actual_len = routed_lengths_m.get(spec.circuit_id, spec.length_m)
+        if sum(1 for rid in spec.room_ids if rid in room_ids) < 2:
+            continue
+        if (
+            spec.category == CircuitCategory.LIGHTING and actual_len > _AUTO_SPLIT_MAX_LIGHTING_M
+        ) or (
+            spec.category == CircuitCategory.SOCKET_RING and actual_len > _AUTO_SPLIT_MAX_RING_M
+        ):
+            candidates.add(spec.circuit_id)
+    return frozenset(candidates)
+
+
+def _count_pre_rotation_dev_flags(dev_ov_flags: list[ReviewFlag]) -> int:
+    count = 0
+    for flag in dev_ov_flags:
+        if flag.code in _PRE_ROTATION_DEV_FLAG_CODES:
+            count += 1
         else:
-            raise ValueError(
-                f"Unsupported architectural input format: '{suffix}' "
-                "(use .dxf / .dwg / .ifc / vector .pdf)"
+            break
+    return count
+
+
+def _compute_s3_stage(
+    s2: S2Checkpoint,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+    *,
+    s2_graph_key: str | None,
+    defer_ambient: bool,
+) -> S3Checkpoint:
+    s3_updates: dict[str, object] = {"device_rotation_overrides_deg": {}}
+    if defer_ambient:
+        s3_updates["ambient_temp_c"] = None
+    s3_overrides = overrides.model_copy(update=s3_updates) if overrides is not None else None
+
+    placed_devices, explicit_circuit_map, dev_ov_flags = _apply_device_overrides(
+        s2.building_s2, list(s2.placed_devices), s3_overrides
+    )
+    rot_flag_index = len(s2.s2_flags) + _count_pre_rotation_dev_flags(dev_ov_flags)
+    flags: list[ReviewFlag] = [*s2.s2_flags, *dev_ov_flags]
+
+    specs = generate_circuits(s2.building_s2, standards, overrides=s3_overrides)
+    # Checked-out graphs are intentionally dropped (not checked back in) if routing raises.
+    conduit_cache = (
+        S2_GRAPH_POOL.checkout(s2_graph_key) if s2_graph_key is not None else None
+    )
+    if conduit_cache is None:
+        conduit_cache = prepare_conduit_graph_cache(s2.building_s2, placed_devices)
+
+    bound_devices, routed_circuits, routing_flags = route_circuits(
+        s2.building_s2,
+        specs,
+        placed_devices,
+        explicit_circuit_map=explicit_circuit_map or None,
+        graph_cache=conduit_cache,
+    )
+    routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
+
+    split_candidates: set[str] = set()
+    for _ in range(2):
+        split_candidates.update(
+            _oversized_split_candidates(s2.building_s2, specs, routed_lengths_m, s3_overrides)
+        )
+        specs, split_flags, did_split = split_oversized_routed_circuits(
+            s2.building_s2, specs, routed_lengths_m, standards, overrides=s3_overrides
+        )
+        if not did_split:
+            break
+        flags.extend(split_flags)
+        bound_devices, routed_circuits, routing_flags = route_circuits(
+            s2.building_s2,
+            specs,
+            placed_devices,
+            explicit_circuit_map=explicit_circuit_map or None,
+            graph_cache=conduit_cache,
+        )
+        routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
+
+    b3, sb_flags = apply_sub_board_overrides(s2.building_s2, s3_overrides)
+    flags.extend(sb_flags)
+    specs, tree_flags = apply_circuit_tree_overrides(
+        b3,
+        specs,
+        s3_overrides,
+        u0_v=standards.eac_rules.system_nominal.u0_v,
+        ul_v=standards.eac_rules.system_nominal.ul_v,
+    )
+    if sb_flags or tree_flags:
+        flags.extend(tree_flags)
+        bound_devices, routed_circuits, routing_flags = route_circuits(
+            b3,
+            specs,
+            placed_devices,
+            explicit_circuit_map=explicit_circuit_map or None,
+            graph_cache=conduit_cache,
+        )
+        routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
+
+    if s2_graph_key is not None:
+        S2_GRAPH_POOL.checkin(s2_graph_key, conduit_cache)  # skipped on exception by design
+
+    flags.extend(routing_flags)
+    lumen_checks, lux_flags = compute_room_lumen_checks(b3, bound_devices)
+    flags.extend(lux_flags)
+
+    # Disjoint CircuitSpec fields from _apply_corridor_containment_grouping (runs in S4).
+    specs = enrich_specs_with_distributed_network(b3, specs, bound_devices, routed_circuits)
+    switch_legs = build_switch_legs(bound_devices)
+
+    frozen_candidates = frozenset(split_candidates)
+    ov_keys = (
+        frozenset(overrides.circuit_overrides.keys()) if overrides is not None else frozenset()
+    )
+    return S3Checkpoint(
+        building_s3=b3,
+        wet_zones=s2.wet_zones,
+        specs_s3=tuple(specs),
+        bound_devices=tuple(bound_devices),
+        switch_legs=tuple(switch_legs),
+        routed_circuits=tuple(routed_circuits),
+        routed_lengths_m=routed_lengths_m,
+        lumen_checks=tuple(lumen_checks),
+        s3_flags=tuple(flags),
+        rot_flag_index=rot_flag_index,
+        split_candidates=frozen_candidates,
+        protected_mask=ov_keys & frozen_candidates,
+    )
+
+
+def _strip_s6_eac_metadata(meta: EacProjectMetadata | None) -> EacProjectMetadata | None:
+    if meta is None:
+        return None
+    unknown_fields = set(type(meta).model_fields.keys()) - ALL_KNOWN_EAC_METADATA_FIELDS
+    if not unknown_fields and not meta.model_extra:
+        return (
+            EacProjectMetadata(supply_connection_type="overhead")
+            if meta.supply_connection_type == "overhead"
+            else None
+        )
+    blank_s6 = {f: getattr(_DEFAULT_EAC_METADATA, f) for f in S6_EAC_METADATA_FIELDS}
+    return meta.model_copy(update=blank_s6)
+
+
+def _strip_s6_fields_for_cache(overrides: DesignOverrides | None) -> DesignOverrides | None:
+    """Strip tenant branding/PII and display-only S6 fields before caching S4/S5 checkpoints."""
+    if overrides is None:
+        return None
+    min_meta = _strip_s6_eac_metadata(overrides.eac_metadata)
+    return overrides.model_copy(
+        update={
+            "device_rotation_overrides_deg": {},
+            "report_language": ReportLanguage.EN,
+            "paper_size": "auto",
+            "drawing_scale": "auto",
+            "branding": None,
+            "notes": None,
+            "eac_metadata": min_meta,
+        }
+    )
+
+
+def _apply_s4_ambient_patch(
+    specs: tuple[CircuitSpec, ...],
+    overrides: DesignOverrides | None,
+    *,
+    defer_ambient: bool,
+) -> list[CircuitSpec]:
+    if not defer_ambient or overrides is None or overrides.ambient_temp_c is None:
+        return list(specs)
+    amb = overrides.ambient_temp_c
+    return [
+        sp.model_copy(update={"ambient_temp_c": amb}) if sp.ambient_temp_c != amb else sp
+        for sp in specs
+    ]
+
+
+def _compute_s4_stage(
+    s3: S3Checkpoint,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+    standards_dir: Path | None,
+    *,
+    defer_ambient: bool,
+) -> S4Checkpoint:
+    specs = _apply_s4_ambient_patch(s3.specs_s3, overrides, defer_ambient=defer_ambient)
+    specs, grouping_flags = _apply_corridor_containment_grouping(
+        s3.building_s3, specs, list(s3.routed_circuits), overrides, standards
+    )
+    s4_flags = [*s3.s3_flags, *grouping_flags]
+    eff_overrides = _strip_s6_fields_for_cache(overrides)
+    design = run_phase1_pipeline(
+        s3.building_s3,
+        overrides=eff_overrides,
+        standards_dir=standards_dir,
+        routed_lengths_m=dict(s3.routed_lengths_m),
+        extra_flags=s4_flags,
+        precomputed_specs=specs,
+        skip_boq=True,
+        bound_devices=list(s3.bound_devices),
+    )
+    design = design.model_copy(update={"lumen_checks": list(s3.lumen_checks)})
+    total_conduit_m = round(sum(c.spec.length_m for c in design.circuits), 2)
+    return S4Checkpoint(
+        design_s4=design,
+        wet_zones=s3.wet_zones,
+        bound_devices=s3.bound_devices,
+        switch_legs=s3.switch_legs,
+        routed_circuits=s3.routed_circuits,
+        s4_flags=tuple(s4_flags),
+        total_conduit_m=total_conduit_m,
+        rot_flag_index=s3.rot_flag_index,
+    )
+
+
+def _compute_s5_stage(
+    s4: S4Checkpoint,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+) -> S5Checkpoint:
+    spatial = SpatialLayoutResult(
+        wet_zones=list(s4.wet_zones),
+        devices=list(s4.bound_devices),
+        switch_legs=list(s4.switch_legs),
+        routed_circuits=list(s4.routed_circuits),
+        total_conduit_m=s4.total_conduit_m,
+        flags=list(s4.s4_flags),
+    )
+    refreshed_boq = generate_boq(
+        s4.design_s4,
+        standards,
+        spatial=spatial,
+        rate_overrides=overrides.boq_rate_overrides if overrides is not None else None,
+        tender_blank_rates=overrides.tender_boq_blank_rates if overrides is not None else False,
+        pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
+    )
+    design_s5 = s4.design_s4.model_copy(update={"boq": refreshed_boq})
+    raw_ids = [d.device_id for d in s4.bound_devices]
+    clean = sanitize_model_utf8(Phase2DesignResult(design=design_s5, spatial=spatial))
+    raw_device_ids = (
+        tuple(raw_ids)
+        if any(
+            raw_id != clean_d.device_id
+            for raw_id, clean_d in zip(raw_ids, clean.spatial.devices, strict=True)
+        )
+        else None
+    )
+    return S5Checkpoint(
+        design_s5=clean.design,
+        spatial_s5=clean.spatial,
+        rot_flag_index=s4.rot_flag_index,
+        raw_device_ids=raw_device_ids,
+    )
+
+
+def _apply_s6_rotations(
+    devices: list[PlacedDevice],
+    rotation_map: dict[str, float],
+    *,
+    raw_device_ids: tuple[str, ...] | None = None,
+) -> tuple[list[PlacedDevice], ReviewFlag | None]:
+    if not rotation_map:
+        return devices, None
+    out_devices: list[PlacedDevice] = []
+    rotated_ids: list[str] = []
+    for idx, dev in enumerate(devices):
+        match_id = raw_device_ids[idx] if raw_device_ids is not None else dev.device_id
+        if match_id in rotation_map:
+            new_ang = round(float(rotation_map[match_id]) % 360.0, 1)
+            out_devices.append(
+                dev.model_copy(update={"wall_angle_deg": new_ang, "rotation_is_manual": True})
             )
+            rotated_ids.append(match_id)
+        else:
+            out_devices.append(dev)
+    if not rotated_ids:
+        return out_devices, None
+    rot_flag = ReviewFlag(
+        code="DEVICE_ROTATED_BY_ENGINEER",
+        severity=ReviewSeverity.INFO,
+        category="geometry",
+        message=(
+            f"Engineer manually oriented {len(rotated_ids)} symbol(s) on plan "
+            f"({', '.join(rotated_ids[:8])}{'…' if len(rotated_ids) > 8 else ''})."
+        ),
+    )
+    return out_devices, rot_flag
+
+
+def _splice_s6_flags(
+    base_spatial_flags: list[ReviewFlag],
+    base_review_flags: list[ReviewFlag],
+    *,
+    prefix_flags: list[ReviewFlag],
+    rot_flag: ReviewFlag | None,
+    rot_idx: int,
+) -> tuple[list[ReviewFlag], list[ReviewFlag]]:
+    sp_prefix = [sanitize_model_utf8(f.model_copy()) for f in prefix_flags]
+    rv_prefix = [f.model_copy() for f in sp_prefix]
+    if rot_flag is not None:
+        clean_rot = sanitize_model_utf8(rot_flag)
+        spliced_spatial = [
+            *sp_prefix,
+            *base_spatial_flags[:rot_idx],
+            clean_rot,
+            *base_spatial_flags[rot_idx:],
+        ]
+        spliced_review = [
+            base_review_flags[0],
+            *rv_prefix,
+            *base_review_flags[1 : 1 + rot_idx],
+            clean_rot.model_copy(),
+            *base_review_flags[1 + rot_idx :],
+        ]
+    else:
+        spliced_spatial = [*sp_prefix, *base_spatial_flags]
+        spliced_review = [base_review_flags[0], *rv_prefix, *base_review_flags[1:]]
+    return spliced_spatial, spliced_review
+
+
+def _restore_s6_building_and_sha(
+    cached_building: BuildingModel,
+    cached_input_sha256: str,
+    caller_building: BuildingModel,
+) -> tuple[BuildingModel, str]:
+    raw_src_file = caller_building.source_file
+    raw_src_sha = caller_building.source_sha256
+    has_underlays = bool(caller_building.floor_underlays)
+    has_arch_lines = bool(caller_building.arch_underlay_lines)
+
+    restored = cached_building.model_copy(
+        update={
+            "source_file": raw_src_file,
+            "source_sha256": raw_src_sha,
+            "floor_underlays": deep_clone(caller_building.floor_underlays),
+            "arch_underlay_lines": list(caller_building.arch_underlay_lines),
+        }
+    )
+    restored_fields = (
+        cached_building.__pydantic_fields_set__ - _EPHEMERAL_BLDG_FIELDS_SET
+    ) | (caller_building.__pydantic_fields_set__ & _EPHEMERAL_BLDG_FIELDS_SET)
+    object.__setattr__(restored, "__pydantic_fields_set__", restored_fields)
+    if raw_src_sha:
+        input_sha = raw_src_sha
+    elif raw_src_sha is None and raw_src_file is None and not has_underlays and not has_arch_lines:
+        input_sha = cached_input_sha256
+    else:
+        input_sha = _compute_input_sha256(restored)
+
+    if raw_src_file is not None or raw_src_sha is not None or has_underlays:
+        restored = sanitize_model_utf8(restored)
+    return restored, input_sha
+
+
+def _replay_s6_stage(
+    design_base: ElectricalDesignResult,
+    spatial_base: SpatialLayoutResult,
+    *,
+    rot_flag_index: int,
+    caller_building: BuildingModel,
+    overrides: DesignOverrides | None,
+    prefix_flags: list[ReviewFlag],
+    raw_device_ids: tuple[str, ...] | None = None,
+) -> Phase2DesignResult:
+    design = deep_clone(design_base)
+    spatial = deep_clone(spatial_base)
+
+    rotation_map = overrides.device_rotation_overrides_deg if overrides is not None else {}
+    updated_devices, rot_flag = _apply_s6_rotations(
+        spatial.devices, rotation_map, raw_device_ids=raw_device_ids
+    )
+    spliced_spatial_flags, spliced_review_flags = _splice_s6_flags(
+        spatial.flags,
+        design.review_flags,
+        prefix_flags=prefix_flags,
+        rot_flag=rot_flag,
+        rot_idx=rot_flag_index,
+    )
+    spatial = spatial.model_copy(
+        update={"devices": updated_devices, "flags": spliced_spatial_flags}
+    )
+
+    restored_bldg, raw_input_sha = _restore_s6_building_and_sha(
+        design.building, design.provenance.input_sha256, caller_building
+    )
+    provenance = sanitize_model_utf8(
+        design.provenance.model_copy(
+            update={
+                "input_sha256": raw_input_sha,
+                "overrides_applied": overrides is not None,
+                "timestamp_utc": datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        )
+    )
+    branding = (
+        sanitize_model_utf8(deep_clone(overrides.branding))
+        if (overrides is not None and overrides.branding is not None)
+        else None
+    )
+    eac_metadata = (
+        sanitize_model_utf8(deep_clone(overrides.eac_metadata))
+        if (overrides is not None and overrides.eac_metadata is not None)
+        else None
+    )
+    design = design.model_copy(
+        update={
+            "building": restored_bldg,
+            "provenance": provenance,
+            "report_language": (
+                overrides.report_language if overrides is not None else ReportLanguage.EN
+            ),
+            "paper_size": overrides.paper_size if overrides is not None else "auto",
+            "drawing_scale": overrides.drawing_scale if overrides is not None else "auto",
+            "branding": branding,
+            "eac_metadata": eac_metadata,
+            "review_flags": spliced_review_flags,
+            "has_blockers": any(f.severity == ReviewSeverity.BLOCKER for f in spliced_review_flags),
+        }
+    )
+    return Phase2DesignResult(design=design, spatial=spatial)
+
+
+def _run_phase2_uncached(
+    source: Path | BuildingModel,
+    *,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+    standards_dir: Path | None,
+    eac_profile: EacProfile,
+    building_type: BuildingType | None,
+    project_name: str | None,
+    tier2_fallback: RoomClassifierFallback | None,
+    layer_mapping: DxfLayerMapping | None,
+    extra_flags: list[ReviewFlag] | None,
+) -> Phase2DesignResult:
+    """Direct uncached Phase 2 execution (zero cache reads or writes)."""
+    spatial_flags: list[ReviewFlag] = list(extra_flags) if extra_flags else []
+    if isinstance(source, Path):
+        building, ingest_flags = _ingest_source_raw(
+            source,
+            source.suffix.lower(),
+            standards=standards,
+            building_type=building_type,
+            project_name=project_name,
+            tier2_fallback=tier2_fallback,
+            layer_mapping=layer_mapping,
+            use_dwg_cache=False,
+        )
+        spatial_flags.extend(ingest_flags)
     else:
         building = source
 
-    # 1b. Apply Pass-2 visual room-type & DB-location overrides before spatial layout
     building, ov_flags = _apply_building_overrides(building, overrides, standards)
     spatial_flags.extend(ov_flags)
 
-    # 2. BS 7671 Section 701 wet zones (clipped to room walls)
     wet_zones = compute_building_wet_zones(building, standards, eac_profile=eac_profile)
-    wz_room_ids = {w.room_id for w in wet_zones}
-    for room in building.rooms:
-        if (
-            room.normalized_type in (RoomType.BATHROOM, RoomType.ENSUITE)
-            and room.id not in wz_room_ids
-        ):
-            spatial_flags.append(
-                ReviewFlag(
-                    code="WET_ROOM_NO_FIXTURE_GEOMETRY",
-                    severity=ReviewSeverity.WARNING,
-                    category="bs7671",
-                    regulation_ref="BS 7671 Section 701",
-                    message=(
-                        f"Wet room {room.id} ('{room.raw_label}') has no bathtub/shower fixture "
-                        "polygon in the source CAD; Section 701 Zone 0/1/2 boundaries could not "
-                        "be verified automatically — confirm fixture & IP44/socket clearances."
-                    ),
-                )
-            )
+    spatial_flags.extend(_wet_room_missing_fixture_flags(building, wet_zones))
 
-    # 3. Deterministic valid-wall electrical accessory placement (with Stage 5 Brief & anchors)
     residential_brief = (
         overrides.residential_brief
         if (overrides is not None and overrides.residential_brief is not None)
@@ -1411,13 +2199,11 @@ def run_phase2_pipeline(
     )
     spatial_flags.extend(placement_flags)
 
-    # 3b. Apply interactive CAD device overrides (delete / move / add / circuit reassignment)
     placed_devices, explicit_circuit_map, dev_ov_flags = _apply_device_overrides(
         building, placed_devices, overrides
     )
     spatial_flags.extend(dev_ov_flags)
 
-    # 4. Generate circuit list, route on NetworkX conduit graph, and auto-split over-long loops
     specs = generate_circuits(building, standards, overrides=overrides)
     conduit_cache = prepare_conduit_graph_cache(building, placed_devices)
     bound_devices, routed_circuits, routing_flags = route_circuits(
@@ -1445,7 +2231,6 @@ def run_phase2_pipeline(
         )
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
-    # 4.1 Apply editable distribution tree overrides (custom sub-boards, custom/deleted circuits)
     building, sb_flags = apply_sub_board_overrides(building, overrides)
     spatial_flags.extend(sb_flags)
     specs, tree_flags = apply_circuit_tree_overrides(
@@ -1467,21 +2252,15 @@ def run_phase2_pipeline(
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
     spatial_flags.extend(routing_flags)
-
-    # 4a. CIBSE / BS EN 12464-1 Lumen Method room photometric verification
     lumen_checks, lux_flags = compute_room_lumen_checks(building, bound_devices)
     spatial_flags.extend(lux_flags)
 
-    # 4b. BS 7671 Table 4C1 containment & grouping (conduits / Item 4 tray / Item 1 trunking)
     specs, grouping_flags = _apply_corridor_containment_grouping(
         building, specs, routed_circuits, overrides, standards
     )
     spatial_flags.extend(grouping_flags)
-
-    # 4c. Solve distributed multi-node radial tree & Kirchhoff ring final network metrics
     specs = enrich_specs_with_distributed_network(building, specs, bound_devices, routed_circuits)
 
-    # 5. Feed true NetworkX routed lengths and precomputed specs into Phase 1 solvers
     design = run_phase1_pipeline(
         building,
         overrides=overrides,
@@ -1492,8 +2271,6 @@ def run_phase2_pipeline(
         skip_boq=True,
         bound_devices=bound_devices,
     )
-
-    # Keep spatial total conduit length synced with final effective circuit lengths
     total_conduit_m = round(sum(c.spec.length_m for c in design.circuits), 2)
     spatial = SpatialLayoutResult(
         wet_zones=wet_zones,
@@ -1503,8 +2280,6 @@ def run_phase2_pipeline(
         total_conduit_m=total_conduit_m,
         flags=spatial_flags,
     )
-
-    # Refresh BOQ with exact placed spatial accessory counts & custom/tender rate settings
     design = design.model_copy(update={"lumen_checks": lumen_checks})
     refreshed_boq = generate_boq(
         design,
@@ -1515,8 +2290,204 @@ def run_phase2_pipeline(
         pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
     )
     design = design.model_copy(update={"boq": refreshed_boq})
-
     return sanitize_model_utf8(Phase2DesignResult(design=design, spatial=spatial))
+
+
+def _resolve_s1_to_s4(
+    caller_building: BuildingModel,
+    overrides: DesignOverrides | None,
+    standards: StandardsBundle,
+    standards_dir: Path | None,
+    eac_profile: EacProfile,
+    keys: tuple[str, str, str, str, str, frozenset[str]],
+    *,
+    defer_ambient: bool,
+) -> S4Checkpoint:
+    s1_key, s2_key, s2_graph_key, s3_base_key, s4_key, ov_keys = keys
+
+    s4 = S4_CACHE.get(s4_key)
+    if s4 is not None:
+        return s4
+
+    isolated_ov = deep_clone(overrides) if overrides is not None else None
+    s3 = S3_CACHE.get(s3_base_key, ov_keys)
+    if s3 is None:
+        s2 = S2_CACHE.get(s2_key)
+        if s2 is None:
+            s1 = S1_CACHE.get(s1_key)
+            if s1 is None:
+                base_bldg = deep_clone(_strip_ephemeral_building_fields(caller_building))
+                s1 = _compute_s1_stage(base_bldg, isolated_ov, standards, eac_profile)
+                S1_CACHE.put(s1_key, s1)
+            s2 = _compute_s2_stage(s1, isolated_ov, standards)
+            S2_CACHE.put(s2_key, s2)
+        s3 = _compute_s3_stage(
+            s2,
+            isolated_ov,
+            standards,
+            s2_graph_key=s2_graph_key,
+            defer_ambient=defer_ambient,
+        )
+        S3_CACHE.put(s3_base_key, s3)
+
+    s4 = _compute_s4_stage(
+        s3,
+        isolated_ov,
+        standards,
+        standards_dir,
+        defer_ambient=defer_ambient,
+    )
+    S4_CACHE.put(s4_key, s4)
+    return s4
+
+
+def run_phase2_pipeline(
+    source: Path | BuildingModel,
+    *,
+    overrides: DesignOverrides | None = None,
+    standards_dir: Path | None = None,
+    building_type: BuildingType | None = None,
+    project_name: str | None = None,
+    tier2_fallback: RoomClassifierFallback | None = None,
+    layer_mapping: DxfLayerMapping | None = None,
+    extra_flags: list[ReviewFlag] | None = None,
+    use_cache: bool = True,
+) -> Phase2DesignResult:
+    """Execute Phase 2 pipeline with optional incremental S0-S6 SHA-256 session caching."""
+    standards = load_standards(standards_dir)
+    eac_profile: EacProfile = (
+        overrides.eac_profile
+        if (overrides is not None and overrides.eac_profile is not None)
+        else standards.eac_rules.default_profile
+    )
+
+    if not use_cache:
+        return _run_phase2_uncached(
+            source,
+            overrides=overrides,
+            standards=standards,
+            standards_dir=standards_dir,
+            eac_profile=eac_profile,
+            building_type=building_type,
+            project_name=project_name,
+            tier2_fallback=tier2_fallback,
+            layer_mapping=layer_mapping,
+            extra_flags=extra_flags,
+        )
+
+    # S0: Architectural ingestion (DXF / DWG / IFC / vector PDF) or direct BuildingModel
+    caller_building, ingest_flags = _ingest_source_s0(
+        source,
+        standards=standards,
+        standards_dir=standards_dir,
+        building_type=building_type,
+        project_name=project_name,
+        tier2_fallback=tier2_fallback,
+        layer_mapping=layer_mapping,
+        use_cache=True,
+    )
+    prefix_flags: list[ReviewFlag] = [*(extra_flags or ()), *ingest_flags]
+
+    amb = overrides.ambient_temp_c if overrides is not None else None
+    defer_ambient = amb is None or (
+        isinstance(amb, int) and not isinstance(amb, bool) and 10 <= amb <= 70
+    )
+    _s1_ok, _s2_ok, _s3_ok, s4_ok, s5_ok = _stage_cache_eligibility(
+        use_cache=True, defer_ambient=defer_ambient
+    )
+    keys = build_stage_keys(caller_building, overrides, standards, standards_dir)
+
+    # Top-down probe: S5 hit goes straight to S6 presentation/rotation replay.
+    if s5_ok:
+        s5_hit = S5_CACHE.get(keys.s5_key)
+        if s5_hit is not None:
+            record_s6_hit()
+            return _replay_s6_stage(
+                s5_hit.design_s5,
+                s5_hit.spatial_s5,
+                rot_flag_index=s5_hit.rot_flag_index,
+                caller_building=caller_building,
+                overrides=overrides,
+                prefix_flags=prefix_flags,
+                raw_device_ids=s5_hit.raw_device_ids,
+            )
+
+    # If an S4 stage function is monkeypatched, preserve exact uncached S4-S5 spy behavior.
+    if not s4_ok:
+        return _run_phase2_uncached(
+            caller_building,
+            overrides=overrides,
+            standards=standards,
+            standards_dir=standards_dir,
+            eac_profile=eac_profile,
+            building_type=building_type,
+            project_name=project_name,
+            tier2_fallback=tier2_fallback,
+            layer_mapping=layer_mapping,
+            extra_flags=prefix_flags,
+        )
+
+    s4 = _resolve_s1_to_s4(
+        caller_building,
+        overrides,
+        standards,
+        standards_dir,
+        eac_profile,
+        (
+            keys.s1_key,
+            keys.s2_key,
+            keys.s2_graph_key,
+            keys.s3_base_key,
+            keys.s4_key,
+            keys.circuit_override_keys,
+        ),
+        defer_ambient=defer_ambient,
+    )
+
+    if s5_ok:
+        s5 = _compute_s5_stage(s4, overrides, standards)
+        S5_CACHE.put(keys.s5_key, s5)
+        return _replay_s6_stage(
+            s5.design_s5,
+            s5.spatial_s5,
+            rot_flag_index=s5.rot_flag_index,
+            caller_building=caller_building,
+            overrides=overrides,
+            prefix_flags=prefix_flags,
+            raw_device_ids=s5.raw_device_ids,
+        )
+
+    # S5 bypassed (e.g. generate_boq monkeypatched): materialize full result & invoke live BOQ.
+    raw_spatial = SpatialLayoutResult(
+        wet_zones=list(s4.wet_zones),
+        devices=list(s4.bound_devices),
+        switch_legs=list(s4.switch_legs),
+        routed_circuits=list(s4.routed_circuits),
+        total_conduit_m=s4.total_conduit_m,
+        flags=list(s4.s4_flags),
+    )
+    replayed = _replay_s6_stage(
+        s4.design_s4,
+        raw_spatial,
+        rot_flag_index=s4.rot_flag_index,
+        caller_building=caller_building,
+        overrides=overrides,
+        prefix_flags=prefix_flags,
+    )
+    live_boq = generate_boq(
+        replayed.design,
+        standards,
+        spatial=replayed.spatial,
+        rate_overrides=overrides.boq_rate_overrides if overrides is not None else None,
+        tender_blank_rates=overrides.tender_boq_blank_rates if overrides is not None else False,
+        pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
+    )
+    return sanitize_model_utf8(
+        Phase2DesignResult(
+            design=replayed.design.model_copy(update={"boq": live_boq}),
+            spatial=replayed.spatial,
+        )
+    )
 
 
 def export_phase1_deliverables(
@@ -1607,7 +2578,11 @@ def export_phase3_deliverables(
             if allowed_dwg and src_p.is_file() and src_p.suffix.lower() == ".dwg":
                 try:
                     dwg_ctx = tempfile.TemporaryDirectory(prefix="cyelec_dwg_underlay_")
-                    resolved_dxf, _ = convert_dwg_to_dxf(src_p, Path(dwg_ctx.name))
+                    resolved_dxf, _ = get_or_convert_dwg_to_dxf(
+                        src_p,
+                        Path(dwg_ctx.name),
+                        convert_fn=convert_dwg_to_dxf,
+                    )
                     eff_allowed_dir = Path(dwg_ctx.name)
                 except Exception:
                     if dwg_ctx is not None:
