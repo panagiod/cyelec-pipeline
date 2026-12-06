@@ -1,17 +1,7 @@
-import type { ReactNode } from 'react'
 import type { I18nDict } from '../i18n'
-import {
-  IconBoq,
-  IconExportZip,
-  IconFloorplan,
-  IconFolderPlan,
-  IconHelpCircle,
-  IconInspector,
-  IconRecalc,
-  IconRedo,
-  IconSld,
-  IconUndo,
-} from './CadIcons'
+import type { SolvePreviewEnvelope, WorkbenchTabId } from '../types/cyelec'
+import { formatProjectTitle } from '../i18n/labels'
+import { IconUpload } from './CadIcons'
 import { RichTooltip } from './RichTooltip'
 
 export type WorkflowStage = 0 | 1 | 2 | 3 | 4
@@ -20,61 +10,54 @@ interface HeaderProps {
   uiLang: 'en' | 'el'
   dict: I18nDict
   activeStage: WorkflowStage
-  hasUploadedFile?: boolean
-  hasSolvedUpload?: boolean
-  canUndo: boolean
-  canRedo: boolean
-  primaryButtonText: string
-  primaryDisabled: boolean
-  pendingCount: number
-  isDownloading: boolean
-  downloadDisabled: boolean
-  showInspector: boolean
+  showTelemetry: boolean
+  design: SolvePreviewEnvelope['result']['design'] | null
+  spatial: SolvePreviewEnvelope['result']['spatial'] | null
+  isUnpricedTender: boolean
+  blockers: number
+  warnings: number
+  infos: number
+  showDemoStrip: boolean
   onSelectStage: (stage: WorkflowStage) => void
-  onUndo: () => void
-  onRedo: () => void
-  onPrimaryAction: () => void
-  onDownloadZip: () => void
-  onToggleInspector: () => void
-  onOpenHowToUse: () => void
+  onNavigate: (tab: WorkbenchTabId) => void
+  onTriggerFilePicker: () => void
+  onDismissDemoBanner: () => void
 }
 
+/**
+ * Slim 26px full-width top bar uniting workflow stage quick-jumps,
+ * live electrical telemetry KPIs, and inline dismissible demo notice
+ * so the main drawing viewport remains completely free of stacked banners.
+ */
 export function Header({
   uiLang,
   dict,
   activeStage,
-  hasUploadedFile = false,
-  hasSolvedUpload = false,
-  canUndo,
-  canRedo,
-  primaryButtonText,
-  primaryDisabled,
-  pendingCount,
-  isDownloading,
-  downloadDisabled,
-  showInspector,
+  showTelemetry,
+  design,
+  spatial,
+  isUnpricedTender,
+  blockers,
+  warnings,
+  infos,
+  showDemoStrip,
   onSelectStage,
-  onUndo,
-  onRedo,
-  onPrimaryAction,
-  onDownloadZip,
-  onToggleInspector,
-  onOpenHowToUse,
+  onNavigate,
+  onTriggerFilePicker,
+  onDismissDemoBanner,
 }: HeaderProps) {
   const isEl = uiLang === 'el'
-  const needsFirstSolve = hasUploadedFile && !hasSolvedUpload && !primaryDisabled
+  const gateTone = blockers > 0 ? 'tone-err' : warnings > 0 ? 'tone-warn' : 'tone-ok'
 
   const stageSteps: Array<{
     num: WorkflowStage
-    icon: ReactNode
-    label: string
+    shortLabel: string
     tipTitle: string
     tipDesc: string
   }> = [
     {
       num: 1,
-      icon: <IconFolderPlan size={14} />,
-      label: dict.stage1,
+      shortLabel: isEl ? '1. Έργο' : '1. Setup',
       tipTitle: isEl ? 'Έργο, Παροχή & Συστήματα' : 'Project Setup & Specs',
       tipDesc: isEl
         ? 'Εισαγωγή σχεδίων (.dwg/.dxf/.ifc/.pdf), παροχή ΑΗΚ, γείωση, HVAC, Φ/Β & EV.'
@@ -82,8 +65,7 @@ export function Header({
     },
     {
       num: 2,
-      icon: <IconFloorplan size={14} />,
-      label: dict.stage2,
+      shortLabel: isEl ? '2. Κάτοψη' : '2. CAD',
       tipTitle: isEl ? 'Διαδραστική Κάτοψη CAD' : 'Floorplan CAD Studio',
       tipDesc: isEl
         ? 'Προβολή E-100..E-106, τοποθέτηση συμβόλων IEC, μετακίνηση συσκευών & μετρήσεις.'
@@ -91,8 +73,7 @@ export function Header({
     },
     {
       num: 3,
-      icon: <IconSld size={14} />,
-      label: dict.stage3,
+      shortLabel: isEl ? '3. Πίνακες' : '3. Calcs',
       tipTitle: isEl ? 'Υπολογισμοί & Πίνακες' : 'Calculations & Boards',
       tipDesc: isEl
         ? 'Κυκλώματα BS 7671, μονογραμμικό E-201, όψεις DIN E-204 & έλεγχος ΕΤΕΚ.'
@@ -100,8 +81,7 @@ export function Header({
     },
     {
       num: 4,
-      icon: <IconBoq size={14} />,
-      label: dict.stage4,
+      shortLabel: isEl ? '4. BOQ' : '4. Export',
       tipTitle: isEl ? 'Προμέτρηση & Υποβολή' : 'BOQ & EAC Submission',
       tipDesc: isEl
         ? 'Προμέτρηση BOQ (EUR), έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1 και εξαγωγή πακέτου ZIP.'
@@ -110,181 +90,179 @@ export function Header({
   ]
 
   return (
-    <header className="wb-header cad-ribbon" aria-label={isEl ? 'Κορδέλα Εργαλείων' : 'Engineering Ribbon'}>
-      <div className="wb-hdr-left">
-        <div className="ribbon-panel">
-          <nav className="wb-stepper" aria-label={isEl ? 'Ροή Μελέτης' : 'Workflow Ribbon'}>
-            {stageSteps.map((st) => (
-              <RichTooltip key={st.num} title={st.tipTitle} description={st.tipDesc} side="bottom">
-                <button
-                  id={`stageBtn_${st.num}`}
-                  type="button"
-                  className={`step-pill ${activeStage === st.num ? 'active' : ''}`}
-                  aria-current={activeStage === st.num ? 'page' : undefined}
-                  onClick={() => onSelectStage(st.num)}
-                >
-                  <span className="ribbon-btn-ico">{st.icon}</span>
-                  <span>{st.label}</span>
-                </button>
-              </RichTooltip>
-            ))}
-          </nav>
-          <span className="ribbon-panel-lbl">{isEl ? 'Ροή Μελέτης' : 'Workflow'}</span>
-        </div>
-      </div>
-
-      <div className="wb-hdr-right">
-        <div className="ribbon-panel">
-          <div className="hdr-undo-group" role="group" aria-label={isEl ? 'Ιστορικό' : 'History'}>
-            <RichTooltip
-              title={dict.undoBtn}
-              badge="Ctrl+Z"
-              description={
-                isEl ? 'Αναίρεση τελευταίας αλλαγής CAD ή κυκλώματος.' : 'Revert the last CAD or circuit edit.'
-              }
-              side="bottom"
+    <header className="wb-telemetry-bar" aria-label={isEl ? 'Ροή & Τηλεμετρία Μελέτης' : 'Workflow & Telemetry Bar'}>
+      {/* Compact 4-stage quick jump */}
+      <nav className="wb-stage-rail" aria-label={isEl ? 'Ροή Μελέτης' : 'Workflow Stages'}>
+        {stageSteps.map((st) => (
+          <RichTooltip key={st.num} title={st.tipTitle} description={st.tipDesc} side="bottom">
+            <button
+              id={`stageBtn_${st.num}`}
+              type="button"
+              className={`stage-chip ${activeStage === st.num ? 'active' : ''}`}
+              aria-current={activeStage === st.num ? 'page' : undefined}
+              onClick={() => onSelectStage(st.num)}
             >
-              <button
-                id="btnUndo"
-                type="button"
-                className="hdr-icon-btn"
-                disabled={!canUndo}
-                aria-label={dict.undoBtn}
-                onClick={onUndo}
-              >
-                <IconUndo size={14} />
-              </button>
-            </RichTooltip>
-            <RichTooltip
-              title={dict.redoBtn}
-              badge="Ctrl+Y"
-              description={
-                isEl ? 'Επανάληψη αναιρεμένης αλλαγής.' : 'Re-apply the last undone edit.'
-              }
-              side="bottom"
+              {st.shortLabel}
+            </button>
+          </RichTooltip>
+        ))}
+      </nav>
+
+      {/* Single-line live engineering KPIs */}
+      {showTelemetry && (
+        <div className="wb-telem-inline" id="telemetryStrip">
+          <RichTooltip
+            title={isEl ? 'Προτεινόμενη Παροχή ΑΗΚ & Φόρτιση' : 'Recommended Cyprus EAC Supply & Utilization'}
+            badge={isEl ? 'ΤΙΜΟΛΟΓΙΟ ΑΗΚ' : 'EAC TARIFF'}
+            description={
+              isEl
+                ? 'Επιλεγμένη βαθμίδα παροχής ΑΗΚ και ποσοστό χρήσης με βάση τη μέγιστη ταυτόχρονη ζήτηση.'
+                : 'Selected Cyprus EAC incoming supply tier and utilization based on diversified peak demand.'
+            }
+            side="bottom"
+          >
+            <span className="telem-chip telem-navy">
+              <span className="telem-k">{isEl ? 'ΠΑΡΟΧΗ' : 'SUPPLY'}</span>
+              <strong className="mono" id="kpiSupply">
+                {design
+                  ? `${design.eac_compliance.recommended_supply_tier}${
+                      design.eac_compliance.supply_tier_utilization_pct !== undefined
+                        ? ` (${design.eac_compliance.supply_tier_utilization_pct.toFixed(1)}%)`
+                        : ''
+                    }`
+                  : '—'}
+              </strong>
+            </span>
+          </RichTooltip>
+
+          <RichTooltip
+            title={isEl ? 'Ταυτόχρονη / Εγκατεστημένη Ισχύς' : 'Diversified vs Connected Total Load'}
+            badge="BS 7671 OSG"
+            description={
+              isEl
+                ? 'Μέγιστη αναμενόμενη ισχύς με συντελεστές ετεροχρονισμού vs άθροισμα κυκλωμάτων.'
+                : 'Diversified maximum demand after BS 7671 diversity factors vs sum of connected loads.'
+            }
+            side="bottom"
+          >
+            <span className="telem-chip">
+              <span className="telem-k">{isEl ? 'ΦΟΡΤΙΟ' : 'LOAD'}</span>
+              <strong className="mono" id="kpiLoad">
+                {design
+                  ? `${design.eac_compliance.total_diversified_kva.toFixed(1)}/${design.eac_compliance.total_connected_kva.toFixed(1)} kVA`
+                  : '—'}
+              </strong>
+            </span>
+          </RichTooltip>
+
+          <RichTooltip
+            title={isEl ? 'Ασυμμετρία Φάσεων & Μήκος Σωληνώσεων' : '3-Phase Imbalance & Routed Cable Length'}
+            badge={isEl ? '≤ 10%' : '≤ 10% TARGET'}
+            description={
+              isEl
+                ? 'Ασυμμετρία μεταξύ L1/L2/L3 (στόχος ΑΗΚ ≤ 10%) και συνολικό μήκος καλωδίων/σωληνώσεων.'
+                : 'Max phase current spread across L1/L2/L3 (target ≤ 10%) and total routed conduit length.'
+            }
+            side="bottom"
+          >
+            <span className="telem-chip">
+              <span className="telem-k">{isEl ? 'ΙΣΟΡΡ.' : 'BAL'}</span>
+              <strong className="mono" id="kpiBalance">
+                {design && spatial
+                  ? `${(design.phase_balance?.imbalance_pct ?? 0).toFixed(2)}% · ${spatial.total_conduit_m.toFixed(0)} m`
+                  : '—'}
+              </strong>
+            </span>
+          </RichTooltip>
+
+          <RichTooltip
+            title={isEl ? 'Προμέτρηση BOQ (Κλικ για Άνοιγμα)' : 'Estimated Cyprus BOQ Total (Click to Open)'}
+            badge={isEl ? 'EUR + ΦΠΑ' : 'EUR + VAT'}
+            description={
+              isEl
+                ? 'Ενδεικτικό κόστος υλικών & εργασίας σε EUR. Κάντε κλικ για την αναλυτική προμέτρηση.'
+                : 'Estimated Cyprus supply & installation cost in EUR. Click to open the BOQ schedule.'
+            }
+            side="bottom"
+          >
+            <button type="button" className="telem-chip telem-chip-btn" onClick={() => onNavigate('boq')}>
+              <span className="telem-k">BOQ</span>
+              <strong className="mono" id="kpiBoq">
+                {design?.boq
+                  ? isUnpricedTender
+                    ? dict.unpricedTender
+                    : `€${design.boq.grand_total_eur.toLocaleString('en-US', {
+                        minimumFractionDigits: 0,
+                        maximumFractionDigits: 0,
+                      })}`
+                  : '—'}
+              </strong>
+            </button>
+          </RichTooltip>
+
+          <RichTooltip
+            title={isEl ? 'Πύλη Συμμόρφωσης ΕΤΕΚ' : 'ETEK Regulatory Compliance Gate'}
+            badge={isEl ? 'Κ / Π / Πλ' : 'B / W / I'}
+            description={
+              isEl
+                ? 'Κ = Κρίσιμα, Π = Προειδοποιήσεις, Πλ = Πληροφοριακές σημειώσεις BS 7671 / ΑΗΚ.'
+                : 'B = Blockers, W = Warnings, I = Informative BS 7671 / EAC notes.'
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              className={`telem-chip telem-chip-btn ${gateTone}`}
+              onClick={() => onNavigate('flags')}
             >
-              <button
-                id="btnRedo"
-                type="button"
-                className="hdr-icon-btn"
-                disabled={!canRedo}
-                aria-label={dict.redoBtn}
-                onClick={onRedo}
-              >
-                <IconRedo size={14} />
-              </button>
-            </RichTooltip>
-          </div>
-          <span className="ribbon-panel-lbl">{isEl ? 'Ιστορικό' : 'History'}</span>
-        </div>
-
-        <span className="ribbon-divider" aria-hidden="true" />
-
-        <div className="ribbon-panel">
-          <div className="ribbon-panel-row">
-            <RichTooltip
-              title={
-                needsFirstSolve
+              <span className="telem-k">ETEK</span>
+              <strong className="mono" id="kpiGate">
+                {design
                   ? isEl
-                    ? 'Δημιουργία Ηλεκτρολογικών Σχεδίων'
-                    : 'Generate Electrical Plans'
-                  : isEl
-                    ? 'Επανυπολογισμός Μελέτης'
-                    : 'Recalculate Design'
-              }
-              badge="BS 7671"
-              description={
-                isEl
-                  ? 'Εφαρμόζει όλες τις ρυθμίσεις και ενημερώνει σχέδια, καλώδια & BOQ.'
-                  : 'Runs the deterministic BS 7671 solver and refreshes all sheets, sizing & BOQ.'
-              }
-              side="bottom"
-            >
-              <button
-                id="btnRunSolve"
-                type="button"
-                className={`hdr-cta-primary ${pendingCount > 0 || needsFirstSolve ? 'has-pending' : ''}`}
-                disabled={primaryDisabled}
-                onClick={onPrimaryAction}
-              >
-                <IconRecalc size={13} />
-                <span>{primaryButtonText}</span>
-              </button>
-            </RichTooltip>
-
-            <RichTooltip
-              title={isEl ? 'Εξαγωγή Πακέτου Υποβολής (.ZIP)' : 'Export Submission Pack (.ZIP)'}
-              badge="PDF · DXF · XLSX"
-              description={
-                isEl
-                  ? 'Κατεβάζει όλα τα σχέδια A3 PDF, .dxf, Excel BOQ & έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1.'
-                  : 'Downloads all A3 PDFs, editable .dxf, Excel BOQ & EAC Form HMY 58.18-1.'
-              }
-              side="bottom"
-            >
-              <button
-                id="btnDownloadZip"
-                type="button"
-                className="hdr-link"
-                disabled={downloadDisabled}
-                onClick={onDownloadZip}
-              >
-                <IconExportZip size={13} />
-                <span>{isDownloading ? dict.downloadingZipBtn : dict.downloadZipBtn}</span>
-              </button>
-            </RichTooltip>
-          </div>
-          <span className="ribbon-panel-lbl">{isEl ? 'Επίλυση & Εξαγωγή' : 'Solve & Output'}</span>
+                    ? `${blockers}Κ·${warnings}Π·${infos}Πλ`
+                    : `${blockers}B·${warnings}W·${infos}I`
+                  : '—'}
+              </strong>
+            </button>
+          </RichTooltip>
         </div>
+      )}
 
-        <span className="ribbon-divider" aria-hidden="true" />
-
-        <div className="ribbon-panel">
-          <div className="ribbon-panel-row">
-            <RichTooltip
-              title={isEl ? 'Πάνελ Ιδιοτήτων' : 'Properties Inspector'}
-              description={
-                isEl
-                  ? 'Εμφάνιση ή απόκρυψη ιδιοτήτων χώρου, συσκευής & κυκλώματος.'
-                  : 'Show or hide the right-hand contextual Properties panel.'
-              }
-              side="bottom"
-            >
-              <button
-                id="btnToggleInspector"
-                type="button"
-                className={`hdr-link ${showInspector ? 'is-on' : ''}`}
-                aria-pressed={showInspector}
-                onClick={onToggleInspector}
-              >
-                <IconInspector size={13} />
-                <span>{dict.toggleInspector}</span>
-              </button>
-            </RichTooltip>
-
-            <RichTooltip
-              title={isEl ? 'Γρήγορος Οδηγός & Συντομεύσεις' : 'Quick Start & Shortcuts'}
-              description={
-                isEl
-                  ? 'Σύνοψη 4 βημάτων και συντομεύσεις CAD (V, H, A, M, R, Space).'
-                  : '4-step workflow overview and CAD shortcuts (V, H, A, M, R, Space).'
-              }
-              side="bottom"
-            >
-              <button
-                id="btnHowToUse"
-                type="button"
-                className="hdr-link"
-                onClick={onOpenHowToUse}
-              >
-                <IconHelpCircle size={13} />
-                <span>{dict.howToUseBtn}</span>
-              </button>
-            </RichTooltip>
-          </div>
-          <span className="ribbon-panel-lbl">{isEl ? 'Παράθυρα' : 'Panels'}</span>
+      {/* Compact inline Demo badge (zero wasted banner inside the drawing screen) */}
+      {showDemoStrip && design && (
+        <div className="wb-demo-inline" id="demoStrip">
+          <span className="demo-dot" />
+          <span
+            className="wb-demo-name"
+            title={`${dict.demoStripPrefix} ${formatProjectTitle(design.building.project_name, isEl)}`}
+          >
+            {isEl ? 'Δείγμα' : 'Demo'}
+          </span>
+          <button
+            type="button"
+            className="wb-demo-upload-btn"
+            onClick={onTriggerFilePicker}
+          >
+            <IconUpload size={11} />
+            <span>{isEl ? 'Ανέβασμα Κάτοψης' : 'Upload Plan'}</span>
+          </button>
+          <button
+            type="button"
+            className="wb-demo-link-btn"
+            onClick={() => onNavigate('setup')}
+          >
+            {isEl ? 'Δείγματα' : 'Demos'}
+          </button>
+          <button
+            type="button"
+            className="demo-dismiss-btn"
+            aria-label={isEl ? 'Απόκρυψη ειδοποίησης δείγματος' : 'Dismiss demo notice'}
+            onClick={onDismissDemoBanner}
+          >
+            ✕
+          </button>
         </div>
-      </div>
+      )}
     </header>
   )
 }

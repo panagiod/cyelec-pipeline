@@ -25,13 +25,14 @@ import {
   IconOrthoAngle,
   IconSnapMagnet,
 } from './components/CadIcons'
+import { CadContextOptionsBar } from './components/CadDraftingBars'
 import { FullscreenSvgModal } from './components/FullscreenSvgModal'
 import { Header, type WorkflowStage } from './components/Header'
 import { HowItWorksModal } from './components/HowItWorksModal'
 import { PropertyInspector } from './components/PropertyInspector'
 import { ResultsWorkspace } from './components/ResultsWorkspace'
 import type { ClearanceCircle } from './components/SvgSheetViewer'
-import { TopMenuBar } from './components/TopMenuBar'
+import { TopMenuBar, type RibbonTabKey } from './components/TopMenuBar'
 import { getDict } from './i18n'
 import {
   formatAnchorShort,
@@ -223,6 +224,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [activeFloor, setActiveFloor] = useState<string>('ALL')
   const [navCollapsed, setNavCollapsed] = useState<boolean>(false)
+  const [ribbonTab, setRibbonTab] = useState<RibbonTabKey>('tools')
+  const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false)
+  const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState<boolean>(false)
   const [cadDrawer, setCadDrawer] = useState<CadDrawerMode>('none')
   const [showInspector, setShowInspector] = useState<boolean>(false)
   const [selection, setSelection] = useState<CadSelection>({ kind: 'none' })
@@ -416,6 +421,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         setAppliedOverridesKey(activeCadKey)
         if (opts?.navigateToDrawingsOnSuccess) {
           setActiveTab('drawings')
+          setRibbonTab('tools')
         }
         const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
         setStatus({
@@ -1823,20 +1829,34 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     })
   }
 
+  const syncRibbonForTab = (tab: WorkbenchTabId) => {
+    if (tab === 'drawings') setRibbonTab('tools')
+    else if (tab === 'site') setRibbonTab('drawings')
+    else if (tab === 'setup' || tab === 'supply' || tab === 'systems') setRibbonTab('design')
+    else if (tab === 'workspace') setRibbonTab('file')
+    else if (tab === 'knowledge' || tab === 'guide') setRibbonTab('help')
+    else setRibbonTab('verify')
+  }
+
   const handleSelectStage = (st: WorkflowStage) => {
     if (st === 1) {
       setActiveTab('setup')
+      setRibbonTab('design')
     } else if (st === 2) {
       setActiveTab('drawings')
+      setRibbonTab('tools')
     } else if (st === 3) {
       setActiveTab('circuits')
+      setRibbonTab('verify')
     } else {
       setActiveTab('boq')
+      setRibbonTab('verify')
     }
   }
 
   const handleNavigate = (tab: WorkbenchTabId, drawer?: CadDrawerMode) => {
     setActiveTab(tab)
+    syncRibbonForTab(tab)
     if (tab === 'drawings' && drawer !== undefined) {
       setCadDrawer(drawer)
     }
@@ -1851,6 +1871,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setStage({ kind: 'benchmark', template: id })
     clearOverrides()
     setActiveTab('drawings')
+    setRibbonTab('tools')
     void runSolveForTarget(
       { kind: 'benchmark', template: id },
       form,
@@ -2030,8 +2051,82 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             ? 0
             : 4
 
+  const spatial = result?.result.spatial ?? null
+  const infos = design?.review_flags.filter((f) => f.severity === 'info').length ?? 0
+  const isUnpricedTender =
+    Boolean(design?.boq) &&
+    (Boolean(design?.boq?.is_tender_blank_rates || design?.boq?.tender_blank_rates) ||
+      (form.tenderBlankRates && (design?.boq?.grand_total_eur ?? 0) === 0))
+  const showDemoStrip =
+    stage.kind === 'benchmark' &&
+    !demoBannerDismissed &&
+    activeTab !== 'setup' &&
+    activeTab !== 'supply' &&
+    activeTab !== 'systems' &&
+    Boolean(design)
+  const anchorLabelMap: Record<AnchorTarget, string> = {
+    db: dict.anchorDb,
+    meter: dict.anchorMeter,
+    earth: dict.anchorEarth,
+    telecom: dict.anchorTelecom,
+  }
+  const hasDeviceSelection = selectedDeviceIds.length > 0 || selection.kind === 'device'
+  const selectedDeviceAngleDeg = (() => {
+    if (selection.kind !== 'device') return null
+    const did = selection.deviceId
+    const ovr = cad.overrides.deviceRotationOverridesDeg[did]
+    if (ovr !== undefined) return ovr
+    const cust = cad.overrides.customDevices.find((d) => d.device_id === did)
+    if (cust?.wall_angle_deg !== undefined) return cust.wall_angle_deg
+    const pl = spatial?.devices.find((d) => d.device_id === did)
+    return pl?.wall_angle_deg ?? 0
+  })()
+  const selectedDeviceAngleManual = (() => {
+    if (selection.kind !== 'device') return false
+    const did = selection.deviceId
+    if (cad.overrides.deviceRotationOverridesDeg[did] !== undefined) return true
+    const cust = cad.overrides.customDevices.find((d) => d.device_id === did)
+    if (cust?.wall_angle_deg !== undefined) return true
+    const pl = spatial?.devices.find((d) => d.device_id === did)
+    return Boolean(pl?.rotation_is_manual)
+  })()
+  const handleRibbonRotate = (deltaDeg: number) => {
+    const ids =
+      selectedDeviceIds.length > 0
+        ? selectedDeviceIds
+        : selection.kind === 'device'
+          ? [selection.deviceId]
+          : []
+    if (ids.length > 0) {
+      handleRotateDevices(ids, deltaDeg)
+      return
+    }
+    const base = placeAngleDeg ?? 0
+    const next = (((base + deltaDeg) % 360) + 360) % 360
+    setPlaceAngleDeg(next >= 360 ? 0 : next)
+  }
+  const handleRibbonAutoOrient = () => {
+    const ids =
+      selectedDeviceIds.length > 0
+        ? selectedDeviceIds
+        : selection.kind === 'device'
+          ? [selection.deviceId]
+          : []
+    if (ids.length > 0) {
+      handleAutoOrientDevices(ids)
+    } else {
+      setPlaceAngleDeg(null)
+    }
+  }
+  const openBlueprintReviewFromTop = () => {
+    if (stage.kind === 'traced_cad_ready' && stage.savedReview) {
+      setStage({ kind: 'pdf_scanned_review', ...stage.savedReview })
+      setBlueprintModalOpen(true)
+    }
+  }
+
   return (
-    <div className="wb-app-frame">
+    <div className={`wb-app-frame ${ribbonCollapsed ? 'is-ribbon-min' : ''}`}>
       {/* Globally accessible hidden file input for File Menu, Dropzone & Automated Tests */}
       <input
         ref={globalFileInputRef}
@@ -2047,18 +2142,39 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }}
       />
 
-      {/* Row 1: True Desktop-CAD Top Menu Bar */}
+      {/* Row 1 & 2: Unified AutoCAD / Revit Tabbed Top Ribbon (Zero Dropdowns) */}
       <TopMenuBar
         config={config}
         dict={dict}
         session={session}
         activeProjectLabel={activeProjectLabel}
         hasUploadedFile={hasUploadedFile}
+        hasSolvedUpload={hasSolvedUpload}
         canUndo={cad.canUndo}
         canRedo={cad.canRedo}
         pendingCount={unappliedPendingCount}
         isDownloading={isDownloading}
         downloadDisabled={downloadDisabled}
+        primaryButtonText={primaryButtonText}
+        primaryDisabled={primaryAction.disabled}
+        showInspector={showInspector}
+        activeRibbonTab={ribbonTab}
+        onRibbonTabChange={setRibbonTab}
+        ribbonCollapsed={ribbonCollapsed}
+        onToggleRibbonCollapsed={() => setRibbonCollapsed((v) => !v)}
+        activeTab={activeTab}
+        planSheet={planSheet}
+        cadDrawer={cadDrawer}
+        splitPlanSld={splitPlanSld}
+        activeTool={activeTool}
+        relocateMode={relocateMode}
+        anchorTarget={anchorTarget}
+        anchorLabelMap={anchorLabelMap}
+        showBlueprintRoomsBtn={stage.kind === 'traced_cad_ready' && Boolean(stage.savedReview)}
+        hasDeviceSelection={hasDeviceSelection}
+        placeAngleDeg={placeAngleDeg}
+        selectedDeviceAngleDeg={selectedDeviceAngleDeg}
+        selectedDeviceAngleManual={selectedDeviceAngleManual}
         draftingAids={draftingAids}
         onToggleDraftingAid={handleToggleDraftingAid}
         autoSyncEnabled={autoSyncEnabled}
@@ -2077,13 +2193,23 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }}
         onSelectTool={(tool) => {
           setActiveTab('drawings')
+          setRibbonTab('tools')
           setRelocateMode(false)
-          if (tool === 'copy' && selection.kind === 'device') {
+          if (tool === 'copy' && selection.kind === 'device' && !copySourceDeviceId) {
             setCopySourceDeviceId(selection.deviceId)
           }
           setActiveTool(tool)
         }}
         onStartRelocate={handleStartRelocate}
+        onAnchorTargetChange={setAnchorTarget}
+        onToggleRelocateMode={(next) =>
+          setRelocateMode((cur) => (typeof next === 'boolean' ? next : !cur))
+        }
+        onOpenBlueprintReview={openBlueprintReviewFromTop}
+        onToggleSplitPlanSld={() => setSplitPlanSld((v) => !v)}
+        onRotateAction={handleRibbonRotate}
+        onAutoOrientAction={handleRibbonAutoOrient}
+        onToggleInspector={() => setShowInspector((v) => !v)}
         onUndo={cad.undo}
         onRedo={cad.redo}
         onRecalculate={() => void handlePrimaryCtaClick()}
@@ -2097,29 +2223,115 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }}
       />
 
-      {/* Row 2: Slim 4-Step Flow Breadcrumb & Primary Action Ribbon */}
+      {/* Row 3: Slim 26px Full-Width Workflow, Live Engineering Telemetry & Inline Demo Bar */}
       <Header
         uiLang={config.uiLang}
         dict={dict}
         activeStage={activeStage}
-        hasUploadedFile={hasUploadedFile}
-        hasSolvedUpload={hasSolvedUpload}
-        canUndo={cad.canUndo}
-        canRedo={cad.canRedo}
-        primaryButtonText={primaryButtonText}
-        primaryDisabled={primaryAction.disabled}
-        pendingCount={unappliedPendingCount}
-        isDownloading={isDownloading}
-        downloadDisabled={downloadDisabled}
-        showInspector={showInspector}
+        showTelemetry={stage.kind === 'benchmark' || Boolean(design)}
+        design={design ?? null}
+        spatial={spatial}
+        isUnpricedTender={isUnpricedTender}
+        blockers={blockers}
+        warnings={warnings}
+        infos={infos}
+        showDemoStrip={showDemoStrip}
         onSelectStage={handleSelectStage}
-        onUndo={cad.undo}
-        onRedo={cad.redo}
-        onPrimaryAction={() => void handlePrimaryCtaClick()}
-        onDownloadZip={() => void handleDownloadZip()}
-        onToggleInspector={() => setShowInspector((v) => !v)}
-        onOpenHowToUse={() => setHowToUseOpen(true)}
+        onNavigate={handleNavigate}
+        onTriggerFilePicker={handleTriggerFilePicker}
+        onDismissDemoBanner={() => setDemoBannerDismissed(true)}
       />
+
+      {/* Optional Revit-Style Contextual Tool Options Bar docked flush on the top bar */}
+      {activeTab === 'drawings' && Boolean(result) && (
+        <div className="wb-top-options-host">
+          <CadContextOptionsBar
+            isEl={isEl}
+            activeTool={activeTool}
+            placeDeviceType={placeDeviceType}
+            placeCircuitId={placeCircuitId}
+            placeHeightMm={placeHeightMm}
+            copySourceDeviceId={copySourceDeviceId}
+            arrayMode={arrayMode}
+            arrayCount={arrayCount}
+            arrayCols={arrayCols}
+            arrayRows={arrayRows}
+            brushCircuitId={brushCircuitId}
+            switchGroupTag={switchGroupTag}
+            measureMode={measureMode}
+            clearanceRadiusMm={clearanceRadiusMm}
+            clearanceCount={clearanceCircles.length}
+            selectedDeviceIds={selectedDeviceIds}
+            singleSelectedDeviceId={selection.kind === 'device' ? selection.deviceId : null}
+            circuits={design?.circuits ?? []}
+            placeAngleDeg={placeAngleDeg}
+            onPlaceAngleChange={setPlaceAngleDeg}
+            selectedDeviceAngleDeg={selectedDeviceAngleDeg}
+            selectedDeviceAngleManual={selectedDeviceAngleManual}
+            onRotateSelected={(deltaDeg) => {
+              const ids =
+                selectedDeviceIds.length > 0
+                  ? selectedDeviceIds
+                  : selection.kind === 'device'
+                    ? [selection.deviceId]
+                    : []
+              if (ids.length > 0) handleRotateDevices(ids, deltaDeg)
+            }}
+            onAutoOrientSelected={() => {
+              const ids =
+                selectedDeviceIds.length > 0
+                  ? selectedDeviceIds
+                  : selection.kind === 'device'
+                    ? [selection.deviceId]
+                    : []
+              if (ids.length > 0) handleAutoOrientDevices(ids)
+            }}
+            onSetSelectedAngle={(angleDeg) => {
+              if (selection.kind === 'device') {
+                handleSetDeviceRotation(selection.deviceId, angleDeg)
+              }
+            }}
+            onPlaceCircuitChange={setPlaceCircuitId}
+            onPlaceHeightChange={setPlaceHeightMm}
+            onArrayModeChange={setArrayMode}
+            onArrayCountChange={setArrayCount}
+            onArrayColsChange={setArrayCols}
+            onArrayRowsChange={setArrayRows}
+            onBrushCircuitChange={setBrushCircuitId}
+            onSwitchGroupChange={setSwitchGroupTag}
+            onMeasureModeChange={setMeasureMode}
+            onClearanceRadiusChange={setClearanceRadiusMm}
+            onClearClearanceCircles={() => setClearanceCircles([])}
+            onClearCopySource={() => setCopySourceDeviceId(null)}
+            onNudgeSelected={handleNudgeSelected}
+            onAlignSelected={handleAlignSelected}
+            onBatchAssignCircuit={(cid) => {
+              if (selectedDeviceIds.length === 0) return
+              cad.reassignDevicesCircuitBatch(selectedDeviceIds, cid)
+              setStatus({
+                msg: isEl
+                  ? `Εκχωρήθηκαν ${selectedDeviceIds.length} συσκευές στο κύκλωμα ${cid}.`
+                  : `Assigned ${selectedDeviceIds.length} devices → circuit ${cid}.`,
+                tone: 'ok',
+              })
+            }}
+            onBatchDeleteSelected={() => {
+              if (selectedDeviceIds.length === 0) return
+              cad.deleteDevicesBatch(selectedDeviceIds)
+              setStatus({
+                msg: isEl
+                  ? `Διαγράφηκαν ${selectedDeviceIds.length} συσκευές.`
+                  : `Removed ${selectedDeviceIds.length} selected devices.`,
+                tone: 'ok',
+              })
+              setSelectedDeviceIds([])
+              setSelection({ kind: 'none' })
+            }}
+            onStartMoveSelected={() => setActiveTool('move')}
+            onClearMultiSelect={() => setSelectedDeviceIds([])}
+          />
+        </div>
+      )}
 
       {/* Main 3-Column Studio Shell: Grouped Navigation Menu + Spacious Active Page + Right Inspector */}
       <div className={shellGridClass}>
@@ -2156,8 +2368,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           activeStage={activeStage}
           activeTab={activeTab}
           cadDrawer={cadDrawer}
+          splitPlanSld={splitPlanSld}
+          onToggleSplitPlanSld={() => setSplitPlanSld((v) => !v)}
           kbQuery={kbQuery}
-          onActiveTabChange={setActiveTab}
+          onActiveTabChange={(tab) => {
+            setActiveTab(tab)
+            syncRibbonForTab(tab)
+          }}
           onCadDrawerChange={setCadDrawer}
           planSheet={planSheet}
           onPlanSheetChange={handlePlanSheetChange}

@@ -57,47 +57,49 @@ function renderBar() {
   )
 }
 
-describe('TopMenuBar hover-then-click dropdown behavior', () => {
-  it('keeps an adjacent menu open when clicked right after hover-switching, then closes on second click', () => {
+describe('TopMenuBar AutoCAD/Revit tabbed top ribbon (zero dropdowns)', () => {
+  it('opens CAD Tools by default as vertical icon-over-label tiles, switches tabs with zero dropdown overlays, and supports minimize/expand', () => {
     renderBar()
     const fileBtn = document.getElementById('topMenu_file') as HTMLButtonElement
     const drawingsBtn = document.getElementById('topMenu_drawings') as HTMLButtonElement
+    const toolsBtn = document.getElementById('topMenu_tools') as HTMLButtonElement
+    const collapseBtn = document.getElementById('btnToggleRibbon') as HTMLButtonElement
     expect(fileBtn).not.toBeNull()
     expect(drawingsBtn).not.toBeNull()
+    expect(toolsBtn.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelectorAll('.menu-dropdown').length).toBe(0)
+    expect(document.getElementById('cadToolStrip')).not.toBeNull()
+    expect(document.querySelectorAll('#cadRibbonDeck .rb-tile').length).toBeGreaterThanOrEqual(12)
 
-    // Click File -> opens
+    // Switch to File ribbon tab -> displays vertical tiles in top deck with NO dropdown popup
     fireEvent.click(fileBtn)
-    expect(fileBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(fileBtn.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelectorAll('.menu-dropdown').length).toBe(0)
+    expect(document.getElementById('menuUploadPlan')).not.toBeNull()
 
-    // Click File again immediately -> closes (was click-opened, not hover-opened)
-    fireEvent.click(fileBtn)
-    expect(fileBtn.getAttribute('aria-expanded')).toBe('false')
-
-    // Re-open File, hover onto Drawings, then click Drawings immediately (desktop user / Playwright sequence)
-    fireEvent.click(fileBtn)
-    expect(fileBtn.getAttribute('aria-expanded')).toBe('true')
-    fireEvent.mouseEnter(drawingsBtn)
-    expect(drawingsBtn.getAttribute('aria-expanded')).toBe('true')
-
+    // Switch to Drawings ribbon tab -> shows sectioned panels & crisp vector icons across the top
     fireEvent.click(drawingsBtn)
-    expect(drawingsBtn.getAttribute('aria-expanded')).toBe('true')
-    const menuItems = document.querySelectorAll('.menu-dropdown .menu-item-btn')
-    expect(menuItems.length).toBeGreaterThanOrEqual(4)
+    expect(drawingsBtn.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelectorAll('.menu-dropdown').length).toBe(0)
+    expect(document.querySelectorAll('#cadRibbonDeck .rb-panel-cap').length).toBeGreaterThanOrEqual(2)
+    expect(document.querySelectorAll('#cadRibbonDeck .rb-tile-ico svg').length).toBeGreaterThanOrEqual(12)
 
-    // Subsequent click on Drawings closes it
+    // Minimize & re-expand ribbon deck
+    fireEvent.click(collapseBtn)
+    expect(document.getElementById('cadRibbonDeck')).toBeNull()
     fireEvent.click(drawingsBtn)
-    expect(drawingsBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(document.getElementById('cadRibbonDeck')).not.toBeNull()
   })
 
-  it('closes an open menu on Escape and renders sectioned vector icon tiles', () => {
+  it('returns to CAD Tools ribbon tab on Escape when browsing another tab', () => {
     renderBar()
     const drawingsBtn = document.getElementById('topMenu_drawings') as HTMLButtonElement
+    const toolsBtn = document.getElementById('topMenu_tools') as HTMLButtonElement
     fireEvent.click(drawingsBtn)
-    expect(drawingsBtn.getAttribute('aria-expanded')).toBe('true')
-    expect(document.querySelectorAll('.menu-dropdown .menu-section-lbl').length).toBeGreaterThanOrEqual(2)
-    expect(document.querySelectorAll('.menu-dropdown .menu-item-ico svg').length).toBeGreaterThanOrEqual(10)
+    expect(drawingsBtn.getAttribute('aria-selected')).toBe('true')
     fireEvent.keyDown(window, { key: 'Escape' })
-    expect(drawingsBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(toolsBtn.getAttribute('aria-selected')).toBe('true')
+    expect(document.getElementById('cadToolStrip')).not.toBeNull()
   })
 })
 

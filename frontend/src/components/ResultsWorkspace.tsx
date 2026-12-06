@@ -2,19 +2,12 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import { sanitizeHtmlMarkup } from '../utils/sanitize'
-import {
-  IconLayers,
-  IconModelTree,
-  IconPrinter,
-  IconSplitView,
-  IconUpload,
-} from './CadIcons'
+import { IconPrinter } from './CadIcons'
 import {
   formatBoqUnit,
   formatCircuitDescription,
   formatDeviceProtection,
   formatDeviceType,
-  formatProjectTitle,
   formatReviewFlagMessage,
   formatRoomLabel,
   formatSeverity,
@@ -47,7 +40,6 @@ import type {
   WorkbenchTabId,
 } from '../types/cyelec'
 import { CadContextMenu, type CadContextMenuTarget } from './CadContextMenu'
-import { CadContextOptionsBar, CadToolStrip } from './CadDraftingBars'
 import type { WorkflowStage } from './Header'
 import { KnowledgeDrawerPanel } from './KnowledgeDrawerPanel'
 import { LayersPalettePanel } from './LayersPalettePanel'
@@ -77,6 +69,8 @@ interface ResultsWorkspaceProps {
   activeStage: WorkflowStage
   activeTab: WorkbenchTabId
   cadDrawer: CadDrawerMode
+  splitPlanSld?: boolean
+  onToggleSplitPlanSld?: () => void
   kbQuery: string
   onActiveTabChange: (tab: WorkbenchTabId) => void
   onCadDrawerChange: (mode: CadDrawerMode) => void
@@ -230,6 +224,7 @@ export function ResultsWorkspace({
   activeStage,
   activeTab,
   cadDrawer,
+  splitPlanSld = false,
   kbQuery,
   onActiveTabChange,
   onCadDrawerChange,
@@ -273,24 +268,14 @@ export function ResultsWorkspace({
   onPlaceCircuitChange,
   onPlaceHeightChange,
   placeAngleDeg = null,
-  onPlaceAngleChange,
   autoSyncEnabled = true,
   onRotateDevices,
-  onSetDeviceRotation,
   onAutoOrientDevices,
-  onArrayModeChange,
-  onArrayCountChange,
-  onArrayColsChange,
-  onArrayRowsChange,
   onBrushCircuitChange,
-  onSwitchGroupChange,
   onMeasureModeChange,
-  onClearanceRadiusChange,
   onAddClearanceCircle,
   onClearClearanceCircles,
-  onClearCopySource,
   onSetCopySource,
-  onAnchorTargetChange,
   onToggleRelocateMode,
   onCancelCadMode,
   onToggleLayer,
@@ -318,9 +303,6 @@ export function ResultsWorkspace({
   onRestoreDevice,
   onBrushCircuitDevice,
   onLinkSwitchDevice,
-  onNudgeSelected,
-  onAlignSelected,
-  onBatchAssignCircuit,
   onBatchDeleteSelected,
   onRelocateAnchor,
   onCursorMm,
@@ -344,12 +326,10 @@ export function ResultsWorkspace({
   onSearchKnowledge,
   onStatus,
 }: ResultsWorkspaceProps) {
-  const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
   const [ctxMenuTarget, setCtxMenuTarget] = useState<CadContextMenuTarget | null>(null)
   const [selectedSldBoard, setSelectedSldBoard] = useState<string>('ALL')
   const [compareSource, setCompareSource] = useState<boolean>(false)
   const [compareFloorIdx, setCompareFloorIdx] = useState<number>(0)
-  const [demoBannerDismissed, setDemoBannerDismissed] = useState<boolean>(false)
   const [hiResCache, setHiResCache] = useState<{
     file: File | null
     urls: Record<number, string>
@@ -391,7 +371,6 @@ export function ResultsWorkspace({
 
   const blockers = design?.review_flags.filter((f) => f.severity === 'blocker').length ?? 0
   const warnings = design?.review_flags.filter((f) => f.severity === 'warning').length ?? 0
-  const infos = design?.review_flags.filter((f) => f.severity === 'info').length ?? 0
 
   const phaseA = design?.phase_balance?.phase_currents_a ?? { L1: 0, L2: 0, L3: 0 }
   const maxPhaseA = Math.max(phaseA.L1, phaseA.L2, phaseA.L3, 1)
@@ -599,11 +578,6 @@ export function ResultsWorkspace({
 
   const safeGuideHtml = useMemo(() => sanitizeHtmlMarkup(guideTabHtml), [guideTabHtml])
 
-  const isUnpricedTender =
-    Boolean(design?.boq) &&
-    (Boolean(design?.boq?.is_tender_blank_rates || design?.boq?.tender_blank_rates) ||
-      (form.tenderBlankRates && (design?.boq?.grand_total_eur ?? 0) === 0))
-
   const tabIdAttr = (id: WorkbenchTabId): string => {
     switch (id) {
       case 'flags':
@@ -618,8 +592,6 @@ export function ResultsWorkspace({
         return `tabBtn_${id}`
     }
   }
-
-  const gateTone = blockers > 0 ? 'telem-err' : warnings > 0 ? 'telem-warn' : 'telem-ok'
 
   const activeModeBanner = (() => {
     if (relocateMode) {
@@ -845,14 +817,6 @@ export function ResultsWorkspace({
     ],
   ]
 
-  const showDemoStrip =
-    stage.kind === 'benchmark' &&
-    !demoBannerDismissed &&
-    activeTab !== 'setup' &&
-    activeTab !== 'supply' &&
-    activeTab !== 'systems' &&
-    Boolean(design)
-
   const isStage1Page = activeTab === 'setup' || activeTab === 'supply' || activeTab === 'systems'
   const isStage2Page = activeTab === 'drawings' || activeTab === 'site'
   const isStage4Page =
@@ -880,129 +844,7 @@ export function ResultsWorkspace({
         </div>
       )}
 
-      {/* Slim 36px Live Engineering Telemetry Ribbon (hidden while uploaded plan awaits generation) */}
-      {(stage.kind === 'benchmark' || Boolean(design)) && (
-        <div className="telemetry-strip" id="telemetryStrip">
-          <RichTooltip
-            title={isEl ? 'Προτεινόμενη Παροχή ΑΗΚ & Φόρτιση' : 'Recommended Cyprus EAC Supply & Utilization'}
-            badge={isEl ? 'ΤΙΜΟΛΟΓΙΟ ΑΗΚ' : 'EAC TARIFF'}
-            description={
-              isEl
-                ? 'Επιλεγμένη βαθμίδα παροχής ΑΗΚ (π.χ. 3×60A, 3×80A, 3×200A CT) και ποσοστό χρήσης με βάση τη μέγιστη ταυτόχρονη ζήτηση.'
-                : 'Selected Cyprus EAC incoming supply tier (3×40A..3×200A CT) and percentage utilization based on diversified peak demand.'
-            }
-            side="bottom"
-          >
-            <div className="telem-item telem-navy">
-              <span className="telem-lbl">{dict.kpiSupply}</span>
-              <strong className="mono" id="kpiSupply">
-                {design
-                  ? `${design.eac_compliance.recommended_supply_tier}${
-                      design.eac_compliance.supply_tier_utilization_pct !== undefined
-                        ? ` (${design.eac_compliance.supply_tier_utilization_pct.toFixed(1)}%)`
-                        : ''
-                    }`
-                  : '—'}
-              </strong>
-            </div>
-          </RichTooltip>
-
-          <RichTooltip
-            title={isEl ? 'Ταυτόχρονη / Εγκατεστημένη Ισχύς' : 'Diversified vs Connected Total Load'}
-            badge="BS 7671 OSG"
-            description={
-              isEl
-                ? 'Αριστερά: Μέγιστη αναμενόμενη ισχύς με συντελεστές ετεροχρονισμού (kVA). Δεξιά: Άθροισμα ονομαστικής ισχύος όλων των κυκλωμάτων.'
-                : 'Left: Diversified maximum demand after BS 7671 On-Site Guide diversity factors (kVA). Right: Sum of total connected circuit loads.'
-            }
-            side="bottom"
-          >
-            <div className="telem-item">
-              <span className="telem-lbl">{dict.kpiLoad}</span>
-              <strong className="mono" id="kpiLoad">
-                {design
-                  ? `${design.eac_compliance.total_diversified_kva.toFixed(1)} / ${design.eac_compliance.total_connected_kva.toFixed(1)} kVA`
-                  : '—'}
-              </strong>
-            </div>
-          </RichTooltip>
-
-          <RichTooltip
-            title={isEl ? 'Ασυμμετρία Φάσεων & Συνολικό Μήκος Σωληνώσεων' : '3-Phase Imbalance & Routed Cable Length'}
-            badge={isEl ? 'ΣΤΟΧΟΣ ≤ 10%' : '≤ 10% TARGET'}
-            description={
-              isEl
-                ? 'Ποσοστό ασυμμετρίας μεταξύ L1/L2/L3 (στόχος ΑΗΚ ≤ 10%) και συνολικό δρομολογημένο μήκος καλωδίων/σωληνώσεων.'
-                : 'Max phase current spread across L1/L2/L3 (EAC target ≤ 10%) alongside total routed horizontal + vertical conduit length.'
-            }
-            side="bottom"
-          >
-            <div className="telem-item">
-              <span className="telem-lbl">{dict.kpiBalance}</span>
-              <strong className="mono" id="kpiBalance">
-                {design && spatial
-                  ? `${(design.phase_balance?.imbalance_pct ?? 0).toFixed(2)}% · ${spatial.total_conduit_m.toFixed(0)} m`
-                  : '—'}
-              </strong>
-            </div>
-          </RichTooltip>
-
-          <RichTooltip
-            title={isEl ? 'Προμέτρηση BOQ (Κλικ για Άνοιγμα)' : 'Estimated Cyprus BOQ Total (Click to Open)'}
-            badge={isEl ? 'EUR + ΦΠΑ' : 'EUR + VAT'}
-            description={
-              isEl
-                ? 'Συνολικό ενδεικτικό κόστος υλικών & εργασίας σε EUR (ή λειτουργία Κενών Τιμών Προσφοράς). Κάντε κλικ για την αναλυτική προμέτρηση.'
-                : 'Total estimated Cyprus supply & installation cost in EUR (or Unpriced Tender mode). Click to open the 10-section BOQ schedule.'
-            }
-            side="bottom"
-          >
-            <button
-              type="button"
-              className="telem-item telem-btn"
-              onClick={() => onActiveTabChange('boq')}
-            >
-              <span className="telem-lbl">{dict.kpiBoq}</span>
-              <strong className="mono" id="kpiBoq">
-                {design?.boq
-                  ? isUnpricedTender
-                    ? dict.unpricedTender
-                    : `€${design.boq.grand_total_eur.toLocaleString('en-US', {
-                        minimumFractionDigits: 0,
-                        maximumFractionDigits: 0,
-                      })}`
-                  : '—'}
-              </strong>
-            </button>
-          </RichTooltip>
-
-          <RichTooltip
-            title={isEl ? 'Πύλη Συμμόρφωσης ΕΤΕΚ (Κλικ για Λεπτομέρειες)' : 'ETEK Regulatory Compliance Gate (Click to Inspect)'}
-            badge={isEl ? 'Κρ. / Πρ. / Πλ.' : 'B / W / I'}
-            description={
-              isEl
-                ? 'Κ = Κρίσιμα σφάλματα (πρέπει να είναι 0 για υποβολή), Π = Προειδοποιήσεις μηχανικού, Πλ = Ενημερωτικές σημειώσεις BS 7671 / ΑΗΚ.'
-                : 'B = Compliance Blockers (must be 0 for sign-off), W = Engineering Warnings, I = Informative BS 7671 / EAC audit notes.'
-            }
-            side="bottom"
-          >
-            <button
-              type="button"
-              className={`telem-item telem-btn ${gateTone}`}
-              onClick={() => onActiveTabChange('flags')}
-            >
-              <span className="telem-lbl">{dict.kpiGate}</span>
-              <strong className="mono" id="kpiGate">
-                {design
-                  ? isEl
-                    ? `${blockers}Κ · ${warnings}Π · ${infos}Πλ`
-                    : `${blockers}B · ${warnings}W · ${infos}I`
-                  : '—'}
-              </strong>
-            </button>
-          </RichTooltip>
-        </div>
-      )}
+      {/* Live telemetry KPIs & Demo strip live in the slim full-width top bar (Header.tsx) */}
 
       {/* Active Uploaded Project Bar + Guided Next-Step Action (on non-setup pages) */}
       {stage.kind !== 'benchmark' && activeTab !== 'setup' && (
@@ -1073,44 +915,6 @@ export function ResultsWorkspace({
               onClick={onClearFiles}
             >
               {dict.clearFile}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Dismissible 1-Row Demo Notice */}
-      {showDemoStrip && design && (
-        <div className="demo-strip" id="demoStrip">
-          <div className="demo-strip-left">
-            <span className="demo-dot" />
-            <span>
-              {dict.demoStripPrefix}{' '}
-              <strong>{formatProjectTitle(design.building.project_name, isEl)}</strong>
-            </span>
-          </div>
-          <div className="demo-strip-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              onClick={onTriggerFilePicker}
-            >
-              <IconUpload size={12} />
-              <span>{dict.demoStripUploadCta}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={() => onActiveTabChange('setup')}
-            >
-              {isEl ? 'Δείγματα' : 'Demos'}
-            </button>
-            <button
-              type="button"
-              className="demo-dismiss-btn"
-              aria-label={isEl ? 'Απόκρυψη ειδοποίησης δείγματος' : 'Dismiss demo notice'}
-              onClick={() => setDemoBannerDismissed(true)}
-            >
-              ✕
             </button>
           </div>
         </div>
@@ -1374,286 +1178,118 @@ export function ResultsWorkspace({
             </div>
           )}
 
-          <div
-            className="sub-bar"
-            role="tablist"
-            aria-label={isEl ? 'Φύλλα Ηλεκτρολογικών Κατόψεων' : 'Electrical Plan Sheets'}
-          >
-            <div className="sub-bar-group">
-              {planSheetDefs.map(([sh, btnId, lbl, tipDesc]) => (
-                <RichTooltip key={sh} title={lbl} description={tipDesc} side="bottom">
+          {(() => {
+            const sheetTabsToolbar = (
+              <div
+                className="sheet-tabs-inline"
+                role="tablist"
+                aria-label={isEl ? 'Φύλλα Ηλεκτρολογικών Κατόψεων' : 'Electrical Plan Sheets'}
+              >
+                {planSheetDefs.map(([sh, btnId, lbl, tipDesc]) => (
+                  <RichTooltip key={sh} title={lbl} description={tipDesc} side="bottom">
+                    <button
+                      id={btnId}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'drawings' && planSheet === sh}
+                      className={`tab-btn tab sheet-tab-sm ${activeTab === 'drawings' && planSheet === sh ? 'active' : ''}`}
+                      onClick={() => {
+                        onActiveTabChange('drawings')
+                        onPlanSheetChange(sh)
+                      }}
+                    >
+                      {lbl}
+                    </button>
+                  </RichTooltip>
+                ))}
+                <RichTooltip
+                  title={dict.tabSite}
+                  badge="E-104"
+                  description={
+                    isEl
+                      ? 'Υπόγεια παροχή ΑΗΚ, φρεάτιο γείωσης TT, εξωτερικός φωτισμός & αυλόπορτα.'
+                      : 'EAC incoming cable trench, TT earth inspection pit, driveway lighting & site boundaries.'
+                  }
+                  side="bottom"
+                >
                   <button
-                    id={btnId}
+                    id="tabSite"
                     type="button"
                     role="tab"
-                    aria-selected={activeTab === 'drawings' && planSheet === sh}
-                    className={`tab-btn tab ${activeTab === 'drawings' && planSheet === sh ? 'active' : ''}`}
-                    onClick={() => {
-                      onActiveTabChange('drawings')
-                      onPlanSheetChange(sh)
-                    }}
+                    aria-selected={activeTab === 'site'}
+                    className={`tab-btn tab sheet-tab-sm ${activeTab === 'site' ? 'active' : ''}`}
+                    onClick={() => onActiveTabChange('site')}
                   >
-                    {lbl}
+                    {dict.tabSite}
                   </button>
                 </RichTooltip>
-              ))}
-              <RichTooltip
-                title={dict.tabSite}
-                badge="E-104"
-                description={
-                  isEl
-                    ? 'Υπόγεια παροχή ΑΗΚ, φρεάτιο γείωσης TT, εξωτερικός φωτισμός & αυλόπορτα.'
-                    : 'EAC incoming cable trench, TT earth inspection pit, driveway lighting & site boundaries.'
-                }
-                side="bottom"
-              >
-                <button
-                  id="tabSite"
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'site'}
-                  className={`tab-btn tab ${activeTab === 'site' ? 'active' : ''}`}
-                  onClick={() => onActiveTabChange('site')}
-                >
-                  {dict.tabSite}
-                </button>
-              </RichTooltip>
-            </div>
 
-            <div className="sub-bar-group">
-              {activeTab === 'drawings' && (
-                <>
+                {blueprintCrossCheck && activeTab === 'drawings' && (
+                  <button
+                    id="btnToggleSourceCompare"
+                    type="button"
+                    className={`btn btn-xs ${effectiveCompareSource ? 'btn-active' : 'btn-secondary'}`}
+                    onClick={() => setCompareSource((v) => !v)}
+                  >
+                    {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
+                  </button>
+                )}
+
+                {activeTab === 'drawings' && activeSheetPaper && (
                   <RichTooltip
-                    title={isEl ? 'Δέντρο Χώρων & Κυκλωμάτων' : 'Toggle Model Tree Drawer'}
-                    badge={isEl ? 'ΔΕΝΤΡΟ' : 'TREE'}
+                    title={
+                      isEl
+                        ? `Μέγεθος Εκτύπωσης: ISO ${activeSheetPaper.code} (${activeSheetPaper.wMm}×${activeSheetPaper.hMm} mm) · 1:${activeSheetPaper.scaleDenom}`
+                        : `Print Sheet: ISO ${activeSheetPaper.code} (${activeSheetPaper.wMm}×${activeSheetPaper.hMm} mm) · 1:${activeSheetPaper.scaleDenom}`
+                    }
+                    badge="ISO 5457"
                     description={
                       isEl
-                        ? 'Ανοίγει το δέντρο ορόφων, χώρων, πινάκων και κυκλωμάτων δίπλα στην κάτοψη.'
-                        : 'Open or close the searchable Floors/Rooms & Boards/Circuits tree beside the floorplan.'
+                        ? 'Κλικ για αλλαγή μεγέθους χαρτιού (A3/A2/A1) ή κλίμακας εκτύπωσης.'
+                        : 'Click to change paper size (A3/A2/A1) or true metric print scale.'
                     }
                     side="bottom"
                   >
                     <button
-                      id="btnDrawerTree"
+                      id="paperSpecChip"
                       type="button"
-                      className={`btn btn-xs ${cadDrawer === 'tree' ? 'btn-accent' : 'btn-secondary'}`}
-                      onClick={() => onCadDrawerChange(cadDrawer === 'tree' ? 'none' : 'tree')}
+                      className="paper-spec-chip mono"
+                      onClick={() => onActiveTabChange('export')}
                     >
-                      <IconModelTree size={12} /> {dict.railTree}
+                      <IconPrinter size={11} /> ISO {activeSheetPaper.code} · 1:{activeSheetPaper.scaleDenom}
                     </button>
                   </RichTooltip>
+                )}
+              </div>
+            )
 
-                  <RichTooltip
-                    title={isEl ? 'Επίπεδα CAD & Παλέτα 42 Συμβόλων IEC' : 'Toggle CAD Layers & 42 IEC Symbols Drawer'}
-                    badge={isEl ? 'ΕΠΙΠΕΔΑ + IEC' : 'LAYERS + IEC'}
-                    description={
-                      isEl
-                        ? 'Εναλλαγή 12 επιπέδων CAD (0 ms), 6 προεπιλογές προβολής, αναζήτηση 42 συμβόλων IEC 60617 & μετακίνηση κύριων σημείων.'
-                        : 'Toggle 12 instant CAD layers, 6 quick presets, search 42 IEC 60617 symbols to place/array, or relocate DB/Meter/Earth.'
-                    }
-                    side="bottom"
-                  >
-                    <button
-                      id="btnDrawerCad"
-                      type="button"
-                      className={`btn btn-xs ${cadDrawer === 'cad' ? 'btn-accent' : 'btn-secondary'}`}
-                      onClick={() => onCadDrawerChange(cadDrawer === 'cad' ? 'none' : 'cad')}
-                    >
-                      <IconLayers size={12} /> {dict.railCad}
-                    </button>
-                  </RichTooltip>
-                </>
-              )}
-
-              {blueprintCrossCheck && activeTab === 'drawings' && (
-                <button
-                  id="btnToggleSourceCompare"
-                  type="button"
-                  className={`btn btn-xs ${effectiveCompareSource ? 'btn-active' : 'btn-secondary'}`}
-                  onClick={() => setCompareSource((v) => !v)}
-                >
-                  {effectiveCompareSource ? dict.ccCompareHideBtn : dict.ccCompareBtn}
-                </button>
-              )}
-
-              {activeTab === 'drawings' && activeSheetPaper && (
-                <RichTooltip
-                  title={
-                    isEl
-                      ? `Μέγεθος Εκτύπωσης: ISO ${activeSheetPaper.code} (${activeSheetPaper.wMm}×${activeSheetPaper.hMm} mm) · 1:${activeSheetPaper.scaleDenom}`
-                      : `Print Sheet: ISO ${activeSheetPaper.code} (${activeSheetPaper.wMm}×${activeSheetPaper.hMm} mm) · 1:${activeSheetPaper.scaleDenom}`
-                  }
-                  badge="ISO 5457"
-                  description={
-                    isEl
-                      ? 'Το σχέδιο εκτυπώνεται σε ακριβή μετρική κλίμακα με περιθώριο αρχειοθέτησης 20 mm αριστερά, γραφική κλίμακα και πινακίδα ΕΤΕΚ. Κάντε κλικ για αλλαγή χαρτιού (A3/A2/A1) ή κλίμακας.'
-                      : 'Plotted at exact true metric scale with 20 mm left filing margin, graphic scale bar & ETEK title block. Click to lock paper size (A3/A2/A1) or scale.'
-                  }
-                  side="bottom"
-                >
-                  <button
-                    id="paperSpecChip"
-                    type="button"
-                    className="paper-spec-chip mono"
-                    onClick={() => onActiveTabChange('export')}
-                  >
-                    <IconPrinter size={12} /> ISO {activeSheetPaper.code} ({activeSheetPaper.wMm}×{activeSheetPaper.hMm}mm) · 1:{activeSheetPaper.scaleDenom}
-                  </button>
-                </RichTooltip>
-              )}
-
-              {activeTab === 'drawings' && (
-                <RichTooltip
-                  title={isEl ? 'Διπλή Προβολή Κάτοψης + Μονογραμμικού' : 'Split View: Floorplan + Single-Line Diagram'}
-                  badge="E-100 + E-201"
-                  description={
-                    isEl
-                      ? 'Δείτε ταυτόχρονα την κάτοψη και το Μονογραμμικό E-201 με συγχρονισμένη επιλογή κυκλωμάτων.'
-                      : 'View Floorplan and E-201 Single-Line Diagram side-by-side with live cross-highlighting.'
-                  }
-                  side="bottom"
-                >
-                  <button
-                    id="btnSplitPlanSld"
-                    type="button"
-                    className={`btn btn-xs ${splitPlanSld ? 'btn-accent' : 'btn-secondary'}`}
-                    onClick={() => setSplitPlanSld((v) => !v)}
-                  >
-                    <IconSplitView size={12} /> {splitPlanSld ? dict.hideSplit : dict.splitPlanSld}
-                  </button>
-                </RichTooltip>
-              )}
-            </div>
-          </div>
-
-          {activeTab === 'site' && (
-            <SvgSheetViewer
-              id="siteSvg"
-              title={isEl ? 'E-104 Χωροταξικό & Γείωση' : 'E-104 Site & Earthing Plan'}
-              exportTitle="E-104 Site & Earthing Plan"
-              uiLang={uiLang}
-              svgMarkup={data.site_svg}
-              onOpenFullscreen={onOpenFullscreen}
-            />
-          )}
-
-          {activeTab === 'drawings' &&
-            (() => {
-              const activeSrcFloor = blueprintCrossCheck
-                ? blueprintCrossCheck.floors[compareFloorIdx] ?? blueprintCrossCheck.floors[0] ?? null
-                : null
-              const activeSrcImg = activeSrcFloor
-                ? hiResSourceUrls[activeSrcFloor.pageNo] ?? activeSrcFloor.thumbnailUrl
-                : ''
-
-              const solvedDevIds = new Set((spatial?.devices ?? []).map((d) => d.device_id))
-              const unappliedCustomDevices = overrides.customDevices.filter(
-                (d) => !solvedDevIds.has(d.device_id),
-              )
-
-              const cadDraftingToolbar = (
-                <CadToolStrip
-                  dict={dict}
-                  isEl={isEl}
-                  activeTool={activeTool}
-                  relocateMode={relocateMode}
-                  anchorTarget={anchorTarget}
-                  anchorLabelMap={anchorLabelMap}
-                  showBlueprintRoomsBtn={
-                    stage.kind === 'traced_cad_ready' && Boolean(stage.savedReview)
-                  }
-                  onToolChange={onToolChange}
-                  onOpenCadDrawer={() => onCadDrawerChange('cad')}
-                  onAnchorTargetChange={onAnchorTargetChange}
-                  onToggleRelocateMode={onToggleRelocateMode}
-                  onOpenBlueprintReview={onOpenBlueprintReview}
+            if (activeTab === 'site') {
+              return (
+                <SvgSheetViewer
+                  id="siteSvg"
+                  title=""
+                  exportTitle="E-104 Site & Earthing Plan"
+                  uiLang={uiLang}
+                  svgMarkup={data.site_svg}
+                  onOpenFullscreen={onOpenFullscreen}
+                  extraToolbar={sheetTabsToolbar}
                 />
               )
+            }
 
-              const cadContextBar = (
-                <CadContextOptionsBar
-                  isEl={isEl}
-                  activeTool={activeTool}
-                  placeDeviceType={placeDeviceType}
-                  placeCircuitId={placeCircuitId}
-                  placeHeightMm={placeHeightMm}
-                  copySourceDeviceId={copySourceDeviceId}
-                  arrayMode={arrayMode}
-                  arrayCount={arrayCount}
-                  arrayCols={arrayCols}
-                  arrayRows={arrayRows}
-                  brushCircuitId={brushCircuitId}
-                  switchGroupTag={switchGroupTag}
-                  measureMode={measureMode}
-                  clearanceRadiusMm={clearanceRadiusMm}
-                  clearanceCount={clearanceCircles.length}
-                  selectedDeviceIds={selectedDeviceIds}
-                  singleSelectedDeviceId={selection.kind === 'device' ? selection.deviceId : null}
-                  circuits={design?.circuits ?? []}
-                  placeAngleDeg={placeAngleDeg}
-                  onPlaceAngleChange={onPlaceAngleChange}
-                  selectedDeviceAngleDeg={(() => {
-                    if (selection.kind !== 'device') return null
-                    const did = selection.deviceId
-                    const ovr = overrides.deviceRotationOverridesDeg[did]
-                    if (ovr !== undefined) return ovr
-                    const cust = overrides.customDevices.find((d) => d.device_id === did)
-                    if (cust?.wall_angle_deg !== undefined) return cust.wall_angle_deg
-                    const pl = spatial?.devices.find((d) => d.device_id === did)
-                    return pl?.wall_angle_deg ?? 0
-                  })()}
-                  selectedDeviceAngleManual={(() => {
-                    if (selection.kind !== 'device') return false
-                    const did = selection.deviceId
-                    if (overrides.deviceRotationOverridesDeg[did] !== undefined) return true
-                    const cust = overrides.customDevices.find((d) => d.device_id === did)
-                    if (cust?.wall_angle_deg !== undefined) return true
-                    const pl = spatial?.devices.find((d) => d.device_id === did)
-                    return Boolean(pl?.rotation_is_manual)
-                  })()}
-                  onRotateSelected={(deltaDeg) => {
-                    const ids =
-                      selectedDeviceIds.length > 0
-                        ? selectedDeviceIds
-                        : selection.kind === 'device'
-                          ? [selection.deviceId]
-                          : []
-                    if (ids.length > 0) onRotateDevices?.(ids, deltaDeg)
-                  }}
-                  onAutoOrientSelected={() => {
-                    const ids =
-                      selectedDeviceIds.length > 0
-                        ? selectedDeviceIds
-                        : selection.kind === 'device'
-                          ? [selection.deviceId]
-                          : []
-                    if (ids.length > 0) onAutoOrientDevices?.(ids)
-                  }}
-                  onSetSelectedAngle={(angleDeg) => {
-                    if (selection.kind === 'device') {
-                      onSetDeviceRotation?.(selection.deviceId, angleDeg)
-                    }
-                  }}
-                  onPlaceCircuitChange={(cid) => onPlaceCircuitChange?.(cid)}
-                  onPlaceHeightChange={(h) => onPlaceHeightChange?.(h)}
-                  onArrayModeChange={(m) => onArrayModeChange?.(m)}
-                  onArrayCountChange={(n) => onArrayCountChange?.(n)}
-                  onArrayColsChange={(n) => onArrayColsChange?.(n)}
-                  onArrayRowsChange={(n) => onArrayRowsChange?.(n)}
-                  onBrushCircuitChange={(cid) => onBrushCircuitChange?.(cid)}
-                  onSwitchGroupChange={(tag) => onSwitchGroupChange?.(tag)}
-                  onMeasureModeChange={(m) => onMeasureModeChange?.(m)}
-                  onClearanceRadiusChange={(r) => onClearanceRadiusChange?.(r)}
-                  onClearClearanceCircles={() => onClearClearanceCircles?.()}
-                  onClearCopySource={() => onClearCopySource?.()}
-                  onNudgeSelected={(dx, dy) => onNudgeSelected?.(dx, dy)}
-                  onAlignSelected={(mode) => onAlignSelected?.(mode)}
-                  onBatchAssignCircuit={(cid) => onBatchAssignCircuit?.(cid)}
-                  onBatchDeleteSelected={() => onBatchDeleteSelected?.()}
-                  onStartMoveSelected={() => onToolChange('move')}
-                  onClearMultiSelect={() => onClearMultiSelect?.()}
-                />
-              )
+            if (activeTab !== 'drawings') return null
+
+            const activeSrcFloor = blueprintCrossCheck
+              ? blueprintCrossCheck.floors[compareFloorIdx] ?? blueprintCrossCheck.floors[0] ?? null
+              : null
+            const activeSrcImg = activeSrcFloor
+              ? hiResSourceUrls[activeSrcFloor.pageNo] ?? activeSrcFloor.thumbnailUrl
+              : ''
+
+            const solvedDevIds = new Set((spatial?.devices ?? []).map((d) => d.device_id))
+            const unappliedCustomDevices = overrides.customDevices.filter(
+              (d) => !solvedDevIds.has(d.device_id),
+            )
 
               const floorplanExportTitle =
                 planSheet === 'lighting'
@@ -1725,8 +1361,7 @@ export function ResultsWorkspace({
                     onCursorMm={onCursorMm}
                     onContextMenuTarget={setCtxMenuTarget}
                     onOpenFullscreen={onOpenFullscreen}
-                    extraToolbar={cadDraftingToolbar}
-                    contextBar={cadContextBar}
+                    extraToolbar={sheetTabsToolbar}
                   />
                   <CadContextMenu
                     target={ctxMenuTarget}

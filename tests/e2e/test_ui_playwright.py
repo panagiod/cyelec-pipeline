@@ -543,13 +543,15 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         footer_txt = page.locator(".wb-statusbar").inner_text()
         assert "Εργαλείο:" in footer_txt and "Tool:" not in footer_txt
 
-        # Verify top Drawings dropdown is cleanly localized in Greek
+        # Verify top Drawings ribbon tab is docked (no dropdown overlay) & localized in Greek
         page.click("#topMenu_drawings")
-        page.wait_for_selector(".menu-dropdown", timeout=10000)
-        dd_el = page.locator(".menu-dropdown").inner_text()
-        assert "Χάρτης Φωτισμού 2D (Lux)" in dd_el and "Θερμοχάρτης" not in dd_el
-        assert "Όψεις Πινάκων DIN" in dd_el
+        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='drawings']", timeout=10000)
+        assert page.locator(".menu-dropdown").count() == 0
+        dd_el = page.locator("#cadRibbonDeck").inner_text()
+        assert "Χάρτης Lux" in dd_el and "Θερμοχάρτης" not in dd_el
+        assert "Πίνακες DIN" in dd_el
         page.keyboard.press("Escape")
+        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='tools']", timeout=10000)
 
         page.click("#nav_supply")
         assert page.locator("#reportLangSel").input_value() == "el"
@@ -684,15 +686,17 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
 
-        # 0. Studio v4: Desktop Top Menu Bar Dropdown, Rich Hover Info Popover & Collapsible Nav
+        # 0. AutoCAD/Revit Tabbed Top Ribbon (Zero Dropdowns), Rich Hover Tooltip & Collapsible Nav
         page.click("#topMenu_drawings")
-        page.wait_for_selector(".menu-dropdown", timeout=10000)
-        dd_txt = page.locator(".menu-dropdown").inner_text()
-        assert "E-101 2D Photometric Lux Heatmap" in dd_txt
-        assert "E-204 DIN-Rail Board Elevations" in dd_txt
+        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='drawings']", timeout=10000)
+        assert page.locator(".menu-dropdown").count() == 0
+        dd_txt = page.locator("#cadRibbonDeck").inner_text()
+        assert "Lux Map" in dd_txt
+        assert "DIN Boards" in dd_txt
         page.screenshot(path=str(shot_dir / "v4_02_top_menu_dropdown.png"), full_page=False)
         page.keyboard.press("Escape")
-        assert page.locator(".menu-dropdown").count() == 0
+        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='tools']", timeout=10000)
+        assert page.locator("#cadToolStrip").is_visible()
 
         page.hover("#nav_systems")
         page.wait_for_selector(".rtip-popover", timeout=10000)
