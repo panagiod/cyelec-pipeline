@@ -6,7 +6,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LinearRing, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 
@@ -23,6 +23,7 @@ from cyelec.models.building import (
 from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice, RoomWetZones
 from cyelec.solver.photometrics import evaluate_room_photometrics_2d
+from cyelec.spatial.placing.geom_cache import PlacementGeomCache
 from cyelec.spatial.placing.walls import (
     _extract_linestrings,
     _has_separated_doors,
@@ -33,7 +34,88 @@ from cyelec.spatial.placing.walls import (
     _WallSegmentCandidate,
     safe_room_polygon,
 )
-from cyelec.spatial.wet_zones import classify_point_wet_zone
+from cyelec.spatial.wet_zones import PreparedWetZone, classify_point_wet_zone
+
+
+def _resolve_room_poly(
+    room: Room,
+    rpoly: Polygon | None,
+    geom_cache: PlacementGeomCache | None,
+) -> Polygon:
+    if rpoly is not None:
+        return rpoly
+    if geom_cache is not None:
+        return geom_cache.room_polygon(room)
+    return safe_room_polygon(room.polygon_mm)
+
+
+def _resolve_room_exterior(
+    room: Room,
+    rpoly: Polygon,
+    geom_cache: PlacementGeomCache | None,
+) -> LinearRing:
+    if geom_cache is not None:
+        return geom_cache.room_exterior(room)
+    return rpoly.exterior
+
+
+def _resolve_prepared_wz(
+    room_id: str,
+    prepared_wz: PreparedWetZone | None,
+    geom_cache: PlacementGeomCache | None,
+) -> PreparedWetZone | None:
+    if prepared_wz is not None:
+        return prepared_wz
+    return geom_cache.prepared_wet_zone(room_id) if geom_cache is not None else None
+
+
+def _resolve_dry_indoor_contains(
+    indoor_union: BaseGeometry,
+    pt: Point,
+    geom_cache: PlacementGeomCache | None,
+) -> bool:
+    if geom_cache is not None and indoor_union is geom_cache.dry_indoor_union:
+        return bool(geom_cache.dry_indoor_prepared.contains(pt))
+    return bool(indoor_union.contains(pt))
+
+
+def _resolve_dry_indoor_buf_80(
+    indoor_union: BaseGeometry,
+    geom_cache: PlacementGeomCache | None,
+) -> BaseGeometry:
+    if geom_cache is not None and indoor_union is geom_cache.dry_indoor_union:
+        return geom_cache.dry_indoor_buf_80
+    return indoor_union.buffer(80.0)
+
+
+def _resolve_photo_poly(
+    room: Room,
+    geom_cache: PlacementGeomCache | None,
+) -> Polygon | None:
+    return geom_cache.raw_valid_room_polygon(room) if geom_cache is not None else None
+
+
+def _resolve_is_communal(building: BuildingModel, is_communal: bool | None) -> bool:
+    if is_communal is not None:
+        return is_communal
+    from cyelec.solver.grouping.helpers import is_communal_building
+
+    return is_communal_building(building)
+
+
+def _rescale_room_luminaires(
+    devices: list[PlacedDevice],
+    room_lum_indices: list[int],
+    room_lum_id_set: set[str],
+    new_lm: int,
+    new_w: float,
+) -> None:
+    for idx_d in room_lum_indices:
+        dev = devices[idx_d]
+        if dev.device_id in room_lum_id_set:
+            devices[idx_d] = dev.model_copy(
+                update={"lumens": new_lm, "luminaire_wattage_w": new_w}
+            )
 
 
 def _place_room_switch(
@@ -43,10 +125,14 @@ def _place_room_switch(
     wet_zone: RoomWetZones | None,
     *,
     indoor_union: BaseGeometry | None = None,
+    rpoly: Polygon | None = None,
+    prepared_wz: PreparedWetZone | None = None,
+    geom_cache: PlacementGeomCache | None = None,
 ) -> tuple[Point2D, float]:
     """Place light switch on latch side of entry door (outside wet rooms; indoors for verandas)."""
-    poly = safe_room_polygon(room.polygon_mm)
-    boundary = poly.exterior
+    poly = _resolve_room_poly(room, rpoly, geom_cache)
+    boundary = _resolve_room_exterior(room, poly, geom_cache)
+    active_pwz = _resolve_prepared_wz(room.id, prepared_wz, geom_cache)
 
     if room_doors:
         door = room_doors[0]
@@ -62,8 +148,8 @@ def _place_room_switch(
 
             def _pick_indoor_side(pt_a: Point, pt_b: Point) -> Point:
                 if indoor_union is not None and not indoor_union.is_empty:
-                    a_in = indoor_union.contains(pt_a)
-                    b_in = indoor_union.contains(pt_b)
+                    a_in = _resolve_dry_indoor_contains(indoor_union, pt_a, geom_cache)
+                    b_in = _resolve_dry_indoor_contains(indoor_union, pt_b, geom_cache)
                     if a_in and not b_in:
                         return pt_a
                     if b_in and not a_in:
@@ -112,14 +198,14 @@ def _place_room_switch(
         cand_pt = Point2D(x_mm=round(sx, 1), y_mm=round(sy, 1))
         if (
             float(boundary.distance(cand_shapely)) <= 120.0
-            and classify_point_wet_zone(cand_pt, wet_zone) == "outside"
+            and classify_point_wet_zone(cand_pt, wet_zone, prepared=active_pwz) == "outside"
         ):
             return cand_pt, round(door.angle_deg % 360.0, 1)
 
     # For outdoor verandas without a hinged door symbol (e.g. sliding terrace doors),
     # anchor the switch strictly indoors on the shared wall with the adjacent indoor room!
     if room.is_outdoor and indoor_union is not None and not indoor_union.is_empty:
-        shared = boundary.intersection(indoor_union.buffer(80.0))
+        shared = boundary.intersection(_resolve_dry_indoor_buf_80(indoor_union, geom_cache))
         shared_lines = _extract_linestrings(shared)
         if shared_lines:
             best_seg = max(shared_lines, key=lambda ls: ls.length)
@@ -175,23 +261,30 @@ def _place_wet_room_accessories(
     devices: list[PlacedDevice],
     *,
     is_commercial: bool = False,
+    prepared_wz: PreparedWetZone | None = None,
+    geom_cache: PlacementGeomCache | None = None,
 ) -> tuple[str, str]:
     """Place IP44 vanity mirror light, exhaust fan & BS EN 61558-2-5 shaver supply unit."""
     kb = load_knowledge_db()
+    active_pwz = _resolve_prepared_wz(room.id, prepared_wz, geom_cache)
+    exterior = _resolve_room_exterior(room, rpoly, geom_cache)
     # Mirror light near washbasin if present, else room boundary outside Zone 0/1
     basins = [f for f in room.fixtures if str(f.fixture_type) == "basin"]
     if basins:
         bpt = Polygon([(p.x_mm, p.y_mm) for p in basins[0].polygon_mm]).centroid
-        wall_pt = nearest_points(rpoly.exterior, bpt)[0]
+        wall_pt = nearest_points(exterior, bpt)[0]
         ml_loc = Point2D(x_mm=round(float(wall_pt.x), 1), y_mm=round(float(wall_pt.y), 1))
     else:
-        wp = rpoly.exterior.interpolate(0.25, normalized=True)
+        wp = exterior.interpolate(0.25, normalized=True)
         ml_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
-        if classify_point_wet_zone(ml_loc, room_wz) in ("zone_0", "zone_1"):
+        if classify_point_wet_zone(ml_loc, room_wz, prepared=active_pwz) in ("zone_0", "zone_1"):
             for frac in (0.75, 0.50, 0.05, 0.15, 0.35, 0.65, 0.85, 0.95):
-                cand_w = rpoly.exterior.interpolate(frac, normalized=True)
+                cand_w = exterior.interpolate(frac, normalized=True)
                 cand_p = Point2D(x_mm=round(float(cand_w.x), 1), y_mm=round(float(cand_w.y), 1))
-                if classify_point_wet_zone(cand_p, room_wz) not in ("zone_0", "zone_1"):
+                if classify_point_wet_zone(cand_p, room_wz, prepared=active_pwz) not in (
+                    "zone_0",
+                    "zone_1",
+                ):
                     ml_loc = cand_p
                     break
     mirror_id = _next_dev("ML")
@@ -232,20 +325,26 @@ def _place_wet_room_accessories(
 
     # BS 7671 Section 701 / Schneider EIG p.544: isolating shaver supply unit in Zone 2/outside
     if kb.requires_shaver_socket(room.normalized_type, is_commercial=is_commercial):
-        perim_len = max(float(rpoly.exterior.length), 1.0)
-        ml_proj = float(rpoly.exterior.project(Point(ml_loc.x_mm, ml_loc.y_mm)))
+        perim_len = max(float(exterior.length), 1.0)
+        ml_proj = float(exterior.project(Point(ml_loc.x_mm, ml_loc.y_mm)))
         shv_p2d: Point2D | None = None
         for delta in (320.0, -320.0, 640.0, -640.0):
-            sp = rpoly.exterior.interpolate((ml_proj + delta) % perim_len)
+            sp = exterior.interpolate((ml_proj + delta) % perim_len)
             cand_shv = Point2D(x_mm=round(float(sp.x), 1), y_mm=round(float(sp.y), 1))
-            if classify_point_wet_zone(cand_shv, room_wz) not in ("zone_0", "zone_1"):
+            if classify_point_wet_zone(cand_shv, room_wz, prepared=active_pwz) not in (
+                "zone_0",
+                "zone_1",
+            ):
                 shv_p2d = cand_shv
                 break
         if shv_p2d is None:
             for frac in (0.08, 0.22, 0.36, 0.50, 0.64, 0.78, 0.92):
-                sp = rpoly.exterior.interpolate(frac, normalized=True)
+                sp = exterior.interpolate(frac, normalized=True)
                 cand_shv = Point2D(x_mm=round(float(sp.x), 1), y_mm=round(float(sp.y), 1))
-                if classify_point_wet_zone(cand_shv, room_wz) not in ("zone_0", "zone_1"):
+                if classify_point_wet_zone(cand_shv, room_wz, prepared=active_pwz) not in (
+                    "zone_0",
+                    "zone_1",
+                ):
                     shv_p2d = cand_shv
                     break
         if shv_p2d is not None:
@@ -282,11 +381,14 @@ def _place_room_luminaires(
     is_commercial: bool = False,
     is_communal: bool = False,
     stair_link: StairwellFloorLink | None = None,
+    prepared_wz: PreparedWetZone | None = None,
+    geom_cache: PlacementGeomCache | None = None,
 ) -> _RoomLightingOutcome:
     """Place ceiling luminaires, uniformity fills, pendants, sconces, mirror lights & fans."""
     kb = load_knowledge_db()
+    active_pwz = _resolve_prepared_wz(room.id, prepared_wz, geom_cache)
     # 1. Ceiling Luminaires (+ Lumen Method sizing, fixture types & dining pendant snapping)
-    lum_pts = _place_ceiling_luminaires(room, req_lum_count)
+    lum_pts = _place_ceiling_luminaires(room, req_lum_count, rpoly=rpoly, geom_cache=geom_cache)
     is_large_split = (
         room.area_m2 >= 22.0
         and len(lum_pts) >= 2
@@ -299,12 +401,14 @@ def _place_room_luminaires(
         )
     )
     room_lum_ids: list[str] = []
+    room_lum_id_set: set[str] = set()
+    room_lum_indices: list[int] = []
     room_lum_group_a: list[str] = []
     room_lum_group_b: list[str] = []
     split_idx = max(1, len(lum_pts) // 2)
 
     for idx, lpt in enumerate(lum_pts, start=1):
-        zone = classify_point_wet_zone(lpt, room_wz)
+        zone = classify_point_wet_zone(lpt, room_wz, prepared=active_pwz)
         if room.normalized_type in (RoomType.PARKING_PILOTIS, RoomType.UNDERGROUND_GARAGE):
             ip = "IP65"
             fix_type = "IP65/IK08 Vapour-Proof LED Batten (EN 12464-2)"
@@ -349,6 +453,8 @@ def _place_room_luminaires(
         )
         lid = _next_dev("L")
         room_lum_ids.append(lid)
+        room_lum_id_set.add(lid)
+        room_lum_indices.append(len(devices))
         if grp == "b":
             room_lum_group_b.append(lid)
         else:
@@ -374,7 +480,7 @@ def _place_room_luminaires(
     # Closed-loop BS EN 12464-1 uniformity refinement: strictly scoped to workplace/task zones
     # per EN 12464-1 Scope Clause 1, plus non-convex L-shaped residential open-plan rooms
     # (solidity < 0.82, >= 25 m²) whose perpendicular wing would otherwise remain dark.
-    room_ceils = [d for d in devices if d.device_id in room_lum_ids]
+    room_ceils = [devices[i] for i in room_lum_indices]
     n_u0_fills = 0
     hull_area = float(rpoly.convex_hull.area) if not rpoly.is_empty else 0.0
     is_l_shaped_open_plan = (
@@ -389,11 +495,15 @@ def _place_room_luminaires(
     ):
         max_fill = min(8, max(3 if is_l_shaped_open_plan else 2, len(room_ceils) // 2))
         fill_pts, u0_before, u0_after = _plan_uniformity_fill_points(
-            room, room_ceils, max_extra=max_fill
+            room,
+            room_ceils,
+            max_extra=max_fill,
+            rpoly=rpoly,
+            geom_cache=geom_cache,
         )
         for fpt in fill_pts:
             n_u0_fills += 1
-            f_zone = classify_point_wet_zone(fpt, room_wz)
+            f_zone = classify_point_wet_zone(fpt, room_wz, prepared=active_pwz)
             f_tmpl = room_ceils[0]
             f_ip = f_tmpl.ip_rating
             f_type = f_tmpl.luminaire_fixture_type
@@ -410,6 +520,8 @@ def _place_room_luminaires(
             f_grp = nearest.switch_group or "a"
             fid = _next_dev("L")
             room_lum_ids.append(fid)
+            room_lum_id_set.add(fid)
+            room_lum_indices.append(len(devices))
             (room_lum_group_b if f_grp == "b" else room_lum_group_a).append(fid)
             devices.append(
                 PlacedDevice(
@@ -448,9 +560,15 @@ def _place_room_luminaires(
     # verify the placed ceiling luminaires achieve target_lux under true 2D point-by-point
     # inverse-square cosine-cubed + cavity inter-reflection physics, stepping up fixture
     # lumen package cleanly (105 lm/W LED) if direct geometry under-illuminates the plane.
-    room_ceils = [d for d in devices if d.device_id in room_lum_ids]
+    room_ceils = [devices[i] for i in room_lum_indices]
     if room_ceils:
-        grid_chk = evaluate_room_photometrics_2d(room, room_ceils, grid_step_mm=350.0)
+        grid_chk = evaluate_room_photometrics_2d(
+            room,
+            room_ceils,
+            grid_step_mm=350.0,
+            compute_ugr=False,
+            room_poly=_resolve_photo_poly(room, geom_cache),
+        )
         scale_req = 1.0
         if 0.0 < grid_chk.avg_lux < target_lux * 0.98:
             scale_req = min(5.5, (target_lux * 1.04) / grid_chk.avg_lux)
@@ -461,11 +579,7 @@ def _place_room_luminaires(
         if abs(scale_req - 1.0) > 1e-6:
             new_lm = int(math.ceil((lum_lm * scale_req) / 50.0) * 50)
             new_w = round(new_lm / 105.0, 1)
-            for idx_d, dev in enumerate(devices):
-                if dev.device_id in room_lum_ids:
-                    devices[idx_d] = dev.model_copy(
-                        update={"lumens": new_lm, "luminaire_wattage_w": new_w}
-                    )
+            _rescale_room_luminaires(devices, room_lum_indices, room_lum_id_set, new_lm, new_w)
 
     # Furniture-aware Feature Pendant snapped over detected dining table
     dining_furn = next((fn for fn in room.furniture if fn.furniture_type == "dining_table"), None)
@@ -587,6 +701,8 @@ def _place_room_luminaires(
             _next_dev,
             devices,
             is_commercial=is_commercial,
+            prepared_wz=active_pwz,
+            geom_cache=geom_cache,
         )
 
     # EN 12464 / Part L ceiling PIR occupancy sensor (commercial WCs/corridors, parking, communal)
@@ -639,10 +755,11 @@ def _place_room_switches(
     devices: list[PlacedDevice],
     *,
     stair_link: StairwellFloorLink | None = None,
+    is_communal: bool | None = None,
+    prepared_wz: PreparedWetZone | None = None,
+    geom_cache: PlacementGeomCache | None = None,
 ) -> FurnitureItem | None:
     """Place 1G1W / 2G1W / 1G2W / 1G-INT room switches, bedside 2-way & 3P fan isolators."""
-    from cyelec.solver.grouping.helpers import is_communal_building
-
     is_large_split = lighting.is_large_split
     room_lum_ids = lighting.room_lum_ids
     room_lum_group_a = lighting.room_lum_group_a
@@ -650,11 +767,19 @@ def _place_room_switches(
     fan_id = lighting.fan_id
     # 2. Room Light Switch(es) with deterministic 1G1W / 2G1W / 1G2W / 1G-INT
     sw_pt, sw_ang = _place_room_switch(
-        room, room_doors, valid_walls, room_wz, indoor_union=indoor_union
+        room,
+        room_doors,
+        valid_walls,
+        room_wz,
+        indoor_union=indoor_union,
+        rpoly=rpoly,
+        prepared_wz=prepared_wz,
+        geom_cache=geom_cache,
     )
+    sw_pt_sh = Point(sw_pt.x_mm, sw_pt.y_mm)
     sw_is_indoors = (
         not indoor_union.is_empty
-        and float(indoor_union.distance(Point(sw_pt.x_mm, sw_pt.y_mm))) <= 180.0
+        and float(indoor_union.distance(sw_pt_sh)) <= 180.0
     )
     sw_ip = (
         "IP20"
@@ -683,7 +808,9 @@ def _place_room_switches(
         RoomType.KITCHEN_LIVING,
     ) and _has_separated_doors(room_doors, min_sep_mm=1800.0)
 
-    is_communal_stair_timer = is_communal_building(building) and room.normalized_type in (
+    is_communal_stair_timer = _resolve_is_communal(
+        building, is_communal
+    ) and room.normalized_type in (
         RoomType.STAIRWELL,
         RoomType.COMMON_LOBBY,
     )
@@ -842,16 +969,21 @@ def _place_room_switches(
                     key=lambda d: math.hypot(d.hinge.x_mm - sw_pt.x_mm, d.hinge.y_mm - sw_pt.y_mm),
                 )
                 far_loc, far_ang = _place_room_switch(
-                    room, [far_door], valid_walls, room_wz, indoor_union=indoor_union
+                    room,
+                    [far_door],
+                    valid_walls,
+                    room_wz,
+                    indoor_union=indoor_union,
+                    rpoly=rpoly,
+                    prepared_wz=prepared_wz,
+                    geom_cache=geom_cache,
                 )
             else:
                 interior_cands = [c for c in valid_walls if not c.is_exterior]
                 pool = interior_cands if interior_cands else valid_walls
                 far_cand = max(
                     pool,
-                    key=lambda c: Point(sw_pt.x_mm, sw_pt.y_mm).distance(
-                        c.line.interpolate(0.5, normalized=True)
-                    ),
+                    key=lambda c: sw_pt_sh.distance(c.line.interpolate(0.5, normalized=True)),
                 )
                 far_pt = far_cand.line.interpolate(0.5, normalized=True)
                 far_loc = Point2D(x_mm=round(float(far_pt.x), 1), y_mm=round(float(far_pt.y), 1))
@@ -907,7 +1039,14 @@ def _place_room_switches(
                 key=lambda d: math.hypot(d.hinge.x_mm - sw_pt.x_mm, d.hinge.y_mm - sw_pt.y_mm),
             )
             sw2_loc, sw2_ang = _place_room_switch(
-                room, [far_door], valid_walls, room_wz, indoor_union=indoor_union
+                room,
+                [far_door],
+                valid_walls,
+                room_wz,
+                indoor_union=indoor_union,
+                rpoly=rpoly,
+                prepared_wz=prepared_wz,
+                geom_cache=geom_cache,
             )
         elif valid_walls:
             if is_two_way_bedroom:
@@ -921,9 +1060,7 @@ def _place_room_switches(
             else:
                 far_cand = max(
                     valid_walls,
-                    key=lambda c: Point(sw_pt.x_mm, sw_pt.y_mm).distance(
-                        c.line.interpolate(0.5, normalized=True)
-                    ),
+                    key=lambda c: sw_pt_sh.distance(c.line.interpolate(0.5, normalized=True)),
                 )
                 far_pt = far_cand.line.interpolate(0.5, normalized=True)
                 sw2_loc = Point2D(x_mm=round(float(far_pt.x), 1), y_mm=round(float(far_pt.y), 1))

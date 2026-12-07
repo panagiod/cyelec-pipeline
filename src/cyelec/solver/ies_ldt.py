@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Literal
 
 import numpy as np
@@ -25,21 +27,76 @@ class PolarPhotometryProfile:
     v_angles_deg: tuple[float, ...]
     cd_per_klm: tuple[float, ...]
 
+    @cached_property
+    def _v_angles_arr(self) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
+        arr = np.array(self.v_angles_deg, dtype=np.float64, copy=True)
+        arr.setflags(write=False)
+        return arr
+
+    @cached_property
+    def _cd_per_klm_arr(self) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
+        arr = np.array(self.cd_per_klm, dtype=np.float64, copy=True)
+        arr.setflags(write=False)
+        return arr
+
+    @cached_property
+    def _is_sorted_finite(self) -> bool:
+        angles = self.v_angles_deg
+        cd = self.cd_per_klm
+        n = len(angles)
+        if n == 0 or n != len(cd):
+            return False
+        prev = angles[0]
+        if not (math.isfinite(prev) and math.isfinite(cd[0])):
+            return False
+        for i in range(1, n):
+            cur = angles[i]
+            if not (math.isfinite(cur) and math.isfinite(cd[i])) or cur < prev:
+                return False
+            prev = cur
+        return True
+
+    def __getstate__(self) -> dict[str, object]:
+        """Strip cached private arrays so pickles stay compact and unpickle read-only."""
+        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+
     def intensity_cd_at_gamma(
         self,
         gamma_deg: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
         maintained_lumens: float,
     ) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
         """Interpolate luminous intensity I(gamma) in candela for an array of vertical angles."""
-        angles = np.asarray(self.v_angles_deg, dtype=np.float64)
-        cd_klm = np.asarray(self.cd_per_klm, dtype=np.float64)
+        angles = self._v_angles_arr
+        cd_klm = self._cd_per_klm_arr
         interp_cd_klm = np.interp(gamma_deg, angles, cd_klm, left=cd_klm[0], right=0.0)
         return np.asarray(interp_cd_klm * (maintained_lumens / 1000.0), dtype=np.float64)
 
     def intensity_cd_scalar(self, gamma_deg: float, maintained_lumens: float) -> float:
         """Interpolate luminous intensity I(gamma) in candela for a single vertical angle."""
-        arr = np.array([gamma_deg], dtype=np.float64)
-        return float(self.intensity_cd_at_gamma(arr, maintained_lumens)[0])
+        if not self._is_sorted_finite or math.isnan(gamma_deg):
+            arr = np.array([gamma_deg], dtype=np.float64)
+            return float(self.intensity_cd_at_gamma(arr, maintained_lumens)[0])
+        angles = self.v_angles_deg
+        cd = self.cd_per_klm
+        if gamma_deg < angles[0]:
+            cd_val = cd[0]
+        elif gamma_deg > angles[-1]:
+            cd_val = 0.0
+        elif gamma_deg == angles[-1]:
+            cd_val = cd[-1]
+        else:
+            idx = bisect.bisect_right(angles, gamma_deg) - 1
+            x0 = angles[idx]
+            y0 = cd[idx]
+            if gamma_deg == x0:
+                cd_val = y0
+            else:
+                slope = (cd[idx + 1] - y0) / (angles[idx + 1] - x0)
+                if not math.isfinite(slope):
+                    arr = np.array([gamma_deg], dtype=np.float64)
+                    return float(self.intensity_cd_at_gamma(arr, maintained_lumens)[0])
+                cd_val = slope * (gamma_deg - x0) + y0
+        return float(cd_val * (maintained_lumens / 1000.0))
 
 
 # Built-in Cyprus architectural & commercial photometric library (flux-verified cd/klm curves)

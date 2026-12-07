@@ -128,27 +128,13 @@ def _beam_exponent(dev: PlacedDevice) -> float:
     return 1.0
 
 
-def evaluate_room_photometrics_2d(
-    room: Room,
-    room_luminaires: list[PlacedDevice],
-    *,
-    grid_step_mm: float = 250.0,
-    maintenance_factor: float = _MAINTENANCE_FACTOR,
-    include_indirect: bool = True,
-    polar_profile: object | None = None,
-) -> RoomPhotometricGridResult:
-    """Compute 2D working-plane illuminance grid (cos^n or IES/LDT polar curve) & CIE 117 UGR."""
-    from cyelec.solver.ies_ldt import (
-        PolarPhotometryProfile,
-        compute_cie117_ugr,
-        select_builtin_polar_profile,
-        target_ugr_for_room,
-    )
+_FloatArray = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
 
-    custom_prof = polar_profile if isinstance(polar_profile, PolarPhotometryProfile) else None
-    active_prof = custom_prof or select_builtin_polar_profile(room.normalized_type, room_luminaires)
-    ugr_tgt = target_ugr_for_room(room.normalized_type)
 
+def _repair_photometric_polygon(room: Room, room_poly: Polygon | None = None) -> Polygon:
+    """Return a valid room polygon preserving baseline ``buffer(0.0)`` repair for invalid rings."""
+    if room_poly is not None and room_poly.is_valid and not room_poly.is_empty:
+        return room_poly
     poly = Polygon([(p.x_mm, p.y_mm) for p in room.polygon_mm])
     if not poly.is_valid:
         fixed = poly.buffer(0.0)
@@ -157,30 +143,15 @@ def evaluate_room_photometrics_2d(
             poly = max(parts, key=lambda g: g.area) if parts else poly
         elif isinstance(fixed, Polygon) and not fixed.is_empty:
             poly = fixed
-    wp_m = 0.0 if room.normalized_type in _FLOOR_LEVEL_ROOMS else 0.80
-    u0_tgt = target_uniformity_u0(room.normalized_type)
+    return poly
 
-    if not room_luminaires or poly.is_empty or poly.area <= 1.0:
-        return RoomPhotometricGridResult(
-            room_id=room.id,
-            avg_lux=0.0,
-            min_lux=0.0,
-            max_lux=0.0,
-            uniformity_u0=0.0,
-            u0_target=u0_tgt,
-            u0_compliant=False,
-            grid_points=0,
-            working_plane_m=wp_m,
-            xs_mm=(),
-            ys_mm=(),
-            lux_values=(),
-            step_mm=grid_step_mm,
-            polar_profile_id=active_prof.profile_id,
-            ugr_estimated=10.0,
-            ugr_target=ugr_tgt,
-            ugr_compliant=True,
-        )
 
+def _build_eval_grid(
+    room: Room,
+    poly: Polygon,
+    grid_step_mm: float,
+) -> tuple[_FloatArray, _FloatArray, float, tuple[float, float, float, float]]:
+    """Build masked 2D working-plane coordinates once per room (<= 2500 grid points)."""
     # BS EN 12464-1 standard 0.25m perimeter evaluation inset (fallback to full poly on micro-rooms)
     eval_poly = poly.buffer(-250.0) if room.area_m2 >= 4.0 else poly
     if eval_poly.is_empty or eval_poly.area < 0.25 * poly.area:
@@ -207,73 +178,318 @@ def evaluate_room_photometrics_2d(
 
     xx, yy = np.meshgrid(gx, gy)
     mask = shapely_contains_xy(eval_poly, xx, yy)
-    px = xx[mask]
-    py = yy[mask]
+    px = np.asarray(xx[mask], dtype=np.float64)
+    py = np.asarray(yy[mask], dtype=np.float64)
 
     if px.size == 0:
         rp = poly.representative_point()
         px = np.array([float(rp.x)], dtype=np.float64)
         py = np.array([float(rp.y)], dtype=np.float64)
 
-    e_grid = np.zeros_like(px, dtype=np.float64)
-    total_maintained_lm = 0.0
+    return px, py, step, (float(minx), float(miny), float(maxx), float(maxy))
 
-    for lum in room_luminaires:
-        lm_raw = float(
-            lum.lumens or round(float(lum.luminaire_wattage_w or 15.0) * _LED_EFFICACY_LM_PER_W)
-        )
-        phi_m = lm_raw * maintenance_factor
-        total_maintained_lm += phi_m
 
-        z_m = max(1.8, (lum.mounting_height_mm or room.ceiling_height_mm) / 1000.0)
-        h = max(0.5, z_m - wp_m)
-        dx_m = (px - lum.location_mm.x_mm) / 1000.0
-        dy_m = (py - lum.location_mm.y_mm) / 1000.0
-        r_horiz = np.hypot(dx_m, dy_m)
-        d2 = r_horiz * r_horiz + h * h
-
-        if custom_prof is not None:
-            gamma_deg = np.degrees(np.arctan2(r_horiz, h))
-            i_cd = custom_prof.intensity_cd_at_gamma(gamma_deg, phi_m)
-            cos_g = h / np.sqrt(d2)
-            e_grid += (i_cd * cos_g) / d2
-        else:
-            n_exp = _beam_exponent(lum)
-            i0 = ((n_exp + 1.0) * phi_m) / (2.0 * math.pi)
-            e_grid += i0 * (h ** (n_exp + 1.0)) / np.power(d2, (n_exp + 3.0) * 0.5)
-
-    # Sumpner cavity inter-reflection (indoor: 0.75 ceil / 0.55 wall / 0.20 floor)
-    e_indirect = 0.0
-    if include_indirect and total_maintained_lm > 0.0:
-        area_m2 = max(0.5, room.area_m2)
-        perim_m = max(2.0, poly.length / 1000.0)
-        room_h_m = max(2.2, room.ceiling_height_mm / 1000.0)
-        if room.is_outdoor:
-            rho_bar = 0.08
-            f_ref = 0.30
-        else:
-            rho_c, rho_w, rho_f = 0.75, 0.55, 0.20
-            s_tot = 2.0 * area_m2 + perim_m * room_h_m
-            rho_bar = (area_m2 * (rho_c + rho_f) + perim_m * room_h_m * rho_w) / max(s_tot, 1.0)
-            f_ref = 0.65
+def _sumpner_indirect_params(room: Room, poly: Polygon) -> tuple[float, float, float]:
+    """Return ``(rho_bar, f_ref, denom)`` for Sumpner cavity inter-reflection."""
+    area_m2 = max(0.5, room.area_m2)
+    perim_m = max(2.0, poly.length / 1000.0)
+    room_h_m = max(2.2, room.ceiling_height_mm / 1000.0)
+    if room.is_outdoor:
+        rho_bar = 0.08
+        f_ref = 0.30
+    else:
+        rho_c, rho_w, rho_f = 0.75, 0.55, 0.20
         s_tot = 2.0 * area_m2 + perim_m * room_h_m
-        e_indirect = (total_maintained_lm * rho_bar * f_ref) / max(s_tot * (1.0 - rho_bar), 0.5)
-        e_grid += e_indirect
+        rho_bar = (area_m2 * (rho_c + rho_f) + perim_m * room_h_m * rho_w) / max(s_tot, 1.0)
+        f_ref = 0.65
+    s_tot = 2.0 * area_m2 + perim_m * room_h_m
+    denom = max(s_tot * (1.0 - rho_bar), 0.5)
+    return rho_bar, f_ref, denom
 
-    avg_lux = round(float(np.mean(e_grid)), 1)
-    min_lux = round(float(np.min(e_grid)), 1)
-    max_lux = round(float(np.max(e_grid)), 1)
-    u0 = round(min_lux / max(avg_lux, 1e-6), 2)
-    u0_ok = u0 >= (u0_tgt - 1e-6)
-    ugr_est = compute_cie117_ugr(
-        room_bounds_mm=(float(minx), float(miny), float(maxx), float(maxy)),
-        ceiling_height_mm=room.ceiling_height_mm,
-        luminaires=room_luminaires,
-        profile=active_prof,
-        indirect_lux=max(e_indirect, avg_lux * 0.25),
-        maintenance_factor=maintenance_factor,
+
+def luminaire_source_params(
+    room: Room,
+    lum: PlacedDevice,
+    working_plane_m: float,
+    maintenance_factor: float = _MAINTENANCE_FACTOR,
+) -> tuple[float, float, float]:
+    """Return ``(phi_maintained_lm, height_above_wp_m, beam_exponent_n)`` with falsy fallbacks."""
+    lm_raw = float(
+        lum.lumens or round(float(lum.luminaire_wattage_w or 15.0) * _LED_EFFICACY_LM_PER_W)
     )
-    ugr_ok = ugr_est <= (ugr_tgt + 0.5)
+    phi_m = lm_raw * maintenance_factor
+    z_m = max(1.8, (lum.mounting_height_mm or room.ceiling_height_mm) / 1000.0)
+    h_m = max(0.5, z_m - working_plane_m)
+    return phi_m, h_m, _beam_exponent(lum)
+
+
+class RoomPhotometricGridState:
+    """Incremental 2D working-plane illuminance state with separate direct & Sumpner sums."""
+
+    __slots__ = (
+        "_custom_prof",
+        "_f_ref",
+        "_rho_bar",
+        "_sumpner_denom",
+        "e_direct",
+        "eval_bounds_mm",
+        "include_indirect",
+        "maintenance_factor",
+        "px",
+        "py",
+        "room",
+        "step_mm",
+        "total_maintained_lm",
+        "u0_target",
+        "working_plane_m",
+    )
+
+    def __init__(
+        self,
+        *,
+        room: Room,
+        px: _FloatArray,
+        py: _FloatArray,
+        step_mm: float,
+        eval_bounds_mm: tuple[float, float, float, float],
+        working_plane_m: float,
+        u0_target: float,
+        maintenance_factor: float,
+        include_indirect: bool,
+        rho_bar: float,
+        f_ref: float,
+        sumpner_denom: float,
+        custom_prof: object | None = None,
+    ) -> None:
+        self.room = room
+        self.px = px
+        self.py = py
+        self.e_direct: _FloatArray = np.zeros_like(px, dtype=np.float64)
+        self.total_maintained_lm = 0.0
+        self.step_mm = step_mm
+        self.eval_bounds_mm = eval_bounds_mm
+        self.working_plane_m = working_plane_m
+        self.u0_target = u0_target
+        self.maintenance_factor = maintenance_factor
+        self.include_indirect = include_indirect
+        self._rho_bar = rho_bar
+        self._f_ref = f_ref
+        self._sumpner_denom = sumpner_denom
+        self._custom_prof = custom_prof
+
+    @property
+    def grid_points(self) -> int:
+        return int(self.px.size)
+
+    def add_point_source(
+        self,
+        x_mm: float,
+        y_mm: float,
+        *,
+        phi_m: float,
+        h_m: float,
+        beam_exponent_n: float = 1.0,
+    ) -> None:
+        """Superpose one luminaire's direct illuminance and maintained flux onto the grid."""
+        from cyelec.solver.ies_ldt import PolarPhotometryProfile
+
+        self.total_maintained_lm += phi_m
+        if self.px.size == 0:
+            return
+        # Keep exact `/ 1000.0` (not `* 0.001`) for floating-point parity with baseline
+        dx_m = (self.px - x_mm) / 1000.0
+        dy_m = (self.py - y_mm) / 1000.0
+        r2 = dx_m * dx_m + dy_m * dy_m
+        d2 = r2 + h_m * h_m
+
+        if isinstance(self._custom_prof, PolarPhotometryProfile):
+            r_horiz = np.sqrt(r2)
+            gamma_deg = np.degrees(np.arctan2(r_horiz, h_m))
+            i_cd = self._custom_prof.intensity_cd_at_gamma(gamma_deg, phi_m)
+            cos_g = h_m / np.sqrt(d2)
+            self.e_direct += (i_cd * cos_g) / d2
+        else:
+            i0 = ((beam_exponent_n + 1.0) * phi_m) / (2.0 * math.pi)
+            if beam_exponent_n == 1.0:
+                self.e_direct += (i0 * (h_m * h_m)) / (d2 * d2)
+            else:
+                self.e_direct += (
+                    i0
+                    * (h_m ** (beam_exponent_n + 1.0))
+                    / np.power(d2, (beam_exponent_n + 3.0) * 0.5)
+                )
+
+    def add_luminaire(self, lum: PlacedDevice) -> None:
+        """Add one :class:`PlacedDevice` luminaire contribution to the cumulative grid."""
+        phi_m, h_m, n_exp = luminaire_source_params(
+            self.room, lum, self.working_plane_m, self.maintenance_factor
+        )
+        self.add_point_source(
+            lum.location_mm.x_mm,
+            lum.location_mm.y_mm,
+            phi_m=phi_m,
+            h_m=h_m,
+            beam_exponent_n=n_exp,
+        )
+
+    def indirect_lux(self) -> float:
+        """Compute Sumpner cavity inter-reflection component once from total maintained lumens."""
+        if self.include_indirect and self.total_maintained_lm > 0.0:
+            return (self.total_maintained_lm * self._rho_bar * self._f_ref) / self._sumpner_denom
+        return 0.0
+
+    def snapshot_stats(
+        self,
+    ) -> tuple[_FloatArray, float, float, float, float, bool, float]:
+        """Return ``(e_total, avg_lux, min_lux, max_lux, u0, u0_compliant, e_indirect)``."""
+        if self.px.size == 0:
+            return self.e_direct, 0.0, 0.0, 0.0, 0.0, False, 0.0
+        e_indirect = self.indirect_lux()
+        e_total = (
+            self.e_direct + e_indirect
+            if (self.include_indirect and self.total_maintained_lm > 0.0)
+            else self.e_direct
+        )
+        avg_lux = round(float(np.mean(e_total)), 1)
+        min_lux = round(float(np.min(e_total)), 1)
+        max_lux = round(float(np.max(e_total)), 1)
+        # U0 is intentionally computed from already-rounded min_lux and avg_lux (baseline parity).
+        u0 = round(min_lux / max(avg_lux, 1e-6), 2)
+        u0_ok = u0 >= (self.u0_target - 1e-6)
+        return e_total, avg_lux, min_lux, max_lux, u0, u0_ok, e_indirect
+
+
+def create_incremental_photometric_grid(
+    room: Room,
+    initial_luminaires: list[PlacedDevice] | None = None,
+    *,
+    grid_step_mm: float = 250.0,
+    maintenance_factor: float = _MAINTENANCE_FACTOR,
+    include_indirect: bool = True,
+    polar_profile: object | None = None,
+    room_poly: Polygon | None = None,
+) -> RoomPhotometricGridState:
+    """Construct a reusable incremental 2D photometric grid seeded with ``initial_luminaires``."""
+    from cyelec.solver.ies_ldt import PolarPhotometryProfile
+
+    custom_prof = polar_profile if isinstance(polar_profile, PolarPhotometryProfile) else None
+    poly = _repair_photometric_polygon(room, room_poly)
+    wp_m = 0.0 if room.normalized_type in _FLOOR_LEVEL_ROOMS else 0.80
+    u0_tgt = target_uniformity_u0(room.normalized_type)
+
+    if poly.is_empty or poly.area <= 1.0:
+        empty = np.empty(0, dtype=np.float64)
+        return RoomPhotometricGridState(
+            room=room,
+            px=empty,
+            py=empty,
+            step_mm=grid_step_mm,
+            eval_bounds_mm=(0.0, 0.0, 0.0, 0.0),
+            working_plane_m=wp_m,
+            u0_target=u0_tgt,
+            maintenance_factor=maintenance_factor,
+            include_indirect=include_indirect,
+            rho_bar=0.0,
+            f_ref=0.0,
+            sumpner_denom=1.0,
+            custom_prof=custom_prof,
+        )
+
+    px, py, step, eval_bounds = _build_eval_grid(room, poly, grid_step_mm)
+    rho_bar, f_ref, denom = _sumpner_indirect_params(room, poly)
+    state = RoomPhotometricGridState(
+        room=room,
+        px=px,
+        py=py,
+        step_mm=step,
+        eval_bounds_mm=eval_bounds,
+        working_plane_m=wp_m,
+        u0_target=u0_tgt,
+        maintenance_factor=maintenance_factor,
+        include_indirect=include_indirect,
+        rho_bar=rho_bar,
+        f_ref=f_ref,
+        sumpner_denom=denom,
+        custom_prof=custom_prof,
+    )
+    if initial_luminaires:
+        for lum in initial_luminaires:
+            state.add_luminaire(lum)
+    return state
+
+
+def evaluate_room_photometrics_2d(
+    room: Room,
+    room_luminaires: list[PlacedDevice],
+    *,
+    grid_step_mm: float = 250.0,
+    maintenance_factor: float = _MAINTENANCE_FACTOR,
+    include_indirect: bool = True,
+    polar_profile: object | None = None,
+    compute_ugr: bool = True,
+    room_poly: Polygon | None = None,
+) -> RoomPhotometricGridResult:
+    """Compute 2D working-plane illuminance grid (cos^n or IES/LDT polar curve) & CIE 117 UGR."""
+    from cyelec.solver.ies_ldt import (
+        PolarPhotometryProfile,
+        compute_cie117_ugr,
+        select_builtin_polar_profile,
+        target_ugr_for_room,
+    )
+
+    custom_prof = polar_profile if isinstance(polar_profile, PolarPhotometryProfile) else None
+    active_prof = custom_prof or select_builtin_polar_profile(room.normalized_type, room_luminaires)
+    ugr_tgt = target_ugr_for_room(room.normalized_type)
+
+    poly = _repair_photometric_polygon(room, room_poly)
+    wp_m = 0.0 if room.normalized_type in _FLOOR_LEVEL_ROOMS else 0.80
+    u0_tgt = target_uniformity_u0(room.normalized_type)
+
+    if not room_luminaires or poly.is_empty or poly.area <= 1.0:
+        return RoomPhotometricGridResult(
+            room_id=room.id,
+            avg_lux=0.0,
+            min_lux=0.0,
+            max_lux=0.0,
+            uniformity_u0=0.0,
+            u0_target=u0_tgt,
+            u0_compliant=False,
+            grid_points=0,
+            working_plane_m=wp_m,
+            xs_mm=(),
+            ys_mm=(),
+            lux_values=(),
+            step_mm=grid_step_mm,
+            polar_profile_id=active_prof.profile_id,
+            ugr_estimated=10.0,
+            ugr_target=ugr_tgt,
+            ugr_compliant=True,
+        )
+
+    state = create_incremental_photometric_grid(
+        room,
+        room_luminaires,
+        grid_step_mm=grid_step_mm,
+        maintenance_factor=maintenance_factor,
+        include_indirect=include_indirect,
+        polar_profile=custom_prof,
+        room_poly=poly,
+    )
+    e_grid, avg_lux, min_lux, max_lux, u0, u0_ok, e_indirect = state.snapshot_stats()
+
+    if compute_ugr:
+        ugr_est = compute_cie117_ugr(
+            room_bounds_mm=state.eval_bounds_mm,
+            ceiling_height_mm=room.ceiling_height_mm,
+            luminaires=room_luminaires,
+            profile=active_prof,
+            indirect_lux=max(e_indirect, avg_lux * 0.25),
+            maintenance_factor=maintenance_factor,
+        )
+        ugr_ok = ugr_est <= (ugr_tgt + 0.5)
+    else:
+        ugr_est = 16.0
+        ugr_ok = True
 
     return RoomPhotometricGridResult(
         room_id=room.id,
@@ -283,12 +499,12 @@ def evaluate_room_photometrics_2d(
         uniformity_u0=u0,
         u0_target=u0_tgt,
         u0_compliant=u0_ok,
-        grid_points=int(px.size),
+        grid_points=state.grid_points,
         working_plane_m=wp_m,
-        xs_mm=tuple(float(v) for v in px),
-        ys_mm=tuple(float(v) for v in py),
-        lux_values=tuple(float(v) for v in e_grid),
-        step_mm=step,
+        xs_mm=tuple(state.px.tolist()),
+        ys_mm=tuple(state.py.tolist()),
+        lux_values=tuple(e_grid.tolist()),
+        step_mm=state.step_mm,
         polar_profile_id=active_prof.profile_id,
         ugr_estimated=ugr_est,
         ugr_target=ugr_tgt,

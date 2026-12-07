@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from shapely.geometry import Point, Polygon
-from shapely.geometry.base import BaseGeometry
-from shapely.ops import unary_union
+from shapely.geometry import Point
 
 from cyelec.floors import compute_stairwell_floor_links, floor_sort_key
 from cyelec.models.building import (
@@ -15,11 +13,13 @@ from cyelec.models.building import (
 from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice, RoomWetZones
 from cyelec.solver.grouper import is_commercial_building
+from cyelec.solver.grouping.helpers import is_communal_building
 from cyelec.solver.residential_engineering import size_room_luminaires
 from cyelec.spatial.placing.decollision import (
     _decollide_placed_devices,
     build_switch_legs,
 )
+from cyelec.spatial.placing.geom_cache import PlacementGeomCache
 from cyelec.spatial.placing.lighting import (
     _place_room_luminaires,
     _place_room_switches,
@@ -32,7 +32,6 @@ from cyelec.spatial.placing.walls import (
     _place_ceiling_luminaires,
     _plan_uniformity_fill_points,
     compute_valid_wall_segments,
-    safe_room_polygon,
 )
 from cyelec.spatial.stage5_placement import place_stage5_residential_systems
 from cyelec.standards_loader import StandardsBundle
@@ -53,16 +52,13 @@ def place_electrical_devices(
     tmpl_std = standards.room_templates
     wz_by_room = {w.room_id: w for w in wet_zones}
     is_comm = is_commercial_building(building)
+    is_communal = is_communal_building(building)
 
-    # Exact building outer boundary via unary_union on sanitized polygons (prevents GEOS crashes)
-    all_room_polys = [safe_room_polygon(r.polygon_mm) for r in building.rooms]
-    outer_ring: BaseGeometry = unary_union(all_room_polys).boundary
-    indoor_polys = [
-        safe_room_polygon(r.polygon_mm)
-        for r in building.rooms
-        if not r.is_outdoor and not r.is_wet_room
-    ]
-    indoor_union: BaseGeometry = unary_union(indoor_polys) if indoor_polys else Polygon()
+    # Request-scoped geometry & STRtree index cache (discarded on return; zero global state)
+    geom_cache = PlacementGeomCache(building, wet_zones)
+    all_room_polys = geom_cache.all_room_polygons()
+    outer_ring = geom_cache.outer_ring
+    indoor_union = geom_cache.dry_indoor_union
 
     devices: list[PlacedDevice] = []
     flags: list[ReviewFlag] = []
@@ -118,17 +114,14 @@ def place_electrical_devices(
             )
         )
 
-    all_indoor_polys = [
-        safe_room_polygon(r.polygon_mm) for r in building.rooms if not r.is_outdoor
-    ]
-    all_indoor_union: BaseGeometry = (
-        unary_union(all_indoor_polys) if all_indoor_polys else Polygon()
-    )
+    all_indoor_union = geom_cache.all_indoor_union
 
     for room in building.rooms:
         rt = tmpl_std.rooms[room.normalized_type]
         room_wz = wz_by_room.get(room.id)
-        rpoly = safe_room_polygon(room.polygon_mm)
+        room_pwz = geom_cache.prepared_wet_zone(room.id)
+        rpoly = geom_cache.room_polygon(room)
+        rexterior = geom_cache.room_exterior(room)
         req_lum_count, lum_w, lum_lm, target_lux = size_room_luminaires(
             room.normalized_type,
             room.area_m2,
@@ -138,23 +131,14 @@ def place_electrical_devices(
         )
 
         # Match both doors owned by this room AND outward-swinging doors touching its perimeter
-        bx0, by0, bx1, by1 = rpoly.bounds
-        nearby_doors = [
-            d
-            for d in building.doors
-            if d.room_id == room.id
-            or (
-                bx0 - d.width_mm - 400.0 <= d.hinge.x_mm <= bx1 + d.width_mm + 400.0
-                and by0 - d.width_mm - 400.0 <= d.hinge.y_mm <= by1 + d.width_mm + 400.0
-            )
-        ]
+        nearby_doors = list(geom_cache.nearby_doors(room))
         room_doors = [
             d
             for d in nearby_doors
             if d.room_id == room.id
-            or float(rpoly.exterior.distance(Point(d.hinge.x_mm, d.hinge.y_mm))) <= 120.0
+            or float(rexterior.distance(Point(d.hinge.x_mm, d.hinge.y_mm))) <= 120.0
         ]
-        room_windows = [w for w in building.windows if w.room_id == room.id]
+        room_windows = list(geom_cache.room_windows(room.id))
 
         # Valid walls strictly excluding doors, swings, windows, wardrobes, Sec. 701 wet zones,
         # and (for outdoor terraces/balconies) open railing edges not backed by house masonry.
@@ -166,12 +150,12 @@ def place_electrical_devices(
             building_outer_ring=outer_ring,
             exclude_wet_zones=True,
             indoor_union=all_indoor_union,
+            geom_cache=geom_cache,
         )
 
         room_stair_link = (
             stair_links.get(room.floor) if room.normalized_type == RoomType.STAIRWELL else None
         )
-        from cyelec.solver.grouping.helpers import is_communal_building
 
         lighting_out = _place_room_luminaires(
             room,
@@ -187,8 +171,10 @@ def place_electrical_devices(
             devices,
             flags,
             is_commercial=is_comm,
-            is_communal=is_communal_building(building),
+            is_communal=is_communal,
             stair_link=room_stair_link,
+            prepared_wz=room_pwz,
+            geom_cache=geom_cache,
         )
         bed_furn = _place_room_switches(
             building,
@@ -202,6 +188,9 @@ def place_electrical_devices(
             _next_dev,
             devices,
             stair_link=room_stair_link,
+            is_communal=is_communal,
+            prepared_wz=room_pwz,
+            geom_cache=geom_cache,
         )
         _place_room_sockets_hvac_appliances(
             building,
@@ -238,15 +227,15 @@ def place_electrical_devices(
             dry_indoor[0] if dry_indoor else (building.rooms[0] if building.rooms else None),
         )
         if wh_host is not None:
-            wh_poly = safe_room_polygon(wh_host.polygon_mm)
             wh_walls = compute_valid_wall_segments(
                 wh_host,
-                doors=[d for d in building.doors if d.room_id == wh_host.id],
-                windows=[w for w in building.windows if w.room_id == wh_host.id],
+                doors=list(geom_cache.owned_doors(wh_host.id)),
+                windows=list(geom_cache.room_windows(wh_host.id)),
                 wet_zone=wz_by_room.get(wh_host.id),
                 building_outer_ring=outer_ring,
                 exclude_wet_zones=True,
                 indoor_union=all_indoor_union,
+                geom_cache=geom_cache,
             )
             if wh_walls:
                 best_w = max(wh_walls, key=lambda c: c.line.length)
@@ -254,7 +243,7 @@ def place_electrical_devices(
                 wh_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
                 wh_ang = best_w.angle_deg
             else:
-                wp = wh_poly.exterior.interpolate(0.32, normalized=True)
+                wp = geom_cache.room_exterior(wh_host).interpolate(0.32, normalized=True)
                 wh_loc = Point2D(x_mm=round(float(wp.x), 1), y_mm=round(float(wp.y), 1))
                 wh_ang = 0.0
             devices.append(
@@ -288,6 +277,7 @@ def place_electrical_devices(
         devices,
         active_brief,
         telecom_override=telecom_override,
+        geom_cache=geom_cache,
     )
     devices.extend(s5_devs)
     flags.extend(s5_flags)
@@ -300,6 +290,7 @@ def place_electrical_devices(
         meter_override=meter_override,
         earth_pit_override=earth_pit_override,
         telecom_override=telecom_override,
+        geom_cache=geom_cache,
     )
 
     return devices, flags

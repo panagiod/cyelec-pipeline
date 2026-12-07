@@ -14,6 +14,7 @@ from cyelec.models.building import BuildingModel, BuildingType, Point2D, Room, R
 from cyelec.models.electrical import ResidentialSystemsBrief, ReviewFlag, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice
 from cyelec.solver.grouper import is_commercial_building
+from cyelec.spatial.placing.geom_cache import PlacementGeomCache
 from cyelec.spatial.placing.walls import (
     _place_ceiling_luminaires,
     _WallSegmentCandidate,
@@ -77,10 +78,19 @@ def _wall_point_and_angle(room: Room, frac: float = 0.35) -> tuple[Point2D, floa
     return Point2D(x_mm=round(x, 1), y_mm=round(y, 1)), round(ang, 1)
 
 
-def _snap_to_nearest_wall(room: Room, target: Point2D) -> tuple[Point2D, float]:
+def _snap_to_nearest_wall(
+    room: Room,
+    target: Point2D,
+    *,
+    geom_cache: PlacementGeomCache | None = None,
+) -> tuple[Point2D, float]:
     """Project a furniture centroid onto the nearest room wall edge."""
-    rpoly = safe_room_polygon(room.polygon_mm)
-    proj = nearest_points(rpoly.exterior, Point(target.x_mm, target.y_mm))[0]
+    exterior = (
+        geom_cache.room_exterior(room)
+        if geom_cache is not None
+        else safe_room_polygon(room.polygon_mm).exterior
+    )
+    proj = nearest_points(exterior, Point(target.x_mm, target.y_mm))[0]
     pts = room.polygon_mm
     n = len(pts)
     best_ang = 0.0
@@ -95,16 +105,28 @@ def _snap_to_nearest_wall(room: Room, target: Point2D) -> tuple[Point2D, float]:
     return Point2D(x_mm=round(float(proj.x), 1), y_mm=round(float(proj.y), 1)), round(best_ang, 1)
 
 
-def _interior_offset_point(room: Room, dx_mm: float, dy_mm: float) -> Point2D:
+def _interior_offset_point(
+    room: Room,
+    dx_mm: float,
+    dy_mm: float,
+    *,
+    geom_cache: PlacementGeomCache | None = None,
+) -> Point2D:
     """Return a quadrant-offset ceiling point clear of centered room text."""
-    rpoly = safe_room_polygon(room.polygon_mm)
+    rpoly = (
+        geom_cache.room_polygon(room)
+        if geom_cache is not None
+        else safe_room_polygon(room.polygon_mm)
+    )
     c = room.centroid_mm()
     minx, miny, maxx, maxy = rpoly.bounds
     sx = max(abs(dx_mm), min((maxx - minx) * 0.25, 2200.0))
     sy = max(abs(dy_mm), min((maxy - miny) * 0.26, 1600.0))
     eff_dx = math.copysign(sx, dx_mm) if dx_mm != 0.0 else 0.0
     eff_dy = math.copysign(sy, dy_mm) if dy_mm != 0.0 else 0.0
-    inner = rpoly.buffer(-180.0)
+    inner = (
+        geom_cache.room_inset(room, 180.0) if geom_cache is not None else rpoly.buffer(-180.0)
+    )
     target_poly = inner if (not inner.is_empty and inner.area > 0.0) else rpoly
     for scale in (1.0, 0.78, 0.56, 0.36):
         cand = Point(c.x_mm + eff_dx * scale, c.y_mm + eff_dy * scale)
@@ -116,8 +138,12 @@ def _interior_offset_point(room: Room, dx_mm: float, dy_mm: float) -> Point2D:
 
 def _primary_floor_envelope(
     building: BuildingModel,
-) -> tuple[Polygon, tuple[float, float, float, float], Room]:
+    *,
+    geom_cache: PlacementGeomCache | None = None,
+) -> tuple[BaseGeometry, tuple[float, float, float, float], Room]:
     """Return the primary (GF) floor union polygon, its bounding box, and reference room."""
+    if geom_cache is not None:
+        return geom_cache.primary_floor_envelope()
     if building.sub_boards:
         pfloor = next(
             (sb.floor for sb in building.sub_boards if sb.floor == "GF"),
@@ -133,7 +159,13 @@ def _primary_floor_envelope(
         prooms = building.rooms
     polys = [safe_room_polygon(r.polygon_mm) for r in prooms]
     union_geom = unary_union(polys)
-    bounds = union_geom.bounds
+    raw_bounds = union_geom.bounds
+    bounds: tuple[float, float, float, float] = (
+        float(raw_bounds[0]),
+        float(raw_bounds[1]),
+        float(raw_bounds[2]),
+        float(raw_bounds[3]),
+    )
     return union_geom, bounds, prooms[0]
 
 
@@ -159,16 +191,43 @@ class _Stage5Context:
     _valid_walls_cache: dict[str, list[_WallSegmentCandidate]] = field(default_factory=dict)
     _outer_ring: BaseGeometry | None = None
     _indoor_union: BaseGeometry | None = None
+    geom_cache: PlacementGeomCache | None = None
 
     def next_id(self, prefix: str) -> str:
         self.seq[prefix] = self.seq.get(prefix, 0) + 1
         return f"DEV-{prefix}{self.seq[prefix]}"
+
+    def rooms_on_floor(self, flr: str) -> tuple[Room, ...]:
+        """Return rooms on ``flr`` in exact ``building.rooms`` order."""
+        if self.geom_cache is not None:
+            return self.geom_cache.rooms_by_floor(flr)
+        return tuple(r for r in self.building.rooms if r.floor == flr)
+
+    def room_polygon(self, room: Room) -> Polygon:
+        """Return cached sanitized polygon for ``room``."""
+        if self.geom_cache is not None:
+            return self.geom_cache.room_polygon(room)
+        return safe_room_polygon(room.polygon_mm)
 
     def valid_walls(self, room: Room) -> list[_WallSegmentCandidate]:
         """Return cached solid wall segments for ``room`` excluding doors, windows & railings."""
         cached = self._valid_walls_cache.get(room.id)
         if cached is not None:
             return cached
+        gc = self.geom_cache
+        if gc is not None:
+            segs = compute_valid_wall_segments(
+                room,
+                doors=list(gc.nearby_doors(room)),
+                windows=list(gc.room_windows(room.id)),
+                wet_zone=None,
+                building_outer_ring=gc.outer_ring,
+                exclude_wet_zones=False,
+                indoor_union=gc.all_indoor_union,
+                geom_cache=gc,
+            )
+            self._valid_walls_cache[room.id] = segs
+            return segs
         if self._outer_ring is None:
             all_polys = [safe_room_polygon(r.polygon_mm) for r in self.building.rooms]
             self._outer_ring = unary_union(all_polys).boundary if all_polys else Polygon()
@@ -232,7 +291,7 @@ class _Stage5Context:
                 Point2D(x_mm=round(float(proj.x), 1), y_mm=round(float(proj.y), 1)),
                 best.angle_deg,
             )
-        return _snap_to_nearest_wall(room, target)
+        return _snap_to_nearest_wall(room, target, geom_cache=self.geom_cache)
 
 
 def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
@@ -311,6 +370,15 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
             if fallback_k is not None:
                 kitchens = [fallback_k]
 
+        kitchen_appl_by_room: dict[str, PlacedDevice] = {}
+        if kitchens:
+            for d in ctx.existing_devices:
+                if d.device_type in (
+                    DeviceType.COOKER_CONTROL_UNIT,
+                    DeviceType.APPLIANCE_OUTLET,
+                ):
+                    kitchen_appl_by_room.setdefault(d.room_id, d)
+
         for kitchen in kitchens:
             fridge_furn = next(
                 (fn for fn in kitchen.furniture if fn.furniture_type == "fridge"), None
@@ -323,16 +391,7 @@ def _place_residential_entry_shutters_kitchen(ctx: _Stage5Context) -> None:
                 None,
             )
             # Fall back to already-placed cooker / oven / dishwasher wall anchor in open-plan rooms
-            kitchen_appl = next(
-                (
-                    d
-                    for d in ctx.existing_devices
-                    if d.room_id == kitchen.id
-                    and d.device_type
-                    in (DeviceType.COOKER_CONTROL_UNIT, DeviceType.APPLIANCE_OUTLET)
-                ),
-                None,
-            )
+            kitchen_appl = kitchen_appl_by_room.get(kitchen.id)
             anchor_pt = (
                 stove_furn.centroid_mm
                 if stove_furn
@@ -430,14 +489,14 @@ def _place_residential_hvac_and_plant(ctx: _Stage5Context) -> None:
             )
         )
         for flr in ctx.distinct_floors:
+            flr_rooms = ctx.rooms_on_floor(flr)
             flr_host = next(
                 (
                     r
-                    for r in building.rooms
-                    if r.floor == flr
-                    and r.normalized_type in (RoomType.CORRIDOR, RoomType.UTILITY, RoomType.STORAGE)
+                    for r in flr_rooms
+                    if r.normalized_type in (RoomType.CORRIDOR, RoomType.UTILITY, RoomType.STORAGE)
                 ),
-                next(r for r in building.rooms if r.floor == flr),
+                flr_rooms[0],
             )
             mf_loc, mf_ang = ctx.wall_point(flr_host, frac=0.62)
             ctx.new_devices.append(
@@ -770,7 +829,7 @@ def _place_elv_and_security_systems(
 
     kb = load_knowledge_db()
     for flr in ctx.distinct_floors:
-        flr_rooms = [r for r in building.rooms if r.floor == flr]
+        flr_rooms = list(ctx.rooms_on_floor(flr))
         flr_indoor_dry = [r for r in flr_rooms if not r.is_outdoor and not r.is_wet_room]
         flr_indoor = [r for r in flr_rooms if not r.is_outdoor]
         flr_area_m2 = sum(r.area_m2 for r in flr_indoor)
@@ -810,7 +869,9 @@ def _place_elv_and_security_systems(
             ap_room = ordered_ap_rooms[ap_idx % len(ordered_ap_rooms)]
             sign_x = 1.0 if ap_idx % 2 == 0 else -1.0
             sign_y = -1.0 if (ap_idx // 2) % 2 == 0 else 1.0
-            ap_loc = _interior_offset_point(ap_room, sign_x * 460.0, sign_y * 380.0)
+            ap_loc = _interior_offset_point(
+                ap_room, sign_x * 460.0, sign_y * 380.0, geom_cache=ctx.geom_cache
+            )
             ctx.new_devices.append(
                 PlacedDevice(
                     device_id=ctx.next_id("WIFI"),
@@ -842,7 +903,7 @@ def _place_elv_and_security_systems(
         )
     )
     for flr in ctx.distinct_floors:
-        flr_rooms = [r for r in building.rooms if r.floor == flr]
+        flr_rooms = list(ctx.rooms_on_floor(flr))
         flr_indoor_dry = [r for r in flr_rooms if not r.is_outdoor and not r.is_wet_room]
         ic_room = next(
             (
@@ -992,17 +1053,17 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
             if det_kind == "none" or det_cnt <= 0:
                 continue
             det_pts = (
-                [_interior_offset_point(room, -460.0, 380.0)]
+                [_interior_offset_point(room, -460.0, 380.0, geom_cache=ctx.geom_cache)]
                 if det_cnt == 1
-                else _place_ceiling_luminaires(room, det_cnt)
+                else _place_ceiling_luminaires(room, det_cnt, geom_cache=ctx.geom_cache)
             )
+            det_rpoly = ctx.room_polygon(room) if det_cnt > 1 else None
             for idx, base_loc in enumerate(det_pts, start=1):
                 det_loc = base_loc
                 # Offset multi-grid detectors slightly off luminaire centres (>=300 mm clearance)
-                if det_cnt > 1:
-                    rpoly = safe_room_polygon(room.polygon_mm)
+                if det_rpoly is not None:
                     cand = Point(base_loc.x_mm + 360.0, base_loc.y_mm - 320.0)
-                    if rpoly.contains(cand):
+                    if det_rpoly.contains(cand):
                         det_loc = Point2D(
                             x_mm=round(float(cand.x), 1), y_mm=round(float(cand.y), 1)
                         )
@@ -1058,9 +1119,8 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
             facp_room = next(
                 (
                     r
-                    for r in building.rooms
-                    if r.floor == ctx.distinct_floors[0]
-                    and r.normalized_type
+                    for r in ctx.rooms_on_floor(ctx.distinct_floors[0])
+                    if r.normalized_type
                     in (RoomType.COMMON_LOBBY, RoomType.CORRIDOR, RoomType.OPEN_OFFICE)
                 ),
                 ctx.primary_room,
@@ -1087,7 +1147,7 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
             mcp_h = kb.get_mounting_height_mm("fire_call_point", is_commercial=True)
             snd_h = kb.get_mounting_height_mm("fire_sounder", is_commercial=True)
             for flr in ctx.distinct_floors:
-                flr_rooms = [r for r in building.rooms if r.floor == flr]
+                flr_rooms = list(ctx.rooms_on_floor(flr))
                 stairs = [r for r in flr_rooms if r.normalized_type == RoomType.STAIRWELL]
                 lobbies = [r for r in flr_rooms if r.normalized_type == RoomType.COMMON_LOBBY]
                 garages = [
@@ -1170,16 +1230,16 @@ def _place_fire_knx_and_garden_systems(ctx: _Stage5Context) -> None:
         if not needs_em:
             continue
         em_pts = (
-            [_interior_offset_point(room, 340.0, 340.0)]
+            [_interior_offset_point(room, 340.0, 340.0, geom_cache=ctx.geom_cache)]
             if em_cnt == 1
-            else _place_ceiling_luminaires(room, em_cnt)
+            else _place_ceiling_luminaires(room, em_cnt, geom_cache=ctx.geom_cache)
         )
+        em_rpoly = ctx.room_polygon(room) if em_cnt > 1 else None
         for idx, base_em_loc in enumerate(em_pts, start=1):
             em_loc = base_em_loc
-            if em_cnt > 1:
-                rpoly = safe_room_polygon(room.polygon_mm)
+            if em_rpoly is not None:
                 cand = Point(base_em_loc.x_mm - 340.0, base_em_loc.y_mm + 300.0)
-                if rpoly.contains(cand):
+                if em_rpoly.contains(cand):
                     em_loc = Point2D(x_mm=round(float(cand.x), 1), y_mm=round(float(cand.y), 1))
             sfx = f" #{idx}" if em_cnt > 1 else ""
             em_ip = (
@@ -1254,6 +1314,7 @@ def place_stage5_residential_systems(
     brief: ResidentialSystemsBrief,
     *,
     telecom_override: Point2D | None = None,
+    geom_cache: PlacementGeomCache | None = None,
 ) -> tuple[list[PlacedDevice], list[ReviewFlag]]:
     """Place Stage 5 Cyprus plant, ELV/security, smoke/heat, KNX, exterior & communal devices."""
     from cyelec.spatial.exterior_communal_placement import place_exterior_and_communal_systems
@@ -1261,9 +1322,12 @@ def place_stage5_residential_systems(
     if not building.rooms:
         return [], []
 
+    active_cache = geom_cache if geom_cache is not None else PlacementGeomCache(building)
     is_comm = is_commercial_building(building)
     is_house = building.building_type == BuildingType.INDEPENDENT_HOUSE
-    primary_union, (minx, miny, maxx, maxy), primary_room = _primary_floor_envelope(building)
+    primary_union, (minx, miny, maxx, maxy), primary_room = _primary_floor_envelope(
+        building, geom_cache=active_cache
+    )
     dry_indoor = [r for r in building.rooms if not r.is_wet_room and not r.is_outdoor]
     preferred_tech_types = (
         (
@@ -1300,6 +1364,7 @@ def place_stage5_residential_systems(
         utility_room=utility_room,
         distinct_floors=list(dict.fromkeys(r.floor for r in building.rooms)),
         existing_devices=existing_devices,
+        geom_cache=active_cache,
     )
 
     if not is_comm:
@@ -1320,7 +1385,8 @@ def place_stage5_residential_systems(
             ),
             primary_room,
         )
-        entry_door = next((d for d in building.doors if d.room_id == entry_room.id), None)
+        owned_entry_doors = active_cache.owned_doors(entry_room.id)
+        entry_door = owned_entry_doors[0] if owned_entry_doors else None
         if entry_door is not None:
             ang_r = math.radians(entry_door.angle_deg)
             bx = entry_door.hinge.x_mm - math.cos(ang_r) * 180.0
