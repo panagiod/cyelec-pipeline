@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -93,6 +93,41 @@ class WallSegmentationResult:
     doors_px: list[tuple[float, float]]
     underlay_segments_px: list[tuple[float, float, float, float]]
     measured_footprint_span_m: float | None
+
+
+def _rect_line_op(op: Any, img: np.ndarray, rows: int, cols: int) -> np.ndarray:
+    out = img
+    if cols > 1:
+        out = op(out, structure=np.ones((1, cols), dtype=bool))
+    if rows > 1:
+        out = op(out, structure=np.ones((rows, 1), dtype=bool))
+    return out
+
+
+def _rect_opening(img: np.ndarray, rows: int, cols: int) -> np.ndarray:
+    """Binary opening by a ``rows x cols`` all-ones rectangle via separable 1-D passes.
+
+    A rectangle is the Minkowski sum of a row and a column segment, so eroding/dilating by
+    each 1-D segment in turn is bit-identical to ``ndimage.binary_opening`` with
+    ``np.ones((rows, cols))`` (same origins & zero border) at ``O(rows + cols)`` per pixel
+    instead of ``O(rows * cols)``.
+    """
+    if rows <= 1 or cols <= 1:
+        return np.asarray(
+            ndimage.binary_opening(img, structure=np.ones((rows, cols), dtype=bool)), dtype=bool
+        )
+    eroded = _rect_line_op(ndimage.binary_erosion, img, rows, cols)
+    return np.asarray(_rect_line_op(ndimage.binary_dilation, eroded, rows, cols), dtype=bool)
+
+
+def _rect_closing(img: np.ndarray, rows: int, cols: int) -> np.ndarray:
+    """Binary closing by a ``rows x cols`` all-ones rectangle via separable 1-D passes."""
+    if rows <= 1 or cols <= 1:
+        return np.asarray(
+            ndimage.binary_closing(img, structure=np.ones((rows, cols), dtype=bool)), dtype=bool
+        )
+    dilated = _rect_line_op(ndimage.binary_dilation, img, rows, cols)
+    return np.asarray(_rect_line_op(ndimage.binary_erosion, dilated, rows, cols), dtype=bool)
 
 
 def detect_drawing_bounds(gray_arr: np.ndarray) -> tuple[int, int, int, int]:
@@ -276,8 +311,8 @@ def _extract_underlay_segments(
 ) -> list[tuple[float, float, float, float]]:
     """Extract clean horizontal & vertical structural wall underlay lines in canvas pixels."""
     min_run = max(14, round(px_per_m * 0.50))
-    h_runs = ndimage.binary_opening(barriers, structure=np.ones((2, min_run), dtype=bool))
-    v_runs = ndimage.binary_opening(barriers, structure=np.ones((min_run, 2), dtype=bool))
+    h_runs = _rect_opening(barriers, 2, min_run)
+    v_runs = _rect_opening(barriers, min_run, 2)
     segs: list[tuple[float, float, float, float]] = []
 
     lbl_h, _ = ndimage.label(h_runs)
@@ -340,10 +375,10 @@ def _run_wall_segmentation_pass(
     # 10cm double-line partitions, 25cm walls & multi-line glass sliders fuse into solid >=3px bars!
     min_bar = max(12, round(px_per_m * min_bar_factor))
     fuse_gap = max(7, min(11, round(px_per_m * 0.30)))
-    h_fused = ndimage.binary_closing(roi, structure=np.ones((fuse_gap, 1), dtype=bool))
-    h_bars = ndimage.binary_opening(h_fused, structure=np.ones((3, min_bar), dtype=bool))
-    v_fused = ndimage.binary_closing(roi, structure=np.ones((1, fuse_gap), dtype=bool))
-    v_bars = ndimage.binary_opening(v_fused, structure=np.ones((min_bar, 3), dtype=bool))
+    h_fused = _rect_closing(roi, fuse_gap, 1)
+    h_bars = _rect_opening(h_fused, 3, min_bar)
+    v_fused = _rect_closing(roi, 1, fuse_gap)
+    v_bars = _rect_opening(v_fused, min_bar, 3)
 
     # Subtract fat filled cross-hatch blobs (> 8px interior distance) so verandas stay open
     dist_h = ndimage.distance_transform_edt(h_bars)
@@ -351,29 +386,24 @@ def _run_wall_segmentation_pass(
     hatch_fill = ndimage.binary_dilation((dist_h > 8.0) | (dist_v > 8.0), iterations=7)
 
     solid_len = max(10, int(px_per_m * 0.40))
-    true_solid = ndimage.binary_opening(
-        roi, structure=np.ones((solid_thick, solid_len), dtype=bool)
-    ) | ndimage.binary_opening(roi, structure=np.ones((solid_len, solid_thick), dtype=bool))
+    true_solid = _rect_opening(roi, solid_thick, solid_len) | _rect_opening(
+        roi, solid_len, solid_thick
+    )
     barriers = true_solid | ((h_bars | v_bars) & (~hatch_fill))
 
     # Drop tiny disconnected specks (< 80 px area)
     lbl_b, n_b = ndimage.label(barriers)
     if n_b > 0:
-        sizes_b = ndimage.sum(barriers, lbl_b, range(1, n_b + 1))
-        keep = np.zeros(n_b + 1, dtype=bool)
+        # Per-label pixel counts in one O(N) pass (barriers is boolean, so sum == count).
+        sizes_b = np.bincount(lbl_b.ravel(), minlength=n_b + 1)
         min_speck = 80.0 if solid_thick >= 2 else 40.0
-        for i, sz in enumerate(sizes_b, 1):
-            if float(sz) >= min_speck:
-                keep[i] = True
+        keep = sizes_b >= min_speck
+        keep[0] = False
         barriers = keep[lbl_b]
 
     # 2. Collinearly seal standard 0.8-1.35 m doorway gaps
     door_px = max(16, round(px_per_m * door_m))
-    sealed = (
-        barriers
-        | ndimage.binary_closing(barriers, structure=np.ones((3, door_px), dtype=bool))
-        | ndimage.binary_closing(barriers, structure=np.ones((door_px, 3), dtype=bool))
-    )
+    sealed = barriers | _rect_closing(barriers, 3, door_px) | _rect_closing(barriers, door_px, 3)
     dist_s = ndimage.distance_transform_edt(sealed)
     sealed = barriers | (sealed & (~ndimage.binary_dilation(dist_s > 9.0, iterations=8)))
 
@@ -389,7 +419,7 @@ def _run_wall_segmentation_pass(
     outside_mask = np.isin(lbl_all, list(border_lbls))
     interior_free = (~outside_mask) & free
 
-    chambers_clean = ndimage.binary_opening(interior_free, structure=np.ones((5, 5), dtype=bool))
+    chambers_clean = _rect_opening(interior_free, 5, 5)
     lbl_ch, n_ch = ndimage.label(chambers_clean)
 
     # Dilate outside mask slightly to detect peripheral chambers (verandas / outer bays)
@@ -397,22 +427,28 @@ def _run_wall_segmentation_pass(
 
     chambers: list[SegmentedChamber] = []
     px_area_m2 = (mm_per_px / 1000.0) ** 2
+    ch_sizes = np.bincount(lbl_ch.ravel(), minlength=n_ch + 1)
+    ch_slices = ndimage.find_objects(lbl_ch)
     for cid in range(1, n_ch + 1):
-        m = lbl_ch == cid
-        area_px = float(m.sum())
+        area_px = float(ch_sizes[cid])
         if area_px > 0.78 * roi_area_px:
             # Reject outer sheet border frame mistakenly enclosed as one giant room
             continue
         area_m2 = area_px * px_area_m2
         if area_m2 < 1.4:
             continue
-        ys, xs = np.where(m)
-        x0, x1 = int(xs.min()), int(xs.max())
-        y0, y1 = int(ys.min()), int(ys.max())
+        slc = ch_slices[cid - 1]
+        if slc is None:
+            continue
+        ys_sl, xs_sl = slc
+        x0, x1 = int(xs_sl.start), int(xs_sl.stop) - 1
+        y0, y1 = int(ys_sl.start), int(ys_sl.stop) - 1
         w_m = (x1 - x0) * mm_per_px / 1000.0
         h_m = (y1 - y0) * mm_per_px / 1000.0
         if min(w_m, h_m) < 0.85:
             continue
+        m = np.zeros(lbl_ch.shape, dtype=bool)
+        m[slc] = lbl_ch[slc] == cid
         tex = _classify_chamber_texture(
             roi, m, (x0, y0, x1, y1), mm_per_px=mm_per_px, area_m2=area_m2
         )
@@ -502,17 +538,13 @@ def mask_to_orthogonal_polygon(mask: np.ndarray, *, step: int = 4) -> list[tuple
     for y in range(y0, y1 + 1, step):
         y_end = min(y + step, y1 + 1)
         band = mask[y:y_end, x0 : x1 + 1].any(axis=0)
-        in_run = False
-        rx0 = 0
-        for idx, val in enumerate(band):
-            if val and not in_run:
-                rx0 = idx
-                in_run = True
-            elif not val and in_run:
-                rects.append(shapely_box(x0 + rx0, y, x0 + idx, y_end))
-                in_run = False
-        if in_run:
-            rects.append(shapely_box(x0 + rx0, y, x1 + 1, y_end))
+        # Vectorized run-length edges: +1 = run start, -1 = run end (exclusive); a run reaching
+        # the band end closes at len(band) == x1 + 1 - x0, matching the original scalar loop.
+        edges = np.diff(np.concatenate(([0], band.view(np.int8), [0])))
+        for rs, re_ in zip(
+            np.flatnonzero(edges == 1).tolist(), np.flatnonzero(edges == -1).tolist(), strict=True
+        ):
+            rects.append(shapely_box(x0 + rs, y, x0 + re_, y_end))
 
     if not rects:
         return [

@@ -1255,10 +1255,13 @@ def _extract_at_scale(
     list[tuple[Point2D, Point2D, float]],
 ]:
     mm_per_pt = (25.4 / 72.0) * float(scale_n)
+    # Trusted internal floats (``round(float, 1)``): ``model_construct`` skips per-field
+    # validation for the tens of thousands of segment endpoints built per candidate scale.
+    mk = Point2D.model_construct
     all_segs_mm: list[tuple[Point2D, Point2D, float]] = [
         (
-            Point2D(x_mm=round(x0 * mm_per_pt, 1), y_mm=round((page_h_pt - y0) * mm_per_pt, 1)),
-            Point2D(x_mm=round(x1 * mm_per_pt, 1), y_mm=round((page_h_pt - y1) * mm_per_pt, 1)),
+            mk(x_mm=round(x0 * mm_per_pt, 1), y_mm=round((page_h_pt - y0) * mm_per_pt, 1)),
+            mk(x_mm=round(x1 * mm_per_pt, 1), y_mm=round((page_h_pt - y1) * mm_per_pt, 1)),
             lw,
         )
         for (x0, y0), (x1, y1), lw in raw_segs_pt

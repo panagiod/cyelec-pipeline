@@ -10,6 +10,7 @@ Combines:
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import shutil
@@ -185,7 +186,51 @@ def _run_tesseract(
         return ""
 
 
+def _run_tesseract_stdin(
+    img_bytes: bytes,
+    *,
+    psm: str = "11",
+    tsv: bool = False,
+    langs: str = "eng+ell",
+) -> str | None:
+    """Run Tesseract reading the encoded image from ``stdin`` (no temp-file disk round-trip).
+
+    Returns ``None`` when the binary is missing or exits non-zero so callers can fall back.
+    """
+    exe = _tesseract_bin()
+    if exe is None:
+        return None
+    cmd = [exe, "stdin", "stdout", "-l", langs, "--psm", psm]
+    if tsv:
+        cmd.append("tsv")
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=img_bytes,
+            capture_output=True,
+            env=env,
+            timeout=22,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return None
+        return proc.stdout.decode("utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+# PIL modes that encode losslessly as uncompressed PBM/PGM/PPM (decoded natively by Leptonica).
+_PNM_MODES = frozenset({"1", "L", "RGB"})
+
+
 def _run_tesseract_pil(img: Image.Image, *, psm: str = "11", tsv: bool = True) -> str:
+    if img.mode in _PNM_MODES:
+        buf = io.BytesIO()
+        img.save(buf, format="PPM")
+        out = _run_tesseract_stdin(buf.getvalue(), psm=psm, tsv=tsv)
+        if out is not None:
+            return out
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
         tmp_p = Path(tf.name)
     try:
@@ -260,7 +305,13 @@ _FLOOR_TEXT_ROOM_STEMS = (
 
 
 def _ocr_workers() -> int:
-    """Return bounded worker count for Tesseract calls to prevent CPU thrashing."""
+    """Return bounded worker count for Tesseract calls to prevent CPU thrashing.
+
+    Override with ``CYELEC_OCR_WORKERS`` (clamped to ``1..8``); default ``min(2, cpu_count)``.
+    """
+    raw = os.environ.get("CYELEC_OCR_WORKERS", "").strip()
+    if raw.isdigit():
+        return max(1, min(8, int(raw)))
     return max(1, min(2, os.cpu_count() or 2))
 
 

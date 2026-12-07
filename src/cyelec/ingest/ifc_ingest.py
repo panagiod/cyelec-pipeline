@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 from shapely.geometry import Point, Polygon
 
 from cyelec.ingest.arch_symbols import ArchitecturalSign
@@ -507,6 +509,72 @@ def _configure_ifc_geom_settings(ifcopenshell_geom: Any) -> Any:
     return settings
 
 
+# Below this many entities the iterator's thread-pool start-up outweighs any gain.
+_IFC_ITERATOR_MIN_ENTITIES = 8
+
+
+def _ifc_geom_threads() -> int:
+    raw = os.environ.get("CYELEC_IFC_GEOM_THREADS", "").strip()
+    if raw.isdigit():
+        return max(1, min(8, int(raw)))
+    return max(1, min(2, os.cpu_count() or 1))
+
+
+def _prefetch_ifc_meshes(
+    ifcopenshell_geom: Any,
+    settings: Any,
+    ifc_file: Any,
+    entities: list[Any],
+    *,
+    min_entities: int = _IFC_ITERATOR_MIN_ENTITIES,
+) -> dict[int, tuple[tuple[float, ...], tuple[int, ...]]]:
+    """Tessellate ``entities`` in one multithreaded ``ifcopenshell.geom.iterator`` pass.
+
+    Returns ``{entity_id: (verts, faces)}`` (world coords, metres). The iterator shares the exact
+    ``settings`` used by ``create_shape`` and yields bit-identical meshes; any entity missing from
+    the result (or any iterator failure) transparently falls back to per-entity ``create_shape``.
+    """
+    if len(entities) < min_entities or not hasattr(ifcopenshell_geom, "iterator"):
+        return {}
+    out: dict[int, tuple[tuple[float, ...], tuple[int, ...]]] = {}
+    try:
+        it = ifcopenshell_geom.iterator(settings, ifc_file, _ifc_geom_threads(), include=entities)
+        if not it.initialize():
+            return {}
+        while True:
+            shp = it.get()
+            geom = getattr(shp, "geometry", None)
+            out[int(shp.id)] = (
+                tuple(getattr(geom, "verts", None) or ()),
+                tuple(getattr(geom, "faces", None) or ()),
+            )
+            if not it.next():
+                break
+    except Exception:
+        _logger.debug("IFC geometry iterator unavailable; using create_shape.", exc_info=True)
+        return {}
+    return out
+
+
+def _ifc_mesh(
+    ifcopenshell_geom: Any,
+    settings: Any,
+    entity: Any,
+    cache: dict[int, tuple[tuple[float, ...], tuple[int, ...]]],
+) -> tuple[Any, Any]:
+    hit = cache.get(int(entity.id()))
+    if hit is not None:
+        return hit
+    shape: Any = ifcopenshell_geom.create_shape(settings, entity)
+    geom = getattr(shape, "geometry", None)
+    return (getattr(geom, "verts", None) or (), getattr(geom, "faces", None) or ())
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
 def ingest_ifc(
     ifc_path: Path,
     *,
@@ -532,7 +600,7 @@ def ingest_ifc(
         raise FileNotFoundError(f"IFC file not found: {ifc_path}")
 
     std = standards or load_standards(standards_dir)
-    sha256 = hashlib.sha256(ifc_path.read_bytes()).hexdigest()
+    sha256 = _file_sha256(ifc_path)
     try:
         ifc_file = ifcopenshell.open(str(ifc_path))
     except Exception as exc:
@@ -547,7 +615,12 @@ def ingest_ifc(
     extra_flags: list[ReviewFlag] = []
 
     spaces: list[IfcSpaceRecord] = []
-    for sp in safe_ifc_by_type(ifc_file, "IfcSpace"):
+    ifc_spaces = list(safe_ifc_by_type(ifc_file, "IfcSpace"))
+    sanitary = list(find_ifc_sanitary_entities(ifc_file))
+    mesh_cache = _prefetch_ifc_meshes(
+        ifcopenshell.geom, settings, ifc_file, ifc_spaces + [t for t, _h in sanitary]
+    )
+    for sp in ifc_spaces:
         label = clean_utf8_text(
             str(
                 getattr(sp, "LongName", None)
@@ -559,10 +632,7 @@ def ingest_ifc(
         st = get_ifc_storey(sp)
         floor_code = storey_codes_by_id.get(int(st.id()), "GF") if st is not None else "GF"
         try:
-            shape: Any = ifcopenshell.geom.create_shape(settings, sp)
-            geom = getattr(shape, "geometry", None)
-            verts = getattr(geom, "verts", None) or ()
-            faces = getattr(geom, "faces", None) or ()
+            verts, faces = _ifc_mesh(ifcopenshell.geom, settings, sp, mesh_cache)
             fp = extract_ifc_mesh_footprint_mm(verts, faces)
             if fp is None:
                 continue
@@ -713,18 +783,22 @@ def ingest_ifc(
             )
 
     fixtures: list[IfcFixtureRecord] = []
-    for term, hint in find_ifc_sanitary_entities(ifc_file):
+    for term, hint in sanitary:
         st = get_ifc_storey(term)
         floor_code = storey_codes_by_id.get(int(st.id()), "GF") if st is not None else "GF"
         try:
-            shape = ifcopenshell.geom.create_shape(settings, term)
-            geom = getattr(shape, "geometry", None)
-            verts = getattr(geom, "verts", None) or ()
+            verts, _faces = _ifc_mesh(ifcopenshell.geom, settings, term, mesh_cache)
             if not verts:
                 continue
-            xs = [float(verts[i]) * 1000.0 for i in range(0, len(verts), 3)]
-            ys = [float(verts[i + 1]) * 1000.0 for i in range(0, len(verts), 3)]
-            minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+            # Coarse XY bbox only (sanitary fixtures are boxed), vectorized over all vertices.
+            # Element-wise ``float * 1000.0`` in float64 is bit-identical to the scalar loop.
+            arr = np.asarray(verts, dtype=np.float64)
+            xs_a = arr[0::3] * 1000.0
+            ys_a = arr[1::3] * 1000.0
+            if len(ys_a) != len(xs_a):
+                raise IndexError("IFC vertex buffer length is not a multiple of 3")
+            minx, maxx = float(xs_a.min()), float(xs_a.max())
+            miny, maxy = float(ys_a.min()), float(ys_a.max())
             fixtures.append(
                 IfcFixtureRecord(
                     global_id=str(term.GlobalId),

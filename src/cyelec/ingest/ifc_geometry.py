@@ -9,6 +9,8 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
+import shapely
 from shapely import GEOSException, make_valid, set_precision
 from shapely.geometry import MultiPoint, MultiPolygon, Polygon
 from shapely.ops import unary_union
@@ -200,40 +202,43 @@ def extract_ifc_mesh_footprint_mm(
     if n_verts < 3:
         return None
 
+    # Vectorized (N, 3) mm vertex array: element-wise float64 ``* 1000.0`` is bit-identical to
+    # the former per-vertex Python loop, as are the min/max and the triangle area expression.
+    pts_np = np.asarray(verts[: 3 * n_verts], dtype=np.float64).reshape(n_verts, 3) * 1000.0
     pts3: list[tuple[float, float, float]] = [
-        (
-            float(verts[3 * i]) * 1000.0,
-            float(verts[3 * i + 1]) * 1000.0,
-            float(verts[3 * i + 2]) * 1000.0,
-        )
-        for i in range(n_verts)
+        (float(x), float(y), float(z)) for x, y, z in pts_np.tolist()
     ]
-    xs = [p[0] for p in pts3]
-    ys = [p[1] for p in pts3]
-    zs = [p[2] for p in pts3]
-    min_z, max_z = min(zs), max(zs)
+    min_z, max_z = float(pts_np[:, 2].min()), float(pts_np[:, 2].max())
     height_mm = max(2400.0, round(max_z - min_z, 1))
 
     # 1. Project horizontal bottom triangles onto XY for exact L/T/polygonal footprints
     bottom_tris: list[Polygon] = []
     all_tris: list[Polygon] = []
     if faces and len(faces) >= 3:
-        for i in range(0, len(faces) - 2, 3):
-            ia, ib, ic = int(faces[i]), int(faces[i + 1]), int(faces[i + 2])
-            if ia >= n_verts or ib >= n_verts or ic >= n_verts:
-                continue
-            pa, pb, pc = pts3[ia], pts3[ib], pts3[ic]
-            # Signed 2D triangle area * 2 (mm^2)
-            area2 = abs((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pc[0] - pa[0]) * (pb[1] - pa[1]))
-            if area2 < 200.0:
-                continue
-            tri = Polygon([(pa[0], pa[1]), (pb[0], pb[1]), (pc[0], pc[1])])
-            if not tri.is_valid:
-                continue
-            if pa[2] <= min_z + 150.0 and pb[2] <= min_z + 150.0 and pc[2] <= min_z + 150.0:
-                bottom_tris.append(tri)
-            if len(all_tris) < 240:
-                all_tris.append(tri)
+        n_tri = len(faces) // 3
+        idx = np.asarray(faces[: 3 * n_tri], dtype=np.int64).reshape(n_tri, 3)
+        idx = idx[(idx < n_verts).all(axis=1)]
+        pa, pb, pc = pts_np[idx[:, 0]], pts_np[idx[:, 1]], pts_np[idx[:, 2]]
+        # Signed 2D triangle area * 2 (mm^2); ``~(a < 200)`` keeps NaN rows like the scalar path
+        area2 = np.abs(
+            (pb[:, 0] - pa[:, 0]) * (pc[:, 1] - pa[:, 1])
+            - (pc[:, 0] - pa[:, 0]) * (pb[:, 1] - pa[:, 1])
+        )
+        keep = ~(area2 < 200.0)
+        pa, pb, pc = pa[keep], pb[keep], pc[keep]
+        if len(pa):
+            rings = np.stack([pa[:, :2], pb[:, :2], pc[:, :2]], axis=1)
+            tris = shapely.polygons(rings)
+            valid = shapely.is_valid(tris)
+            z_cut = min_z + 150.0
+            is_bottom = (pa[:, 2] <= z_cut) & (pb[:, 2] <= z_cut) & (pc[:, 2] <= z_cut)
+            for tri, ok, bot in zip(tris.tolist(), valid.tolist(), is_bottom.tolist(), strict=True):
+                if not ok:
+                    continue
+                if bot:
+                    bottom_tris.append(tri)
+                if len(all_tris) < 240:
+                    all_tris.append(tri)
 
     poly = _safe_union_polygons(bottom_tris)
     if poly is None or poly.area < 400_000.0:
@@ -253,7 +258,8 @@ def extract_ifc_mesh_footprint_mm(
             return pts_out, height_mm
 
     # Fallback: AABB
-    minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+    minx, maxx = float(pts_np[:, 0].min()), float(pts_np[:, 0].max())
+    miny, maxy = float(pts_np[:, 1].min()), float(pts_np[:, 1].max())
     if (maxx - minx) * (maxy - miny) < 400_000.0:
         return None
     return (
