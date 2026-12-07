@@ -14,6 +14,8 @@ Recognizes universal architectural plan signs without ML weights or network call
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Literal
 
@@ -21,6 +23,7 @@ from shapely import GEOSException
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry import box as shapely_box
 from shapely.ops import polygonize, snap, unary_union
+from shapely.prepared import prep
 
 from cyelec.models.building import Point2D, RoomType
 from cyelec.standards_loader import normalize_label
@@ -555,39 +558,58 @@ def _detect_kitchen_hob(
     return None
 
 
-def _extract_axis_rectangles(
-    segs: list[tuple[float, float, float, float]],
-    *,
-    tol_mm: float = 45.0,
+def _midpoint_safe(a: float, b: float) -> float:
+    """Compute overflow-free midpoint bit-identical to `(a + b) * 0.5` when finite."""
+    s = a + b
+    return s * 0.5 if math.isfinite(s) else a * 0.5 + b * 0.5
+
+
+def _has_vertical_side_sorted(
+    vert_sorted: list[tuple[float, float, float]],
+    vert_xs: list[float],
+    target: float,
+    lo_y: float,
+    hi_y: float,
+    tol_mm: float,
+) -> bool:
+    """Return True if any vertical segment aligns with `target` and spans `[lo_y, hi_y]`."""
+    pad = tol_mm + math.ulp(max(abs(target), tol_mm, 1.0)) * 4.0
+    lo_idx = bisect_left(vert_xs, target - pad)
+    hi_idx = bisect_right(vert_xs, target + pad)
+    for k in range(lo_idx, hi_idx):
+        vx, vy0, vy1 = vert_sorted[k]
+        if abs(vx - target) <= tol_mm and vy0 <= lo_y + tol_mm and vy1 >= hi_y - tol_mm:
+            return True
+    return False
+
+
+def _extract_axis_rectangles_direct(
+    horz: list[tuple[float, float, float]],
+    vert: list[tuple[float, float, float]],
+    tol_mm: float,
 ) -> list[_Rect2D]:
-    """Recover orthogonal axis-aligned fixture/furniture rectangles from raw line segments."""
-    horz: list[tuple[float, float, float]] = []  # (y, x0, x1)
-    vert: list[tuple[float, float, float]] = []  # (x, y0, y1)
-    for x0, y0, x1, y1 in segs:
-        dx, dy = abs(x1 - x0), abs(y1 - y0)
-        if dx >= 120.0 and dy <= 15.0:
-            horz.append(((y0 + y1) * 0.5, min(x0, x1), max(x0, x1)))
-        elif dy >= 120.0 and dx <= 15.0:
-            vert.append(((x0 + x1) * 0.5, min(y0, y1), max(y0, y1)))
-
-    if len(horz) < 2 or len(vert) < 2 or len(horz) > 250 or len(vert) > 250:
-        return []
-
+    """Direct exact scan used for `tol_mm == +inf` (bounded at H, V <= 250)."""
     rects: list[_Rect2D] = []
     seen: set[tuple[int, int, int, int]] = set()
     for i in range(len(horz)):
         y1, xa0, xa1 = horz[i]
         for j in range(i + 1, len(horz)):
             y2, xb0, xb1 = horz[j]
-            h = abs(y2 - y1)
-            if not (120.0 <= h <= 3500.0):
+            if not (120.0 <= abs(y2 - y1) <= 3500.0):
                 continue
             if abs(xa0 - xb0) > tol_mm or abs(xa1 - xb1) > tol_mm:
                 continue
             lo_y, hi_y = (y1, y2) if y1 < y2 else (y2, y1)
-            lo_x = (xa0 + xb0) * 0.5
-            hi_x = (xa1 + xb1) * 0.5
+            lo_x = _midpoint_safe(xa0, xb0)
+            hi_x = _midpoint_safe(xa1, xb1)
             if not (120.0 <= (hi_x - lo_x) <= 4500.0):
+                continue
+            if not (
+                math.isfinite(lo_x)
+                and math.isfinite(hi_x)
+                and math.isfinite(lo_y)
+                and math.isfinite(hi_y)
+            ):
                 continue
             has_left = any(
                 abs(vx - lo_x) <= tol_mm and vy0 <= lo_y + tol_mm and vy1 >= hi_y - tol_mm
@@ -600,6 +622,138 @@ def _extract_axis_rectangles(
                 for vx, vy0, vy1 in vert
             )
             if not has_right:
+                continue
+            key = (round(lo_x / 60), round(lo_y / 60), round(hi_x / 60), round(hi_y / 60))
+            if key not in seen:
+                seen.add(key)
+                rects.append(_Rect2D(lo_x, lo_y, hi_x, hi_y))
+                if len(rects) >= 60:
+                    return rects
+    return rects
+
+
+_NEIGHBOR_OFFSETS_3X3: tuple[tuple[int, int], ...] = (
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 0),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+)
+
+
+def _extract_axis_rectangles(
+    segs: list[tuple[float, float, float, float]],
+    *,
+    tol_mm: float = 45.0,
+) -> list[_Rect2D]:
+    """Recover orthogonal axis-aligned fixture/furniture rectangles from raw line segments."""
+    if math.isnan(tol_mm) or tol_mm < 0.0:
+        return []
+
+    horz: list[tuple[float, float, float]] = []  # (y, x0, x1)
+    vert: list[tuple[float, float, float]] = []  # (x, y0, y1)
+    for x0, y0, x1, y1 in segs:
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if dx >= 120.0 and dy <= 15.0:
+            horz.append((_midpoint_safe(y0, y1), min(x0, x1), max(x0, x1)))
+        elif dy >= 120.0 and dx <= 15.0:
+            vert.append((_midpoint_safe(x0, x1), min(y0, y1), max(y0, y1)))
+
+    if len(horz) < 2 or len(vert) < 2 or len(horz) > 250 or len(vert) > 250:
+        return []
+
+    if math.isinf(tol_mm):
+        return _extract_axis_rectangles_direct(horz, vert, tol_mm)
+
+    vert_finite = [v for v in vert if math.isfinite(v[0])]
+    if not vert_finite:
+        return []
+    vert_sorted = sorted(vert_finite, key=lambda v: v[0])
+    vert_xs = [v[0] for v in vert_sorted]
+
+    finite_h_indices = [
+        i
+        for i, (y, x0, x1) in enumerate(horz)
+        if math.isfinite(y) and math.isfinite(x0) and math.isfinite(x1)
+    ]
+    if len(finite_h_indices) < 2:
+        return []
+
+    min_x = min(horz[i][1] for i in finite_h_indices)
+    max_x = max(horz[i][2] for i in finite_h_indices)
+    span_x = max_x - min_x
+    # 1.05x cell strictly exceeds tol_mm so |a - b| <= tol_mm => |bin(a) - bin(b)| <= 1 up to 1e12
+    cell = max(tol_mm, 1.0) * 1.05
+    use_grid = math.isfinite(span_x) and (span_x / cell) <= 1e12
+
+    buckets: dict[tuple[int, int], list[int]] = defaultdict(list)
+    h_bins: dict[int, tuple[int, int]] = {}
+    horz_by_x0_idx: list[int] = []
+    horz_by_x0_vals: list[float] = []
+    if use_grid:
+        for i in finite_h_indices:
+            _y, x0, x1 = horz[i]
+            bk = (math.floor((x0 - min_x) / cell), math.floor((x1 - min_x) / cell))
+            h_bins[i] = bk
+            buckets[bk].append(i)
+    else:
+        horz_by_x0_idx = sorted(finite_h_indices, key=lambda i: horz[i][1])
+        horz_by_x0_vals = [horz[i][1] for i in horz_by_x0_idx]
+
+    rects: list[_Rect2D] = []
+    seen: set[tuple[int, int, int, int]] = set()
+    for i in finite_h_indices:
+        y1, xa0, xa1 = horz[i]
+        cand_js: list[int] = []
+        if use_grid:
+            bx0, bx1 = h_bins[i]
+            for ox, oy in _NEIGHBOR_OFFSETS_3X3:
+                members = buckets.get((bx0 + ox, bx1 + oy))
+                if not members:
+                    continue
+                for j in members:
+                    if j <= i:
+                        continue
+                    y2, xb0, xb1 = horz[j]
+                    if (
+                        120.0 <= abs(y2 - y1) <= 3500.0
+                        and abs(xa0 - xb0) <= tol_mm
+                        and abs(xa1 - xb1) <= tol_mm
+                    ):
+                        cand_js.append(j)
+        else:
+            pad_x = tol_mm + math.ulp(max(abs(xa0), tol_mm, 1.0)) * 4.0
+            lo_h = bisect_left(horz_by_x0_vals, xa0 - pad_x)
+            hi_h = bisect_right(horz_by_x0_vals, xa0 + pad_x)
+            for k in range(lo_h, hi_h):
+                j = horz_by_x0_idx[k]
+                if j <= i:
+                    continue
+                y2, xb0, xb1 = horz[j]
+                if (
+                    120.0 <= abs(y2 - y1) <= 3500.0
+                    and abs(xa0 - xb0) <= tol_mm
+                    and abs(xa1 - xb1) <= tol_mm
+                ):
+                    cand_js.append(j)
+
+        if not cand_js:
+            continue
+        cand_js.sort()
+        for j in cand_js:
+            y2, xb0, xb1 = horz[j]
+            lo_y, hi_y = (y1, y2) if y1 < y2 else (y2, y1)
+            lo_x = _midpoint_safe(xa0, xb0)
+            hi_x = _midpoint_safe(xa1, xb1)
+            if not (120.0 <= (hi_x - lo_x) <= 4500.0):
+                continue
+            if not _has_vertical_side_sorted(vert_sorted, vert_xs, lo_x, lo_y, hi_y, tol_mm):
+                continue
+            if not _has_vertical_side_sorted(vert_sorted, vert_xs, hi_x, lo_y, hi_y, tol_mm):
                 continue
             key = (round(lo_x / 60), round(lo_y / 60), round(hi_x / 60), round(hi_y / 60))
             if key not in seen:
@@ -809,14 +963,15 @@ def detect_room_vector_signs(
 ) -> list[ArchitecturalSign]:
     """Run all geometric architectural sign detectors on primitives inside one room polygon."""
     minx, miny, maxx, maxy = room_poly.bounds
+    prep_room = prep(room_poly)
     pad = 120.0
     in_segs: list[tuple[float, float, float, float]] = []
     for p0, p1 in lines:
-        mx = (p0.x_mm + p1.x_mm) * 0.5
-        my = (p0.y_mm + p1.y_mm) * 0.5
+        mx = _midpoint_safe(p0.x_mm, p1.x_mm)
+        my = _midpoint_safe(p0.y_mm, p1.y_mm)
         if not (minx - pad <= mx <= maxx + pad and miny - pad <= my <= maxy + pad):
             continue
-        if room_poly.contains(Point(mx, my)):
+        if prep_room.contains(Point(mx, my)):
             in_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm))
             if len(in_segs) >= 450:
                 break
@@ -826,7 +981,7 @@ def detect_room_vector_signs(
         if (
             minx - pad <= c_pt.x_mm <= maxx + pad
             and miny - pad <= c_pt.y_mm <= maxy + pad
-            and room_poly.contains(Point(c_pt.x_mm, c_pt.y_mm))
+            and prep_room.contains(Point(c_pt.x_mm, c_pt.y_mm))
         ):
             in_circles.append((c_pt.x_mm, c_pt.y_mm, rad))
 
@@ -835,7 +990,7 @@ def detect_room_vector_signs(
         if (
             minx - pad <= a_pt.x_mm <= maxx + pad
             and miny - pad <= a_pt.y_mm <= maxy + pad
-            and room_poly.contains(Point(a_pt.x_mm, a_pt.y_mm))
+            and prep_room.contains(Point(a_pt.x_mm, a_pt.y_mm))
         ):
             in_arcs.append((a_pt.x_mm, a_pt.y_mm, rad))
 
@@ -877,6 +1032,8 @@ def extract_wet_room_vector_fixtures(
     minx, miny, maxx, maxy = room_poly.bounds
     pad = 100.0
     padded = room_poly.buffer(95.0)
+    prep_padded = prep(padded)
+    prep_room = prep(room_poly)
     in_segs: list[tuple[float, float, float, float]] = []
     dividers: list[LineString] = []
     for p0, p1 in lines:
@@ -892,12 +1049,12 @@ def extract_wet_room_vector_fixtures(
             continue
         pt0 = Point(p0.x_mm, p0.y_mm)
         pt1 = Point(p1.x_mm, p1.y_mm)
-        if not (padded.contains(pt0) and padded.contains(pt1)):
+        if not (prep_padded.contains(pt0) and prep_padded.contains(pt1)):
             continue
         in_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm))
         if ln >= 620.0:
-            mid = Point((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5)
-            if room_poly.contains(mid) and float(room_poly.exterior.distance(mid)) >= 220.0:
+            mid = Point(_midpoint_safe(p0.x_mm, p1.x_mm), _midpoint_safe(p0.y_mm, p1.y_mm))
+            if prep_room.contains(mid) and float(room_poly.exterior.distance(mid)) >= 220.0:
                 dividers.append(LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)]))
         if len(in_segs) >= 450:
             break
@@ -934,10 +1091,11 @@ def extract_wet_room_vector_fixtures(
         except GEOSException:
             sub_polys = []
 
+        prep_buf40 = prep(room_poly.buffer(40.0))
         for sp in sub_polys:
             if not (480_000.0 <= sp.area <= room_poly.area * 0.58):
                 continue
-            if not room_poly.buffer(40.0).contains(sp.representative_point()):
+            if not prep_buf40.contains(sp.representative_point()):
                 continue
             mrr = sp.minimum_rotated_rectangle
             if (sp.area / max(mrr.area, 1.0)) < 0.85:

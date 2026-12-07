@@ -24,8 +24,9 @@ from cyelec.ingest.dxf.rooms_and_openings import (
 )
 from cyelec.ingest.dxf.scanner import _DxfScanResult, _scan_dxf_entities
 from cyelec.ingest.dxf_sanitize import (
+    _read_dxf_resilient_with_meta,
+    _scan_dxf_preflight,
     inspect_dxf_proxy_and_underlay_diagnostics,
-    read_dxf_resilient,
 )
 from cyelec.ingest.plan_splitter import split_side_by_side_plans
 from cyelec.ingest.room_classifier import (
@@ -248,8 +249,11 @@ def ingest_dxf(
         raise FileNotFoundError(f"DXF file not found: {dxf_path}")
 
     std = standards or load_standards(standards_dir)
-    sha256 = hashlib.sha256(dxf_path.read_bytes()).hexdigest()
-    doc, was_recovered, recover_errs = read_dxf_resilient(dxf_path)
+    preflight = _scan_dxf_preflight(dxf_path)
+    sha256 = preflight.sha256_hex
+    doc, was_recovered, recover_errs, needs_audit = _read_dxf_resilient_with_meta(
+        dxf_path, _preflight=preflight
+    )
     safe_dxf_name = clean_utf8_text(dxf_path.name)
 
     flags: list[ReviewFlag] = []
@@ -265,19 +269,20 @@ def ingest_dxf(
                 ),
             )
         )
-    auditor = doc.audit()
-    if auditor.errors:
-        flags.append(
-            ReviewFlag(
-                code="DXF_AUDIT_ERRORS",
-                severity=ReviewSeverity.WARNING,
-                category="geometry",
-                message=(
-                    f"Input DXF '{safe_dxf_name}' reported {len(auditor.errors)} ezdxf audit "
-                    "issue(s); geometry verified best-effort."
-                ),
+    if needs_audit:
+        auditor = doc.audit()
+        if auditor.errors:
+            flags.append(
+                ReviewFlag(
+                    code="DXF_AUDIT_ERRORS",
+                    severity=ReviewSeverity.WARNING,
+                    category="geometry",
+                    message=(
+                        f"Input DXF '{safe_dxf_name}' reported {len(auditor.errors)} ezdxf audit "
+                        "issue(s); geometry verified best-effort."
+                    ),
+                )
             )
-        )
 
     # Detect unresolved external XREF attachments common in Cyprus architect DWGs
     xref_names = sorted(
@@ -290,7 +295,9 @@ def ingest_dxf(
             or bool(str(blk.block.dxf.get("xref_path", "")).strip())
         )
     )
-    proxy_count, underlay_refs = inspect_dxf_proxy_and_underlay_diagnostics(doc, dxf_path)
+    proxy_count, underlay_refs = inspect_dxf_proxy_and_underlay_diagnostics(
+        doc, dxf_path, _preflight=preflight
+    )
     all_external_refs = sorted({*xref_names, *underlay_refs})
     if all_external_refs:
         flags.append(

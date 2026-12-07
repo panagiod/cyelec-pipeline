@@ -7,9 +7,11 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from shapely import GEOSException
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
+from shapely.strtree import STRtree
 
 from cyelec.ingest.room_classifier import clean_room_label
 from cyelec.models.building import (
@@ -292,6 +294,14 @@ def classify_plan_title(raw_text: str) -> PlanTitleMatch | None:
     return None
 
 
+def _uf_find(parent: list[int], x: int) -> int:
+    """Iterative Union-Find lookup with path halving."""
+    while parent[x] != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
 def _build_clusters(
     rooms: list[Room],
     polys: list[Polygon],
@@ -299,29 +309,72 @@ def _build_clusters(
 ) -> list[_SpatialCluster]:
     """Group room polygons into connected components separated by > gap_mm."""
     n = len(polys)
-    adj: dict[int, set[int]] = {i: set() for i in range(n)}
-    for i in range(n):
-        for j in range(i + 1, n):
-            if polys[i].distance(polys[j]) <= gap_mm:
-                adj[i].add(j)
-                adj[j].add(i)
+    if n == 0:
+        return []
 
-    seen: set[int] = set()
-    clusters: list[_SpatialCluster] = []
+    parent = list(range(n))
+    rank = [0] * n
+
+    def _union_roots(ri: int, rj: int) -> None:
+        if rank[ri] < rank[rj]:
+            parent[ri] = rj
+        elif rank[ri] > rank[rj]:
+            parent[rj] = ri
+        else:
+            parent[rj] = ri
+            rank[ri] += 1
+
+    # Explicit negative/NaN guard: GEOS dwithin(-1.0) erroneously returns overlapping pairs!
+    if n >= 2 and not math.isnan(gap_mm) and gap_mm >= 0.0:
+        if math.isfinite(gap_mm):
+            max_abs = max(
+                (abs(v) for p in polys if not p.is_empty for v in p.bounds if math.isfinite(v)),
+                default=1.0,
+            )
+            query_dist = gap_mm + math.ulp(max(max_abs, gap_mm, 1.0)) * 4.0
+        else:
+            query_dist = gap_mm
+
+        try:
+            tree = STRtree(polys)
+            pairs = tree.query(polys, predicate="dwithin", distance=query_dist)
+            for raw_i, raw_j in zip(pairs[0].tolist(), pairs[1].tolist(), strict=True):
+                if raw_i >= raw_j:
+                    continue
+                ri = _uf_find(parent, raw_i)
+                rj = _uf_find(parent, raw_j)
+                if ri != rj and polys[raw_i].distance(polys[raw_j]) <= gap_mm:
+                    _union_roots(ri, rj)
+        except GEOSException:
+            for i in range(n):
+                for j in range(i + 1, n):
+                    ri = _uf_find(parent, i)
+                    rj = _uf_find(parent, j)
+                    if ri != rj and polys[i].distance(polys[j]) <= gap_mm:
+                        _union_roots(ri, rj)
+
+    groups: dict[int, list[int]] = {}
     for i in range(n):
-        if i in seen:
-            continue
-        stack = [i]
-        comp: list[int] = []
-        while stack:
-            u = stack.pop()
-            if u in seen:
-                continue
-            seen.add(u)
-            comp.append(u)
-            stack.extend(adj[u] - seen)
-        comp.sort()
-        geom = unary_union([polys[idx] for idx in comp])
+        root = _uf_find(parent, i)
+        grp = groups.get(root)
+        if grp is None:
+            groups[root] = [i]
+        else:
+            grp.append(i)
+
+    clusters: list[_SpatialCluster] = []
+    for comp in groups.values():
+        comp_polys = [polys[idx] for idx in comp]
+        try:
+            geom: BaseGeometry = unary_union(comp_polys)
+        except GEOSException:
+            clean_polys = [
+                p
+                for p in comp_polys
+                if not p.is_empty
+                and all(math.isfinite(c) for coord in p.exterior.coords for c in coord)
+            ]
+            geom = unary_union(clean_polys) if clean_polys else Polygon()
         area_m2 = sum(rooms[idx].area_m2 for idx in comp)
         clusters.append(
             _SpatialCluster(

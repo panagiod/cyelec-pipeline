@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +14,8 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.geometry import box as shapely_box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, snap, unary_union
+from shapely.prepared import PreparedGeometry, prep
+from shapely.strtree import STRtree
 
 from cyelec.ingest.arch_room_geometry import (
     bridge_architectural_openings,
@@ -36,6 +38,7 @@ from cyelec.ingest.dxf.geometry import (
     _find_containing_room,
     _is_wall_cavity_sliver,
     _polygonize_rooms_from_walls,
+    _RoomSpatialIndex,
 )
 from cyelec.ingest.dxf.scanner import _DxfScanResult
 from cyelec.ingest.messy_cad_recovery import (
@@ -600,6 +603,7 @@ def _merge_contiguous_covered_terrace_bays(
     if not adopted_veranda_indices or not candidates:
         return 0
 
+    adopted_index = _make_overlap_index(adopted_union)
     merged_bays = 0
     fp_bound = base_footprint.boundary
     for v_idx in adopted_veranda_indices:
@@ -615,7 +619,7 @@ def _merge_contiguous_covered_terrace_bays(
                 sminx, sminy, smaxx, smaxy = sib.bounds
                 if min(smaxx - sminx, smaxy - sminy) < 1500.0:
                     continue
-                if (sib.intersection(adopted_union).area / max(sib.area, 1.0)) >= 0.15:
+                if _exceeds_overlap_ratio(sib, adopted_index, 0.15):
                     continue
                 # Must share a substantial edge with the labeled veranda AND the building envelope
                 if float(sib.buffer(180.0).intersection(v_poly.boundary).length) < 1400.0:
@@ -639,12 +643,13 @@ def _merge_contiguous_covered_terrace_bays(
                 if outer_wall_hits < 2 and symbol_lines:
                     inner = sib.buffer(-180.0)
                     if not inner.is_empty:
+                        prep_inner = prep(inner)
                         furn_hits = 0
                         for p0, p1 in symbol_lines:
                             if (
                                 sminx <= p0.x_mm <= smaxx
                                 and sminy <= p0.y_mm <= smaxy
-                                and inner.contains(
+                                and prep_inner.contains(
                                     Point((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5)
                                 )
                             ):
@@ -664,11 +669,113 @@ def _merge_contiguous_covered_terrace_bays(
                         raw_u = closed_u
                 if isinstance(raw_u, Polygon) and raw_u.is_valid:
                     out_polys[v_idx] = raw_u
-                    adopted_union = unary_union([adopted_union, sib])
+                    adopted_index.add(sib)
                     merged_bays += 1
                     changed = True
                     break
     return merged_bays
+
+
+_OVERLAP_EXTRAS_TREE_THRESHOLD = 64
+
+
+def _bboxes_may_overlap(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> bool:
+    """Return True if two 2D bounding boxes overlap (conservative True on NaN coords)."""
+    return not (a[2] < b[0] or a[0] > b[2] or a[3] < b[1] or a[1] > b[3])
+
+
+@dataclass(slots=True)
+class _IncrementalOverlapIndex:
+    """Immutable base geometry + incrementally accepted polygons with lazy `STRtree`."""
+
+    base_geom: BaseGeometry
+    base_bounds: tuple[float, float, float, float]
+    base_prep: PreparedGeometry
+    base_has_finite_bounds: bool
+    extras: list[Polygon] = field(default_factory=list)
+    extra_bounds: list[tuple[float, float, float, float]] = field(default_factory=list)
+    _tree: STRtree | None = None
+    _tree_size: int = 0
+
+    def add(self, poly: Polygon) -> None:
+        self.extras.append(poly)
+        self.extra_bounds.append(poly.bounds)
+
+    def query_extra_indices(self, cand: Polygon) -> list[int] | range:
+        total = len(self.extras)
+        if total <= _OVERLAP_EXTRAS_TREE_THRESHOLD:
+            return range(total)
+        if self._tree is None or (total - self._tree_size) >= max(16, self._tree_size // 2):
+            self._tree = STRtree(self.extras)
+            self._tree_size = total
+        hits = [int(k) for k in self._tree.query(cand)]
+        if self._tree_size < total:
+            hits.extend(range(self._tree_size, total))
+        hits.sort()
+        return hits
+
+
+def _make_overlap_index(base_geom: BaseGeometry) -> _IncrementalOverlapIndex:
+    bounds = base_geom.bounds
+    is_finite = len(bounds) == 4 and all(math.isfinite(v) for v in bounds)
+    safe_bounds = bounds if is_finite else (0.0, 0.0, 0.0, 0.0)
+    return _IncrementalOverlapIndex(
+        base_geom=base_geom,
+        base_bounds=safe_bounds,
+        base_prep=prep(base_geom),
+        base_has_finite_bounds=is_finite,
+    )
+
+
+def _exceeds_overlap_ratio(
+    cand: Polygon,
+    index: _IncrementalOverlapIndex,
+    min_ratio: float,
+) -> bool:
+    """Return True iff `intersection(cand, union(base, extras)).area / max(area, 1) >= min_ratio`.
+
+    Uses exact local `unary_union(hits)` when `>= 2` polygons intersect `cand` and fast
+    upper/lower bounds are inconclusive — preventing double-counting when extras overlap.
+    """
+    if min_ratio <= 0.0:
+        return True
+    if cand.is_empty:
+        return False
+    denom = max(float(cand.area), 1.0)
+    cb = cand.bounds
+    cb_finite = len(cb) == 4 and all(math.isfinite(v) for v in cb)
+
+    hits: list[BaseGeometry] = []
+    if (
+        not index.base_geom.is_empty
+        and (
+            not cb_finite
+            or not index.base_has_finite_bounds
+            or _bboxes_may_overlap(cb, index.base_bounds)
+        )
+        and index.base_prep.intersects(cand)
+    ):
+        hits.append(index.base_geom)
+
+    for idx in index.query_extra_indices(cand):
+        ep = index.extras[idx]
+        if ep.is_empty:
+            continue
+        eb = index.extra_bounds[idx]
+        if cb_finite and len(eb) == 4 and not _bboxes_may_overlap(cb, eb):
+            continue
+        if cand.intersects(ep):
+            hits.append(ep)
+
+    if not hits:
+        return False
+    if len(hits) == 1:
+        return (float(cand.intersection(hits[0]).area) / denom) >= min_ratio
+
+    return (float(cand.intersection(unary_union(hits)).area) / denom) >= min_ratio
 
 
 def _augment_labeled_attached_spaces(
@@ -684,6 +791,7 @@ def _augment_labeled_attached_spaces(
     std: StandardsBundle,
     flags: list[ReviewFlag],
     symbol_lines: list[tuple[Point2D, Point2D]] | None = None,
+    cleaned_extra_out: list[list[tuple[Point2D, Point2D]]] | None = None,
 ) -> list[Polygon]:
     """Recover architect-labeled semi-open/exterior spaces bounded on non-wall slab/railing layers.
 
@@ -716,6 +824,8 @@ def _augment_labeled_attached_spaces(
     cleaned_extra = strip_interior_pergola_rafters(
         strip_sheet_frame_and_titleblock_lines(extra_structural_lines, text_labels)
     )
+    if cleaned_extra_out is not None:
+        cleaned_extra_out.append(cleaned_extra)
     if not cleaned_extra:
         return room_raw_polys
 
@@ -801,7 +911,7 @@ def _augment_labeled_attached_spaces(
         return room_raw_polys
 
     out_polys = list(room_raw_polys)
-    adopted_union = existing_union
+    adopted_index = _make_overlap_index(existing_union)
     added_names: list[str] = []
     adopted_veranda_indices: list[int] = []
     # Prefer tighter, more specific labeled enclosures first
@@ -816,23 +926,30 @@ def _augment_labeled_attached_spaces(
         ]
         if not matched:
             continue
-        if (cand.intersection(adopted_union).area / max(cand.area, 1.0)) >= 0.20:
+        if _exceeds_overlap_ratio(cand, adopted_index, 0.20):
             continue
         out_polys.append(cand)
-        adopted_union = unary_union([adopted_union, cand])
+        adopted_index.add(cand)
         added_names.append(matched[0][0])
         if matched[0][1] == RoomType.VERANDA:
             adopted_veranda_indices.append(len(out_polys) - 1)
 
-    merged_bays = _merge_contiguous_covered_terrace_bays(
-        out_polys,
-        adopted_veranda_indices,
-        candidates,
-        base_footprint,
-        adopted_union,
-        wall_lines,
-        symbol_lines,
-    )
+    merged_bays = 0
+    if adopted_veranda_indices:
+        adopted_union = (
+            unary_union([existing_union, *adopted_index.extras])
+            if adopted_index.extras
+            else existing_union
+        )
+        merged_bays = _merge_contiguous_covered_terrace_bays(
+            out_polys,
+            adopted_veranda_indices,
+            candidates,
+            base_footprint,
+            adopted_union,
+            wall_lines,
+            symbol_lines,
+        )
 
     if added_names:
         bay_note = f" (+ {merged_bays} contiguous bay(s))" if merged_bays else ""
@@ -1166,6 +1283,9 @@ def _build_and_classify_rooms(
             )
             # Stage 2: recover labeled covered verandas/terraces/porches bounded on non-wall layers
             if unmatched_lines or layer0_lines:
+                cleaned_out: list[list[tuple[Point2D, Point2D]]] | None = (
+                    [] if not layer0_lines else None
+                )
                 room_raw_polys = _augment_labeled_attached_spaces(
                     room_raw_polys,
                     wall_lines=wall_lines,
@@ -1178,7 +1298,14 @@ def _build_and_classify_rooms(
                     std=std,
                     flags=flags,
                     symbol_lines=scan.symbol_lines,
+                    cleaned_extra_out=cleaned_out,
                 )
+                if cleaned_out:
+                    scan._cached_cleaned_unmatched = (
+                        len(unmatched_lines),
+                        len(text_labels),
+                        cleaned_out[0],
+                    )
     elif room_raw_polys and wall_lines:
         wall_derived = _polygonize_rooms_from_walls(
             wall_lines,
@@ -1190,16 +1317,17 @@ def _build_and_classify_rooms(
             opening_support_lines=scan.opening_support_lines,
             text_labels=text_labels,
         )
-        existing_union = unary_union(room_raw_polys)
         added_hybrid = 0
-        for cand in wall_derived:
-            if cand.area < 1_000_000.0:
-                continue
-            if (cand.intersection(existing_union).area / max(cand.area, 1.0)) >= 0.25:
-                continue
-            room_raw_polys.append(cand)
-            existing_union = unary_union([existing_union, cand])
-            added_hybrid += 1
+        if wall_derived:
+            hybrid_index = _make_overlap_index(unary_union(room_raw_polys))
+            for cand in wall_derived:
+                if cand.area < 1_000_000.0:
+                    continue
+                if _exceeds_overlap_ratio(cand, hybrid_index, 0.25):
+                    continue
+                room_raw_polys.append(cand)
+                hybrid_index.add(cand)
+                added_hybrid += 1
         if added_hybrid > 0:
             flags.append(
                 ReviewFlag(
@@ -1370,10 +1498,11 @@ def _attach_fixtures_and_furniture(
     fixture_polys = scan.fixture_polys
     fixture_texts = scan.fixture_texts
     furniture_polys = scan.furniture_polys
+    room_index = _RoomSpatialIndex(room_poly_pairs) if (fixture_polys or furniture_polys) else None
     # Attach plumbing fixtures (using block-name hint or nearby text label)
     for f_idx, (fpoly, f_hint) in enumerate(fixture_polys, start=1):
         target_rid = _find_containing_room(
-            fpoly.centroid, room_poly_pairs, max_fallback_dist_mm=500.0
+            fpoly.centroid, room_poly_pairs, max_fallback_dist_mm=500.0, room_index=room_index
         )
         if target_rid is None:
             continue
@@ -1440,7 +1569,7 @@ def _attach_fixtures_and_furniture(
     # Attach detected furniture/joinery items for furniture-aware electrical placement
     for furn_idx, (furn_poly, furn_kind) in enumerate(furniture_polys, start=1):
         target_rid = _find_containing_room(
-            furn_poly.centroid, room_poly_pairs, max_fallback_dist_mm=300.0
+            furn_poly.centroid, room_poly_pairs, max_fallback_dist_mm=300.0, room_index=room_index
         )
         if target_rid is None:
             continue
@@ -1500,6 +1629,8 @@ def _build_walls_openings_and_db(
             )
         )
 
+    room_index = _RoomSpatialIndex(room_poly_pairs) if (door_arcs or window_lines) else None
+
     # Build DoorOpenings from DXF swing arcs + matching leaf lines
     doors: list[DoorOpening] = []
     for d_idx, (center, radius, start_ang, end_ang) in enumerate(door_arcs, start=1):
@@ -1508,7 +1639,9 @@ def _build_walls_openings_and_db(
             center.x_mm + 0.5 * radius * math.cos(mid_rad),
             center.y_mm + 0.5 * radius * math.sin(mid_rad),
         )
-        target_rid = _find_containing_room(probe, room_poly_pairs) or rooms[0].id
+        target_rid = (
+            _find_containing_room(probe, room_poly_pairs, room_index=room_index) or rooms[0].id
+        )
 
         swing_dir: Literal["cw", "ccw"] = "ccw"
         angle_deg = start_ang % 360.0
@@ -1583,7 +1716,9 @@ def _build_walls_openings_and_db(
     windows: list[WindowOpening] = []
     for win_idx, (p0, p1) in enumerate(window_lines, start=1):
         mid = Point((p0.x_mm + p1.x_mm) / 2.0, (p0.y_mm + p1.y_mm) / 2.0)
-        target_rid = _find_containing_room(mid, room_poly_pairs) or rooms[0].id
+        target_rid = (
+            _find_containing_room(mid, room_poly_pairs, room_index=room_index) or rooms[0].id
+        )
         windows.append(
             WindowOpening(
                 id=f"WIN-{win_idx}",
@@ -1678,6 +1813,7 @@ def _synthesize_glazing_windows(
         for w in existing_windows
     ]
 
+    indoor_index = _RoomSpatialIndex(indoor_pairs)
     synthesized: list[WindowOpening] = []
     next_idx = len(existing_windows) + 1
     for p0, p1 in detect_glazing_openings_from_walls(wall_lines, opening_support_lines):
@@ -1692,7 +1828,9 @@ def _synthesize_glazing_windows(
             continue
         if any(float(seg.distance(ws)) <= 350.0 for ws in exist_win_segs):
             continue
-        target_rid = _find_containing_room(mid, indoor_pairs, max_fallback_dist_mm=450.0)
+        target_rid = _find_containing_room(
+            mid, indoor_pairs, max_fallback_dist_mm=450.0, room_index=indoor_index
+        )
         if target_rid is None:
             continue
         synthesized.append(
@@ -1756,6 +1894,23 @@ def _attach_vector_wet_fixtures(
             next_idx += 1
 
 
+def _resolve_cleaned_unmatched_lines(scan: _DxfScanResult) -> list[tuple[Point2D, Point2D]]:
+    """Reuse Stage-2 stripped unmatched lines ONLY when `layer0_lines` was empty and unchanged."""
+    if not scan.unmatched_lines:
+        return []
+    cached = scan._cached_cleaned_unmatched
+    if (
+        cached is not None
+        and not scan.layer0_lines
+        and cached[0] == len(scan.unmatched_lines)
+        and cached[1] == len(scan.text_labels)
+    ):
+        return cached[2]
+    return strip_interior_pergola_rafters(
+        strip_sheet_frame_and_titleblock_lines(scan.unmatched_lines, scan.text_labels)
+    )
+
+
 def _build_arch_underlay_lines(
     scan: _DxfScanResult,
     room_raw_polys: list[Polygon],
@@ -1767,6 +1922,7 @@ def _build_arch_underlay_lines(
     if not room_raw_polys:
         return []
     rooms_env = unary_union(room_raw_polys).buffer(320.0)
+    prep_env = prep(rooms_env)
     minx, miny, maxx, maxy = rooms_env.bounds
 
     # Index wall lines on a 25 mm grid so underlay does not duplicate thick walls
@@ -1777,14 +1933,20 @@ def _build_arch_underlay_lines(
         key = (q0[0], q0[1], q1[0], q1[1]) if q0 <= q1 else (q1[0], q1[1], q0[0], q0[1])
         wall_keys.add(key)
 
-    cleaned_unmatched = strip_interior_pergola_rafters(
-        strip_sheet_frame_and_titleblock_lines(scan.unmatched_lines, scan.text_labels)
-    )
     seen: set[tuple[int, int, int, int]] = set()
     out: list[tuple[Point2D, Point2D]] = []
-    # Prioritize stair treads/arrows first, then interior symbols/fixtures, then slab/terrace lines
-    for src in (scan.stair_lines, scan.symbol_lines, cleaned_unmatched):
-        for p0, p1 in src:
+    # Prioritize stair treads/arrows first, then interior symbols/fixtures; defer unmatched
+    # pergola/titleblock stripping until needed (when len(out) < max_segments).
+    sources: list[list[tuple[Point2D, Point2D]] | None] = [
+        scan.stair_lines,
+        scan.symbol_lines,
+        None,
+    ]
+    for src in sources:
+        if len(out) >= max_segments:
+            return out
+        seg_list = _resolve_cleaned_unmatched_lines(scan) if src is None else src
+        for p0, p1 in seg_list:
             if len(out) >= max_segments:
                 return out
             if (
@@ -1798,11 +1960,11 @@ def _build_arch_underlay_lines(
             if not (45.0 <= ln <= 12_000.0):
                 continue
             mid = Point((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5)
-            if not rooms_env.contains(mid):
+            if not prep_env.contains(mid):
                 continue
             if not (
-                rooms_env.contains(Point(p0.x_mm, p0.y_mm))
-                and rooms_env.contains(Point(p1.x_mm, p1.y_mm))
+                prep_env.contains(Point(p0.x_mm, p0.y_mm))
+                and prep_env.contains(Point(p1.x_mm, p1.y_mm))
             ):
                 continue
             wq0 = (round(p0.x_mm / 25.0), round(p0.y_mm / 25.0))
@@ -1846,11 +2008,15 @@ def _enhance_dxf_rooms_architecturally(
     signs_by_room: dict[str, list[ArchitecturalSign]] = defaultdict(list)
 
     # 1. Attach INSERT block signs to their enclosing or nearest room (<= 550 mm)
-    for bsign in scan.block_signs:
-        pt = Point(bsign.centroid_mm.x_mm, bsign.centroid_mm.y_mm)
-        target_rid = _find_containing_room(pt, room_poly_pairs, max_fallback_dist_mm=550.0)
-        if target_rid is not None:
-            signs_by_room[target_rid].append(bsign)
+    if scan.block_signs:
+        room_index = _RoomSpatialIndex(room_poly_pairs)
+        for bsign in scan.block_signs:
+            pt = Point(bsign.centroid_mm.x_mm, bsign.centroid_mm.y_mm)
+            target_rid = _find_containing_room(
+                pt, room_poly_pairs, max_fallback_dist_mm=550.0, room_index=room_index
+            )
+            if target_rid is not None:
+                signs_by_room[target_rid].append(bsign)
 
     # 2. Pure geometric vector sign detection inside unlocked rooms (stairs, lift X, hob, bed...)
     has_sym_geom = bool(scan.symbol_lines or scan.symbol_arcs or scan.symbol_circles)

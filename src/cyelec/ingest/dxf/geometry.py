@@ -17,7 +17,10 @@ from ezdxf.entities.spline import Spline
 from ezdxf.entities.text import Text
 from shapely import GEOSException, make_valid, set_precision
 from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import box as shapely_box
 from shapely.ops import polygonize, snap, unary_union
+from shapely.prepared import PreparedGeometry, prep
+from shapely.strtree import STRtree
 
 from cyelec.ingest.dxf.layers import _INSUNITS_TO_MM
 from cyelec.ingest.messy_cad_recovery import (
@@ -436,9 +439,7 @@ def _infer_building_type(rooms: list[Room]) -> BuildingType:
     type_set = set(types)
     bed_count = sum(1 for t in types if t in (RoomType.MASTER_BEDROOM, RoomType.BEDROOM))
     office_count = sum(
-        1
-        for t in types
-        if t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM)
+        1 for t in types if t in (RoomType.OPEN_OFFICE, RoomType.MEETING_ROOM, RoomType.SERVER_ROOM)
     )
     retail_count = sum(1 for t in types if t == RoomType.RETAIL_FLOOR)
     warehouse_count = sum(1 for t in types if t == RoomType.WAREHOUSE)
@@ -485,12 +486,68 @@ def _infer_building_type(rooms: list[Room]) -> BuildingType:
     return BuildingType.STUDIO
 
 
+class _RoomSpatialIndex:
+    """Amortized `STRtree` + lazy `PreparedGeometry` index matching `_find_containing_room`."""
+
+    __slots__ = ("_polys", "_prepped", "_rids", "_tree")
+
+    def __init__(self, room_polys: list[tuple[str, Polygon]]) -> None:
+        self._rids: list[str] = [rid for rid, _ in room_polys]
+        self._polys: list[Polygon] = [poly for _, poly in room_polys]
+        self._prepped: list[PreparedGeometry | None] = [None] * len(self._polys)
+        self._tree: STRtree | None = STRtree(self._polys) if self._polys else None
+
+    def find(self, pt: Point, *, max_fallback_dist_mm: float = 1500.0) -> str | None:
+        """Return lowest-index containing/touching room ID, else nearest within fallback cap."""
+        tree = self._tree
+        if tree is None or pt.is_empty:
+            return None
+        px, py = float(pt.x), float(pt.y)
+        if not (math.isfinite(px) and math.isfinite(py)):
+            return None
+
+        # Pass 1: exact contains/touches in ascending list order (runs even if fallback < 0 or NaN)
+        for idx in sorted(int(i) for i in tree.query(pt)):
+            prepped = self._prepped[idx]
+            if prepped is None:
+                prepped = prep(self._polys[idx])
+                self._prepped[idx] = prepped
+            if prepped.contains(pt) or prepped.touches(pt):
+                return self._rids[idx]
+
+        # Pass 2: nearest distance with strict `<` tie-break (avoids Shapely 2.2 nearest bugs)
+        if math.isnan(max_fallback_dist_mm) or max_fallback_dist_mm < 0.0:
+            return None
+        if math.isinf(max_fallback_dist_mm):
+            candidates: list[int] | range = range(len(self._polys))
+        else:
+            ulp_scale = max(abs(px), abs(py), max_fallback_dist_mm, 1.0)
+            pad = max_fallback_dist_mm + math.ulp(ulp_scale) * 4.0
+            x0, y0, x1, y1 = px - pad, py - pad, px + pad, py + pad
+            if math.isfinite(x0) and math.isfinite(y0) and math.isfinite(x1) and math.isfinite(y1):
+                candidates = sorted(int(i) for i in tree.query(shapely_box(x0, y0, x1, y1)))
+            else:
+                candidates = range(len(self._polys))
+
+        best_rid: str | None = None
+        best_dist = float("inf")
+        for idx in candidates:
+            d = float(self._polys[idx].distance(pt))
+            if d < best_dist:
+                best_dist = d
+                best_rid = self._rids[idx]
+        return best_rid if best_dist <= max_fallback_dist_mm else None
+
+
 def _find_containing_room(
     pt: Point,
     room_polys: list[tuple[str, Polygon]],
     *,
     max_fallback_dist_mm: float = 1500.0,
+    room_index: _RoomSpatialIndex | None = None,
 ) -> str | None:
+    if room_index is not None:
+        return room_index.find(pt, max_fallback_dist_mm=max_fallback_dist_mm)
     for rid, poly in room_polys:
         if poly.contains(pt) or poly.touches(pt):
             return rid

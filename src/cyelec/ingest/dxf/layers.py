@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -60,6 +62,7 @@ _APPLIANCE_CALLOUT_TOKENS: frozenset[str] = frozenset(
 _FRIDGE_CALLOUT_TOKENS: frozenset[str] = frozenset({"ψ", "ψυγ", "fr"})
 
 
+@lru_cache(maxsize=4096)
 def _classify_furniture_hint(layer: str, block_hint: str | None) -> _FurnitureKind | None:
     """Detect architectural furniture/joinery blocks from block name or furniture layer."""
     combined = _normalize_layer_upper(f"{layer} {block_hint or ''}")
@@ -156,6 +159,7 @@ _DOOR_BLOCK_TOKENS: tuple[str, ...] = (
 )
 
 
+@lru_cache(maxsize=2048)
 def _is_door_block_hint(hint_up: str) -> bool:
     """Return True if an AutoCAD INSERT block name represents an architectural door."""
     if not hint_up:
@@ -220,6 +224,103 @@ _STAIR_LAYER_TOKENS = (
 _LayerRole = Literal["rooms", "walls", "doors", "windows", "fixtures", "text", "db", "unknown"]
 
 
+_ROLE_ROOMS = 1 << 0
+_ROLE_WALLS = 1 << 1
+_ROLE_DOORS = 1 << 2
+_ROLE_WINDOWS = 1 << 3
+_ROLE_FIXTURES = 1 << 4
+_ROLE_TEXT = 1 << 5
+_ROLE_DB = 1 << 6
+_ROLE_STAIRS = 1 << 7
+_ALL_MAPPING_ROLES_MASK = 0x7F
+_LAYER_ROLE_CACHE_MAX_ENTRIES = 16_384
+
+_ROLE_TO_BIT: dict[str, int] = {
+    "rooms": _ROLE_ROOMS,
+    "walls": _ROLE_WALLS,
+    "doors": _ROLE_DOORS,
+    "windows": _ROLE_WINDOWS,
+    "fixtures": _ROLE_FIXTURES,
+    "text": _ROLE_TEXT,
+    "db": _ROLE_DB,
+}
+_MAPPING_ROLE_BITS: tuple[tuple[str, int], ...] = (
+    ("rooms", _ROLE_ROOMS),
+    ("walls", _ROLE_WALLS),
+    ("doors", _ROLE_DOORS),
+    ("windows", _ROLE_WINDOWS),
+    ("fixtures", _ROLE_FIXTURES),
+    ("text", _ROLE_TEXT),
+    ("db", _ROLE_DB),
+)
+
+
+@lru_cache(maxsize=4096)
+def _default_layer_role_mask(layer: str) -> int:
+    """Compute heuristic role bitmask (all 7 mapping roles + stairs) with one NFD pass."""
+    up = _normalize_layer_upper(layer)
+    mask = 0
+    if any(tok in up for tok in _ROOM_LAYER_TOKENS):
+        mask |= _ROLE_ROOMS
+    if not any(excl in up for excl in _WALL_EXCLUSION_TOKENS) and any(
+        tok in up for tok in _WALL_LAYER_TOKENS
+    ):
+        mask |= _ROLE_WALLS
+    if any(tok in up for tok in _DOOR_LAYER_TOKENS):
+        mask |= _ROLE_DOORS
+    if any(tok in up for tok in _WIND_LAYER_TOKENS):
+        mask |= _ROLE_WINDOWS
+    if any(tok in up for tok in _FIXT_LAYER_TOKENS):
+        mask |= _ROLE_FIXTURES
+    if "TEXTUR" not in up and any(tok in up for tok in _TEXT_LAYER_TOKENS):
+        mask |= _ROLE_TEXT
+    if any(tok in up for tok in _DB_LAYER_TOKENS):
+        mask |= _ROLE_DB
+    if any(tok in up for tok in _STAIR_LAYER_TOKENS):
+        mask |= _ROLE_STAIRS
+    return mask
+
+
+@lru_cache(maxsize=512)
+def _compile_explicit_layers(items: tuple[str, ...]) -> frozenset[str]:
+    """Normalize explicit `DxfLayerMapping` layer entries using accent-sensitive casefold."""
+    return frozenset(item.strip().casefold() for item in items)
+
+
+class _LayerRoleCache:
+    """Per-scan bounded layer -> role_bitmask resolver snapshotting DxfLayerMapping once."""
+
+    __slots__ = ("_cache", "_default_keep_mask", "_explicit_roles")
+
+    def __init__(self, mapping: DxfLayerMapping | None) -> None:
+        explicit_roles: list[tuple[int, frozenset[str]]] = []
+        override_mask = 0
+        if mapping is not None:
+            for role_name, bit in _MAPPING_ROLE_BITS:
+                raw_items = getattr(mapping, role_name, ())
+                if raw_items:
+                    explicit_roles.append((bit, _compile_explicit_layers(tuple(raw_items))))
+                    override_mask |= bit
+        self._explicit_roles: tuple[tuple[int, frozenset[str]], ...] = tuple(explicit_roles)
+        self._default_keep_mask: int = (_ALL_MAPPING_ROLES_MASK | _ROLE_STAIRS) & ~override_mask
+        self._cache: dict[str, int] = {}
+
+    def mask(self, layer: str) -> int:
+        """Return the 8-bit role mask for `layer` (bits 0..6 mapping roles, bit 7 stairs)."""
+        cached = self._cache.get(layer)
+        if cached is not None:
+            return cached
+        result = _default_layer_role_mask(layer) & self._default_keep_mask
+        if self._explicit_roles:
+            norm = layer.strip().casefold()
+            for bit, fset in self._explicit_roles:
+                if norm in fset:
+                    result |= bit
+        if len(self._cache) < _LAYER_ROLE_CACHE_MAX_ENTRIES:
+            self._cache[layer] = result
+        return result
+
+
 def _layer_matches(layer: str, tokens: tuple[str, ...]) -> bool:
     up = _normalize_layer_upper(layer)
     return any(tok in up for tok in tokens)
@@ -227,39 +328,34 @@ def _layer_matches(layer: str, tokens: tuple[str, ...]) -> bool:
 
 def _is_wall_layer(layer: str) -> bool:
     """Match architectural wall/structural layers while excluding WALL-HATCH / WALL-TEXT / APART."""
-    up = _normalize_layer_upper(layer)
-    if any(excl in up for excl in _WALL_EXCLUSION_TOKENS):
-        return False
-    return any(tok in up for tok in _WALL_LAYER_TOKENS)
+    return bool(_default_layer_role_mask(layer) & _ROLE_WALLS)
 
 
 def _is_text_layer(layer: str) -> bool:
     """Match architectural text/annotation layers while excluding TEXTURA/TEXTURE hatch layers."""
-    up = _normalize_layer_upper(layer)
-    if "TEXTUR" in up:
-        return False
-    return any(tok in up for tok in _TEXT_LAYER_TOKENS)
+    return bool(_default_layer_role_mask(layer) & _ROLE_TEXT)
 
 
 def _is_stair_layer(layer: str) -> bool:
     """Return True if a DXF layer name explicitly holds architectural staircase geometry."""
-    return _layer_matches(layer, _STAIR_LAYER_TOKENS)
+    return bool(_default_layer_role_mask(layer) & _ROLE_STAIRS)
 
 
 def _infer_layer_role(layer: str) -> _LayerRole:
-    if _layer_matches(layer, _ROOM_LAYER_TOKENS):
+    mask = _default_layer_role_mask(layer)
+    if mask & _ROLE_ROOMS:
         return "rooms"
-    if _is_wall_layer(layer):
+    if mask & _ROLE_WALLS:
         return "walls"
-    if _layer_matches(layer, _DOOR_LAYER_TOKENS):
+    if mask & _ROLE_DOORS:
         return "doors"
-    if _layer_matches(layer, _WIND_LAYER_TOKENS):
+    if mask & _ROLE_WINDOWS:
         return "windows"
-    if _layer_matches(layer, _FIXT_LAYER_TOKENS):
+    if mask & _ROLE_FIXTURES:
         return "fixtures"
-    if _layer_matches(layer, _DB_LAYER_TOKENS):
+    if mask & _ROLE_DB:
         return "db"
-    if _is_text_layer(layer):
+    if mask & _ROLE_TEXT:
         return "text"
     return "unknown"
 
@@ -270,33 +366,33 @@ def _role_matches(
     mapping: DxfLayerMapping | None,
 ) -> bool:
     """Match a layer name using explicit DxfLayerMapping when provided, else token heuristics."""
+    bit = _ROLE_TO_BIT.get(role, 0)
+    if bit == 0:
+        return False
     if mapping is not None:
-        explicit: list[str] = getattr(mapping, role, [])
+        explicit: list[str] | tuple[str, ...] = getattr(mapping, role, ())
         if explicit:
-            norm = layer.strip().casefold()
-            return any(norm == item.strip().casefold() for item in explicit)
-
-    if role == "text":
-        return _is_text_layer(layer)
-    if role == "walls":
-        return _is_wall_layer(layer)
-
-    token_map: dict[str, tuple[str, ...]] = {
-        "rooms": _ROOM_LAYER_TOKENS,
-        "doors": _DOOR_LAYER_TOKENS,
-        "windows": _WIND_LAYER_TOKENS,
-        "fixtures": _FIXT_LAYER_TOKENS,
-        "db": _DB_LAYER_TOKENS,
-    }
-    tokens = token_map.get(role)
-    return _layer_matches(layer, tokens) if tokens else False
+            return layer.strip().casefold() in _compile_explicit_layers(tuple(explicit))
+    return bool(_default_layer_role_mask(layer) & bit)
 
 
 MAX_RESOLVED_DXF_ENTITIES = 200_000
+_TRUNCATED_INSERT_ATTR = "_cyelec_insert_truncated"
+
+
+def _clean_layer_cached(raw_name: str, memo: dict[str, str]) -> str:
+    """Memoize `clean_utf8_text` on layer strings within a single explosion pass."""
+    cleaned = memo.get(raw_name)
+    if cleaned is not None:
+        return cleaned
+    cleaned = clean_utf8_text(raw_name)
+    if len(memo) < _LAYER_ROLE_CACHE_MAX_ENTRIES:
+        memo[raw_name] = cleaned
+    return cleaned
 
 
 def _iter_resolved_entities(
-    entities: list[DXFGraphic],
+    entities: Iterable[DXFGraphic],
     *,
     parent_layer: str | None = None,
     block_hint: str | None = None,
@@ -304,17 +400,24 @@ def _iter_resolved_entities(
     max_depth: int = 4,
     max_entities: int = MAX_RESOLVED_DXF_ENTITIES,
     _emitted: list[int] | None = None,
+    _layer_memo: dict[str, str] | None = None,
+    _last_ref: list[DXFGraphic | None] | None = None,
+    _truncated_ref: list[bool] | None = None,
 ) -> Iterator[tuple[DXFGraphic, str, str | None]]:
     """Yield primitives, recursively exploding AutoCAD INSERT blocks with Layer-0 inheritance."""
     counter = _emitted if _emitted is not None else [0]
-    for ent in entities:
+    layer_memo = _layer_memo if _layer_memo is not None else {}
+    seq_len = len(entities) if isinstance(entities, list) else -1
+    for idx, ent in enumerate(entities):
         if counter[0] >= max_entities:
             _logger.warning(
                 "DXF INSERT explosion capped at %d entities to guard against CAD DoS.",
                 max_entities,
             )
+            if _truncated_ref is not None:
+                _truncated_ref[0] = True
             return
-        raw_layer = clean_utf8_text(str(ent.dxf.layer))
+        raw_layer = _clean_layer_cached(str(ent.dxf.layer), layer_memo)
         eff_layer = (
             parent_layer if (parent_layer is not None and raw_layer in ("0", "")) else raw_layer
         )
@@ -325,6 +428,8 @@ def _iter_resolved_entities(
             except Exception:
                 _logger.debug("Skipping non-explodable DXF INSERT block '%s'.", bname)
                 continue
+            sub_last: list[DXFGraphic | None] | None = [None] if depth == 0 else _last_ref
+            sub_trunc: list[bool] | None = [False] if depth == 0 else _truncated_ref
             yield from _iter_resolved_entities(
                 virtual,
                 parent_layer=eff_layer,
@@ -333,11 +438,23 @@ def _iter_resolved_entities(
                 max_depth=max_depth,
                 max_entities=max_entities,
                 _emitted=counter,
+                _layer_memo=layer_memo,
+                _last_ref=sub_last,
+                _truncated_ref=sub_trunc,
             )
+            if depth == 0 and sub_trunc is not None and sub_trunc[0] and sub_last is not None:
+                last_ent = sub_last[0]
+                if last_ent is not None:
+                    with contextlib.suppress(AttributeError, TypeError):
+                        setattr(last_ent, _TRUNCATED_INSERT_ATTR, True)
             if counter[0] >= max_entities:
+                if _truncated_ref is not None and (seq_len < 0 or idx + 1 < seq_len):
+                    _truncated_ref[0] = True
                 return
         else:
             counter[0] += 1
+            if _last_ref is not None:
+                _last_ref[0] = ent
             yield ent, eff_layer, block_hint
 
 

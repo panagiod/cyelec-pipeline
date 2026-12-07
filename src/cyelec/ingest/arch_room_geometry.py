@@ -16,6 +16,7 @@ Provides shared, deterministic geometric reasoning across DXF, DWG, IFC, and Vec
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -26,6 +27,7 @@ from shapely.geometry import box as shapely_box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points, unary_union
 from shapely.prepared import prep
+from shapely.strtree import STRtree
 
 from cyelec.models.building import Point2D
 from cyelec.standards_loader import normalize_label
@@ -399,6 +401,129 @@ def _strip_detached_viewport_box(
     return inner_segs
 
 
+_RAFTER_T_CELL_MM = 180.0 * 1.05  # > 180 mm so |dt| <= 180 => |dbin| <= 1 up to span/cell <= 1e12
+_RAFTER_LOG_LEN_CELL = 0.11  # strictly > |log(0.90)| = 0.1053605 for exact asymmetric ratio match
+_BIN_OFFSETS_3X3: tuple[tuple[int, int], ...] = (
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 0),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+)
+
+
+def _flush_rafter_chain(
+    ch: list[int],
+    rafters: list[list[int]],
+    items: list[tuple[int, float, float, float]],
+    visited: list[bool],
+    drop_indices: set[int],
+    min_rafters: int,
+) -> None:
+    """Keep outermost perimeter beams (ch[0], ch[-1]); mark only interior slats dropped."""
+    if len(ch) < min_rafters:
+        return
+    for r_i in ch[1:-1]:
+        for j in rafters[r_i]:
+            drop_indices.add(items[j][0])
+            visited[j] = True
+
+
+def _strip_rafter_bucket(
+    items: list[tuple[int, float, float, float]],
+    drop_indices: set[int],
+    *,
+    min_rafters: int,
+    min_spacing_mm: float,
+    max_spacing_mm: float,
+) -> None:
+    """Detect and drop interior periodic slats within one 3-degree orientation bucket."""
+    n_items = len(items)
+    t_min = min(it[2] for it in items)
+    t_max = max(it[2] for it in items)
+    t_span = t_max - t_min
+    use_grid = math.isfinite(t_span) and (t_span / _RAFTER_T_CELL_MM) <= 1e12
+
+    bins: dict[tuple[int, int], list[int]] = defaultdict(list)
+    item_bins: list[tuple[int, int]] = []
+    by_t_idx: list[int] = []
+    by_t_vals: list[float] = []
+    if use_grid:
+        for j, (_idx, _n, tj, lnj) in enumerate(items):
+            bk = (
+                math.floor((tj - t_min) / _RAFTER_T_CELL_MM),
+                math.floor(math.log(lnj) / _RAFTER_LOG_LEN_CELL),
+            )
+            item_bins.append(bk)
+            bins[bk].append(j)
+    else:
+        by_t_idx = sorted(range(n_items), key=lambda j: items[j][2])
+        by_t_vals = [items[j][2] for j in by_t_idx]
+
+    visited = [False] * n_items
+    seen_seeds: set[tuple[float, float]] = set()
+    for i in range(n_items):
+        if visited[i]:
+            continue
+        _idx0, _n0, t0, ln0 = items[i]
+        seed = (t0, ln0)
+        if seed in seen_seeds:
+            continue
+        seen_seeds.add(seed)
+
+        grp: list[int] = []
+        if use_grid:
+            tb, lb = item_bins[i]
+            for dt, dl in _BIN_OFFSETS_3X3:
+                members = bins.get((tb + dt, lb + dl))
+                if not members:
+                    continue
+                for j in members:
+                    if abs(items[j][2] - t0) <= 180.0 and 0.90 <= (items[j][3] / ln0) <= 1.10:
+                        grp.append(j)
+        else:
+            pad_t = 180.0 + math.ulp(max(abs(t0), 180.0, 1.0)) * 4.0
+            lo_t = bisect_left(by_t_vals, t0 - pad_t)
+            hi_t = bisect_right(by_t_vals, t0 + pad_t)
+            for k in range(lo_t, hi_t):
+                j = by_t_idx[k]
+                if abs(items[j][2] - t0) <= 180.0 and 0.90 <= (items[j][3] / ln0) <= 1.10:
+                    grp.append(j)
+
+        if len(grp) < min_rafters:
+            continue
+        # Stable secondary sort by original bucket index `j` reproduces exact Timsort order
+        grp.sort(key=lambda j: (items[j][1], j))
+
+        # Collapse thin double-line joist twins (<= 130 mm) into a single rafter beam
+        rafters: list[list[int]] = []
+        cur_rafter: list[int] = [grp[0]]
+        for j in grp[1:]:
+            if items[j][1] - items[cur_rafter[-1]][1] <= 130.0:
+                cur_rafter.append(j)
+            else:
+                rafters.append(cur_rafter)
+                cur_rafter = [j]
+        rafters.append(cur_rafter)
+        if len(rafters) < min_rafters:
+            continue
+
+        centers = [sum(items[j][1] for j in r) / len(r) for r in rafters]
+        chain: list[int] = [0]
+        for ri in range(1, len(rafters)):
+            gap = centers[ri] - centers[chain[-1]]
+            if min_spacing_mm <= gap <= max_spacing_mm:
+                chain.append(ri)
+            else:
+                _flush_rafter_chain(chain, rafters, items, visited, drop_indices, min_rafters)
+                chain = [ri]
+        _flush_rafter_chain(chain, rafters, items, visited, drop_indices, min_rafters)
+
+
 def strip_interior_pergola_rafters(
     lines: list[tuple[Point2D, Point2D]],
     *,
@@ -418,74 +543,40 @@ def strip_interior_pergola_rafters(
 
     by_bucket: dict[int, list[tuple[int, float, float, float]]] = defaultdict(list)
     for idx, (p0, p1) in enumerate(lines):
+        if not (
+            math.isfinite(p0.x_mm)
+            and math.isfinite(p0.y_mm)
+            and math.isfinite(p1.x_mm)
+            and math.isfinite(p1.y_mm)
+        ):
+            continue
         dx = p1.x_mm - p0.x_mm
         dy = p1.y_mm - p0.y_mm
         ln = math.hypot(dx, dy)
-        if ln < 500.0:
+        if not math.isfinite(ln) or ln < 500.0:
             continue
         ang = math.degrees(math.atan2(dy, dx)) % 180.0
         bucket = round(ang / 3.0) % 60
         ux, uy = dx / ln, dy / ln
         mx, my = 0.5 * (p0.x_mm + p1.x_mm), 0.5 * (p0.y_mm + p1.y_mm)
         nx, ny = -uy, ux
-        by_bucket[bucket].append((idx, mx * nx + my * ny, mx * ux + my * uy, ln))
+        n_val = mx * nx + my * ny
+        t_val = mx * ux + my * uy
+        if not (math.isfinite(n_val) and math.isfinite(t_val)):
+            continue
+        by_bucket[bucket].append((idx, n_val, t_val, ln))
 
     drop_indices: set[int] = set()
     for items in by_bucket.values():
         if len(items) < min_rafters:
             continue
-        visited = [False] * len(items)
-        for i in range(len(items)):
-            if visited[i]:
-                continue
-            _idx0, _n0, t0, ln0 = items[i]
-            grp = [
-                j
-                for j in range(len(items))
-                if abs(items[j][2] - t0) <= 180.0 and 0.90 <= (items[j][3] / ln0) <= 1.10
-            ]
-            if len(grp) < min_rafters:
-                continue
-            grp.sort(key=lambda j: items[j][1])
-
-            # Collapse thin double-line joist twins (<= 130 mm) into a single rafter beam
-            rafters: list[list[int]] = []
-            cur_rafter: list[int] = [grp[0]]
-            for j in grp[1:]:
-                if items[j][1] - items[cur_rafter[-1]][1] <= 130.0:
-                    cur_rafter.append(j)
-                else:
-                    rafters.append(cur_rafter)
-                    cur_rafter = [j]
-            rafters.append(cur_rafter)
-            if len(rafters) < min_rafters:
-                continue
-
-            centers = [sum(items[j][1] for j in r) / len(r) for r in rafters]
-
-            def _flush_chain(
-                ch: list[int],
-                _rafters: list[list[int]] = rafters,
-                _items: list[tuple[int, float, float, float]] = items,
-                _visited: list[bool] = visited,
-            ) -> None:
-                if len(ch) < min_rafters:
-                    return
-                # Keep outermost perimeter beams (ch[0] and ch[-1]); drop only interior slats
-                for r_i in ch[1:-1]:
-                    for j in _rafters[r_i]:
-                        drop_indices.add(_items[j][0])
-                        _visited[j] = True
-
-            chain: list[int] = [0]
-            for ri in range(1, len(rafters)):
-                gap = centers[ri] - centers[chain[-1]]
-                if min_spacing_mm <= gap <= max_spacing_mm:
-                    chain.append(ri)
-                else:
-                    _flush_chain(chain)
-                    chain = [ri]
-            _flush_chain(chain)
+        _strip_rafter_bucket(
+            items,
+            drop_indices,
+            min_rafters=min_rafters,
+            min_spacing_mm=min_spacing_mm,
+            max_spacing_mm=max_spacing_mm,
+        )
 
     if not drop_indices:
         return lines
@@ -1071,17 +1162,60 @@ def bridge_architectural_openings(
     return bridges
 
 
-def _has_full_span_void_x(poly: Polygon, all_lines: list[tuple[Point2D, Point2D]]) -> bool:
+def _bounds_are_finite(bounds: tuple[float, ...]) -> bool:
+    """Return True when a Shapely bounds tuple holds 4 finite coordinates."""
+    return len(bounds) == 4 and all(math.isfinite(v) for v in bounds)
+
+
+def _get_lazy_poly_tree(polys: list[Polygon], slot: list[STRtree | None]) -> STRtree:
+    """Build `STRtree(polys)` at most once and cache inside a 1-element list slot."""
+    tree = slot[0]
+    if tree is None:
+        tree = STRtree(polys)
+        slot[0] = tree
+    return tree
+
+
+def _query_dwithin_candidates(
+    polys: list[Polygon],
+    tree_slot: list[STRtree | None],
+    poly: Polygon,
+    dist_mm: float,
+    max_abs_coord: float,
+) -> list[int]:
+    """Query `STRtree` with ULP-padded `dwithin`, falling back safely on `GEOSException`."""
+    if poly.is_empty:
+        return []
+    tree = _get_lazy_poly_tree(polys, tree_slot)
+    pad = dist_mm + math.ulp(max(max_abs_coord, dist_mm, 1.0)) * 4.0
+    try:
+        return [int(j) for j in tree.query(poly, predicate="dwithin", distance=pad)]
+    except GEOSException:
+        return list(range(len(polys)))
+
+
+def _has_full_span_void_x(
+    poly: Polygon,
+    all_lines: list[tuple[Point2D, Point2D]],
+    *,
+    diag_items: list[tuple[LineString, float, float]] | None = None,
+    diag_tree: STRtree | None = None,
+) -> bool:
     """Return True if a polygon contains an Open-To-Sky / Lightwell diagonal-X cross.
 
     Rejects large X-crossed voids (`>= 4.5 m²`) AND elongated side-facade lightwell shafts
     (`>= 2.0 m²`, aspect `>= 2.0`), while preserving compact square interior lift shafts
     (`1.5–4.5 m²`, aspect `< 2.0`) for `LIFT_SHAFT` recognition.
     """
+    if poly.is_empty:
+        return False
     area_m2 = poly.area / 1_000_000.0
     if area_m2 < 2.0:
         return False
-    minx, miny, maxx, maxy = poly.bounds
+    bounds = poly.bounds
+    if not _bounds_are_finite(bounds):
+        return False
+    minx, miny, maxx, maxy = bounds
     bw, bh = maxx - minx, maxy - miny
     short_d, long_d = min(bw, bh), max(bw, bh)
     aspect = long_d / max(short_d, 1.0)
@@ -1090,10 +1224,32 @@ def _has_full_span_void_x(poly: Polygon, all_lines: list[tuple[Point2D, Point2D]
     diag_len = math.hypot(bw, bh)
     if diag_len < 1900.0:
         return False
-    padded = poly.buffer(140.0)
-    cx, cy = (minx + maxx) * 0.5, (miny + maxy) * 0.5
-    pos_diags: list[LineString] = []
-    neg_diags: list[LineString] = []
+    prep_padded = prep(poly.buffer(140.0))
+    cx = minx + (maxx - minx) * 0.5
+    cy = miny + (maxy - miny) * 0.5
+    center_pt = Point(cx, cy)
+    max_center_dist = max(short_d * 0.35, 350.0)
+    min_diag_ln = diag_len * 0.52
+    has_pos = False
+    has_neg = False
+
+    if diag_items is not None and diag_tree is not None:
+        query_box = shapely_box(minx - 140.0, miny - 140.0, maxx + 140.0, maxy + 140.0)
+        for raw_k in diag_tree.query(query_box):
+            seg, ln, ang = diag_items[int(raw_k)]
+            if ln < min_diag_ln:
+                continue
+            if seg.distance(center_pt) > max_center_dist:
+                continue
+            if prep_padded.contains(seg):
+                if ang < 90.0:
+                    has_pos = True
+                else:
+                    has_neg = True
+                if has_pos and has_neg:
+                    return True
+        return False
+
     for p0, p1 in all_lines:
         if (
             max(p0.x_mm, p1.x_mm) < minx - 140.0
@@ -1104,20 +1260,22 @@ def _has_full_span_void_x(poly: Polygon, all_lines: list[tuple[Point2D, Point2D]
             continue
         dx, dy = p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm
         ln = math.hypot(dx, dy)
-        if ln < diag_len * 0.52:
+        if ln < min_diag_ln:
             continue
         ang = math.degrees(math.atan2(dy, dx)) % 180.0
         if not (8.0 <= ang <= 82.0 or 98.0 <= ang <= 172.0):
             continue
         seg = LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
-        if seg.distance(Point(cx, cy)) > max(short_d * 0.35, 350.0):
+        if seg.distance(center_pt) > max_center_dist:
             continue
-        if padded.contains(seg):
+        if prep_padded.contains(seg):
             if ang < 90.0:
-                pos_diags.append(seg)
+                has_pos = True
             else:
-                neg_diags.append(seg)
-    return bool(pos_diags and neg_diags)
+                has_neg = True
+            if has_pos and has_neg:
+                return True
+    return False
 
 
 def _prune_titleblock_strip_polygons(
@@ -1126,18 +1284,28 @@ def _prune_titleblock_strip_polygons(
     bounds_list: list[tuple[float, float, float, float]],
     global_box: tuple[float, float, float, float, float, float],
     text_labels: list[tuple[str, Point, str]] | None,
+    *,
+    areas: list[float] | None = None,
+    poly_tree_slot: list[STRtree | None] | None = None,
+    max_abs_coord: float = 1.0,
 ) -> None:
     """Reject bottom/right aligned title-block table cells and detached sheet-edge banners."""
     if sum(keep_mask) < 3:
         return
+    poly_areas = areas if areas is not None else [p.area for p in polys]
+    tree_slot = poly_tree_slot if poly_tree_slot is not None else [None]
+    text_tree: STRtree | None = None
     _g_minx, g_miny, g_maxx, _g_maxy, g_span_x, g_span_y = global_box
     for i, poly in enumerate(polys):
-        if not keep_mask[i]:
+        if not keep_mask[i] or poly.is_empty:
             continue
-        bx0, by0, bx1, by1 = bounds_list[i]
+        bi = bounds_list[i]
+        if not _bounds_are_finite(bi):
+            continue
+        bx0, by0, bx1, by1 = bi
         bw, bh = (bx1 - bx0) / 1000.0, (by1 - by0) / 1000.0
         min_d, max_d = min(bw, bh), max(bw, bh)
-        area_m2 = poly.area / 1_000_000.0
+        area_m2 = poly_areas[i] / 1_000_000.0
         is_small_tb_cell = area_m2 <= 6.5 and min_d <= 1.05 and max_d >= 2.2 * min_d
         is_wide_tb_banner = min_d <= 1.05 and max_d >= 8.0 * min_d
         if not (is_small_tb_cell or is_wide_tb_banner):
@@ -1149,36 +1317,162 @@ def _prune_titleblock_strip_polygons(
         has_tb_text = False
         has_any_text = False
         if text_labels:
-            for raw_t, pt, _ in text_labels:
-                if poly.contains(pt):
+            if text_tree is None:
+                text_tree = STRtree([pt for _, pt, _ in text_labels])
+            prep_poly = prep(poly)
+            for t_idx in sorted(int(k) for k in text_tree.query(poly)):
+                raw_t, pt, _ = text_labels[t_idx]
+                if prep_poly.contains(pt):
                     has_any_text = True
                     if any(tok in normalize_label(raw_t) for tok in _TITLEBLOCK_HEADER_TOKENS):
                         has_tb_text = True
                         break
-        peer_strips = sum(
-            1
-            for j, p2 in enumerate(polys)
-            if i != j
-            and p2.area / 1e6 <= 6.5
-            and min(
-                bounds_list[j][2] - bounds_list[j][0],
-                bounds_list[j][3] - bounds_list[j][1],
-            )
-            <= 1150.0
-            and poly.distance(p2) <= 250.0
-        )
+        if has_tb_text:
+            keep_mask[i] = False
+            continue
+        # Live keep_mask[j] read in strict 0..P-1 order matches baseline mutation semantics
+        room_cands = _query_dwithin_candidates(polys, tree_slot, poly, 350.0, max_abs_coord)
         touches_interior_room = any(
             keep_mask[j]
             and i != j
-            and polys[j].area >= 6_000_000.0
+            and poly_areas[j] >= 6_000_000.0
             and poly.distance(polys[j]) <= 350.0
-            for j in range(len(polys))
+            for j in room_cands
         )
+        if touches_interior_room:
+            continue
+        if is_wide_tb_banner and not has_any_text:
+            keep_mask[i] = False
+            continue
+        if is_small_tb_cell:
+            peer_cands = _query_dwithin_candidates(polys, tree_slot, poly, 250.0, max_abs_coord)
+            has_peer = any(
+                i != j
+                and poly_areas[j] / 1e6 <= 6.5
+                and _bounds_are_finite(bounds_list[j])
+                and min(
+                    bounds_list[j][2] - bounds_list[j][0],
+                    bounds_list[j][3] - bounds_list[j][1],
+                )
+                <= 1150.0
+                and poly.distance(polys[j]) <= 250.0
+                for j in peer_cands
+            )
+            if has_peer:
+                keep_mask[i] = False
+
+
+def _is_wrapper_polygon(
+    i: int,
+    poly: Polygon,
+    solid_i: Polygon,
+    bounds_i: tuple[float, float, float, float],
+    areas: list[float],
+    rep_pts: list[Point],
+    rep_tree: STRtree,
+    global_box: tuple[float, float, float, float, float, float],
+) -> bool:
+    """Return True if polygon `i` is an outer-shell / hollow ring / yard / skin wrapper."""
+    bx0, by0, bx1, by1 = bounds_i
+    bx_poly = shapely_box(bx0, by0, bx1, by1)
+    cand_js = sorted(int(j) for j in rep_tree.query(bx_poly))
+
+    area_i = areas[i]
+    solid_area = max(solid_i.area, 1.0)
+    ch_area = max(poly.convex_hull.area, 1.0)
+    solidity = area_i / ch_area
+
+    prep_solid = prep(solid_i)
+    enclosed_count = 0
+    enclosed_area = 0.0
+    solid_cap = solid_area * 0.72
+    for j in cand_js:
+        if i == j or areas[j] >= solid_cap:
+            continue
+        if prep_solid.contains(rep_pts[j]):
+            enclosed_count += 1
+            enclosed_area += areas[j]
+
+    prep_poly = prep_solid if not poly.interiors else prep(poly)
+    directly_contained = 0
+    for j in cand_js:
+        if i != j and area_i > areas[j] * 1.15 and prep_poly.contains(rep_pts[j]):
+            directly_contained += 1
+            if directly_contained >= 2:
+                return True
+
+    if poly.interiors and (
+        enclosed_count >= 2 or (enclosed_count >= 1 and enclosed_area >= solid_area * 0.30)
+    ):
+        return True
+
+    g_minx, g_miny, g_maxx, g_maxy, g_span_x, g_span_y = global_box
+    if enclosed_count >= 2 and solidity < 0.68:
+        touches_outer_edges = sum(
+            (
+                bx0 <= g_minx + g_span_x * 0.04,
+                bx1 >= g_maxx - g_span_x * 0.04,
+                by0 <= g_miny + g_span_y * 0.04,
+                by1 >= g_maxy - g_span_y * 0.04,
+            )
+        )
+        try:
+            wide_core = poly.buffer(-1350.0, quad_segs=1, join_style="mitre")
+        except GEOSException:
+            wide_core = make_valid(set_precision(poly, 10.0)).buffer(-1350.0, quad_segs=1)
+        is_wide_yard = (not wide_core.is_empty) and (wide_core.area > 1_500_000.0)
         if (
-            has_tb_text
-            or (is_small_tb_cell and peer_strips >= 1 and not touches_interior_room)
-            or (is_wide_tb_banner and not touches_interior_room and not has_any_text)
+            touches_outer_edges >= 3
+            or enclosed_count >= 3
+            or (is_wide_yard and enclosed_area >= area_i * 0.45)
         ):
+            return True
+
+    # Gate bounding-box wrapper check before scanning candidates
+    check_2 = solidity < 0.35 and area_i >= 6_000_000.0
+    check_3 = solidity < 0.58 and area_i >= 12_000_000.0
+    if check_2 or check_3:
+        bx_cap = bx_poly.area * 0.55
+        bx_enclosed = 0
+        needed = 2 if check_2 else 3
+        for j in cand_js:
+            if i == j or areas[j] >= bx_cap:
+                continue
+            rpt = rep_pts[j]
+            if not rpt.is_empty and bx0 < rpt.x < bx1 and by0 < rpt.y < by1:
+                bx_enclosed += 1
+                if bx_enclosed >= needed:
+                    return True
+    return False
+
+
+def _prune_void_x_polygons(
+    polys: list[Polygon],
+    keep_mask: list[bool],
+    all_lines: list[tuple[Point2D, Point2D]],
+) -> None:
+    """Reject Open-To-Sky / Lightwell diagonal-X void boxes using an `STRtree` of diagonals."""
+    diag_items: list[tuple[LineString, float, float]] = []
+    diag_segs: list[LineString] = []
+    for p0, p1 in all_lines:
+        dx = p1.x_mm - p0.x_mm
+        dy = p1.y_mm - p0.y_mm
+        if abs(dx) < 120.0 or abs(dy) < 120.0:
+            continue
+        if dx * dx + dy * dy < 1_000_000.0:
+            continue
+        ang = math.degrees(math.atan2(dy, dx)) % 180.0
+        if 8.0 <= ang <= 82.0 or 98.0 <= ang <= 172.0:
+            seg = LineString([(p0.x_mm, p0.y_mm), (p1.x_mm, p1.y_mm)])
+            diag_segs.append(seg)
+            diag_items.append((seg, math.hypot(dx, dy), ang))
+    if not diag_items:
+        return
+    diag_tree = STRtree(diag_segs)
+    for i, poly in enumerate(polys):
+        if not keep_mask[i]:
+            continue
+        if _has_full_span_void_x(poly, [], diag_items=diag_items, diag_tree=diag_tree):
             keep_mask[i] = False
 
 
@@ -1199,137 +1493,90 @@ def filter_non_room_polygons(
     if len(polys) <= 1:
         return polys
 
-    hulls: list[Polygon] = [Polygon(p.exterior) for p in polys]
-    rep_pts: list[Point] = [p.representative_point() for p in polys]
     bounds_list: list[tuple[float, float, float, float]] = [p.bounds for p in polys]
-    g_minx = min(b[0] for b in bounds_list)
-    g_miny = min(b[1] for b in bounds_list)
-    g_maxx = max(b[2] for b in bounds_list)
-    g_maxy = max(b[3] for b in bounds_list)
+    valid_bounds = [b for b in bounds_list if _bounds_are_finite(b)]
+    if not valid_bounds:
+        return polys
+
+    hulls: list[Polygon] = [Polygon() if p.is_empty else Polygon(p.exterior) for p in polys]
+    rep_pts: list[Point] = [p.representative_point() for p in polys]
+    areas: list[float] = [p.area for p in polys]
+
+    g_minx = min(b[0] for b in valid_bounds)
+    g_miny = min(b[1] for b in valid_bounds)
+    g_maxx = max(b[2] for b in valid_bounds)
+    g_maxy = max(b[3] for b in valid_bounds)
     g_span_x = max(g_maxx - g_minx, 1.0)
     g_span_y = max(g_maxy - g_miny, 1.0)
+    global_box = (g_minx, g_miny, g_maxx, g_maxy, g_span_x, g_span_y)
+    max_abs_coord = max(abs(g_minx), abs(g_miny), abs(g_maxx), abs(g_maxy), 1.0)
 
     keep_mask = [True] * len(polys)
+    rep_tree = STRtree(rep_pts)
 
     # Pass 1: Reject wrapper / frame / wall-skin / plot-yard polygons
     for i, poly in enumerate(polys):
-        solid_i = hulls[i]
-        solid_area = max(solid_i.area, 1.0)
-        ch_area = max(poly.convex_hull.area, 1.0)
-        solidity = poly.area / ch_area
-
-        enclosed_count = 0
-        enclosed_area = 0.0
-        for j, rpt in enumerate(rep_pts):
-            if i == j or polys[j].area >= solid_area * 0.72:
-                continue
-            if solid_i.contains(rpt):
-                enclosed_count += 1
-                enclosed_area += polys[j].area
-
-        directly_contained = sum(
-            1
-            for j, rpt in enumerate(rep_pts)
-            if i != j and poly.area > polys[j].area * 1.15 and poly.contains(rpt)
-        )
-        if directly_contained >= 2:
-            keep_mask[i] = False
+        bi = bounds_list[i]
+        if poly.is_empty or not _bounds_are_finite(bi):
             continue
-
-        if len(poly.interiors) > 0 and (
-            enclosed_count >= 2 or (enclosed_count >= 1 and enclosed_area >= solid_area * 0.30)
-        ):
+        if _is_wrapper_polygon(i, poly, hulls[i], bi, areas, rep_pts, rep_tree, global_box):
             keep_mask[i] = False
-            continue
 
-        if enclosed_count >= 2 and solidity < 0.68:
-            bx0, by0, bx1, by1 = bounds_list[i]
-            touches_outer_edges = sum(
-                [
-                    bx0 <= g_minx + g_span_x * 0.04,
-                    bx1 >= g_maxx - g_span_x * 0.04,
-                    by0 <= g_miny + g_span_y * 0.04,
-                    by1 >= g_maxy - g_span_y * 0.04,
-                ]
-            )
-            try:
-                wide_core = poly.buffer(-1350.0, quad_segs=1, join_style="mitre")
-            except GEOSException:
-                wide_core = make_valid(set_precision(poly, 10.0)).buffer(-1350.0, quad_segs=1)
-            is_wide_yard = (not wide_core.is_empty) and (wide_core.area > 1_500_000.0)
-            if (
-                touches_outer_edges >= 3
-                or enclosed_count >= 3
-                or (is_wide_yard and enclosed_area >= poly.area * 0.45)
-            ):
-                keep_mask[i] = False
-                continue
-
-        # Bounding-box wrapper check: catches split yard halves (dwg_abhishekh) AND thin
-        # C-shaped exterior wall-cavity skins wrapping around an entire floor (dwg_codealpha)!
-        bx_poly = shapely_box(*bounds_list[i])
-        bx_enclosed = sum(
-            1
-            for j, rpt in enumerate(rep_pts)
-            if i != j and polys[j].area < bx_poly.area * 0.55 and bx_poly.contains(rpt)
-        )
-        if (bx_enclosed >= 2 and solidity < 0.35 and poly.area >= 6_000_000.0) or (
-            bx_enclosed >= 3 and solidity < 0.58 and poly.area >= 12_000_000.0
-        ):
-            keep_mask[i] = False
-            continue
+    # Shared lazy STRtree across Passes 2 & 4
+    poly_tree_slot: list[STRtree | None] = [None]
 
     # Pass 2: Reject bottom/right aligned title-block table cells & detached banners
     _prune_titleblock_strip_polygons(
         polys,
         keep_mask,
         bounds_list,
-        (g_minx, g_miny, g_maxx, g_maxy, g_span_x, g_span_y),
+        global_box,
         text_labels,
+        areas=areas,
+        poly_tree_slot=poly_tree_slot,
+        max_abs_coord=max_abs_coord,
     )
 
     # Pass 3: Reject Open-To-Sky / Lightwell diagonal-X void boxes
-    # Pre-filter to long diagonal segments (>= 1000 mm) ONCE so dense CAD files stay O(P * D)
     if all_lines and sum(keep_mask) >= 2:
-        diag_lines: list[tuple[Point2D, Point2D]] = []
-        for p0, p1 in all_lines:
-            dx = p1.x_mm - p0.x_mm
-            dy = p1.y_mm - p0.y_mm
-            if abs(dx) < 120.0 or abs(dy) < 120.0:
-                continue
-            if dx * dx + dy * dy < 1_000_000.0:
-                continue
-            ang = math.degrees(math.atan2(dy, dx)) % 180.0
-            if 8.0 <= ang <= 82.0 or 98.0 <= ang <= 172.0:
-                diag_lines.append((p0, p1))
-        if diag_lines:
-            for i, poly in enumerate(polys):
-                if not keep_mask[i]:
-                    continue
-                if _has_full_span_void_x(poly, diag_lines):
-                    keep_mask[i] = False
+        _prune_void_x_polygons(polys, keep_mask, all_lines)
 
     # Pass 4: Reject isolated circular callout / keynote / north-arrow bubbles
     if sum(keep_mask) >= 3:
-        _filter_isolated_callout_bubbles(polys, keep_mask)
+        _filter_isolated_callout_bubbles(
+            polys,
+            keep_mask,
+            areas=areas,
+            poly_tree_slot=poly_tree_slot,
+            max_abs_coord=max_abs_coord,
+        )
 
     kept = [p for p, ok in zip(polys, keep_mask, strict=True) if ok]
     return kept if kept else polys
 
 
-def _filter_isolated_callout_bubbles(polys: list[Polygon], keep_mask: list[bool]) -> None:
+def _filter_isolated_callout_bubbles(
+    polys: list[Polygon],
+    keep_mask: list[bool],
+    *,
+    areas: list[float] | None = None,
+    poly_tree_slot: list[STRtree | None] | None = None,
+    max_abs_coord: float = 1.0,
+) -> None:
     """Reject isolated circular callout / keynote / north-arrow bubbles (Pass 4)."""
+    poly_areas = areas if areas is not None else [p.area for p in polys]
+    tree_slot = poly_tree_slot if poly_tree_slot is not None else [None]
     for i, poly in enumerate(polys):
-        if not keep_mask[i]:
+        if not keep_mask[i] or poly.is_empty:
             continue
-        area_m2 = poly.area / 1_000_000.0
+        area_m2 = poly_areas[i] / 1_000_000.0
         perim_m = max(poly.length / 1000.0, 0.1)
         circularity = (4.0 * math.pi * area_m2) / (perim_m * perim_m)
         n_verts = len(poly.exterior.coords) - 1
         if area_m2 <= 3.5 and circularity >= 0.85 and n_verts >= 8:
+            cands = _query_dwithin_candidates(polys, tree_slot, poly, 400.0, max_abs_coord)
             touches_other = any(
-                keep_mask[j] and i != j and poly.distance(polys[j]) <= 400.0
-                for j in range(len(polys))
+                keep_mask[j] and i != j and poly.distance(polys[j]) <= 400.0 for j in cands
             )
             if not touches_other:
                 keep_mask[i] = False
@@ -1772,9 +2019,7 @@ def integrate_detected_stairwells(
                 parts = [
                     g
                     for g in carved.geoms
-                    if isinstance(g, Polygon)
-                    and g.area >= min_rem_mm2
-                    and len(g.interiors) == 0
+                    if isinstance(g, Polygon) and g.area >= min_rem_mm2 and len(g.interiors) == 0
                 ]
                 if parts:
                     carved = max(parts, key=lambda g: g.area)
