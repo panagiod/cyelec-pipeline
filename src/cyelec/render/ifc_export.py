@@ -86,12 +86,16 @@ _DEVICE_IFC_CLASS: dict[DeviceType, str] = {
 
 
 def is_ifc_export_available() -> bool:
-    """Return True if ifcopenshell is installed for IFC4 electrical BIM export."""
+    """Return True if ifcopenshell is installed for IFC4 electrical BIM export.
+
+    Uses ``importlib.util.find_spec`` so capability probes never pay the heavy import cost.
+    """
+    from importlib.util import find_spec
+
     try:
-        import ifcopenshell.api  # noqa: F401
-    except ImportError:
+        return find_spec("ifcopenshell") is not None
+    except (ImportError, ValueError):
         return False
-    return True
 
 
 def _floor_elevation_m(floor: str, fallback_idx: int) -> float:
@@ -132,86 +136,233 @@ def _device_box_dims_m(device_type: DeviceType) -> tuple[float, float, float]:
     return (0.25, 0.18, 0.25)
 
 
-def _add_extruded_polygon_rep(
-    ifc: Any,
-    body_ctx: Any,
-    poly_mm: list[Point2D],
-    height_m: float,
-) -> Any | None:
-    """Build a valid IFC4 IfcExtrudedAreaSolid representation from a 2D room polygon (mm)."""
-    if len(poly_mm) < 3:
-        return None
-    pts = [(round(p.x_mm / 1000.0, 4), round(p.y_mm / 1000.0, 4)) for p in poly_mm]
-    if pts[0] != pts[-1]:
-        pts.append(pts[0])
-    ifc_pts = [ifc.create_entity("IfcCartesianPoint", Coordinates=pt) for pt in pts]
-    polyline = ifc.create_entity("IfcPolyline", Points=ifc_pts)
-    profile = ifc.create_entity(
-        "IfcArbitraryClosedProfileDef",
-        ProfileType="AREA",
-        OuterCurve=polyline,
-    )
-    origin = ifc.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))
-    axis_pos = ifc.create_entity("IfcAxis2Placement3D", Location=origin)
-    extrude_dir = ifc.create_entity("IfcDirection", DirectionRatios=(0.0, 0.0, 1.0))
-    solid = ifc.create_entity(
-        "IfcExtrudedAreaSolid",
-        SweptArea=profile,
-        Position=axis_pos,
-        ExtrudedDirection=extrude_dir,
-        Depth=max(0.2, round(height_m, 3)),
-    )
-    return ifc.create_entity(
-        "IfcShapeRepresentation",
-        ContextOfItems=body_ctx,
-        RepresentationIdentifier="Body",
-        RepresentationType="SweptSolid",
-        Items=[solid],
-    )
+def _measure_type(value: Any) -> str:
+    """Mirror ``ifcopenshell.api.pset.edit_pset`` primary-measure inference (str/float/bool/int)."""
+    if isinstance(value, str):
+        return "IfcLabel"
+    if isinstance(value, float):
+        return "IfcReal"
+    if isinstance(value, bool):
+        return "IfcBoolean"
+    if isinstance(value, int):
+        return "IfcInteger"
+    return "IfcLabel"
 
 
-def _add_box_rep(
-    ifc: Any,
-    body_ctx: Any,
-    length_m: float,
-    width_m: float,
-    height_m: float,
-) -> Any:
-    """Build a centered IFC4 rectangular prism SweptSolid representation."""
-    profile = ifc.create_entity(
-        "IfcRectangleProfileDef",
-        ProfileType="AREA",
-        XDim=max(0.03, round(length_m, 4)),
-        YDim=max(0.03, round(width_m, 4)),
-    )
-    origin = ifc.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))
-    axis_pos = ifc.create_entity("IfcAxis2Placement3D", Location=origin)
-    extrude_dir = ifc.create_entity("IfcDirection", DirectionRatios=(0.0, 0.0, 1.0))
-    solid = ifc.create_entity(
-        "IfcExtrudedAreaSolid",
-        SweptArea=profile,
-        Position=axis_pos,
-        ExtrudedDirection=extrude_dir,
-        Depth=max(0.02, round(height_m, 4)),
-    )
-    return ifc.create_entity(
-        "IfcShapeRepresentation",
-        ContextOfItems=body_ctx,
-        RepresentationIdentifier="Body",
-        RepresentationType="SweptSolid",
-        Items=[solid],
-    )
+_MEASURE_CAST: dict[str, Any] = {
+    "IfcLabel": str,
+    "IfcReal": float,
+    "IfcBoolean": bool,
+    "IfcInteger": int,
+}
+
+
+class _BatchedIfcWriter:
+    """Direct-entity IFC4 builder (P2-R3).
+
+    Produces the same semantic model as the per-call ``ifcopenshell.api`` usecases (classes,
+    names, storey containment/aggregation, local placements relative to the storey, SweptSolid
+    bodies, typed ``Pset_CyElec*`` property sets) while avoiding their per-product overhead:
+    one ``IfcRelContainedInSpatialStructure`` / ``IfcRelAggregates`` per storey written at the
+    end, shared origin/axis/direction singletons, cached box solids per ``(lx, wy, hz)`` and
+    direct ``IfcPropertySet`` creation without template lookups.
+    """
+
+    def __init__(self, ifc: Any, body_ctx: Any) -> None:
+        import ifcopenshell.api.owner
+        import ifcopenshell.guid
+
+        self.ifc = ifc
+        self.body_ctx = body_ctx
+        self._new_guid = ifcopenshell.guid.new
+        self._create_owner_history = ifcopenshell.api.owner.create_owner_history
+        # ``None`` unless an owner-history user/application is configured; when it is, keep the
+        # per-entity history semantics of the API usecases.
+        first_history = self._create_owner_history(ifc)
+        self._history_enabled = first_history is not None
+        self._first_history = first_history
+        self._origin3d = ifc.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))
+        self._z_dir = ifc.create_entity("IfcDirection", DirectionRatios=(0.0, 0.0, 1.0))
+        self._solid_pos = ifc.create_entity("IfcAxis2Placement3D", Location=self._origin3d)
+        self._ref_dirs: dict[tuple[float, float], Any] = {}
+        self._box_solids: dict[tuple[float, float, float], Any] = {}
+        self._contained: dict[int, tuple[Any, list[Any]]] = {}
+        self._aggregated: dict[int, tuple[Any, list[Any]]] = {}
+
+    # -- identity -------------------------------------------------------------------------
+    def owner_history(self) -> Any:
+        if not self._history_enabled:
+            return None
+        if self._first_history is not None:
+            hist, self._first_history = self._first_history, None
+            return hist
+        return self._create_owner_history(self.ifc)
+
+    def create_product(self, ifc_class: str, name: str | None) -> Any:
+        return self.ifc.create_entity(
+            ifc_class,
+            GlobalId=self._new_guid(),
+            OwnerHistory=self.owner_history(),
+            Name=name or None,
+        )
+
+    # -- spatial structure ----------------------------------------------------------------
+    def contain(self, storey: Any, product: Any) -> None:
+        self._contained.setdefault(storey.id(), (storey, []))[1].append(product)
+
+    def aggregate(self, storey: Any, product: Any) -> None:
+        self._aggregated.setdefault(storey.id(), (storey, []))[1].append(product)
+
+    def flush_relationships(self) -> None:
+        for storey, objs in self._aggregated.values():
+            self.ifc.create_entity(
+                "IfcRelAggregates",
+                GlobalId=self._new_guid(),
+                OwnerHistory=self.owner_history(),
+                RelatingObject=storey,
+                RelatedObjects=objs,
+            )
+        for storey, prods in self._contained.values():
+            self.ifc.create_entity(
+                "IfcRelContainedInSpatialStructure",
+                GlobalId=self._new_guid(),
+                OwnerHistory=self.owner_history(),
+                RelatedElements=prods,
+                RelatingStructure=storey,
+            )
+        self._aggregated.clear()
+        self._contained.clear()
+
+    # -- placement ------------------------------------------------------------------------
+    def _ref_dir(self, c: float, s: float) -> Any:
+        key = (c, s)
+        ent = self._ref_dirs.get(key)
+        if ent is None:
+            ent = self.ifc.create_entity("IfcDirection", DirectionRatios=(c, s, 0.0))
+            self._ref_dirs[key] = ent
+        return ent
+
+    def place(
+        self,
+        product: Any,
+        storey: Any,
+        storey_elev_m: float,
+        x_m: float,
+        y_m: float,
+        z_abs_m: float,
+        yaw_deg: float = 0.0,
+    ) -> None:
+        """Local placement relative to the (translation-only) storey placement."""
+        rad = math.radians(yaw_deg)
+        loc = self.ifc.create_entity(
+            "IfcCartesianPoint", Coordinates=(float(x_m), float(y_m), z_abs_m - storey_elev_m)
+        )
+        axis = self.ifc.create_entity(
+            "IfcAxis2Placement3D",
+            Location=loc,
+            Axis=self._z_dir,
+            RefDirection=self._ref_dir(math.cos(rad), math.sin(rad)),
+        )
+        product.ObjectPlacement = self.ifc.create_entity(
+            "IfcLocalPlacement",
+            PlacementRelTo=storey.ObjectPlacement,
+            RelativePlacement=axis,
+        )
+
+    # -- geometry -------------------------------------------------------------------------
+    def _shape(self, product: Any, solid: Any) -> None:
+        rep = self.ifc.create_entity(
+            "IfcShapeRepresentation",
+            ContextOfItems=self.body_ctx,
+            RepresentationIdentifier="Body",
+            RepresentationType="SweptSolid",
+            Items=[solid],
+        )
+        product.Representation = self.ifc.create_entity(
+            "IfcProductDefinitionShape", Representations=[rep]
+        )
+
+    def box(self, product: Any, length_m: float, width_m: float, height_m: float) -> None:
+        key = (
+            max(0.03, round(length_m, 4)),
+            max(0.03, round(width_m, 4)),
+            max(0.02, round(height_m, 4)),
+        )
+        solid = self._box_solids.get(key)
+        if solid is None:
+            profile = self.ifc.create_entity(
+                "IfcRectangleProfileDef", ProfileType="AREA", XDim=key[0], YDim=key[1]
+            )
+            solid = self.ifc.create_entity(
+                "IfcExtrudedAreaSolid",
+                SweptArea=profile,
+                Position=self._solid_pos,
+                ExtrudedDirection=self._z_dir,
+                Depth=key[2],
+            )
+            self._box_solids[key] = solid
+        self._shape(product, solid)
+
+    def extruded_polygon(self, product: Any, poly_mm: list[Point2D], height_m: float) -> None:
+        if len(poly_mm) < 3:
+            return
+        pts = [(round(p.x_mm / 1000.0, 4), round(p.y_mm / 1000.0, 4)) for p in poly_mm]
+        if pts[0] != pts[-1]:
+            pts.append(pts[0])
+        ifc_pts = [self.ifc.create_entity("IfcCartesianPoint", Coordinates=pt) for pt in pts]
+        polyline = self.ifc.create_entity("IfcPolyline", Points=ifc_pts)
+        profile = self.ifc.create_entity(
+            "IfcArbitraryClosedProfileDef", ProfileType="AREA", OuterCurve=polyline
+        )
+        solid = self.ifc.create_entity(
+            "IfcExtrudedAreaSolid",
+            SweptArea=profile,
+            Position=self._solid_pos,
+            ExtrudedDirection=self._z_dir,
+            Depth=max(0.2, round(height_m, 3)),
+        )
+        self._shape(product, solid)
+
+    # -- properties -----------------------------------------------------------------------
+    def pset(self, obj: Any, name: str, properties: dict[str, Any]) -> None:
+        create = self.ifc.create_entity
+        props = []
+        for prop_name, value in properties.items():
+            if value is None:
+                continue
+            measure = _measure_type(value)
+            props.append(
+                create(
+                    "IfcPropertySingleValue",
+                    Name=prop_name,
+                    NominalValue=create(measure, _MEASURE_CAST[measure](value)),
+                )
+            )
+        pset = create(
+            "IfcPropertySet",
+            GlobalId=self._new_guid(),
+            OwnerHistory=self.owner_history(),
+            Name=name,
+            HasProperties=props,
+        )
+        create(
+            "IfcRelDefinesByProperties",
+            GlobalId=self._new_guid(),
+            OwnerHistory=self.owner_history(),
+            RelatedObjects=[obj],
+            RelatingPropertyDefinition=pset,
+        )
 
 
 def _build_storeys_and_spaces(
-    ifc: Any,
+    w: _BatchedIfcWriter,
     ifc_api: Any,
     building_ifc: Any,
-    body_ctx: Any,
     building: BuildingModel,
     lumen_by_room: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, float], dict[str, Room]]:
     """Create IFC4 storeys and extruded IfcSpace entities for every room."""
+    ifc = w.ifc
     floors_ordered: list[str] = []
     for rm in building.rooms:
         if rm.floor not in floors_ordered:
@@ -245,25 +396,12 @@ def _build_storeys_and_spaces(
         room_by_id[rm.id] = rm
         st = storey_by_floor[rm.floor]
         elev_m = elev_by_floor[rm.floor]
-        space = ifc_api.run(
-            "root.create_entity",
-            ifc,
-            ifc_class="IfcSpace",
-            name=f"{rm.id} - {rm.raw_label}",
-        )
+        space = w.create_product("IfcSpace", f"{rm.id} - {rm.raw_label}")
         space.LongName = rm.raw_label
-        ifc_api.run("aggregate.assign_object", ifc, relating_object=st, products=[space])
-        ifc_api.run(
-            "geometry.edit_object_placement",
-            ifc,
-            product=space,
-            matrix=_placement_matrix(0.0, 0.0, elev_m),
-        )
-        rep = _add_extruded_polygon_rep(ifc, body_ctx, rm.polygon_mm, rm.ceiling_height_mm / 1000.0)
-        if rep is not None:
-            ifc_api.run("geometry.assign_representation", ifc, product=space, representation=rep)
+        w.aggregate(st, space)
+        w.place(space, st, elev_m, 0.0, 0.0, elev_m)
+        w.extruded_polygon(space, rm.polygon_mm, rm.ceiling_height_mm / 1000.0)
 
-        pset = ifc_api.run("pset.add_pset", ifc, product=space, name="Pset_CyElecSpace")
         lum = lumen_by_room.get(rm.id)
         props: dict[str, Any] = {
             "RoomId": rm.id,
@@ -280,15 +418,14 @@ def _build_storeys_and_spaces(
                 props["UgrEstimated"] = round(float(lum.ugr_estimated), 1)
             if lum.lpd_w_per_m2 is not None:
                 props["LpdWPerM2"] = round(float(lum.lpd_w_per_m2), 2)
-        ifc_api.run("pset.edit_pset", ifc, pset=pset, properties=props)
+        w.pset(space, "Pset_CyElecSpace", props)
 
     return storey_by_floor, elev_by_floor, room_by_id
 
 
 def _build_boards_and_circuits(
-    ifc: Any,
+    w: _BatchedIfcWriter,
     ifc_api: Any,
-    body_ctx: Any,
     result: Phase2DesignResult,
     storey_by_floor: dict[str, Any],
     elev_by_floor: dict[str, float],
@@ -302,35 +439,21 @@ def _build_boards_and_circuits(
     mdb_floor = default_floor
     mdb_st = storey_by_floor[mdb_floor]
     mdb_elev = elev_by_floor[mdb_floor]
-    mdb = ifc_api.run(
-        "root.create_entity",
-        ifc,
-        ifc_class="IfcElectricDistributionBoard",
-        name=b.db_anchor.id,
+    mdb = w.create_product("IfcElectricDistributionBoard", b.db_anchor.id)
+    w.contain(mdb_st, mdb)
+    w.place(
+        mdb,
+        mdb_st,
+        mdb_elev,
+        b.db_anchor.location_mm.x_mm / 1000.0,
+        b.db_anchor.location_mm.y_mm / 1000.0,
+        mdb_elev + 1.50,
     )
-    ifc_api.run("spatial.assign_container", ifc, relating_structure=mdb_st, products=[mdb])
-    ifc_api.run(
-        "geometry.edit_object_placement",
-        ifc,
-        product=mdb,
-        matrix=_placement_matrix(
-            b.db_anchor.location_mm.x_mm / 1000.0,
-            b.db_anchor.location_mm.y_mm / 1000.0,
-            mdb_elev + 1.50,
-        ),
-    )
-    ifc_api.run(
-        "geometry.assign_representation",
-        ifc,
-        product=mdb,
-        representation=_add_box_rep(ifc, body_ctx, 0.50, 0.18, 0.65),
-    )
-    mdb_pset = ifc_api.run("pset.add_pset", ifc, product=mdb, name="Pset_CyElecBoard")
-    ifc_api.run(
-        "pset.edit_pset",
-        ifc,
-        pset=mdb_pset,
-        properties={
+    w.box(mdb, 0.50, 0.18, 0.65)
+    w.pset(
+        mdb,
+        "Pset_CyElecBoard",
+        {
             "BoardId": b.db_anchor.id,
             "BoardRole": "main_db",
             "Floor": mdb_floor,
@@ -346,35 +469,21 @@ def _build_boards_and_circuits(
         sb_floor = sb.floor if sb.floor in storey_by_floor else default_floor
         sb_st = storey_by_floor[sb_floor]
         sb_elev = elev_by_floor[sb_floor]
-        ent = ifc_api.run(
-            "root.create_entity",
-            ifc,
-            ifc_class="IfcElectricDistributionBoard",
-            name=sb.board_id,
+        ent = w.create_product("IfcElectricDistributionBoard", sb.board_id)
+        w.contain(sb_st, ent)
+        w.place(
+            ent,
+            sb_st,
+            sb_elev,
+            sb.location_mm.x_mm / 1000.0,
+            sb.location_mm.y_mm / 1000.0,
+            sb_elev + 1.50,
         )
-        ifc_api.run("spatial.assign_container", ifc, relating_structure=sb_st, products=[ent])
-        ifc_api.run(
-            "geometry.edit_object_placement",
-            ifc,
-            product=ent,
-            matrix=_placement_matrix(
-                sb.location_mm.x_mm / 1000.0,
-                sb.location_mm.y_mm / 1000.0,
-                sb_elev + 1.50,
-            ),
-        )
-        ifc_api.run(
-            "geometry.assign_representation",
-            ifc,
-            product=ent,
-            representation=_add_box_rep(ifc, body_ctx, 0.42, 0.16, 0.55),
-        )
-        sb_pset = ifc_api.run("pset.add_pset", ifc, product=ent, name="Pset_CyElecBoard")
-        ifc_api.run(
-            "pset.edit_pset",
-            ifc,
-            pset=sb_pset,
-            properties={
+        w.box(ent, 0.42, 0.16, 0.55)
+        w.pset(
+            ent,
+            "Pset_CyElecBoard",
+            {
                 "BoardId": sb.board_id,
                 "ParentBoardId": sb.parent_board_id,
                 "BoardRole": "sub_db",
@@ -386,15 +495,13 @@ def _build_boards_and_circuits(
     # Circuits -> IfcDistributionCircuit with rich BS 7671 engineering Pset
     circuit_sys_map: dict[str, Any] = {}
     for c in design.circuits:
-        csys = ifc_api.run("system.add_system", ifc, ifc_class="IfcDistributionCircuit")
+        csys = ifc_api.run("system.add_system", w.ifc, ifc_class="IfcDistributionCircuit")
         csys.Name = c.spec.circuit_id
         csys.Description = c.spec.description
-        c_pset = ifc_api.run("pset.add_pset", ifc, product=csys, name="Pset_CyElecCircuit")
-        ifc_api.run(
-            "pset.edit_pset",
-            ifc,
-            pset=c_pset,
-            properties={
+        w.pset(
+            csys,
+            "Pset_CyElecCircuit",
+            {
                 "CircuitId": c.spec.circuit_id,
                 "BoardId": c.spec.board_id,
                 "Category": c.spec.category.value,
@@ -419,21 +526,16 @@ def _build_boards_and_circuits(
     return circuit_sys_map
 
 
-def _export_devices_and_conduits(
-    ifc: Any,
-    ifc_api: Any,
-    body_ctx: Any,
+def _export_devices(
+    w: _BatchedIfcWriter,
     result: Phase2DesignResult,
     storey_by_floor: dict[str, Any],
     elev_by_floor: dict[str, float],
     room_by_id: dict[str, Room],
-    circuit_sys_map: dict[str, Any],
+    sys_products: dict[str, list[Any]],
 ) -> None:
-    """Create 3D IFC4 electrical devices and routed IfcCableCarrierSegment conduit trunks."""
+    """Create 3D IFC4 electrical devices with ``Pset_CyElecDevice``."""
     default_floor = next(iter(storey_by_floor.keys()))
-    circ_by_id: dict[str, SolvedCircuit] = {c.spec.circuit_id: c for c in result.design.circuits}
-    sys_products: dict[str, list[Any]] = {cid: [] for cid in circuit_sys_map}
-
     for dev in result.spatial.devices:
         rm = room_by_id.get(dev.room_id)
         flr = rm.floor if (rm is not None and rm.floor in storey_by_floor) else default_floor
@@ -441,33 +543,20 @@ def _export_devices_and_conduits(
         elev_m = elev_by_floor[flr]
         ifc_cls = _DEVICE_IFC_CLASS.get(dev.device_type, "IfcElectricAppliance")
 
-        ent = ifc_api.run(
-            "root.create_entity",
-            ifc,
-            ifc_class=ifc_cls,
-            name=f"{dev.device_id} ({dev.label})",
-        )
-        ifc_api.run("spatial.assign_container", ifc, relating_structure=st, products=[ent])
+        ent = w.create_product(ifc_cls, f"{dev.device_id} ({dev.label})")
+        w.contain(st, ent)
         z_m = elev_m + (dev.mounting_height_mm / 1000.0)
-        ifc_api.run(
-            "geometry.edit_object_placement",
-            ifc,
-            product=ent,
-            matrix=_placement_matrix(
-                dev.location_mm.x_mm / 1000.0,
-                dev.location_mm.y_mm / 1000.0,
-                z_m,
-                dev.wall_angle_deg,
-            ),
+        w.place(
+            ent,
+            st,
+            elev_m,
+            dev.location_mm.x_mm / 1000.0,
+            dev.location_mm.y_mm / 1000.0,
+            z_m,
+            dev.wall_angle_deg,
         )
         lx, wy, hz = _device_box_dims_m(dev.device_type)
-        ifc_api.run(
-            "geometry.assign_representation",
-            ifc,
-            product=ent,
-            representation=_add_box_rep(ifc, body_ctx, lx, wy, hz),
-        )
-        d_pset = ifc_api.run("pset.add_pset", ifc, product=ent, name="Pset_CyElecDevice")
+        w.box(ent, lx, wy, hz)
         d_props: dict[str, Any] = {
             "DeviceId": dev.device_id,
             "DeviceType": dev.device_type.value,
@@ -485,12 +574,23 @@ def _export_devices_and_conduits(
             d_props["WattageW"] = round(dev.luminaire_wattage_w, 1)
         if dev.lumens is not None:
             d_props["Lumens"] = int(dev.lumens)
-        ifc_api.run("pset.edit_pset", ifc, pset=d_pset, properties=d_props)
+        w.pset(ent, "Pset_CyElecDevice", d_props)
 
         if dev.circuit_id and dev.circuit_id in sys_products:
             sys_products[dev.circuit_id].append(ent)
 
-    # Routed Conduit Segments -> IfcCableCarrierSegment
+
+def _export_conduits(
+    w: _BatchedIfcWriter,
+    result: Phase2DesignResult,
+    storey_by_floor: dict[str, Any],
+    elev_by_floor: dict[str, float],
+    room_by_id: dict[str, Room],
+    sys_products: dict[str, list[Any]],
+) -> None:
+    """Create routed ``IfcCableCarrierSegment`` conduit trunks with ``Pset_CyElecConduit``."""
+    default_floor = next(iter(storey_by_floor.keys()))
+    circ_by_id: dict[str, SolvedCircuit] = {c.spec.circuit_id: c for c in result.design.circuits}
     for rc in result.spatial.routed_circuits:
         circ = circ_by_id.get(rc.circuit_id)
         if circ is None:
@@ -506,7 +606,9 @@ def _export_devices_and_conduits(
             else default_floor
         )
         st = storey_by_floor[flr]
-        z_conduit = elev_by_floor[flr] + (2.65 if is_lighting else 0.05)
+        elev_m = elev_by_floor[flr]
+        z_conduit = elev_m + (2.65 if is_lighting else 0.05)
+        prods = sys_products.get(rc.circuit_id)
 
         for idx, seg in enumerate(rc.segments):
             dx = (seg.end_mm.x_mm - seg.start_mm.x_mm) / 1000.0
@@ -517,47 +619,21 @@ def _export_devices_and_conduits(
             mid_x = ((seg.start_mm.x_mm + seg.end_mm.x_mm) / 2.0) / 1000.0
             mid_y = ((seg.start_mm.y_mm + seg.end_mm.y_mm) / 2.0) / 1000.0
             ang_deg = math.degrees(math.atan2(dy, dx))
-            seg_ent = ifc_api.run(
-                "root.create_entity",
-                ifc,
-                ifc_class="IfcCableCarrierSegment",
-                name=f"{rc.circuit_id}-SEG-{idx + 1}",
-            )
-            ifc_api.run("spatial.assign_container", ifc, relating_structure=st, products=[seg_ent])
-            ifc_api.run(
-                "geometry.edit_object_placement",
-                ifc,
-                product=seg_ent,
-                matrix=_placement_matrix(mid_x, mid_y, z_conduit, ang_deg),
-            )
-            ifc_api.run(
-                "geometry.assign_representation",
-                ifc,
-                product=seg_ent,
-                representation=_add_box_rep(ifc, body_ctx, seg_len, 0.032, 0.032),
-            )
-            c_pset = ifc_api.run("pset.add_pset", ifc, product=seg_ent, name="Pset_CyElecConduit")
-            ifc_api.run(
-                "pset.edit_pset",
-                ifc,
-                pset=c_pset,
-                properties={
+            seg_ent = w.create_product("IfcCableCarrierSegment", f"{rc.circuit_id}-SEG-{idx + 1}")
+            w.contain(st, seg_ent)
+            w.place(seg_ent, st, elev_m, mid_x, mid_y, z_conduit, ang_deg)
+            w.box(seg_ent, seg_len, 0.032, 0.032)
+            w.pset(
+                seg_ent,
+                "Pset_CyElecConduit",
+                {
                     "CircuitId": rc.circuit_id,
                     "Containment": circ.recommended_containment,
                     "LengthM": round(seg_len, 3),
                 },
             )
-            if rc.circuit_id in sys_products:
-                sys_products[rc.circuit_id].append(seg_ent)
-
-    for cid, prods in sys_products.items():
-        if prods and cid in circuit_sys_map:
-            ifc_api.run(
-                "system.assign_system",
-                ifc,
-                products=prods,
-                system=circuit_sys_map[cid],
-            )
+            if prods is not None:
+                prods.append(seg_ent)
 
 
 def export_electrical_ifc(
@@ -605,23 +681,27 @@ def export_electrical_ifc(
     ifc_api.run("aggregate.assign_object", ifc, relating_object=project, products=[site])
     ifc_api.run("aggregate.assign_object", ifc, relating_object=site, products=[bldg])
 
+    writer = _BatchedIfcWriter(ifc, body_ctx)
     lumen_by_room = {lc.room_id: lc for lc in design.lumen_checks}
     storey_by_floor, elev_by_floor, room_by_id = _build_storeys_and_spaces(
-        ifc, ifc_api, bldg, body_ctx, b, lumen_by_room
+        writer, ifc_api, bldg, b, lumen_by_room
     )
     circuit_sys_map = _build_boards_and_circuits(
-        ifc, ifc_api, body_ctx, result, storey_by_floor, elev_by_floor
+        writer, ifc_api, result, storey_by_floor, elev_by_floor
     )
-    _export_devices_and_conduits(
-        ifc,
-        ifc_api,
-        body_ctx,
-        result,
-        storey_by_floor,
-        elev_by_floor,
-        room_by_id,
-        circuit_sys_map,
-    )
+    sys_products: dict[str, list[Any]] = {cid: [] for cid in circuit_sys_map}
+    _export_devices(writer, result, storey_by_floor, elev_by_floor, room_by_id, sys_products)
+    _export_conduits(writer, result, storey_by_floor, elev_by_floor, room_by_id, sys_products)
+    writer.flush_relationships()
+
+    for cid, prods in sys_products.items():
+        if prods and cid in circuit_sys_map:
+            ifc_api.run(
+                "system.assign_system",
+                ifc,
+                products=prods,
+                system=circuit_sys_map[cid],
+            )
 
     ifc.write(str(out_path))
     return out_path

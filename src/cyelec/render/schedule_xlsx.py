@@ -204,7 +204,7 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
             f'=IF(W{r}>=X{r},"PASS","FAIL")',
             circ.mv_per_a_per_m,
             (
-                f'=IF(ISNUMBER(AK{r}),Z{r}*J{r}*AK{r}*AL{r}/1000,'
+                f"=IF(ISNUMBER(AK{r}),Z{r}*J{r}*AK{r}*AL{r}/1000,"
                 f'IF(D{r}="ring_final",Z{r}*J{r}*(P{r}/4)/1000,Z{r}*J{r}*P{r}/1000))'
             ),
             f'=IF(E{r}="3P",AA{r}/400*100,AA{r}/230*100)',
@@ -578,7 +578,12 @@ def _write_boq_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
                 f"=ROUND(F{r}*G{r},2)",
             ]
             for col_idx, cell_val in enumerate(row_vals, start=1):
-                bc = ws3.cell(row=r, column=col_idx, value=cell_val)
+                safe_val = (
+                    _safe_xlsx_text(cell_val)
+                    if col_idx != 8 and isinstance(cell_val, str)
+                    else cell_val
+                )
+                bc = ws3.cell(row=r, column=col_idx, value=safe_val)
                 bc.font = _BODY_FONT
                 bc.border = _CELL_BORDER
                 if col_idx in (6, 7, 8):
@@ -733,7 +738,7 @@ def _write_eac_application_sheet(wb: Workbook, result: ElectricalDesignResult) -
     ]
     for app_r_idx, app_row in enumerate(app_rows, start=5):
         for app_c_idx, app_val in enumerate(app_row, start=1):
-            c = ws4.cell(row=app_r_idx, column=app_c_idx, value=app_val)
+            c = ws4.cell(row=app_r_idx, column=app_c_idx, value=_safe_xlsx_text(app_val))
             c.font = _BOLD_FONT if app_c_idx == 2 else _BODY_FONT
             c.border = _CELL_BORDER
     _autosize_columns(ws4, max_width=48)
@@ -799,7 +804,8 @@ def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> Non
             "",
         ]
         for c_idx, cell_val in enumerate(hmy_row, start=1):
-            tc = ws5.cell(row=t_idx, column=c_idx, value=cell_val)
+            safe_val = _safe_xlsx_text(cell_val) if isinstance(cell_val, str) else cell_val
+            tc = ws5.cell(row=t_idx, column=c_idx, value=safe_val)
             tc.font = _BOLD_FONT if c_idx in (2, 3) else _BODY_FONT
             tc.border = _CELL_BORDER
     _autosize_columns(ws5, max_width=32)

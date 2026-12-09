@@ -33,9 +33,7 @@ _THREAD_LOCAL = threading.local()
 
 _PAPER_W_RE = re.compile(r'data-paper-w-mm="([0-9.]+)"')
 _PAPER_H_RE = re.compile(r'data-paper-h-mm="([0-9.]+)"')
-_ALLOWED_RASTER_DATA_URI_RE = re.compile(
-    r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$"
-)
+_ALLOWED_RASTER_DATA_URI_RE = re.compile(r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$")
 _MAX_PDF_DATA_URI_LEN = 512 * 1024
 _PAINT_ORDER_CSS_RE = re.compile(
     r"paint-order\s*:\s*stroke\s*;\s*stroke\s*:\s*#ffffff\s*;"
@@ -398,3 +396,131 @@ def export_svg_pages_to_pdf(
             message=f"WeasyPrint multi-page drawing PDF unavailable ({exc}).",
             requires_etek_signoff=False,
         )
+
+
+# ---------------------------------------------------------------------------------------------
+# Bounded parallel batch export (P2-R6)
+# ---------------------------------------------------------------------------------------------
+
+# Snapshot of the hardening hooks at import time: if a caller/test monkeypatches any of them the
+# parallel path is bypassed, because child processes would not inherit the patched callables.
+_PARALLEL_SAFE_HOOKS: dict[str, Any] = {}
+_PDF_POOL_STATE: dict[str, Any] = {"pool": None, "workers": 0}
+_PDF_POOL_LOCK = threading.Lock()
+
+
+def _snapshot_parallel_hooks() -> None:
+    mod = globals()
+    for name in (
+        "export_svg_sheet_to_pdf",
+        "_validate_safe_pdf_url",
+        "_build_safe_weasyprint_url_fetcher",
+        "_prepare_svg_for_weasyprint",
+    ):
+        _PARALLEL_SAFE_HOOKS[name] = mod[name]
+
+
+def pdf_export_workers() -> int:
+    """Return the WeasyPrint process-pool size (``CYELEC_PDF_WORKERS``, default ``min(2, cpu)``).
+
+    ``0`` or ``1`` disables parallel export (sequential in-process rendering).
+    """
+    import os
+
+    raw = os.environ.get("CYELEC_PDF_WORKERS", "").strip()
+    if raw.isdigit():
+        return max(0, min(8, int(raw)))
+    return max(1, min(2, os.cpu_count() or 1))
+
+
+def _hooks_untouched() -> bool:
+    mod = globals()
+    return all(mod[name] is fn for name, fn in _PARALLEL_SAFE_HOOKS.items())
+
+
+def _get_pdf_pool(workers: int) -> Any:
+    """Lazily create (or resize) the shared ``spawn`` process pool.
+
+    ``spawn`` (not ``fork``) keeps children safe inside multi-threaded Uvicorn workers; the pool
+    is reused across requests so WeasyPrint/Pango import cost is paid once per child.
+    """
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    with _PDF_POOL_LOCK:
+        pool = _PDF_POOL_STATE["pool"]
+        if pool is None or workers != _PDF_POOL_STATE["workers"]:
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
+            pool = ProcessPoolExecutor(
+                max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+            )
+            _PDF_POOL_STATE.update(pool=pool, workers=workers)
+        return pool
+
+
+def _reset_pdf_pool() -> None:
+    with _PDF_POOL_LOCK:
+        pool = _PDF_POOL_STATE["pool"]
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        _PDF_POOL_STATE.update(pool=None, workers=0)
+
+
+def _pdf_sheet_job(
+    svg_path: str, pdf_path: str, page_size: str, add_text_halos: bool
+) -> str | None:
+    """Child-process entry point (top-level so it pickles under ``spawn``)."""
+    out, _flag = export_svg_sheet_to_pdf(
+        Path(svg_path), Path(pdf_path), page_size=page_size, add_text_halos=add_text_halos
+    )
+    return None if out is None else str(out)
+
+
+def export_svg_sheets_to_pdf_batch(
+    jobs: list[tuple[Path, Path, str]],
+    *,
+    add_text_halos: bool = True,
+    sheet_exporter: Any = None,
+) -> list[Path | None]:
+    """Render many SVG sheets to PDF, in parallel when safe; results keep ``jobs`` order.
+
+    ``sheet_exporter`` is the caller's (possibly monkeypatched) ``export_svg_sheet_to_pdf``
+    reference. Parallel child-process rendering is used only when that reference and every
+    hardening hook are the unpatched originals, there are >= 2 jobs, WeasyPrint is installed and
+    ``pdf_export_workers() >= 2``; otherwise jobs run sequentially in-process (exact legacy path).
+    Any pool failure transparently falls back to sequential rendering for the remaining jobs.
+    """
+    exporter = sheet_exporter or export_svg_sheet_to_pdf
+    workers = min(pdf_export_workers(), len(jobs))
+    parallel = (
+        workers >= 2
+        and exporter is _PARALLEL_SAFE_HOOKS.get("export_svg_sheet_to_pdf")
+        and _hooks_untouched()
+        and is_weasyprint_available()
+    )
+    results: list[Path | None] = [None] * len(jobs)
+    pending = list(range(len(jobs)))
+    if parallel:
+        try:
+            pool = _get_pdf_pool(workers)
+            futs = [
+                (i, pool.submit(_pdf_sheet_job, str(s), str(p), pg, add_text_halos))
+                for i, (s, p, pg) in enumerate(jobs)
+            ]
+            for i, fut in futs:
+                out = fut.result()
+                results[i] = None if out is None else Path(out)
+            pending = []
+        except Exception as exc:
+            _logger.warning("Parallel PDF export failed (%s); falling back to sequential.", exc)
+            _reset_pdf_pool()
+            pending = [i for i in range(len(jobs)) if results[i] is None]
+    for i in pending:
+        s, p, pg = jobs[i]
+        out, _flag = exporter(s, p, page_size=pg, add_text_halos=add_text_halos)
+        results[i] = out
+    return results
+
+
+_snapshot_parallel_hooks()

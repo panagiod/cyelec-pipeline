@@ -62,7 +62,11 @@ from cyelec.render.eac_pack import (
 )
 from cyelec.render.floorplan_svg import render_floorplan_svg
 from cyelec.render.layout_dxf import export_electrical_layout_dxf
-from cyelec.render.pdf_export import export_html_to_pdf, export_svg_sheet_to_pdf
+from cyelec.render.pdf_export import (
+    export_html_to_pdf,
+    export_svg_sheet_to_pdf,
+    export_svg_sheets_to_pdf_batch,
+)
 from cyelec.render.qet_bridge import export_qet_project, render_qet_via_subprocess
 from cyelec.render.riser_dxf import export_riser_and_db_deliverables
 from cyelec.render.schedule_xlsx import (
@@ -1061,9 +1065,7 @@ def _apply_device_overrides(
         elif has_rot_ovr:
             new_ang = round(float(rotation_map[dev.device_id]) % 360.0, 1)
             out.append(
-                dev.model_copy(
-                    update={"wall_angle_deg": new_ang, "rotation_is_manual": True}
-                )
+                dev.model_copy(update={"wall_angle_deg": new_ang, "rotation_is_manual": True})
             )
             rotated_ids.append(dev.device_id)
         else:
@@ -1493,8 +1495,7 @@ def _ingest_source_raw(
             building_type=building_type,
         )
     raise ValueError(
-        f"Unsupported architectural input format: '{suffix}' "
-        "(use .dxf / .dwg / .ifc / vector .pdf)"
+        f"Unsupported architectural input format: '{suffix}' (use .dxf / .dwg / .ifc / vector .pdf)"
     )
 
 
@@ -1540,9 +1541,7 @@ def _s0_cache_key_for_path(
     bt_val = building_type.value if building_type is not None else None
     lm_key = canonical_layer_mapping_key(layer_mapping) if suffix in (".dxf", ".dwg") else None
     eff_proj = (
-        project_name or source.stem.replace("_", " ").title()
-        if suffix == ".dwg"
-        else project_name
+        project_name or source.stem.replace("_", " ").title() if suffix == ".dwg" else project_name
     )
     cache_key = canonical_sha256(
         (suffix, file_sha, conv_key, std_fp, lm_key, bt_val, eff_proj, source.name)
@@ -1727,9 +1726,7 @@ def _oversized_split_candidates(
             continue
         if (
             spec.category == CircuitCategory.LIGHTING and actual_len > _AUTO_SPLIT_MAX_LIGHTING_M
-        ) or (
-            spec.category == CircuitCategory.SOCKET_RING and actual_len > _AUTO_SPLIT_MAX_RING_M
-        ):
+        ) or (spec.category == CircuitCategory.SOCKET_RING and actual_len > _AUTO_SPLIT_MAX_RING_M):
             candidates.add(spec.circuit_id)
     return frozenset(candidates)
 
@@ -1765,9 +1762,7 @@ def _compute_s3_stage(
 
     specs = generate_circuits(s2.building_s2, standards, overrides=s3_overrides)
     # Checked-out graphs are intentionally dropped (not checked back in) if routing raises.
-    conduit_cache = (
-        S2_GRAPH_POOL.checkout(s2_graph_key) if s2_graph_key is not None else None
-    )
+    conduit_cache = S2_GRAPH_POOL.checkout(s2_graph_key) if s2_graph_key is not None else None
     if conduit_cache is None:
         conduit_cache = prepare_conduit_graph_cache(s2.building_s2, placed_devices)
 
@@ -2059,9 +2054,9 @@ def _restore_s6_building_and_sha(
             "arch_underlay_lines": list(caller_building.arch_underlay_lines),
         }
     )
-    restored_fields = (
-        cached_building.__pydantic_fields_set__ - _EPHEMERAL_BLDG_FIELDS_SET
-    ) | (caller_building.__pydantic_fields_set__ & _EPHEMERAL_BLDG_FIELDS_SET)
+    restored_fields = (cached_building.__pydantic_fields_set__ - _EPHEMERAL_BLDG_FIELDS_SET) | (
+        caller_building.__pydantic_fields_set__ & _EPHEMERAL_BLDG_FIELDS_SET
+    )
     object.__setattr__(restored, "__pydantic_fields_set__", restored_fields)
     if raw_src_sha:
         input_sha = raw_src_sha
@@ -2868,8 +2863,16 @@ def export_phase3_deliverables(
                 f"{det_paper.code} landscape",
             ),
         ]
-        for key, src_svg, out_name, pg_size in pdf_targets:
-            pdf_p, _ = export_svg_sheet_to_pdf(src_svg, out_dir / out_name, page_size=pg_size)
+        # Bounded parallel WeasyPrint rendering (spawned process pool); falls back to the exact
+        # sequential path whenever ``export_svg_sheet_to_pdf`` or a hardening hook is patched.
+        pdf_results = export_svg_sheets_to_pdf_batch(
+            [
+                (src_svg, out_dir / out_name, pg_size)
+                for _k, src_svg, out_name, pg_size in pdf_targets
+            ],
+            sheet_exporter=export_svg_sheet_to_pdf,
+        )
+        for (key, _src, _name, _pg), pdf_p in zip(pdf_targets, pdf_results, strict=True):
             if pdf_p is not None:
                 outputs[key] = pdf_p
 

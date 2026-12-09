@@ -323,9 +323,7 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
                     label=f"{sm.board_id} {sm.breaker_in_a}A",
                     phase="3P" if sm.is_three_phase else "L1",
                     rating_a=sm.breaker_in_a,
-                    power_loss_w=_device_power_loss_w(
-                        "feeder", sm.breaker_in_a, sm.is_three_phase
-                    ),
+                    power_loss_w=_device_power_loss_w("feeder", sm.breaker_in_a, sm.is_three_phase),
                 ),
             )
         )
@@ -345,7 +343,7 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
     sel_note = (
         f"Upstream {main_in}A + 100mA Type-S (Δt>=40ms) -> "
         f"Sub-mains <= {max_sm_in}A -> {final_prot_lbl}: "
-        f"{'PASS (Time+Current Selective)' if sel_pass else 'VERIFY DISCRIMINATION'}"
+        f"{'Time+Current Selective' if sel_pass else 'VERIFY DISCRIMINATION'}"
     )
     return _finalize_board(
         board_id=design.building.db_anchor.id,

@@ -29,16 +29,19 @@ def tag_svg_lines(parts: list[str], start_idx: int, attrs: dict[str, str]) -> No
     Inserts attributes immediately before the opening tag's `>` or `/>`, preserving
     `<rect class="txt-mask" .../>` and `<text ...>...</text>` hoisting compatibility.
     """
-    clean_items = [(k, v) for k, v in attrs.items() if v]
+    clean_items = [(k, f' {k}="{esc(v)}"', f"{k}=") for k, v in attrs.items() if v]
     if not clean_items or start_idx >= len(parts):
         return
+    match = _SVG_OPEN_TAG_RE.match
     for i in range(start_idx, len(parts)):
         chunk = parts[i]
-        m = _SVG_OPEN_TAG_RE.match(chunk)
+        if "<" not in chunk[:64]:
+            continue
+        m = match(chunk)
         if not m:
             continue
         body = m.group("body")
-        to_add = "".join(f' {k}="{esc(v)}"' for k, v in clean_items if f"{k}=" not in body)
+        to_add = "".join(frag for _k, frag, probe in clean_items if probe not in body)
         if not to_add:
             continue
         parts[i] = f"{m.group('lead')}{to_add}{m.group('close')}{chunk[m.end() :]}"

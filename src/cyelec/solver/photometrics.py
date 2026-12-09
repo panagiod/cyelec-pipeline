@@ -567,13 +567,43 @@ def render_lux_heatmap_svg_group(
         res = evaluate_room_photometrics_2d(room, lums, grid_step_mm=step_mm)
         cell_px = max(2.0, res.step_mm * scale_px_per_mm)
         half = cell_px * 0.5
-        for x_mm, y_mm, lv in zip(res.xs_mm, res.ys_mm, res.lux_values, strict=True):
-            cx = tx(x_mm)
-            cy = ty(y_mm)
-            col = _lux_to_hex_color(lv)
-            rects.append(
-                f'    <rect x="{cx - half:.1f}" y="{cy - half:.1f}" '
-                f'width="{cell_px + 0.5:.1f}" height="{cell_px + 0.5:.1f}" fill="{col}" />'
-            )
+        rects.extend(_merged_heatmap_rects(res, tx, ty, cell_px, half))
     rects.append("  </g>")
     return "\n".join(rects)
+
+
+_HEATMAP_LUX_BUCKET = 25.0
+
+
+def _merged_heatmap_rects(
+    res: RoomPhotometricGridResult,
+    tx: Callable[[float], float],
+    ty: Callable[[float], float],
+    cell_px: float,
+    half: float,
+) -> list[str]:
+    """Emit one `<rect>` per horizontal run of equal (10 lx bucketed) colour in each grid row."""
+    rows: dict[float, list[tuple[float, str]]] = {}
+    for x_mm, y_mm, lv in zip(res.xs_mm, res.ys_mm, res.lux_values, strict=True):
+        bucket = round(lv / _HEATMAP_LUX_BUCKET) * _HEATMAP_LUX_BUCKET
+        rows.setdefault(round(y_mm, 3), []).append((x_mm, _lux_to_hex_color(bucket)))
+    tol = res.step_mm * 1.01
+    out: list[str] = []
+    for y_mm in sorted(rows):
+        cells = sorted(rows[y_mm])
+        cy = ty(y_mm)
+        run_x0, prev_x, run_col = cells[0][0], cells[0][0], cells[0][1]
+        run_n = 1
+        for x_mm, col in [*cells[1:], (math.inf, "")]:
+            if col == run_col and (x_mm - prev_x) <= tol:
+                run_n += 1
+                prev_x = x_mm
+                continue
+            x_px = min(tx(run_x0), tx(prev_x)) - half
+            out.append(
+                f'    <rect x="{x_px:.1f}" y="{cy - half:.1f}" '
+                f'width="{cell_px * run_n + 0.5:.1f}" height="{cell_px + 0.5:.1f}" '
+                f'fill="{run_col}" />'
+            )
+            run_x0, prev_x, run_col, run_n = x_mm, x_mm, col, 1
+    return out

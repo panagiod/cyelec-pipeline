@@ -21,6 +21,8 @@ from cyelec.render.dxf_layout.underlay import (
     LayoutDiscipline,
 )
 
+Box = tuple[float, float, float, float]
+
 
 def _boxes_overlap(
     a: tuple[float, float, float, float],
@@ -30,6 +32,69 @@ def _boxes_overlap(
     return not (
         a[2] + pad <= b[0] or b[2] + pad <= a[0] or a[3] + pad <= b[1] or b[3] + pad <= a[1]
     )
+
+
+class OccupiedBoxIndex(list[Box]):
+    """List of occupied label boxes backed by a uniform 2D spatial hash grid.
+
+    Behaves exactly like ``list`` for callers that only ``append``/iterate, while
+    :meth:`collides` answers "does any stored box overlap?" by probing only the grid
+    cells touched by the query box. ``any()`` is order independent, so results are
+    identical to the historical linear scan.
+    """
+
+    _MAX_CELLS_PER_BOX = 64
+
+    def __init__(self, cell_size: float, boxes: list[Box] | None = None) -> None:
+        super().__init__()
+        self._cell = cell_size if cell_size > 0 else 1.0
+        self._grid: dict[tuple[int, int], list[Box]] = defaultdict(list)
+        self._large: list[Box] = []
+        for b in boxes or ():
+            self.append(b)
+
+    def _span(self, x0: float, y0: float, x1: float, y1: float) -> tuple[int, int, int, int]:
+        c = self._cell
+        return (
+            math.floor(x0 / c),
+            math.floor(y0 / c),
+            math.floor(x1 / c),
+            math.floor(y1 / c),
+        )
+
+    def append(self, box: Box) -> None:
+        super().append(box)
+        i0, j0, i1, j1 = self._span(*box)
+        if (i1 - i0 + 1) * (j1 - j0 + 1) > self._MAX_CELLS_PER_BOX:
+            self._large.append(box)
+            return
+        grid = self._grid
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                grid[(i, j)].append(box)
+
+    def collides(self, box: Box, pad: float) -> bool:
+        """Return True when ``box`` overlaps any stored box using ``_boxes_overlap`` semantics."""
+        for ob in self._large:
+            if _boxes_overlap(box, ob, pad=pad):
+                return True
+        i0, j0, i1, j1 = self._span(box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
+        grid = self._grid
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                cell = grid.get((i, j))
+                if cell is None:
+                    continue
+                for ob in cell:
+                    if _boxes_overlap(box, ob, pad=pad):
+                        return True
+        return False
+
+
+def _any_collision(occupied_boxes: list[Box], box: Box, pad: float) -> bool:
+    if isinstance(occupied_boxes, OccupiedBoxIndex):
+        return occupied_boxes.collides(box, pad)
+    return any(_boxes_overlap(box, ob, pad=pad) for ob in occupied_boxes)
 
 
 def _place_decollided_label(
@@ -65,13 +130,13 @@ def _place_decollided_label(
 
     for cx, cy in candidates:
         cand_box = (cx, cy, cx + w, cy + h)
-        if not any(_boxes_overlap(cand_box, ob, pad=pad) for ob in occupied_boxes):
+        if not _any_collision(occupied_boxes, cand_box, pad):
             occupied_boxes.append(cand_box)
             return cx, cy
 
     # Deterministic non-overlapping vertical stack fallback in extreme density corners
     fx, fy = candidates[0]
-    while any(_boxes_overlap((fx, fy, fx + w, fy + h), ob, pad=pad) for ob in occupied_boxes):
+    while _any_collision(occupied_boxes, (fx, fy, fx + w, fy + h), pad):
         fy += h + pad * 2.0
     occupied_boxes.append((fx, fy, fx + w, fy + h))
     return fx, fy
