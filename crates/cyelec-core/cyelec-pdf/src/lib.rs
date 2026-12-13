@@ -81,8 +81,8 @@ pub fn prepare_svg_for_pdf(svg_content: &str, add_text_halos: bool) -> String {
     // Normalize fallback font families to installed DejaVu Sans so Greek/engineering glyphs render
     if out.contains("Inter,") || out.contains("\"Noto Sans\"") {
         out = out
-            .replace("font-family:Inter,Arial,sans-serif", "font-family:\"DejaVu Sans\",sans-serif")
-            .replace("\"Noto Sans\", \"DejaVu Sans\"", "\"DejaVu Sans\"")
+            .replace("font-family:Inter,Arial,sans-serif", "font-family:'DejaVu Sans',sans-serif")
+            .replace("\"Noto Sans\", \"DejaVu Sans\"", "'DejaVu Sans'")
             .replace("'Noto Sans', 'DejaVu Sans'", "'DejaVu Sans'");
     }
 
