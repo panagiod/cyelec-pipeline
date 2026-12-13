@@ -80,6 +80,10 @@ class SolvePreviewEnvelope(BaseModel):
     paired_lp_svg: str = ""
     roof_solar_svg: str = ""
     board_sld_svgs: dict[str, str] = Field(default_factory=dict)
+    #: ``?sheets=active`` only: unguessable tenant-scoped handle for lazy sheet fetches.
+    preview_token: str = ""
+    available_sheets: list[str] = Field(default_factory=list)
+    available_board_slds: list[str] = Field(default_factory=list)
 
 
 class DxfLayersResponse(BaseModel):

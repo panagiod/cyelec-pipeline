@@ -147,6 +147,7 @@ def render_eac_submission_pack_html(
     deliverables: dict[str, Path],
     floorplan_svg: str | None = None,
     digest_cache: FileDigestCache | None = None,
+    include_inline_svgs: bool = True,
 ) -> str:
     """Render print-ready A4-landscape EAC Submission Pack Cover & Index HTML with inline SVGs."""
     design = result.design
@@ -190,8 +191,8 @@ def render_eac_submission_pack_html(
         else f"Single-Phase ({eac.max_phase_demand_a:.2f} A)"
     )
 
-    floorplan_section = (
-        f"""
+    if include_inline_svgs and floorplan_svg:
+        floorplan_section = f"""
   <section>
     <h2>1. Electrical Floorplan Overlay (Section 701 Wet Zones, Devices &amp; Conduits)</h2>
     <div class="sld-frame">
@@ -199,8 +200,20 @@ def render_eac_submission_pack_html(
     </div>
   </section>
 """
-        if floorplan_svg
-        else ""
+    elif not include_inline_svgs:
+        floorplan_section = (
+            "  <section>"
+            "<h2>1. Electrical Floorplan Overlay (E-100)</h2>"
+            "<p>Attached on the following full-scale drawing sheet (E-100 Combined Layout).</p>"
+            "</section>\n"
+        )
+    else:
+        floorplan_section = ""
+
+    rendered_sld_svg = (
+        sld_svg
+        if include_inline_svgs
+        else "<p>Attached on the following drawing sheet (E-201 Single-Line Diagram).</p>"
     )
 
     branding_banner = f'<div class="brand-bar">{esc(branding_line)}</div>' if branding_line else ""
@@ -239,7 +252,7 @@ def render_eac_submission_pack_html(
             "__FLOORPLAN_SECTION__": floorplan_section,
             "__SLD_TITLE__": esc(t("sld_title", lang)),
             "__DB_ANCHOR_ID__": esc(design.building.db_anchor.id),
-            "__SLD_SVG__": sld_svg,
+            "__SLD_SVG__": rendered_sld_svg,
             "__FILE_ROWS__": "".join(file_rows),
             "__ETEK_SIGNOFF_TITLE__": esc(t("etek_signoff", lang)),
             "__ENG_NAME__": esc(eng_name or "ETEK Electrical Engineer Name"),

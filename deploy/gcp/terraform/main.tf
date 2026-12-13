@@ -269,10 +269,10 @@ resource "google_cloud_run_v2_service" "api" {
           path = "/health"
           port = 8080
         }
-        initial_delay_seconds = 2
-        timeout_seconds       = 5
-        period_seconds        = 5
-        failure_threshold     = 12
+        initial_delay_seconds = 0
+        timeout_seconds       = 1
+        period_seconds        = 1
+        failure_threshold     = 60
       }
 
       liveness_probe {
@@ -424,10 +424,10 @@ resource "google_cloud_run_v2_service" "budget_gate" {
           path = "/health"
           port = 8080
         }
-        initial_delay_seconds = 1
-        timeout_seconds       = 5
-        period_seconds        = 5
-        failure_threshold     = 10
+        initial_delay_seconds = 0
+        timeout_seconds       = 1
+        period_seconds        = 1
+        failure_threshold     = 50
       }
     }
   }

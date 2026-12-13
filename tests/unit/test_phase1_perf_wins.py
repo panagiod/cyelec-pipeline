@@ -1661,7 +1661,7 @@ def test_p1_r1_gzip_middleware_order_threshold_and_compression(tmp_path: Path) -
 
     api = create_app(db_path=tmp_path / "gzip_order.db")
     assert [m.cls.__name__ for m in api.user_middleware] == [
-        "BaseHTTPMiddleware",
+        "SecurityObservabilityMiddleware",
         "GZipMiddleware",
     ]
 

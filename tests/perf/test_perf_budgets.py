@@ -388,3 +388,55 @@ def test_perf_large_48_room_4storey_stress_plan(tmp_path: Path) -> None:
     assert stacked == 0, f"48-room stress had {stacked} stacked devices (<100mm)"
     assert non_compliant_lux == [], f"48-room stress non-compliant lux: {non_compliant_lux[:5]}"
     assert sld_errors == 0
+
+
+@pytest.mark.perf
+def test_perf_preview_envelope_payload_ifc4_and_single_sheet_pdf_budgets(tmp_path: Path) -> None:
+    """P2-R11: full preview envelope, gzipped payload, IFC4 export & single-sheet PDF budgets."""
+    import gzip
+
+    from cyelec.api.preview_sheets import PreviewOptions, active_envelope_fields
+    from cyelec.api.workers import render_preview_envelope_sync, serialize_model_json_bytes
+    from cyelec.render.floorplan_svg import render_floorplan_svg
+    from cyelec.render.ifc_export import export_electrical_ifc, is_ifc_export_available
+    from cyelec.render.pdf_export import export_svg_sheet_to_pdf, is_weasyprint_available
+
+    dxf = generate_benchmark_dxf(BenchmarkTemplate.VILLA_2STOREY, tmp_path / "villa.dxf")
+    res = run_phase2_pipeline(dxf)
+
+    t0 = time.perf_counter()
+    env = render_preview_envelope_sync("perf", res)
+    envelope_s = time.perf_counter() - t0
+    raw = serialize_model_json_bytes(env)
+    gz_bytes = len(gzip.compress(raw, compresslevel=4))
+
+    t1 = time.perf_counter()
+    active = active_envelope_fields(res, PreviewOptions(sheets="active"))
+    active_s = time.perf_counter() - t1
+    assert active["floorplan_svg"]
+
+    metrics: dict[str, Any] = {
+        "preview_envelope_s": round(envelope_s, 3),
+        "active_sheet_s": round(active_s, 3),
+        "payload_raw_kib": round(len(raw) / 1024, 1),
+        "payload_gzip_kib": round(gz_bytes / 1024, 1),
+    }
+    if is_ifc_export_available():
+        t2 = time.perf_counter()
+        ifc_path = export_electrical_ifc(res, tmp_path / "villa.ifc")
+        metrics["ifc4_s"] = round(time.perf_counter() - t2, 3)
+        assert ifc_path is not None and ifc_path.stat().st_size > 0
+        assert metrics["ifc4_s"] < 6.0, f"IFC4 export exceeded 6.0 s: {metrics['ifc4_s']}"
+    if is_weasyprint_available():
+        svg_path = tmp_path / "E101.svg"
+        svg_path.write_text(render_floorplan_svg(res, discipline="lighting"), encoding="utf-8")
+        t3 = time.perf_counter()
+        pdf_path, flag = export_svg_sheet_to_pdf(svg_path, tmp_path / "E101.pdf")
+        metrics["single_sheet_pdf_s"] = round(time.perf_counter() - t3, 3)
+        assert pdf_path is not None and flag is None
+        assert metrics["single_sheet_pdf_s"] < 8.0
+    _record_perf("preview_ifc_pdf_payload", metrics)
+
+    assert envelope_s < 12.0, f"Full preview envelope exceeded 12.0 s: {envelope_s:.2f}s"
+    assert active_s < envelope_s, "sheets=active must render faster than the full envelope"
+    assert gz_bytes < 2 * 1024 * 1024, f"Gzipped preview payload {gz_bytes} B exceeds 2 MiB"

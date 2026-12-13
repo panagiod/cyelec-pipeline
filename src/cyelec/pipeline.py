@@ -2544,12 +2544,67 @@ def export_phase2_deliverables(
     return outputs
 
 
+def _export_eac_pack_pdf(
+    result: Phase2DesignResult,
+    out_dir: Path,
+    pack_html_path: Path,
+    outputs: dict[str, Path],
+    digest_cache: FileDigestCache,
+) -> Path | None:
+    """Build ``eac_submission_pack.pdf`` by merging rendered E-100/E-201 PDFs when possible."""
+    out_pdf = out_dir / "eac_submission_pack.pdf"
+    e100_pdf = outputs.get("e100_combined_pdf")
+    e201_pdf = outputs.get("e201_sld_pdf")
+    if e100_pdf is not None and e201_pdf is not None and e100_pdf.is_file() and e201_pdf.is_file():
+        import importlib
+
+        try:
+            pdfium = importlib.import_module("pypdfium2")
+        except Exception:
+            pdfium = None
+        if pdfium is not None:
+            cover_html = out_dir / "_eac_pack_cover.html"
+            cover_pdf = out_dir / "_eac_pack_cover.pdf"
+            try:
+                cover_html.write_text(
+                    render_eac_submission_pack_html(
+                        result,
+                        sld_svg="",
+                        floorplan_svg=None,
+                        deliverables=outputs,
+                        digest_cache=digest_cache,
+                        include_inline_svgs=False,
+                    ),
+                    encoding="utf-8",
+                )
+                rendered_cover, _ = export_html_to_pdf(cover_html, cover_pdf)
+                if rendered_cover is not None and rendered_cover.is_file():
+                    merged = pdfium.PdfDocument(str(rendered_cover))
+                    try:
+                        for sheet_pdf in (e100_pdf, e201_pdf):
+                            src_doc = pdfium.PdfDocument(str(sheet_pdf))
+                            try:
+                                merged.import_pages(src_doc)
+                            finally:
+                                src_doc.close()
+                        merged.save(str(out_pdf))
+                    finally:
+                        merged.close()
+                    return out_pdf
+            finally:
+                cover_html.unlink(missing_ok=True)
+                cover_pdf.unlink(missing_ok=True)
+    pack_pdf, _ = export_html_to_pdf(pack_html_path, out_pdf)
+    return pack_pdf
+
+
 def export_phase3_deliverables(
     result: Phase2DesignResult,
     out_dir: Path,
     *,
     run_qet_subprocess: bool = False,
     export_pdf: bool = False,
+    include_per_floor_pdfs: bool = True,
     source_dxf_path: Path | None = None,
     allowed_underlay_dir: Path | None = None,
 ) -> dict[str, Path]:
@@ -2788,14 +2843,11 @@ def export_phase3_deliverables(
         calc_pdf, _ = export_html_to_pdf(outputs["html"], out_dir / "calc_report.pdf")
         if calc_pdf is not None:
             outputs["calc_report_pdf"] = calc_pdf
-        pack_pdf, _ = export_html_to_pdf(pack_html_path, out_dir / "eac_submission_pack.pdf")
-        if pack_pdf is not None:
-            outputs["eac_pack_pdf"] = pack_pdf
         # Dedicated per-floor E-100 combined PDFs too
         from cyelec.render.paper import select_schematic_paper
 
         per_floor_e100_pdfs: list[tuple[str, Path, str]] = []
-        if len(distinct_floors) >= 2:
+        if include_per_floor_pdfs and len(distinct_floors) >= 2:
             for flr in distinct_floors:
                 slug = safe_floor_slug(flr)
                 slug_l = slug.lower()
@@ -2824,6 +2876,7 @@ def export_phase3_deliverables(
         site_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="site")
         det_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="details")
 
+        active_per_floor_targets = per_floor_pdf_targets if include_per_floor_pdfs else []
         # Printable true-scale ISO A3/A2/A1 landscape PDF drawing sheets for site & EAC filing
         pdf_targets: list[tuple[str, Path, str, str]] = [
             ("e100_combined_pdf", floorplan_svg_path, "E100_combined_layout.pdf", "A3 landscape"),
@@ -2837,7 +2890,7 @@ def export_phase3_deliverables(
             ("e102_power_pdf", e102_svg_path, "E102_power_layout.pdf", "A3 landscape"),
             ("e103_elv_pdf", e103_svg_path, "E103_elv_layout.pdf", "A3 landscape"),
             *[(k, p, n, "A3 landscape") for k, p, n in per_floor_e100_pdfs],
-            *[(k, p, n, "A3 landscape") for k, p, n in per_floor_pdf_targets],
+            *[(k, p, n, "A3 landscape") for k, p, n in active_per_floor_targets],
             (
                 "e104_site_pdf",
                 site_out["e104_site_svg"],
@@ -2875,6 +2928,10 @@ def export_phase3_deliverables(
         for (key, _src, _name, _pg), pdf_p in zip(pdf_targets, pdf_results, strict=True):
             if pdf_p is not None:
                 outputs[key] = pdf_p
+
+        pack_pdf = _export_eac_pack_pdf(result, out_dir, pack_html_path, outputs, digest_cache)
+        if pack_pdf is not None:
+            outputs["eac_pack_pdf"] = pack_pdf
 
         from cyelec.render.eac_acroform import export_eac_acroform_pdfs
 

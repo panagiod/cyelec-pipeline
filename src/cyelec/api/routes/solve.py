@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Annotated, Literal
 
+import anyio
 from fastapi import (
     APIRouter,
     Body,
+    Depends,
     File,
     Form,
     Header,
@@ -16,33 +19,39 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from cyelec.api.context import AppContext
+from cyelec.api.preview_sheets import PreviewOptions
+from cyelec.api.routes.preview import preview_options
 from cyelec.api.schemas import (
     DxfLayersResponse,
     SolveBuildingRequest,
     SolvePreviewEnvelope,
     SolveResponseEnvelope,
 )
-from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
+from cyelec.api.staged_uploads import resolve_uploaded_cad_payload, validate_upload_id
 from cyelec.api.workers import (
+    MAX_MULTIFLOOR_FILES,
     SUPPORTED_CAD_SUFFIXES,
-    export_result_bundle_sync,
+    StagedFloorBlob,
+    _cleanup_dir,
+    export_result_bundle_file_sync,
     inspect_dxf_layers_sync,
     json_model_response,
     parse_layer_mapping_json,
     parse_multifloor_uploads,
     parse_overrides_json,
-    render_preview_envelope_async,
-    render_preview_envelope_sync,
+    render_preview_for_options_async,
     request_payload_bytes,
     run_cad_sync,
     sanitize_untrusted_building,
     serialize_model_json_bytes,
-    solve_benchmark_bundle_sync,
-    solve_dxf_bundle_sync,
+    solve_benchmark_bundle_file_sync,
+    solve_dxf_bundle_file_sync,
     solve_dxf_bytes_sync,
-    solve_multifloor_bundle_sync,
+    solve_multifloor_bundle_file_sync,
     solve_multifloor_dxf_sync,
 )
 from cyelec.models.building import BenchmarkTemplate, BuildingType
@@ -50,6 +59,43 @@ from cyelec.models.electrical import DesignOverrides
 from cyelec.pipeline import run_phase2_pipeline
 from cyelec.synth.benchmarks import generate_benchmark_dxf
 from cyelec.text_clean import sanitize_model_utf8
+
+_Preview = Annotated[PreviewOptions, Depends(preview_options)]
+
+
+async def _multifloor_sources(
+    ctx: AppContext,
+    tenant_id: str,
+    files: list[UploadFile] | None,
+    upload_ids_json: str | None,
+) -> list[UploadFile | StagedFloorBlob]:
+    """Resolve multi-floor inputs from multipart ``files`` or tenant-scoped staged uploads."""
+    if not upload_ids_json or not upload_ids_json.strip():
+        return list(files or [])
+    if files:
+        raise HTTPException(
+            status_code=422, detail="Send either multipart 'files' or 'upload_ids_json', not both."
+        )
+    try:
+        raw_ids = json.loads(upload_ids_json)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid upload_ids_json: {exc}") from exc
+    if not isinstance(raw_ids, list) or not all(isinstance(u, str) for u in raw_ids):
+        raise HTTPException(
+            status_code=422, detail="upload_ids_json must be a JSON array of upload IDs."
+        )
+    if len(raw_ids) > MAX_MULTIFLOOR_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Multi-floor upload supports at most {MAX_MULTIFLOOR_FILES} floor files.",
+        )
+    sources: list[UploadFile | StagedFloorBlob] = []
+    for uid in raw_ids:
+        data, filename = await anyio.to_thread.run_sync(
+            ctx.upload_store.read_upload, tenant_id, validate_upload_id(uid)
+        )
+        sources.append((filename, data))
+    return sources
 
 
 def build_solve_router(ctx: AppContext) -> APIRouter:
@@ -81,6 +127,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     async def solve_building_preview(
         request: Request,
         payload: SolveBuildingRequest,
+        opts: _Preview,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> Response:
         """Solve a canonical BuildingModel with overrides and return full E-100..E-301 SVGs."""
@@ -89,7 +136,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
         safe_building = sanitize_untrusted_building(payload.building)
         p2 = await run_cad_sync(lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides))
-        env = await render_preview_envelope_async(tid, p2)
+        env = await render_preview_for_options_async(tid, p2, opts, ctx.sheet_cache)
         raw_bytes = serialize_model_json_bytes(env)
         ctx.store.record_usage(
             tid,
@@ -111,36 +158,44 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         eff_overrides = ctx.merge_tenant_defaults(tid, payload.overrides)
         safe_building = sanitize_untrusted_building(payload.building)
         p2 = await run_cad_sync(lambda: run_phase2_pipeline(safe_building, overrides=eff_overrides))
-        zip_bytes = await run_cad_sync(export_result_bundle_sync, p2)
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        zip_path, tmp_dir = await run_cad_sync(export_result_bundle_file_sync, p2)
+        zip_size = zip_path.stat().st_size
         ctx.store.record_usage(
             tid,
             "solve_building_bundle",
             (time.perf_counter() - t0) * 1000.0,
-            len(zip_bytes),
+            zip_size,
         )
-        return Response(
-            content=zip_bytes,
+        return FileResponse(
+            path=zip_path,
             media_type="application/zip",
+            filename="eac_submission_pack.zip",
             headers={
-                "Content-Disposition": 'attachment; filename="eac_submission_pack.zip"',
                 "X-Tenant-ID": tid,
                 "X-Input-SHA256": p2.design.provenance.input_sha256,
             },
+            background=BackgroundTask(_cleanup_dir, tmp_dir),
         )
 
     @router.post("/v1/solve/benchmark/{template}", response_model=SolvePreviewEnvelope)
-    def solve_benchmark_preview(
+    async def solve_benchmark_preview(
         request: Request,
         template: BenchmarkTemplate,
+        opts: _Preview,
         overrides: Annotated[DesignOverrides | None, Body()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> Response:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, overrides)
-        building = generate_benchmark_dxf(template)
-        p2 = run_phase2_pipeline(building, overrides=eff_overrides)
-        env = render_preview_envelope_sync(tid, p2)
+        p2 = await run_cad_sync(
+            lambda: run_phase2_pipeline(generate_benchmark_dxf(template), overrides=eff_overrides)
+        )
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        env = await render_preview_for_options_async(tid, p2, opts, ctx.sheet_cache)
         raw_bytes = serialize_model_json_bytes(env)
         ctx.store.record_usage(
             tid,
@@ -151,7 +206,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         return Response(content=raw_bytes, media_type="application/json")
 
     @router.post("/v1/solve/benchmark/{template}/bundle")
-    def solve_benchmark_bundle(
+    async def solve_benchmark_bundle(
         request: Request,
         template: BenchmarkTemplate,
         overrides: Annotated[DesignOverrides | None, Body()] = None,
@@ -160,21 +215,27 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         eff_overrides = ctx.merge_tenant_defaults(tid, overrides)
-        p2, zip_bytes = solve_benchmark_bundle_sync(template, eff_overrides)
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        p2, zip_path, tmp_dir = await run_cad_sync(
+            solve_benchmark_bundle_file_sync, template, eff_overrides
+        )
+        zip_size = zip_path.stat().st_size
         ctx.store.record_usage(
             tid,
             "solve_benchmark_bundle",
             (time.perf_counter() - t0) * 1000.0,
-            len(zip_bytes),
+            zip_size,
         )
-        return Response(
-            content=zip_bytes,
+        return FileResponse(
+            path=zip_path,
             media_type="application/zip",
+            filename=f"eac_pack_{template.value}.zip",
             headers={
-                "Content-Disposition": f'attachment; filename="eac_pack_{template.value}.zip"',
                 "X-Tenant-ID": tid,
                 "X-Input-SHA256": p2.design.provenance.input_sha256,
             },
+            background=BackgroundTask(_cleanup_dir, tmp_dir),
         )
 
     _register_acroform_routes(router, ctx)
@@ -245,6 +306,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     @router.post("/v1/solve/dxf/preview", response_model=SolvePreviewEnvelope)
     async def solve_dxf_preview(
         request: Request,
+        opts: _Preview,
         file: Annotated[
             UploadFile | None,
             File(description="Architectural .dxf, .dwg, .ifc, or vector .pdf plan"),
@@ -264,9 +326,11 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
             layer_mapping_json=layer_mapping_json,
             x_tenant_id=x_tenant_id,
         )
-        preview = await render_preview_envelope_async(
+        preview = await render_preview_for_options_async(
             envelope.tenant_id,
             envelope.result,
+            opts,
+            ctx.sheet_cache,
             result_already_sanitized=True,
         )
         return json_model_response(preview)
@@ -299,29 +363,41 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         )
         overrides = ctx.merge_tenant_defaults(tid, parse_overrides_json(overrides_json))
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
-        p2, zip_bytes = await run_cad_sync(
-            solve_dxf_bundle_sync, data, suffix, overrides, building_type, layer_mapping, filename
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        p2, zip_path, tmp_dir = await run_cad_sync(
+            solve_dxf_bundle_file_sync,
+            data,
+            suffix,
+            overrides,
+            building_type,
+            layer_mapping,
+            filename,
         )
+        zip_size = zip_path.stat().st_size
         ctx.store.record_usage(
-            tid, "solve_dxf_bundle", (time.perf_counter() - t0) * 1000.0, len(zip_bytes)
+            tid, "solve_dxf_bundle", (time.perf_counter() - t0) * 1000.0, zip_size
         )
-        return Response(
-            content=zip_bytes,
+        return FileResponse(
+            path=zip_path,
             media_type="application/zip",
+            filename="eac_submission_pack.zip",
             headers={
-                "Content-Disposition": 'attachment; filename="eac_submission_pack.zip"',
                 "X-Tenant-ID": tid,
                 "X-Input-SHA256": p2.design.provenance.input_sha256,
             },
+            background=BackgroundTask(_cleanup_dir, tmp_dir),
         )
 
     @router.post("/v1/solve/dxf/multifloor", response_model=SolvePreviewEnvelope)
     async def solve_dxf_multifloor(
         request: Request,
+        opts: _Preview,
         files: Annotated[
-            list[UploadFile],
+            list[UploadFile] | None,
             File(description="Two or more architectural .dxf floorplans (e.g., GF.dxf, 1F.dxf)"),
-        ],
+        ] = None,
+        upload_ids_json: Annotated[str | None, Form()] = None,
         floors_json: Annotated[str | None, Form()] = None,
         submain_lengths_json: Annotated[str | None, Form()] = None,
         overrides_json: Annotated[str | None, Form()] = None,
@@ -333,7 +409,7 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         floor_blobs, submain_lengths, total_bytes = await parse_multifloor_uploads(
-            files,
+            await _multifloor_sources(ctx, tid, files, upload_ids_json),
             floors_json,
             submain_lengths_json,
             empty_detail="At least one .dxf floor file is required.",
@@ -348,7 +424,9 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
             building_type,
             layer_mapping,
         )
-        envelope = await render_preview_envelope_async(tid, p2)
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        envelope = await render_preview_for_options_async(tid, p2, opts, ctx.sheet_cache)
         ctx.store.record_usage(
             tid, "solve_dxf_multifloor", (time.perf_counter() - t0) * 1000.0, total_bytes
         )
@@ -358,9 +436,10 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
     async def solve_dxf_multifloor_bundle(
         request: Request,
         files: Annotated[
-            list[UploadFile],
+            list[UploadFile] | None,
             File(description="Two or more architectural .dxf or .dwg floorplans"),
-        ],
+        ] = None,
+        upload_ids_json: Annotated[str | None, Form()] = None,
         floors_json: Annotated[str | None, Form()] = None,
         submain_lengths_json: Annotated[str | None, Form()] = None,
         overrides_json: Annotated[str | None, Form()] = None,
@@ -372,32 +451,36 @@ def build_solve_router(ctx: AppContext) -> APIRouter:
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         floor_blobs, submain_lengths, _ = await parse_multifloor_uploads(
-            files,
+            await _multifloor_sources(ctx, tid, files, upload_ids_json),
             floors_json,
             submain_lengths_json,
             empty_detail="At least one .dxf or .dwg floor file is required.",
         )
         overrides = ctx.merge_tenant_defaults(tid, parse_overrides_json(overrides_json))
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
-        p2, zip_bytes = await run_cad_sync(
-            solve_multifloor_bundle_sync,
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        p2, zip_path, tmp_dir = await run_cad_sync(
+            solve_multifloor_bundle_file_sync,
             floor_blobs,
             submain_lengths,
             overrides,
             building_type,
             layer_mapping,
         )
+        zip_size = zip_path.stat().st_size
         ctx.store.record_usage(
-            tid, "solve_dxf_multifloor_bundle", (time.perf_counter() - t0) * 1000.0, len(zip_bytes)
+            tid, "solve_dxf_multifloor_bundle", (time.perf_counter() - t0) * 1000.0, zip_size
         )
-        return Response(
-            content=zip_bytes,
+        return FileResponse(
+            path=zip_path,
             media_type="application/zip",
+            filename="eac_submission_pack_multifloor.zip",
             headers={
-                "Content-Disposition": 'attachment; filename="eac_submission_pack_multifloor.zip"',
                 "X-Tenant-ID": tid,
                 "X-Input-SHA256": p2.design.provenance.input_sha256,
             },
+            background=BackgroundTask(_cleanup_dir, tmp_dir),
         )
 
     return router

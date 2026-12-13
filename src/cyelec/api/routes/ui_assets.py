@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import functools
+import hashlib
+import json
 import mimetypes
 import os
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from cyelec import __version__
 from cyelec.api.context import AppContext
@@ -72,9 +75,12 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
         candidate = (base_dir / asset_path).resolve()
         if not candidate.is_relative_to(base_dir) or not candidate.is_file():
             raise HTTPException(status_code=404, detail="Static asset not found.")
-        media_type, _ = mimetypes.guess_type(candidate.name)
-        return Response(
-            content=candidate.read_bytes(),
+        if candidate.suffix.lower() == ".wasm":
+            media_type: str | None = "application/wasm"
+        else:
+            media_type, _ = mimetypes.guess_type(candidate.name)
+        return FileResponse(
+            path=candidate,
             media_type=media_type or "application/octet-stream",
             headers={"Cache-Control": "public, max-age=31536000, immutable"},
         )
@@ -155,14 +161,28 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.get("/v1/standards")
-    def get_standards() -> dict[str, object]:
-        std = load_standards()
-        return {
-            "pipeline_version": __version__,
-            "versions": std.versions_map(),
-            "eac_profiles": {k.value: v.model_dump() for k, v in std.eac_rules.profiles.items()},
-            "earthing_default": std.eac_rules.earthing.default_system.value,
-            "ambient_defaults_c": std.eac_rules.ambient_defaults_c.model_dump(),
-        }
+    def get_standards(request: Request) -> Response:
+        """Versioned standards catalogue; strong ETag + ``If-None-Match`` -> 304 revalidation."""
+        body, etag = _standards_payload()
+        headers = {"ETag": etag, "Cache-Control": "public, max-age=300, must-revalidate"}
+        inm = request.headers.get("if-none-match", "")
+        if inm and etag in {t.strip() for t in inm.split(",")}:
+            return Response(status_code=304, headers=headers)
+        return Response(content=body, media_type="application/json", headers=headers)
 
     return router
+
+
+@functools.cache
+def _standards_payload() -> tuple[bytes, str]:
+    """Serialize the immutable standards catalogue once per process (bytes + strong ETag)."""
+    std = load_standards()
+    payload = {
+        "pipeline_version": __version__,
+        "versions": std.versions_map(),
+        "eac_profiles": {k.value: v.model_dump() for k, v in std.eac_rules.profiles.items()},
+        "earthing_default": std.eac_rules.earthing.default_system.value,
+        "ambient_defaults_c": std.eac_rules.ambient_defaults_c.model_dump(),
+    }
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return body, '"' + hashlib.sha256(body).hexdigest()[:32] + '"'

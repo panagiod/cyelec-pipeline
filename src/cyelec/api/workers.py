@@ -11,7 +11,7 @@ import re
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ import anyio
 from fastapi import HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from cyelec.api.preview_sheets import PreviewOptions, SheetCache, active_envelope_fields
 from cyelec.api.schemas import SolvePreviewEnvelope
 from cyelec.ingest import dwg_bridge, dxf_ingest
 from cyelec.ingest.dxf_ingest import ingest_multi_floor_dxf, inspect_dxf_layers
@@ -298,8 +299,12 @@ async def read_upload_bounded(file: UploadFile, max_bytes: int = MAX_UPLOAD_BYTE
     return data
 
 
+#: A floor already resolved from the tenant's staged-upload store: ``(filename, raw_bytes)``.
+StagedFloorBlob = tuple[str, bytes]
+
+
 async def parse_multifloor_uploads(
-    files: list[UploadFile],
+    files: Sequence[UploadFile | StagedFloorBlob],
     floors_json: str | None,
     submain_lengths_json: str | None,
     *,
@@ -344,15 +349,15 @@ async def parse_multifloor_uploads(
 
     floor_blobs: list[tuple[str, bytes, str]] = []
     total_bytes = 0
-    for label, uf in zip(labels, files, strict=True):
-        fname = uf.filename or f"{label}.dxf"
+    for label, src in zip(labels, files, strict=True):
+        fname = src[0] if isinstance(src, tuple) else (src.filename or f"{label}.dxf")
         sfx = Path(fname).suffix.lower()
         if sfx not in (".dxf", ".dwg"):
             raise HTTPException(
                 status_code=400,
                 detail=f"Multi-floor combiner supports .dxf or .dwg uploads (got '{fname}').",
             )
-        blob = await read_upload_bounded(uf)
+        blob = src[1] if isinstance(src, tuple) else await read_upload_bounded(src)
         total_bytes += len(blob)
         if total_bytes > MAX_MULTIFLOOR_TOTAL_BYTES:
             raise HTTPException(
@@ -410,9 +415,7 @@ def render_preview_envelope_sync(
         floorplan_svg=render_floorplan_svg(p2, discipline="combined"),
         sld_svg=render_sld_svg(p2.design),
         lighting_svg=lighting_svg,
-        lighting_heatmap_svg=render_floorplan_svg(
-            p2, discipline="lighting", show_lux_heatmap=True
-        ),
+        lighting_heatmap_svg=render_floorplan_svg(p2, discipline="lighting", show_lux_heatmap=True),
         power_svg=power_svg,
         elv_svg=render_floorplan_svg(p2, discipline="elv"),
         site_svg=render_site_plan_svg(p2),
@@ -444,6 +447,50 @@ async def render_preview_envelope_async(
             render_preview_envelope_sync,
             tenant_id,
             p2,
+            result_already_sanitized=result_already_sanitized,
+        )
+    )
+
+
+def render_active_preview_envelope_sync(
+    tenant_id: str,
+    p2: Phase2DesignResult,
+    opts: PreviewOptions,
+    cache: SheetCache,
+    *,
+    result_already_sanitized: bool = False,
+) -> SolvePreviewEnvelope:
+    """Render only the requested sheet(s) and persist the result for lazy sheet fetches."""
+    payload: dict[str, object] = {"tenant_id": tenant_id, "result": p2}
+    payload.update(active_envelope_fields(p2, opts))
+    envelope = sanitize_model_utf8(
+        SolvePreviewEnvelope.model_validate(payload),
+        skip_fields=_SKIP_RESULT_FIELD if result_already_sanitized else None,
+    )
+    token = cache.put_result(tenant_id, envelope.result)
+    return envelope.model_copy(update={"preview_token": token})
+
+
+async def render_preview_for_options_async(
+    tenant_id: str,
+    p2: Phase2DesignResult,
+    opts: PreviewOptions,
+    cache: SheetCache,
+    *,
+    result_already_sanitized: bool = False,
+) -> SolvePreviewEnvelope:
+    """``sheets=all`` keeps the eager full envelope; ``sheets=active`` streams one sheet."""
+    if not opts.is_active:
+        return await render_preview_envelope_async(
+            tenant_id, p2, result_already_sanitized=result_already_sanitized
+        )
+    return await run_cad_sync(
+        functools.partial(
+            render_active_preview_envelope_sync,
+            tenant_id,
+            p2,
+            opts,
+            cache,
             result_already_sanitized=result_already_sanitized,
         )
     )
@@ -507,15 +554,21 @@ def solve_dxf_bytes_sync(
         )
 
 
-def solve_benchmark_bundle_sync(
+def _cleanup_dir(path: Path) -> None:
+    import shutil
+
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def solve_benchmark_bundle_file_sync(
     template: BenchmarkTemplate,
     overrides: DesignOverrides | None,
-) -> tuple[Phase2DesignResult, bytes]:
-    """Generate a benchmark DXF, solve Phase 0-3, and return the ZIP submission pack."""
-    with _BUNDLE_SEMAPHORE:
+) -> tuple[Phase2DesignResult, Path, Path]:
+    """Generate a benchmark DXF, solve Phase 0-3, and return ``(result, zip_path, tmp_dir)``."""
+    tmp = Path(tempfile.mkdtemp(prefix="cyelec_bench_"))
+    try:
         try:
-            with tempfile.TemporaryDirectory(prefix="cyelec_bench_") as tmp_dir:
-                tmp = Path(tmp_dir)
+            with _BUNDLE_SEMAPHORE:
                 building = generate_benchmark_dxf(template, out_dxf=tmp / f"{template.value}.dxf")
                 p2 = run_phase2_pipeline(building, overrides=overrides)
                 outputs = export_phase3_deliverables(
@@ -525,17 +578,32 @@ def solve_benchmark_bundle_sync(
                     allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
-                return p2, zip_path.read_bytes()
+                return p2, zip_path, tmp
         finally:
             gc.collect()
+    except BaseException:
+        _cleanup_dir(tmp)
+        raise
 
 
-def export_result_bundle_sync(p2: Phase2DesignResult) -> bytes:
-    """Export an already-solved Phase2DesignResult (e.g., saved revision) into a full ZIP pack."""
-    with _BUNDLE_SEMAPHORE:
+def solve_benchmark_bundle_sync(
+    template: BenchmarkTemplate,
+    overrides: DesignOverrides | None,
+) -> tuple[Phase2DesignResult, bytes]:
+    """Generate a benchmark DXF, solve Phase 0-3, and return the ZIP submission pack."""
+    p2, zip_path, tmp = solve_benchmark_bundle_file_sync(template, overrides)
+    try:
+        return p2, zip_path.read_bytes()
+    finally:
+        _cleanup_dir(tmp)
+
+
+def export_result_bundle_file_sync(p2: Phase2DesignResult) -> tuple[Path, Path]:
+    """Export an already-solved Phase2DesignResult to a temp ZIP file for streaming delivery."""
+    tmp = Path(tempfile.mkdtemp(prefix="cyelec_resb_"))
+    try:
         try:
-            with tempfile.TemporaryDirectory(prefix="cyelec_resb_") as tmp_dir:
-                tmp = Path(tmp_dir)
+            with _BUNDLE_SEMAPHORE:
                 outputs = export_phase3_deliverables(
                     p2,
                     tmp / "pack",
@@ -543,25 +611,37 @@ def export_result_bundle_sync(p2: Phase2DesignResult) -> bytes:
                     allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
-                return zip_path.read_bytes()
+                return zip_path, tmp
         finally:
             gc.collect()
+    except BaseException:
+        _cleanup_dir(tmp)
+        raise
 
 
-def solve_dxf_bundle_sync(
+def export_result_bundle_sync(p2: Phase2DesignResult) -> bytes:
+    """Export an already-solved Phase2DesignResult (e.g., saved revision) into a full ZIP pack."""
+    zip_path, tmp = export_result_bundle_file_sync(p2)
+    try:
+        return zip_path.read_bytes()
+    finally:
+        _cleanup_dir(tmp)
+
+
+def solve_dxf_bundle_file_sync(
     data: bytes,
     suffix: str,
     overrides: DesignOverrides | None,
     building_type: BuildingType | None,
     layer_mapping: DxfLayerMapping | None = None,
     filename: str | None = None,
-) -> tuple[Phase2DesignResult, bytes]:
-    """Solve an uploaded CAD/BIM/PDF file through Phase 3 and build the EAC ZIP bundle."""
+) -> tuple[Phase2DesignResult, Path, Path]:
+    """Solve an uploaded CAD/BIM/PDF file through Phase 3 and build a streaming ZIP bundle."""
     stem = _safe_upload_stem(filename)
-    with _BUNDLE_SEMAPHORE:
+    tmp = Path(tempfile.mkdtemp(prefix="cyelec_bundle_"))
+    try:
         try:
-            with tempfile.TemporaryDirectory(prefix="cyelec_bundle_") as tmp_dir:
-                tmp = Path(tmp_dir)
+            with _BUNDLE_SEMAPHORE:
                 in_path = tmp / f"{stem}{suffix}"
                 in_path.write_bytes(data)
                 extra_flags = []
@@ -593,9 +673,30 @@ def solve_dxf_bundle_sync(
                     allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
-                return p2, zip_path.read_bytes()
+                return p2, zip_path, tmp
         finally:
             gc.collect()
+    except BaseException:
+        _cleanup_dir(tmp)
+        raise
+
+
+def solve_dxf_bundle_sync(
+    data: bytes,
+    suffix: str,
+    overrides: DesignOverrides | None,
+    building_type: BuildingType | None,
+    layer_mapping: DxfLayerMapping | None = None,
+    filename: str | None = None,
+) -> tuple[Phase2DesignResult, bytes]:
+    """Solve an uploaded CAD/BIM/PDF file through Phase 3 and build the EAC ZIP bundle."""
+    p2, zip_path, tmp = solve_dxf_bundle_file_sync(
+        data, suffix, overrides, building_type, layer_mapping, filename
+    )
+    try:
+        return p2, zip_path.read_bytes()
+    finally:
+        _cleanup_dir(tmp)
 
 
 def _run_multifloor_in_dir(
@@ -659,19 +760,19 @@ def solve_multifloor_dxf_sync(
         )
 
 
-def solve_multifloor_bundle_sync(
+def solve_multifloor_bundle_file_sync(
     floor_blobs: list[tuple[str, bytes, str]],
     submain_lengths_m: dict[str, float] | None,
     overrides: DesignOverrides | None,
     building_type: BuildingType | None,
     layer_mapping: DxfLayerMapping | None = None,
-) -> tuple[Phase2DesignResult, bytes]:
-    """Combine multiple floor DXF/DWG files and build the full Phase-3 EAC ZIP bundle."""
+) -> tuple[Phase2DesignResult, Path, Path]:
+    """Combine multiple floor DXF/DWG files and build a streaming Phase-3 EAC ZIP bundle."""
     # Keep floor DXF files alive inside the SAME temp dir so layout_dxf preserves real underlays!
-    with _BUNDLE_SEMAPHORE:
+    tmp = Path(tempfile.mkdtemp(prefix="cyelec_mfb_"))
+    try:
         try:
-            with tempfile.TemporaryDirectory(prefix="cyelec_mfb_") as tmp_dir:
-                tmp = Path(tmp_dir)
+            with _BUNDLE_SEMAPHORE:
                 p2 = _run_multifloor_in_dir(
                     tmp,
                     floor_blobs,
@@ -687,6 +788,26 @@ def solve_multifloor_bundle_sync(
                     allowed_underlay_dir=tmp,
                 )
                 zip_path = build_submission_zip(outputs, tmp / "eac_submission_pack.zip")
-                return p2, zip_path.read_bytes()
+                return p2, zip_path, tmp
         finally:
             gc.collect()
+    except BaseException:
+        _cleanup_dir(tmp)
+        raise
+
+
+def solve_multifloor_bundle_sync(
+    floor_blobs: list[tuple[str, bytes, str]],
+    submain_lengths_m: dict[str, float] | None,
+    overrides: DesignOverrides | None,
+    building_type: BuildingType | None,
+    layer_mapping: DxfLayerMapping | None = None,
+) -> tuple[Phase2DesignResult, bytes]:
+    """Combine multiple floor DXF/DWG files and build the full Phase-3 EAC ZIP bundle."""
+    p2, zip_path, tmp = solve_multifloor_bundle_file_sync(
+        floor_blobs, submain_lengths_m, overrides, building_type, layer_mapping
+    )
+    try:
+        return p2, zip_path.read_bytes()
+    finally:
+        _cleanup_dir(tmp)

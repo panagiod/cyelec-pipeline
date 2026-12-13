@@ -216,6 +216,9 @@ class WorkspaceStoreProtocol(Protocol):
         self, tenant_id: str, project_id: str, revision_number: int
     ) -> RevisionRecord | None: ...
     def get_latest_revision(self, tenant_id: str, project_id: str) -> RevisionRecord | None: ...
+    def get_latest_revision_overrides(
+        self, tenant_id: str, project_id: str
+    ) -> DesignOverrides | None: ...
     def record_usage(
         self,
         tenant_id: str,
@@ -250,6 +253,14 @@ class WorkspaceStore:
         )
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout=30000;")
+        # P2-R8: WAL-safe durability/perf pragmas (per-connection; WAL itself is set in schema).
+        for pragma in (
+            "PRAGMA synchronous=NORMAL;",
+            "PRAGMA temp_store=MEMORY;",
+            "PRAGMA cache_size=-16000;",
+            "PRAGMA mmap_size=67108864;",
+        ):
+            self._conn.execute(pragma)
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -746,9 +757,7 @@ class WorkspaceStore:
             self._conn.commit()
         return expires_epoch
 
-    def consume_password_reset_token(
-        self, token_hash: str, new_password: str
-    ) -> UserRecord | None:
+    def consume_password_reset_token(self, token_hash: str, new_password: str) -> UserRecord | None:
         # Validate password policy first so weak password attempts don't burn the reset link
         pw_hash, pw_salt = hash_password(new_password)
         now_s = time.time()
@@ -940,42 +949,32 @@ class WorkspaceStore:
             raise RuntimeError(f"Project '{project_id}' missing immediately after insert.")
         return proj
 
-    def _hydrate_project(self, row: sqlite3.Row) -> ProjectSummary:
-        pid = str(row["project_id"])
-        tid = str(row["tenant_id"])
-        rev_meta = self._conn.execute(
-            """
-            SELECT COUNT(*) AS cnt,
-                   (SELECT supply_tier FROM revisions
-                    WHERE project_id = ? AND tenant_id = ?
-                    ORDER BY revision_number DESC LIMIT 1) AS latest_tier,
-                   (SELECT boq_grand_total_eur FROM revisions
-                    WHERE project_id = ? AND tenant_id = ?
-                    ORDER BY revision_number DESC LIMIT 1) AS latest_boq
-            FROM revisions
-            WHERE project_id = ? AND tenant_id = ?
-            """,
-            (pid, tid, pid, tid, pid, tid),
-        ).fetchone()
-        cnt = int(rev_meta["cnt"]) if rev_meta is not None else 0
-        latest_tier = (
-            str(rev_meta["latest_tier"])
-            if (rev_meta is not None and rev_meta["latest_tier"] is not None)
-            else None
-        )
-        latest_boq = (
-            float(rev_meta["latest_boq"])
-            if (rev_meta is not None and rev_meta["latest_boq"] is not None)
-            else None
-        )
+    #: One statement per project listing (no N+1): latest revision tier/BOQ + count inline.
+    _PROJECT_SELECT = """
+        SELECT p.*,
+               (SELECT COUNT(*) FROM revisions r
+                WHERE r.project_id = p.project_id AND r.tenant_id = p.tenant_id) AS rev_cnt,
+               (SELECT supply_tier FROM revisions r
+                WHERE r.project_id = p.project_id AND r.tenant_id = p.tenant_id
+                ORDER BY revision_number DESC LIMIT 1) AS latest_tier,
+               (SELECT boq_grand_total_eur FROM revisions r
+                WHERE r.project_id = p.project_id AND r.tenant_id = p.tenant_id
+                ORDER BY revision_number DESC LIMIT 1) AS latest_boq
+        FROM projects p
+    """
+
+    @staticmethod
+    def _hydrate_project(row: sqlite3.Row) -> ProjectSummary:
+        latest_tier = row["latest_tier"]
+        latest_boq = row["latest_boq"]
         return ProjectSummary(
-            project_id=pid,
-            tenant_id=tid,
+            project_id=str(row["project_id"]),
+            tenant_id=str(row["tenant_id"]),
             name=str(row["name"]),
             description=str(row["description"]),
-            revision_count=cnt,
-            latest_supply_tier=latest_tier,
-            latest_boq_eur=latest_boq,
+            revision_count=int(row["rev_cnt"] or 0),
+            latest_supply_tier=str(latest_tier) if latest_tier is not None else None,
+            latest_boq_eur=float(latest_boq) if latest_boq is not None else None,
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )
@@ -983,7 +982,7 @@ class WorkspaceStore:
     def get_project(self, tenant_id: str, project_id: str) -> ProjectSummary | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM projects WHERE project_id = ? AND tenant_id = ?",
+                self._PROJECT_SELECT + " WHERE p.project_id = ? AND p.tenant_id = ?",
                 (project_id, tenant_id),
             ).fetchone()
             return self._hydrate_project(row) if row is not None else None
@@ -991,10 +990,10 @@ class WorkspaceStore:
     def list_projects(self, tenant_id: str) -> list[ProjectSummary]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM projects WHERE tenant_id = ? ORDER BY updated_at DESC",
+                self._PROJECT_SELECT + " WHERE p.tenant_id = ? ORDER BY p.updated_at DESC",
                 (tenant_id,),
             ).fetchall()
-            return [self._hydrate_project(r) for r in rows]
+        return [self._hydrate_project(r) for r in rows]
 
     # ------------------------------------------------------------------
     # Revisions (Strictly Tenant-Scoped)
@@ -1008,6 +1007,11 @@ class WorkspaceStore:
         overrides: DesignOverrides | None = None,
         notes: str = "",
     ) -> RevisionRecord:
+        # Serialize multi-MB JSON outside the connection lock (P2-R8).
+        d = result.design
+        boq_total = d.boq.grand_total_eur if d.boq is not None else 0.0
+        ov_json = overrides.model_dump_json() if overrides is not None else None
+        result_json = result.model_dump_json()
         with self._lock:
             proj = self._conn.execute(
                 "SELECT project_id FROM projects WHERE project_id = ? AND tenant_id = ?",
@@ -1025,10 +1029,6 @@ class WorkspaceStore:
             rev_id = f"rev_{uuid.uuid4().hex[:12]}"
             now = _utc_now()
 
-            d = result.design
-            boq_total = d.boq.grand_total_eur if d.boq is not None else 0.0
-            ov_json = overrides.model_dump_json() if overrides is not None else None
-
             self._conn.execute(
                 """
                 INSERT INTO revisions (
@@ -1045,7 +1045,7 @@ class WorkspaceStore:
                     notes,
                     d.provenance.input_sha256,
                     ov_json,
-                    result.model_dump_json(),
+                    result_json,
                     d.eac_compliance.recommended_supply_tier,
                     d.eac_compliance.total_diversified_kva,
                     boq_total,
@@ -1059,12 +1059,25 @@ class WorkspaceStore:
             )
             self._conn.commit()
 
-        rec = self.get_revision(tenant_id, project_id, rev_num)
-        if rec is None:
-            raise RuntimeError(
-                f"Revision {rev_num} for project '{project_id}' missing after insert."
-            )
-        return rec
+        # No full re-read/re-validate of the just-written multi-MB snapshot (P2-R8).
+        summary = RevisionSummary(
+            revision_id=rev_id,
+            project_id=project_id,
+            tenant_id=tenant_id,
+            revision_number=rev_num,
+            notes=notes,
+            input_sha256=d.provenance.input_sha256,
+            supply_tier=d.eac_compliance.recommended_supply_tier,
+            diversified_kva=d.eac_compliance.total_diversified_kva,
+            boq_grand_total_eur=boq_total,
+            has_blockers=bool(d.has_blockers),
+            created_at=now,
+        )
+        return RevisionRecord(
+            summary=summary,
+            overrides=overrides.model_copy(deep=True) if overrides is not None else None,
+            result=result,
+        )
 
     def _row_to_rev_summary(self, row: sqlite3.Row) -> RevisionSummary:
         return RevisionSummary(
@@ -1134,6 +1147,23 @@ class WorkspaceStore:
             if row is None:
                 return None
             return self.get_revision(tenant_id, project_id, int(row["revision_number"]))
+
+    def get_latest_revision_overrides(
+        self, tenant_id: str, project_id: str
+    ) -> DesignOverrides | None:
+        """Latest revision's overrides only (no multi-MB ``result_json`` decode)."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT overrides_json FROM revisions
+                WHERE project_id = ? AND tenant_id = ?
+                ORDER BY revision_number DESC LIMIT 1
+                """,
+                (project_id, tenant_id),
+            ).fetchone()
+        if row is None or not row["overrides_json"]:
+            return None
+        return DesignOverrides.model_validate_json(str(row["overrides_json"]))
 
     # ------------------------------------------------------------------
     # Usage Metering (Strictly Tenant-Scoped)

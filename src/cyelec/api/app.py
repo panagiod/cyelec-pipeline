@@ -15,6 +15,7 @@ from cyelec.api.routes import (
     build_billing_router,
     build_knowledge_router,
     build_pdf_tools_router,
+    build_preview_router,
     build_solve_router,
     build_ui_assets_router,
     build_uploads_router,
@@ -149,13 +150,14 @@ def create_app(
         upload_store=active_upload_store,
     )
     # Registered BEFORE security middleware (Starlette LIFO -> security=OUTER, gzip=INNER)
-    # so BaseHTTPMiddleware's _StreamingResponse never bypasses minimum_size=1024 or strips
-    # Content-Length, while security headers stay present on all 2xx/4xx/5xx responses.
+    # so the pure-ASGI security layer wraps gzip output without bypassing minimum_size=1024 or
+    # stripping Content-Length, while security headers stay on all 2xx/4xx/5xx responses.
     api.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4)
     register_security_middleware(api, ctx)
     api.include_router(build_ui_assets_router(ctx))
     api.include_router(build_uploads_router(ctx))
     api.include_router(build_solve_router(ctx))
+    api.include_router(build_preview_router(ctx))
     api.include_router(build_knowledge_router(ctx))
     api.include_router(build_pdf_tools_router(ctx))
     api.include_router(build_workspace_router(ctx))

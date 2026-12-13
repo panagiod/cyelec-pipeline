@@ -5,9 +5,23 @@ from __future__ import annotations
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from cyelec.api.context import AppContext
+from cyelec.api.preview_sheets import PreviewOptions
+from cyelec.api.routes.preview import preview_options
 from cyelec.api.schemas import (
     ApiKeyIssuedResponse,
     CreateProjectRequest,
@@ -20,11 +34,12 @@ from cyelec.api.schemas import (
 from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
 from cyelec.api.workers import (
     SUPPORTED_CAD_SUFFIXES,
-    export_result_bundle_sync,
+    _cleanup_dir,
+    export_result_bundle_file_sync,
     json_model_response,
     parse_layer_mapping_json,
     parse_overrides_json,
-    render_preview_envelope_async,
+    render_preview_for_options_async,
     run_cad_sync,
     sanitize_untrusted_building,
     serialize_model_json_bytes,
@@ -176,9 +191,9 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         t0 = time.perf_counter()
         eff_overrides = payload.overrides
         if payload.carry_forward_overrides:
-            prev = ctx.store.get_latest_revision(tid, safe_pid)
-            if prev is not None:
-                eff_overrides = carry_forward_overrides(prev.overrides, eff_overrides)
+            eff_overrides = carry_forward_overrides(
+                ctx.store.get_latest_revision_overrides(tid, safe_pid), eff_overrides
+            )
         eff_overrides = ctx.merge_tenant_defaults(tid, eff_overrides)
 
         p2 = run_phase2_pipeline(building, overrides=eff_overrides)
@@ -238,9 +253,9 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         layer_mapping = parse_layer_mapping_json(layer_mapping_json)
 
         if carry_forward:
-            prev = ctx.store.get_latest_revision(tid, safe_pid)
-            if prev is not None:
-                overrides = carry_forward_overrides(prev.overrides, overrides)
+            overrides = carry_forward_overrides(
+                ctx.store.get_latest_revision_overrides(tid, safe_pid), overrides
+            )
         overrides = ctx.merge_tenant_defaults(tid, overrides)
 
         p2 = await run_cad_sync(
@@ -294,15 +309,18 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         request: Request,
         project_id: str,
         revision_number: int,
+        opts: Annotated[PreviewOptions, Depends(preview_options)],
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> Response:
-        """Render full E-100..E-301 SVG preview envelope for a saved cloud revision."""
+        """Render full or active-sheet E-100..E-301 SVG preview envelope for a saved revision."""
         tid = ctx.effective_tenant(request, x_tenant_id)
         safe_pid = validate_safe_id(project_id, "project_id")
         rec = ctx.store.get_revision(tid, safe_pid, revision_number)
         if rec is None:
             raise HTTPException(status_code=404, detail="Revision not found.")
-        env = await render_preview_envelope_async(tid, rec.result)
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        env = await render_preview_for_options_async(tid, rec.result, opts, ctx.sheet_cache)
         return json_model_response(env)
 
     @router.get("/v1/projects/{project_id}/revisions/{revision_number}/bundle")
@@ -318,17 +336,18 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         rec = ctx.store.get_revision(tid, safe_pid, revision_number)
         if rec is None:
             raise HTTPException(status_code=404, detail="Revision not found.")
-        zip_bytes = await run_cad_sync(export_result_bundle_sync, rec.result)
-        return Response(
-            content=zip_bytes,
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        zip_path, tmp_dir = await run_cad_sync(export_result_bundle_file_sync, rec.result)
+        return FileResponse(
+            path=zip_path,
             media_type="application/zip",
+            filename=f"eac_pack_{safe_pid}_v{revision_number}.zip",
             headers={
-                "Content-Disposition": (
-                    f'attachment; filename="eac_pack_{safe_pid}_v{revision_number}.zip"'
-                ),
                 "X-Tenant-ID": tid,
                 "X-Input-SHA256": rec.result.design.provenance.input_sha256,
             },
+            background=BackgroundTask(_cleanup_dir, tmp_dir),
         )
 
     @router.get(

@@ -27,7 +27,7 @@ RUN apt-get update \
     && echo "${LIBREDWG_SHA256}  /tmp/dwg/libredwg.tar.xz" | sha256sum -c - \
     && tar -xf /tmp/dwg/libredwg.tar.xz -C /tmp/dwg \
     && cd "/tmp/dwg/libredwg-${LIBREDWG_VER}" \
-    && CFLAGS="-O1" ./configure --disable-bindings --disable-shared --enable-static --disable-write \
+    && CFLAGS="-O2" ./configure --disable-bindings --disable-shared --enable-static --disable-write \
     && make -j"$(nproc)" -C src \
     && make -j"$(nproc)" -C programs dwg2dxf \
     && strip programs/dwg2dxf \
@@ -37,8 +37,7 @@ RUN apt-get update \
 # Stage 3: Slim non-root EU Cloud Run runtime (DejaVu fonts + WeasyPrint + Tesseract EN+EL + IFC + dwg2dxf)
 FROM python:3.12-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
+ENV PYTHONUNBUFFERED=1 \
     QT_QPA_PLATFORM=offscreen \
     CYELEC_STANDARDS_DIR=/app/standards \
     PORT=8080
@@ -75,7 +74,12 @@ COPY --from=frontend-builder /build/src/cyelec/api/static/spa ./src/cyelec/api/s
 # Install FastAPI + GCP Firestore/GCS + LGPLv3 IFC BIM + BSD WeasyPrint PDF (zero AGPLv3)
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir ".[api,gcp,bim,render]" \
+    && python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
     && chown -R cyelec:cyelec /app
+
+# Cold-start: bytecode is precompiled above (root-owned, read-only for the runtime user), so
+# disable further .pyc writes only AFTER pip install + compileall.
+ENV PYTHONDONTWRITEBYTECODE=1
 
 USER cyelec
 

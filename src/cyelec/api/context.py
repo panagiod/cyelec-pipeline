@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import anyio
 from fastapi import Request
 
+from cyelec.api.preview_sheets import SheetCache
 from cyelec.api.staged_uploads import (
     StagedUploadStoreProtocol,
     build_staged_upload_store_from_env,
@@ -35,6 +36,8 @@ class AppContext:
     rate_buckets: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
     # Bounded 60s TTL cache mapping SHA-256(api_key) -> (tenant_id, expires_monotonic)
     auth_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
+    # Bounded tenant-scoped disk cache backing ``?sheets=active`` lazy sheet fetches (P2-R1).
+    sheet_cache: SheetCache = field(default_factory=SheetCache)
 
     def effective_tenant(self, request: Request, header_tenant: str) -> str:
         """Resolve authenticated tenant ID or validate fallback X-Tenant-ID header."""

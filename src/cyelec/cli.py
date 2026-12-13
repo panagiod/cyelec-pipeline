@@ -697,6 +697,14 @@ def serve(
         int | None,
         typer.Option("--port", help="Bind port (defaults to $PORT env var or 8000)."),
     ] = None,
+    workers: Annotated[
+        int | None,
+        typer.Option(
+            "--workers",
+            min=1,
+            help="Uvicorn worker count (defaults to $CYELEC_WORKERS env var or 1).",
+        ),
+    ] = None,
 ) -> None:
     """Start the stateless Multi-Tenant EU B2B SaaS FastAPI service."""
     import os
@@ -709,7 +717,11 @@ def serve(
         ) from exc
 
     resolved_port = port if port is not None else int(os.environ.get("PORT", "8000"))
-    uvicorn.run("cyelec.api.app:app", host=host, port=resolved_port)
+    raw_workers = os.environ.get("CYELEC_WORKERS", "").strip()
+    resolved_workers = workers if workers is not None else (int(raw_workers) if raw_workers else 1)
+    if resolved_workers < 1:
+        raise typer.BadParameter("--workers / CYELEC_WORKERS must be >= 1.")
+    uvicorn.run("cyelec.api.app:app", host=host, port=resolved_port, workers=resolved_workers)
 
 
 @app.command("budget-gate")

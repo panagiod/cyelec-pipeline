@@ -7,11 +7,12 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Awaitable, Callable
 
 import anyio
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from cyelec.api.context import AppContext
 from cyelec.api.workers import SAFE_ID_RE, env_flag, security_headers
@@ -279,14 +280,24 @@ async def _check_solve_quota(
     return True, cand_tid, quota_hdrs, None
 
 
-def register_security_middleware(api: FastAPI, ctx: AppContext) -> None:
-    """Attach security, RBAC, rate-limit, monthly quota, and timing headers middleware."""
+class SecurityObservabilityMiddleware:
+    """Pure ASGI security/RBAC/rate-limit/quota/timing middleware (P2-R9).
 
-    @api.middleware("http")
-    async def security_and_observability_middleware(
-        request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
-    ) -> Response:
+    Unlike ``BaseHTTPMiddleware`` it never buffers or re-wraps the response body: headers are
+    injected into the ``http.response.start`` message, so streaming/``FileResponse`` bodies
+    pass straight through while 200/304/4xx/429/500 responses all keep the security headers.
+    """
+
+    def __init__(self, app: ASGIApp, ctx: AppContext) -> None:
+        self.app = app
+        self.ctx = ctx
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        ctx = self.ctx
+        request = Request(scope, receive)
         raw_req_id = request.headers.get("X-Request-ID", "").strip()
         req_id = (
             raw_req_id
@@ -304,25 +315,51 @@ def register_security_middleware(api: FastAPI, ctx: AppContext) -> None:
         path = request.url.path
 
         principal, auth_tenant, supplied_key = await _resolve_principal(ctx, request)
-        denied = _check_access_control(
+        early = _check_access_control(
             request, path, principal, supplied_key, req_id, is_https=is_https
-        )
-        if denied is not None:
-            return denied
-
-        limited = _check_rate_limit(ctx, request, path, auth_tenant, req_id, is_https=is_https)
-        if limited is not None:
-            return limited
+        ) or _check_rate_limit(ctx, request, path, auth_tenant, req_id, is_https=is_https)
+        if early is not None:
+            await early(scope, receive, send)
+            return
 
         is_solve_route, quota_tid, quota_hdrs, quota_err = await _check_solve_quota(
             ctx, request, path, auth_tenant, req_id, is_https=is_https
         )
         if quota_err is not None:
-            return quota_err
+            await quota_err(scope, receive, send)
+            return
+
+        started = False
+
+        async def send_with_headers(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+                status = int(message["status"])
+                if is_solve_route and quota_tid is not None and 200 <= status < 300:
+                    new_used = await anyio.to_thread.run_sync(
+                        ctx.store.increment_monthly_solve_count, quota_tid
+                    )
+                    limit_val = int(quota_hdrs.get("X-Quota-Limit", "500"))
+                    quota_hdrs["X-Quota-Used"] = str(new_used)
+                    quota_hdrs["X-Quota-Remaining"] = str(max(0, limit_val - new_used))
+                headers = MutableHeaders(scope=message)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                sec_hdrs = security_headers(
+                    req_id,
+                    is_html="text/html" in headers.get("content-type", "").lower(),
+                    is_https=is_https,
+                    extra={"X-Process-Time-Ms": f"{elapsed_ms:.1f}", **quota_hdrs},
+                )
+                for hk, hv in sec_hdrs.items():
+                    headers[hk] = hv
+            await send(message)
 
         try:
-            response = await call_next(request)
+            await self.app(scope, receive, send_with_headers)
         except Exception as exc:
+            if started:
+                raise
             _logger.exception(
                 "Unhandled exception on %s %s [req_id=%s]: %s",
                 request.method,
@@ -330,7 +367,7 @@ def register_security_middleware(api: FastAPI, ctx: AppContext) -> None:
                 req_id,
                 exc,
             )
-            return _error_response(
+            err = _error_response(
                 500,
                 (
                     f"Server error ({type(exc).__name__}) while processing "
@@ -340,23 +377,9 @@ def register_security_middleware(api: FastAPI, ctx: AppContext) -> None:
                 req_id,
                 is_https=is_https,
             )
+            await err(scope, receive, send)
 
-        if is_solve_route and quota_tid is not None and 200 <= response.status_code < 300:
-            new_used = await anyio.to_thread.run_sync(
-                ctx.store.increment_monthly_solve_count, quota_tid
-            )
-            limit_val = int(quota_hdrs.get("X-Quota-Limit", "500"))
-            quota_hdrs["X-Quota-Used"] = str(new_used)
-            quota_hdrs["X-Quota-Remaining"] = str(max(0, limit_val - new_used))
 
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        is_html = "text/html" in response.headers.get("content-type", "").lower()
-        sec_hdrs = security_headers(
-            req_id,
-            is_html=is_html,
-            is_https=is_https,
-            extra={"X-Process-Time-Ms": f"{elapsed_ms:.1f}", **quota_hdrs},
-        )
-        for hk, hv in sec_hdrs.items():
-            response.headers[hk] = hv
-        return response
+def register_security_middleware(api: FastAPI, ctx: AppContext) -> None:
+    """Attach the pure-ASGI security, RBAC, rate-limit, quota, and timing middleware."""
+    api.add_middleware(SecurityObservabilityMiddleware, ctx=ctx)

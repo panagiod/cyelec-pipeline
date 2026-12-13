@@ -14,6 +14,7 @@ Designed for 100% GCP EU (europe-west1) scale-to-zero Cloud Run deployments:
 
 from __future__ import annotations
 
+import functools
 import gzip
 import hashlib
 import os
@@ -63,44 +64,74 @@ class BlobStoreProtocol(Protocol):
     def delete_prefix(self, prefix: str) -> int: ...
 
 
+def _tenant_cache_ttl_s() -> float:
+    raw = os.environ.get("CYELEC_TENANT_CACHE_TTL_S", "30").strip()
+    try:
+        return max(0.0, min(300.0, float(raw)))
+    except ValueError:
+        return 30.0
+
+
+@functools.cache
+def _shared_storage_client(project_id: str | None) -> Any:
+    """Process-wide lazy ``storage.Client`` (ADC credentials resolved once, P2-R7)."""
+    from google.cloud import storage
+
+    return storage.Client(project=project_id) if project_id else storage.Client()
+
+
+def _not_found_errors() -> tuple[type[BaseException], ...]:
+    try:
+        from google.api_core.exceptions import NotFound
+    except ImportError:
+        return (KeyError,)
+    return (NotFound, KeyError)
+
+
 class GcsBlobStore:
     """Google Cloud Storage implementation of BlobStoreProtocol (Apache-2.0 SDK)."""
 
     def __init__(self, bucket_name: str, *, project_id: str | None = None) -> None:
         try:
-            from google.cloud import storage
+            self._client = _shared_storage_client(project_id)
         except ImportError as exc:
             raise ImportError(
                 "GCS blob store requires optional 'gcp' extra: pip install 'cyelec-pipeline[gcp]'"
             ) from exc
-        self._client = storage.Client(project=project_id) if project_id else storage.Client()
         self._bucket = self._client.bucket(bucket_name)
+        self._missing = _not_found_errors()
 
     def put_gzip_json(self, path: str, json_text: str) -> None:
         blob = self._bucket.blob(path)
-        payload = gzip.compress(json_text.encode("utf-8"), compresslevel=6)
+        # compresslevel=2: ~3x faster than 6 on multi-MB JSON for a few % larger objects.
+        payload = gzip.compress(json_text.encode("utf-8"), compresslevel=2)
         blob.content_encoding = "gzip"
         blob.upload_from_string(payload, content_type="application/json")
 
     def get_gzip_json(self, path: str) -> str | None:
         blob = self._bucket.blob(path)
-        if not blob.exists():
+        try:
+            raw: bytes = blob.download_as_bytes()  # single RPC (no exists() pre-check)
+        except self._missing:
             return None
-        raw: bytes = blob.download_as_bytes()
         # GCS may transparently decompress gzip if content_encoding=gzip; handle both safely
         if raw[:2] == b"\x1f\x8b":
             return gzip.decompress(raw).decode("utf-8")
         return raw.decode("utf-8")
 
     def delete_blob(self, path: str) -> None:
-        blob = self._bucket.blob(path)
-        if blob.exists():
-            blob.delete()
+        try:
+            self._bucket.blob(path).delete()
+        except self._missing:
+            return
 
     def delete_prefix(self, prefix: str) -> int:
         deleted = 0
         for blob in self._client.list_blobs(self._bucket, prefix=prefix):
-            blob.delete()
+            try:
+                blob.delete()
+            except self._missing:
+                continue
             deleted += 1
         return deleted
 
@@ -146,6 +177,12 @@ class FirestoreWorkspaceStore:
             self._blobs = GcsBlobStore(gcs_bucket, project_id=project_id)
 
         self.database = database
+        # P2-R7: short-TTL TenantProfile cache (invalidated on every tenant mutation/delete).
+        self._tenant_cache: dict[str, tuple[float, TenantProfile]] = {}
+        self._tenant_cache_ttl_s = _tenant_cache_ttl_s()
+
+    def _invalidate_tenant(self, tenant_id: str) -> None:
+        self._tenant_cache.pop(tenant_id, None)
 
     def close(self) -> None:
         close_fn = getattr(self._db, "close", None)
@@ -278,6 +315,18 @@ class FirestoreWorkspaceStore:
     # Tenant Profile, Branding, Custom BOQ Rates & O(1) Prefix API Keys
     # ------------------------------------------------------------------
     def get_or_create_tenant(self, tenant_id: str) -> TenantProfile:
+        now_mono = time.monotonic()
+        hit = self._tenant_cache.get(tenant_id)
+        if hit is not None and hit[0] > now_mono:
+            return hit[1].model_copy(deep=True)
+        profile = self._load_or_create_tenant(tenant_id)
+        if self._tenant_cache_ttl_s > 0:
+            if len(self._tenant_cache) >= 1024:
+                self._tenant_cache.clear()
+            self._tenant_cache[tenant_id] = (now_mono + self._tenant_cache_ttl_s, profile)
+        return profile.model_copy(deep=True)
+
+    def _load_or_create_tenant(self, tenant_id: str) -> TenantProfile:
         ref = self._tenant_ref(tenant_id)
         snap = ref.get()
         if snap.exists:
@@ -312,6 +361,7 @@ class FirestoreWorkspaceStore:
         branding: TenantBranding | None = None,
         boq_rate_overrides: BoqRateOverrides | None = None,
     ) -> TenantProfile:
+        self._invalidate_tenant(tenant_id)
         current = self.get_or_create_tenant(tenant_id)
         new_name = display_name if display_name is not None else current.display_name
         new_lang = report_language if report_language is not None else current.report_language
@@ -330,10 +380,12 @@ class FirestoreWorkspaceStore:
             },
             merge=True,
         )
+        self._invalidate_tenant(tenant_id)
         return self.get_or_create_tenant(tenant_id)
 
     def issue_tenant_api_key(self, tenant_id: str) -> str:
         """Issue or rotate a prefix-indexed per-tenant API key (salted PBKDF2 stored)."""
+        self._invalidate_tenant(tenant_id)
         self.get_or_create_tenant(tenant_id)
         raw_key = generate_api_key()
         prefix = extract_key_prefix(raw_key)
@@ -348,6 +400,7 @@ class FirestoreWorkspaceStore:
             },
             merge=True,
         )
+        self._invalidate_tenant(tenant_id)
         return raw_key
 
     def resolve_tenant_by_api_key(self, api_key: str) -> str | None:
@@ -577,6 +630,21 @@ class FirestoreWorkspaceStore:
             return None
         return self.get_revision(tenant_id, project_id, revs[-1].revision_number)
 
+    def get_latest_revision_overrides(
+        self, tenant_id: str, project_id: str
+    ) -> DesignOverrides | None:
+        """Latest revision's overrides from Firestore metadata only (no GCS snapshot fetch)."""
+        latest: dict[str, Any] | None = None
+        for snap in self._revisions_col(tenant_id, project_id).stream():
+            data = snap.to_dict() or {}
+            if latest is None or int(data.get("revision_number", 0)) > int(
+                latest.get("revision_number", 0)
+            ):
+                latest = data
+        if latest is None or not latest.get("overrides_json"):
+            return None
+        return DesignOverrides.model_validate_json(str(latest["overrides_json"]))
+
     # ------------------------------------------------------------------
     # Usage Metering (Strictly Tenant-Scoped, O(1) Atomic Rollup Counter)
     # ------------------------------------------------------------------
@@ -692,6 +760,7 @@ class FirestoreWorkspaceStore:
         monthly_quota_override: int | None = None,
         clear_quota_override: bool = False,
     ) -> TenantProfile:
+        self._invalidate_tenant(tenant_id)
         current = self.get_or_create_tenant(tenant_id)
         now = _utc_now()
         updates: dict[str, Any] = {
@@ -721,6 +790,7 @@ class FirestoreWorkspaceStore:
             "updated_at": now,
         }
         self._tenant_ref(tenant_id).set(updates, merge=True)
+        self._invalidate_tenant(tenant_id)
         return self.get_or_create_tenant(tenant_id)
 
     def find_tenant_by_stripe_customer(self, stripe_customer_id: str) -> str | None:
@@ -891,9 +961,7 @@ class FirestoreWorkspaceStore:
         )
         return expires_epoch
 
-    def consume_password_reset_token(
-        self, token_hash: str, new_password: str
-    ) -> UserRecord | None:
+    def consume_password_reset_token(self, token_hash: str, new_password: str) -> UserRecord | None:
         pw_hash, pw_salt = hash_password(new_password)
         ref = self._db.collection("password_reset_tokens").document(token_hash)
         snap = ref.get()
@@ -1011,6 +1079,7 @@ class FirestoreWorkspaceStore:
 
     def delete_tenant_cascade(self, tenant_id: str) -> bool:
         """GDPR Article 17 right to erasure: batch-delete Firestore docs + GCS blobs for tenant."""
+        self._invalidate_tenant(tenant_id)
         t_ref = self._tenant_ref(tenant_id)
         existed = bool(t_ref.get().exists)
 
