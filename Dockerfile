@@ -22,8 +22,10 @@ RUN apt-get update \
         xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /tmp/dwg \
-    && curl -fsSL "https://github.com/LibreDWG/libredwg/releases/download/${LIBREDWG_VER}/libredwg-${LIBREDWG_VER}.tar.xz" \
-        -o /tmp/dwg/libredwg.tar.xz \
+    && (curl -fsSL "https://github.com/LibreDWG/libredwg/releases/download/${LIBREDWG_VER}/libredwg-${LIBREDWG_VER}.tar.xz" \
+            -o /tmp/dwg/libredwg.tar.xz \
+        || curl -fsSL "https://ftp.gnu.org/gnu/libredwg/libredwg-${LIBREDWG_VER}.tar.xz" \
+            -o /tmp/dwg/libredwg.tar.xz) \
     && echo "${LIBREDWG_SHA256}  /tmp/dwg/libredwg.tar.xz" | sha256sum -c - \
     && tar -xf /tmp/dwg/libredwg.tar.xz -C /tmp/dwg \
     && cd "/tmp/dwg/libredwg-${LIBREDWG_VER}" \
