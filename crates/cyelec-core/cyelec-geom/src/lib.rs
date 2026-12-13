@@ -856,9 +856,15 @@ pub fn extract_axis_rectangles(
         horz_by_x0_vals = horz_by_x0_idx.iter().map(|&i| horz[i].1).collect();
     }
 
+    let ulp_pad = |center: f64| -> f64 {
+        let base = center.abs().max(tol_mm).max(1.0);
+        tol_mm + (base.next_up() - base) * 4.0
+    };
+
     let has_vert_near = |target_x: f64, lo_y: f64, hi_y: f64| -> bool {
-        let lo_bound = target_x - tol_mm;
-        let hi_bound = target_x + tol_mm;
+        let pad = ulp_pad(target_x);
+        let lo_bound = target_x - pad;
+        let hi_bound = target_x + pad;
         let lo_idx = vert_xs.partition_point(|&v| v < lo_bound);
         let hi_idx = vert_xs.partition_point(|&v| v <= hi_bound);
         for &(vx, vy0, vy1) in &vert_sorted[lo_idx..hi_idx] {
@@ -884,8 +890,9 @@ pub fn extract_axis_rectangles(
                 }
             }
         } else {
-            let lo_idx = horz_by_x0_vals.partition_point(|&v| v < xa0 - tol_mm);
-            let hi_idx = horz_by_x0_vals.partition_point(|&v| v <= xa0 + tol_mm);
+            let pad = ulp_pad(xa0);
+            let lo_idx = horz_by_x0_vals.partition_point(|&v| v < xa0 - pad);
+            let hi_idx = horz_by_x0_vals.partition_point(|&v| v <= xa0 + pad);
             for &j in &horz_by_x0_idx[lo_idx..hi_idx] {
                 if j > i {
                     candidates.push(j);

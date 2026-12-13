@@ -256,7 +256,6 @@ class _PointHashGrid2D[T]:
         if self._rust is not None:
             tag = _DT_TO_TAG[payload] if isinstance(payload, DeviceType) else 0
             self._rust.insert(x, y, tag)
-            return
         item = (x, y, payload)
         self._all.append(item)
         if math.isfinite(x) and math.isfinite(y):

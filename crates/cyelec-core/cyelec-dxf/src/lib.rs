@@ -36,6 +36,7 @@ const TRACKED_STREAM_ENTITIES: &[&str] = &[
     "CIRCLE",
     "TEXT",
     "MTEXT",
+    "SPLINE",
     "INSERT",
 ];
 
@@ -220,6 +221,28 @@ fn advance_cp1253_state(
     (false, run_len, run_core, run_valid)
 }
 
+/// Match `(?:\r?\n)ENTITIES(?:\r?\n)` with exact newline boundary requirements.
+fn has_entities_marker(buf: &[u8]) -> bool {
+    const NEEDLE: &[u8] = b"ENTITIES";
+    let mut pos = 0usize;
+    while pos + NEEDLE.len() <= buf.len() {
+        if let Some(rel) = buf[pos..].windows(NEEDLE.len()).position(|w| w == NEEDLE) {
+            let start = pos + rel;
+            let end = start + NEEDLE.len();
+            let has_lead = start > 0 && buf[start - 1] == b'\n';
+            let has_trail = (end < buf.len() && buf[end] == b'\n')
+                || (end + 1 < buf.len() && buf[end] == b'\r' && buf[end + 1] == b'\n');
+            if has_lead && has_trail {
+                return true;
+            }
+            pos = start + 1;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 /// Count occurrences of `(?:\r?\n)ACAD_PROXY_ENTITY(?:\r?\n)` with boundary carry.
 fn count_proxy_entities(buf: &[u8]) -> (usize, usize) {
     const NEEDLE: &[u8] = b"ACAD_PROXY_ENTITY";
@@ -400,11 +423,11 @@ pub fn preflight_scan_dxf(path: &Path, compute_sha256: bool) -> Result<DxfPrefli
             let mut combined = Vec::with_capacity(ent_tail.len() + chunk.len());
             combined.extend_from_slice(&ent_tail);
             combined.extend_from_slice(chunk);
-            if contains_bytes(&combined, b"ENTITIES") {
+            if has_entities_marker(&combined) {
                 has_entities = true;
                 ent_tail.clear();
             } else {
-                let keep = combined.len().min(10);
+                let keep = combined.len().min(12);
                 ent_tail.clear();
                 ent_tail.extend_from_slice(&combined[combined.len() - keep..]);
             }
@@ -500,7 +523,7 @@ pub fn preflight_scan_dxf(path: &Path, compute_sha256: bool) -> Result<DxfPrefli
         is_valid_utf8,
         can_decode_legacy_codepage: can_decode_cp,
         has_cp1253_greek_run: has_cp1253,
-        has_entities_section: has_entities,
+        has_entities_section: is_binary || has_entities,
         raw_proxy_count: if proxy_overflow { 0 } else { proxy_count },
     })
 }
@@ -615,6 +638,7 @@ pub fn sanitize_dxf_file(src_path: &Path, dst_path: &Path) -> Result<bool, Strin
     };
 
     let mut raw_line = Vec::with_capacity(256);
+    let mut clean_buf = Vec::with_capacity(256);
     let mut first_line = true;
     loop {
         raw_line.clear();
@@ -631,6 +655,20 @@ pub fn sanitize_dxf_file(src_path: &Path, dst_path: &Path) -> Result<bool, Strin
                 slice = &slice[3..];
                 reencoded = true;
             }
+        }
+        if slice
+            .iter()
+            .any(|&b| b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r')
+        {
+            clean_buf.clear();
+            clean_buf.extend(
+                slice
+                    .iter()
+                    .copied()
+                    .filter(|&b| !(b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r')),
+            );
+            reencoded = true;
+            slice = clean_buf.as_slice();
         }
         if slice.ends_with(b"\n") {
             slice = &slice[..slice.len() - 1];
@@ -709,6 +747,7 @@ pub fn stream_extract_entities(
 
     // Pull decoded lines sequentially
     let mut raw_buf = Vec::with_capacity(256);
+    let mut clean_buf = Vec::with_capacity(256);
     let mut pending_sub: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     let mut first_line = true;
 
@@ -730,6 +769,19 @@ pub fn stream_extract_entities(
                 if slice.starts_with(UTF8_BOM) {
                     slice = &slice[3..];
                 }
+            }
+            if slice
+                .iter()
+                .any(|&b| b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r')
+            {
+                clean_buf.clear();
+                clean_buf.extend(
+                    slice
+                        .iter()
+                        .copied()
+                        .filter(|&b| !(b < 0x20 && b != b'\t' && b != b'\n' && b != b'\r')),
+                );
+                slice = clean_buf.as_slice();
             }
             if slice.ends_with(b"\n") {
                 slice = &slice[..slice.len() - 1];

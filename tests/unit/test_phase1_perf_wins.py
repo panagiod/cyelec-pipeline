@@ -1606,6 +1606,8 @@ async def _raw_asgi_request(
     body: bytes = b"",
 ) -> tuple[int, dict[str, str], bytes]:
     """Invoke an ASGI app directly and return ``(status, lower_headers, raw_wire_body)``."""
+    import anyio
+
     scope: dict[str, Any] = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -1620,12 +1622,14 @@ async def _raw_asgi_request(
         "server": ("testserver", 80),
     }
     sent_body = False
+    done_event = anyio.Event()
 
     async def receive() -> dict[str, Any]:
         nonlocal sent_body
         if not sent_body:
             sent_body = True
             return {"type": "http.request", "body": body, "more_body": False}
+        await done_event.wait()
         return {"type": "http.disconnect"}
 
     status = 0
@@ -1641,6 +1645,8 @@ async def _raw_asgi_request(
                 resp_headers[k.decode("latin-1").lower()] = v.decode("latin-1")
         elif msg_type == "http.response.body":
             chunks.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                done_event.set()
 
     await asgi_app(scope, receive, send)
     return status, resp_headers, b"".join(chunks)
@@ -1823,11 +1829,12 @@ def test_p1_r1_security_headers_preserved_across_statuses_and_zip_excluded(
     https_gz = {"Accept-Encoding": "gzip", "X-Forwarded-Proto": "https"}
     client = TestClient(api, raise_server_exceptions=False)
 
-    # Compressed 200 HTML (exact _HTML_CSP with trailing semicolon on script-src 'self';)
+    # Compressed 200 HTML (_HTML_CSP uses 'wasm-unsafe-eval', never 'unsafe-eval')
     r_html = client.get("/", headers=https_gz)
     assert r_html.status_code == 200
     assert r_html.headers.get("content-encoding") == "gzip"
-    assert "script-src 'self';" in _HTML_CSP
+    assert "script-src 'self' 'wasm-unsafe-eval';" in _HTML_CSP
+    assert " 'unsafe-eval'" not in _HTML_CSP
     _assert_sec(r_html.headers, expected_csp=_HTML_CSP)
 
     # Compressed 200 JSON preview + quota headers
