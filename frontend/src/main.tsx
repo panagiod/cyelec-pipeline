@@ -6,11 +6,39 @@ import './styles/components.css'
 import './styles/blueprint.css'
 import { App } from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { loadDict } from './i18n'
+import type { UiLang } from './types/cyelec'
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
-)
+function detectInitialLang(): UiLang {
+  try {
+    const el = document.getElementById('cyelec-config')
+    const raw = el?.textContent?.trim() ?? ''
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw) as { uiLang?: string }
+      if (parsed.uiLang === 'el') return 'el'
+    }
+  } catch {
+    // Ignore malformed placeholder config tag in Vite dev mode
+  }
+  if (window.__CYELEC_CONFIG__?.uiLang === 'el') return 'el'
+  if (window.location.pathname.startsWith('/el') || window.location.search.includes('lang=el')) {
+    return 'el'
+  }
+  return 'en'
+}
+
+async function mountApp() {
+  const lang = detectInitialLang()
+  if (lang !== 'en') {
+    await loadDict(lang)
+  }
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </StrictMode>,
+  )
+}
+
+void mountApp()

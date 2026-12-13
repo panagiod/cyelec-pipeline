@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { buildAuthHeaders } from '../api/client'
 import type { I18nDict } from '../i18n'
 import type { AuthSession, SolvePreviewEnvelope } from '../types/cyelec'
@@ -64,26 +64,54 @@ export function WorkspacePanel({
   const [isSavingRev, setIsSavingRev] = useState<boolean>(false)
   const [loadingRevNo, setLoadingRevNo] = useState<number | null>(null)
 
+  const controllersRef = useRef<Set<AbortController>>(new Set())
+  useEffect(() => {
+    const controllers = controllersRef.current
+    return () => {
+      for (const ac of controllers) ac.abort()
+      controllers.clear()
+    }
+  }, [])
+
+  const withSignal = async <T,>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const ac = new AbortController()
+    controllersRef.current.add(ac)
+    try {
+      return await fn(ac.signal)
+    } finally {
+      controllersRef.current.delete(ac)
+    }
+  }
+
+  const isAbortErr = (err: unknown): boolean =>
+    err instanceof DOMException && err.name === 'AbortError'
+
   const selectedProjectName =
     projects.find((p) => p.project_id === selectedPid)?.name ?? selectedPid
 
   const loadProjects = async (preferredPid?: string) => {
     try {
-      const resp = await fetch('/v1/projects', { headers: buildAuthHeaders(session, false) })
-      if (!resp.ok) throw new Error(await resp.text())
-      const body = (await resp.json()) as { projects?: ProjectRow[] } | ProjectRow[]
-      const list = Array.isArray(body) ? body : (body.projects ?? [])
-      setProjects(list)
-      setSelectedPid((prev) => {
-        if (preferredPid) return preferredPid
-        if (prev && list.some((p) => p.project_id === prev)) return prev
-        return list.length > 0 ? list[0].project_id : ''
+      await withSignal(async (signal) => {
+        const resp = await fetch('/v1/projects', {
+          headers: buildAuthHeaders(session, false),
+          signal,
+        })
+        if (!resp.ok) throw new Error(await resp.text())
+        const body = (await resp.json()) as { projects?: ProjectRow[] } | ProjectRow[]
+        const list = Array.isArray(body) ? body : (body.projects ?? [])
+        setProjects(list)
+        setSelectedPid((prev) => {
+          if (preferredPid) return preferredPid
+          if (prev && list.some((p) => p.project_id === prev)) return prev
+          return list.length > 0 ? list[0].project_id : ''
+        })
+        onStatus(
+          isEl ? `Φορτώθηκαν ${list.length} έργα χώρου εργασίας.` : `Loaded ${list.length} workspace project(s).`,
+          'ok',
+        )
       })
-      onStatus(
-        isEl ? `Φορτώθηκαν ${list.length} έργα χώρου εργασίας.` : `Loaded ${list.length} workspace project(s).`,
-        'ok',
-      )
     } catch (err) {
+      if (isAbortErr(err)) return
       onStatus(
         err instanceof Error ? err.message : isEl ? 'Αποτυχία φόρτωσης έργων' : 'Failed to load projects',
         'err',
@@ -103,19 +131,23 @@ export function WorkspacePanel({
       return
     }
     try {
-      const resp = await fetch('/v1/projects', {
-        method: 'POST',
-        headers: buildAuthHeaders(session, true),
-        body: JSON.stringify({ name: newProjName.trim() }),
+      await withSignal(async (signal) => {
+        const resp = await fetch('/v1/projects', {
+          method: 'POST',
+          headers: buildAuthHeaders(session, true),
+          body: JSON.stringify({ name: newProjName.trim() }),
+          signal,
+        })
+        if (!resp.ok) throw new Error(await resp.text())
+        const created = (await resp.json()) as ProjectRow
+        setNewProjName('')
+        setSelectedPid(created.project_id)
+        await loadProjects(created.project_id)
+        setRevisions([])
+        setDiffSummary('')
       })
-      if (!resp.ok) throw new Error(await resp.text())
-      const created = (await resp.json()) as ProjectRow
-      setNewProjName('')
-      setSelectedPid(created.project_id)
-      await loadProjects(created.project_id)
-      setRevisions([])
-      setDiffSummary('')
     } catch (err) {
+      if (isAbortErr(err)) return
       onStatus(
         err instanceof Error ? err.message : isEl ? 'Αποτυχία δημιουργίας έργου' : 'Failed to create project',
         'err',
@@ -126,28 +158,32 @@ export function WorkspacePanel({
   const loadRevisions = async (pid: string) => {
     if (!pid) return
     try {
-      const resp = await fetch(`/v1/projects/${encodeURIComponent(pid)}/revisions`, {
-        headers: buildAuthHeaders(session, false),
-      })
-      if (!resp.ok) throw new Error(await resp.text())
-      const body = (await resp.json()) as { revisions?: RevisionRow[] } | RevisionRow[]
-      const list = Array.isArray(body) ? body : (body.revisions ?? [])
-      setRevisions(list)
-      setDiffSummary('')
-      if (list.length >= 2) {
-        const a = list[list.length - 2].revision_number
-        const b = list[list.length - 1].revision_number
-        if (Number.isFinite(a) && Number.isFinite(b)) {
-          const dResp = await fetch(
-            `/v1/projects/${encodeURIComponent(pid)}/diff/${a}/${b}`,
-            { headers: buildAuthHeaders(session, false) },
-          )
-          if (dResp.ok) {
-            setDiffSummary(JSON.stringify(await dResp.json(), null, 2))
+      await withSignal(async (signal) => {
+        const resp = await fetch(`/v1/projects/${encodeURIComponent(pid)}/revisions`, {
+          headers: buildAuthHeaders(session, false),
+          signal,
+        })
+        if (!resp.ok) throw new Error(await resp.text())
+        const body = (await resp.json()) as { revisions?: RevisionRow[] } | RevisionRow[]
+        const list = Array.isArray(body) ? body : (body.revisions ?? [])
+        setRevisions(list)
+        setDiffSummary('')
+        if (list.length >= 2) {
+          const a = list[list.length - 2].revision_number
+          const b = list[list.length - 1].revision_number
+          if (Number.isFinite(a) && Number.isFinite(b)) {
+            const dResp = await fetch(
+              `/v1/projects/${encodeURIComponent(pid)}/diff/${a}/${b}`,
+              { headers: buildAuthHeaders(session, false), signal },
+            )
+            if (dResp.ok) {
+              setDiffSummary(JSON.stringify(await dResp.json(), null, 2))
+            }
           }
         }
-      }
+      })
     } catch (err) {
+      if (isAbortErr(err)) return
       onStatus(
         err instanceof Error
           ? err.message
@@ -180,28 +216,32 @@ export function WorkspacePanel({
     }
     setIsSavingRev(true)
     try {
-      const resp = await fetch(`/v1/projects/${encodeURIComponent(selectedPid)}/revisions`, {
-        method: 'POST',
-        headers: buildAuthHeaders(session, true),
-        body: JSON.stringify({
-          building: currentBuilding,
-          overrides: currentOverridesPayload ?? null,
-          carry_forward_overrides: false,
-          notes: revNotes.trim(),
-        }),
+      await withSignal(async (signal) => {
+        const resp = await fetch(`/v1/projects/${encodeURIComponent(selectedPid)}/revisions`, {
+          method: 'POST',
+          headers: buildAuthHeaders(session, true),
+          body: JSON.stringify({
+            building: currentBuilding,
+            overrides: currentOverridesPayload ?? null,
+            carry_forward_overrides: false,
+            notes: revNotes.trim(),
+          }),
+          signal,
+        })
+        if (!resp.ok) throw new Error(await resp.text())
+        const saved = (await resp.json()) as { summary?: { revision_number?: number } }
+        const revNo = saved.summary?.revision_number ?? revisions.length + 1
+        setRevNotes('')
+        await loadRevisions(selectedPid)
+        onStatus(
+          isEl
+            ? `Αποθηκεύτηκε η αναθεώρηση v${revNo} στο έργο «${selectedProjectName}».`
+            : `Saved revision v${revNo} to project "${selectedProjectName}".`,
+          'ok',
+        )
       })
-      if (!resp.ok) throw new Error(await resp.text())
-      const saved = (await resp.json()) as { summary?: { revision_number?: number } }
-      const revNo = saved.summary?.revision_number ?? revisions.length + 1
-      setRevNotes('')
-      await loadRevisions(selectedPid)
-      onStatus(
-        isEl
-          ? `Αποθηκεύτηκε η αναθεώρηση v${revNo} στο έργο «${selectedProjectName}».`
-          : `Saved revision v${revNo} to project "${selectedProjectName}".`,
-        'ok',
-      )
     } catch (err) {
+      if (isAbortErr(err)) return
       onStatus(
         err instanceof Error
           ? err.message
@@ -219,19 +259,22 @@ export function WorkspacePanel({
     if (!selectedPid || !onLoadRevisionPreview) return
     setLoadingRevNo(revNo)
     try {
-      const resp = await fetch(
-        `/v1/projects/${encodeURIComponent(selectedPid)}/revisions/${revNo}/preview`,
-        { headers: buildAuthHeaders(session, false) },
-      )
-      if (!resp.ok) throw new Error(await resp.text())
-      const envelope = (await resp.json()) as SolvePreviewEnvelope
-      onLoadRevisionPreview({
-        projectId: selectedPid,
-        projectName: selectedProjectName,
-        revisionNumber: revNo,
-        envelope,
+      await withSignal(async (signal) => {
+        const resp = await fetch(
+          `/v1/projects/${encodeURIComponent(selectedPid)}/revisions/${revNo}/preview`,
+          { headers: buildAuthHeaders(session, false), signal },
+        )
+        if (!resp.ok) throw new Error(await resp.text())
+        const envelope = (await resp.json()) as SolvePreviewEnvelope
+        onLoadRevisionPreview({
+          projectId: selectedPid,
+          projectName: selectedProjectName,
+          revisionNumber: revNo,
+          envelope,
+        })
       })
     } catch (err) {
+      if (isAbortErr(err)) return
       onStatus(
         err instanceof Error
           ? err.message
@@ -249,28 +292,31 @@ export function WorkspacePanel({
     if (!selectedPid) return
     setLoadingRevNo(revNo)
     try {
-      const resp = await fetch(
-        `/v1/projects/${encodeURIComponent(selectedPid)}/revisions/${revNo}/bundle`,
-        { headers: buildAuthHeaders(session, false) },
-      )
-      if (!resp.ok) throw new Error(await resp.text())
-      const blob = await resp.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      const cleanName = selectedProjectName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || selectedPid
-      a.download = `${cleanName}_v${revNo}_EAC_Pack.zip`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
-      onStatus(
-        isEl
-          ? `Ολοκληρώθηκε η λήψη του πακέτου ZIP για την έκδοση v${revNo}.`
-          : `Downloaded EAC ZIP pack for revision v${revNo}.`,
-        'ok',
-      )
+      await withSignal(async (signal) => {
+        const resp = await fetch(
+          `/v1/projects/${encodeURIComponent(selectedPid)}/revisions/${revNo}/bundle`,
+          { headers: buildAuthHeaders(session, false), signal },
+        )
+        if (!resp.ok) throw new Error(await resp.text())
+        const blob = await resp.blob()
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        const cleanName = selectedProjectName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || selectedPid
+        a.download = `${cleanName}_v${revNo}_EAC_Pack.zip`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        URL.revokeObjectURL(url)
+        onStatus(
+          isEl
+            ? `Ολοκληρώθηκε η λήψη του πακέτου ZIP για την έκδοση v${revNo}.`
+            : `Downloaded EAC ZIP pack for revision v${revNo}.`,
+          'ok',
+        )
+      })
     } catch (err) {
+      if (isAbortErr(err)) return
       onStatus(
         err instanceof Error
           ? err.message
@@ -286,24 +332,28 @@ export function WorkspacePanel({
 
   const exportGdpr = async () => {
     try {
-      const resp = await fetch('/v1/tenants/me/export', {
-        headers: buildAuthHeaders(session, false),
+      await withSignal(async (signal) => {
+        const resp = await fetch('/v1/tenants/me/export', {
+          headers: buildAuthHeaders(session, false),
+          signal,
+        })
+        if (!resp.ok) throw new Error(await resp.text())
+        const blob = await resp.blob()
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = 'cyelec_gdpr_export.json'
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        URL.revokeObjectURL(url)
+        onStatus(
+          isEl ? 'Εξήχθη το αρχείο δεδομένων GDPR (Άρθρο 20).' : 'Exported tenant GDPR Art. 20 archive.',
+          'ok',
+        )
       })
-      if (!resp.ok) throw new Error(await resp.text())
-      const blob = await resp.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'cyelec_gdpr_export.json'
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
-      onStatus(
-        isEl ? 'Εξήχθη το αρχείο δεδομένων GDPR (Άρθρο 20).' : 'Exported tenant GDPR Art. 20 archive.',
-        'ok',
-      )
     } catch (err) {
+      if (isAbortErr(err)) return
       onStatus(
         err instanceof Error ? err.message : isEl ? 'Αποτυχία εξαγωγής' : 'Export failed',
         'err',

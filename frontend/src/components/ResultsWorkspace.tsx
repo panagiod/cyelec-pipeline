@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import type { CursorCoords } from '../utils/cursorEmitter'
+import { composePairedLpSvg, extractSheetPaperMeta } from '../utils/lazySheets'
 import { sanitizeHtmlMarkup } from '../utils/sanitize'
 import { IconPrinter } from './CadIcons'
 import {
@@ -35,6 +36,7 @@ import type {
   EngineeringFormState,
   FloorRowSpec,
   MeasureMode,
+  PlacedDeviceModel,
   PlanSheet,
   SolvePreviewEnvelope,
   VectorPagePick,
@@ -42,14 +44,44 @@ import type {
 } from '../types/cyelec'
 import { CadContextMenu, type CadContextMenuTarget } from './CadContextMenu'
 import type { WorkflowStage } from './Header'
-import { KnowledgeDrawerPanel } from './KnowledgeDrawerPanel'
 import { LayersPalettePanel } from './LayersPalettePanel'
 import { ModelTreePanel } from './ModelTreePanel'
 import { ProjectSetupStudio } from './ProjectSetupStudio'
 import { RichTooltip } from './RichTooltip'
-import { BuildingSystemsPage, EacFormBrandingPage, SupplyStandardsPage } from './SettingsPages'
 import { type ClearanceCircle, SvgSheetViewer } from './SvgSheetViewer'
-import { WorkspacePanel } from './WorkspacePanel'
+
+const KnowledgeDrawerPanel = lazy(() =>
+  import('./KnowledgeDrawerPanel').then((m) => ({ default: m.KnowledgeDrawerPanel })),
+)
+const BuildingSystemsPage = lazy(() =>
+  import('./SettingsPages').then((m) => ({ default: m.BuildingSystemsPage })),
+)
+const EacFormBrandingPage = lazy(() =>
+  import('./SettingsPages').then((m) => ({ default: m.EacFormBrandingPage })),
+)
+const SupplyStandardsPage = lazy(() =>
+  import('./SettingsPages').then((m) => ({ default: m.SupplyStandardsPage })),
+)
+const WorkspacePanel = lazy(() =>
+  import('./WorkspacePanel').then((m) => ({ default: m.WorkspacePanel })),
+)
+
+export interface LazySheetRequest {
+  sheetId: string
+  floor?: string
+  board?: string
+  overlay?: string
+}
+
+const EMPTY_STRING_ARRAY: string[] = []
+const EMPTY_CLEARANCE_CIRCLES: ClearanceCircle[] = []
+const EMPTY_PLACED_DEVICES: PlacedDeviceModel[] = []
+const CIRCUITS_VIRTUAL_THRESHOLD = 60
+const CIRCUIT_ROW_HEIGHT_PX = 42
+const CIRCUITS_VIEWPORT_HEIGHT_PX = 540
+const BOQ_VIRTUAL_THRESHOLD = 100
+const BOQ_ROW_HEIGHT_PX = 34
+const BOQ_VIEWPORT_HEIGHT_PX = 540
 
 interface ResultsWorkspaceProps {
   config: CyElecBootstrapConfig
@@ -189,6 +221,7 @@ interface ResultsWorkspaceProps {
   onFormChange: <K extends keyof EngineeringFormState>(key: K, value: EngineeringFormState[K]) => void
   onOpenFullscreen: (title: string, svg: string) => void
   onSearchKnowledge: (q: string) => void
+  onRequestLazySheet?: (req: LazySheetRequest) => void
   onStatus: (msg: string, tone: '' | 'ok' | 'err') => void
 }
 
@@ -204,6 +237,66 @@ const BOQ_SEC_KEYS: Record<string, keyof I18nDict> = {
   '09': 'boqSec09',
   '10': 'boqSec10',
   '11': 'boqSec11',
+}
+
+function mapBoqItemSection(catRaw: string, descRaw: string): string {
+  const cat = catRaw.toLowerCase()
+  const desc = descRaw.toLowerCase()
+  if (cat.includes('builder') || cat.includes('bwic') || desc.includes('chasing') || desc.includes('preliminar')) {
+    return '11'
+  }
+  if (cat.includes('testing') || cat.includes('commissioning')) return '10'
+  if (cat.includes('knx')) return '09'
+  if (cat.includes('switchgear') || cat.includes('board')) return '01'
+  if (cat.includes('cable') || cat.includes('containment') || cat.includes('conduit')) return '02'
+  if (
+    cat.includes('lighting') ||
+    ['luminaire', 'switch', 'mirror light', 'dimmer', 'pendant', 'emergency', 'exhaust fan'].some(
+      (k) => desc.includes(k),
+    )
+  ) {
+    if (desc.includes('water heater') || desc.includes('cooker') || desc.includes('shutter')) {
+      return desc.includes('shutter') ? '05' : '04'
+    }
+    return '03'
+  }
+  if (
+    cat.includes('mechanical') ||
+    cat.includes('plant') ||
+    [
+      'split a/c',
+      'shutter',
+      'heat pump',
+      'vrv',
+      'pump',
+      'gate',
+      'pool',
+      'ev charger',
+      'pv ac',
+    ].some((k) => desc.includes(k))
+  ) {
+    return '05'
+  }
+  if (
+    cat.includes('elv') ||
+    cat.includes('data') ||
+    cat.includes('fire') ||
+    ['cat6', 'rj45', 'tv', 'wi-fi', 'smoke', 'alarm', 'knx', 'intercom', 'patch'].some((k) =>
+      desc.includes(k),
+    )
+  ) {
+    return '06'
+  }
+  if (
+    cat.includes('earthing') ||
+    cat.includes('lightning') ||
+    cat.includes('site') ||
+    ['earth', 'rod', 'spd', 'lps', 'trench', 'manhole', 'meter'].some((k) => desc.includes(k))
+  ) {
+    return '07'
+  }
+  if (cat.includes('power') || cat.includes('socket') || cat.includes('accessory')) return '04'
+  return '08'
 }
 
 export function ResultsWorkspace({
@@ -239,7 +332,7 @@ export function ResultsWorkspace({
   canUndo,
   canRedo,
   selection,
-  selectedDeviceIds = [],
+  selectedDeviceIds = EMPTY_STRING_ARRAY,
   activeTool,
   placeDeviceType,
   placeCircuitId = '',
@@ -253,7 +346,7 @@ export function ResultsWorkspace({
   switchGroupTag = 'a',
   measureMode = 'distance',
   clearanceRadiusMm = 3000,
-  clearanceCircles = [],
+  clearanceCircles = EMPTY_CLEARANCE_CIRCLES,
   draftingAids,
   anchorTarget,
   relocateMode,
@@ -325,10 +418,14 @@ export function ResultsWorkspace({
   onFormChange,
   onOpenFullscreen,
   onSearchKnowledge,
+  onRequestLazySheet,
   onStatus,
 }: ResultsWorkspaceProps) {
   const [ctxMenuTarget, setCtxMenuTarget] = useState<CadContextMenuTarget | null>(null)
   const [selectedSldBoard, setSelectedSldBoard] = useState<string>('ALL')
+  const [photometricsOpen, setPhotometricsOpen] = useState<boolean>(false)
+  const [circuitsScrollTop, setCircuitsScrollTop] = useState<number>(0)
+  const [boqScrollTop, setBoqScrollTop] = useState<number>(0)
   const [compareSource, setCompareSource] = useState<boolean>(false)
   const [compareFloorIdx, setCompareFloorIdx] = useState<number>(0)
   const [hiResCache, setHiResCache] = useState<{
@@ -370,8 +467,15 @@ export function ResultsWorkspace({
   const spatial = data?.result.spatial
   const isEl = uiLang === 'el'
 
-  const blockers = design?.review_flags.filter((f) => f.severity === 'blocker').length ?? 0
-  const warnings = design?.review_flags.filter((f) => f.severity === 'warning').length ?? 0
+  const { blockers, warnings } = useMemo(() => {
+    let b = 0
+    let w = 0
+    for (const fl of design?.review_flags ?? []) {
+      if (fl.severity === 'blocker') b += 1
+      else if (fl.severity === 'warning') w += 1
+    }
+    return { blockers: b, warnings: w }
+  }, [design?.review_flags])
 
   const phaseA = design?.phase_balance?.phase_currents_a ?? { L1: 0, L2: 0, L3: 0 }
   const maxPhaseA = Math.max(phaseA.L1, phaseA.L2, phaseA.L3, 1)
@@ -400,14 +504,23 @@ export function ResultsWorkspace({
     }
   })()
 
-  const availableFloors = (() => {
-    if (!data?.floors || !data.floor_sheets) return []
-    const valid = data.floors.filter((f) => Boolean(data.floor_sheets?.[f]))
-    return valid.length >= 2 ? valid : []
-  })()
+  const dataFloors = data?.floors
+  const dataFloorSheets = data?.floor_sheets
+  const dataPreviewToken = data?.preview_token
+  const availableFloors = useMemo(() => {
+    if (!dataFloors) return EMPTY_STRING_ARRAY
+    if (dataPreviewToken) {
+      return dataFloors.length >= 2 ? dataFloors : EMPTY_STRING_ARRAY
+    }
+    if (!dataFloorSheets) return EMPTY_STRING_ARRAY
+    const valid = dataFloors.filter((f) => Boolean(dataFloorSheets[f]))
+    return valid.length >= 2 ? valid : EMPTY_STRING_ARRAY
+  }, [dataFloorSheets, dataFloors, dataPreviewToken])
 
   const effectiveFloor =
-    availableFloors.length >= 2 && activeFloor !== 'ALL' && data?.floor_sheets?.[activeFloor]
+    availableFloors.length >= 2 &&
+    activeFloor !== 'ALL' &&
+    availableFloors.includes(activeFloor)
       ? activeFloor
       : 'ALL'
 
@@ -424,7 +537,7 @@ export function ResultsWorkspace({
     return code
   }
 
-  const floorStats = (() => {
+  const floorStats = useMemo(() => {
     const map = new Map<string, { rooms: number; areaM2: number }>()
     for (const r of design?.building.rooms ?? []) {
       const cur = map.get(r.floor) ?? { rooms: 0, areaM2: 0 }
@@ -433,28 +546,50 @@ export function ResultsWorkspace({
       map.set(r.floor, cur)
     }
     return map
-  })()
+  }, [design?.building.rooms])
 
-  const stairFloors = (() => {
+  const stairFloors = useMemo(() => {
     const s = new Set<string>()
     for (const r of design?.building.rooms ?? []) {
       if (r.normalized_type === 'stairwell') s.add(r.floor)
     }
     return availableFloors.filter((f) => s.has(f))
-  })()
+  }, [availableFloors, design?.building.rooms])
   const hasLinkedStairwell = stairFloors.length >= 2
+
+  const clientPairedLpSvg = useMemo(() => {
+    if (planSheet !== 'paired_lp' || !data || data.paired_lp_svg) return ''
+    if (!data.lighting_svg || !data.power_svg) return ''
+    return composePairedLpSvg(data.lighting_svg, data.power_svg)
+  }, [data, planSheet])
+
+  const dataAvailableBoardSlds = data?.available_board_slds
+  const dataBoardSldSvgs = data?.board_sld_svgs
+  const availableBoardIds = useMemo(() => {
+    if (dataAvailableBoardSlds && dataAvailableBoardSlds.length > 0) {
+      return dataAvailableBoardSlds
+    }
+    const keys = Object.keys(dataBoardSldSvgs ?? {})
+    return keys.length > 0 ? keys : EMPTY_STRING_ARRAY
+  }, [dataAvailableBoardSlds, dataBoardSldSvgs])
+
+  const effSldBoard =
+    selectedSldBoard !== 'ALL' && availableBoardIds.includes(selectedSldBoard)
+      ? selectedSldBoard
+      : 'ALL'
 
   const activeDrawingSvg = (() => {
     if (!data) return ''
     if (planSheet === 'paired_lp') {
-      return data.paired_lp_svg || data.floorplan_svg
+      return data.paired_lp_svg || clientPairedLpSvg || (data.preview_token ? '' : data.floorplan_svg)
     }
     if (planSheet === 'roof_solar') {
-      return data.roof_solar_svg || data.floorplan_svg
+      return data.roof_solar_svg || (data.preview_token ? '' : data.floorplan_svg)
     }
     if (effectiveFloor !== 'ALL') {
       const flrSvg = data.floor_sheets?.[effectiveFloor]?.[planSheet]
       if (flrSvg) return flrSvg
+      if (data.preview_token) return ''
     }
     switch (planSheet) {
       case 'lighting':
@@ -470,83 +605,118 @@ export function ResultsWorkspace({
     }
   })()
 
-  const activeSheetPaper = (() => {
-    const src = activeDrawingSvg || data?.floorplan_svg || ''
-    if (!src) return null
-    const sizeMatch = src.match(/data-paper-size="([^"]+)"/)
-    const wMatch = src.match(/data-paper-w-mm="([^"]+)"/)
-    const hMatch = src.match(/data-paper-h-mm="([^"]+)"/)
-    const scaleMatch = src.match(/data-scale-denom="([^"]+)"/)
-    if (!sizeMatch) return null
-    return {
-      code: sizeMatch[1],
-      wMm: wMatch ? Math.round(Number(wMatch[1])) : 420,
-      hMm: hMatch ? Math.round(Number(hMatch[1])) : 297,
-      scaleDenom: scaleMatch ? Math.round(Number(scaleMatch[1])) : 50,
-    }
-  })()
-
-  const mapBoqItemSection = (catRaw: string, descRaw: string): string => {
-    const cat = catRaw.toLowerCase()
-    const desc = descRaw.toLowerCase()
-    if (cat.includes('builder') || cat.includes('bwic') || desc.includes('chasing') || desc.includes('preliminar')) {
-      return '11'
-    }
-    if (cat.includes('testing') || cat.includes('commissioning')) return '10'
-    if (cat.includes('knx')) return '09'
-    if (cat.includes('switchgear') || cat.includes('board')) return '01'
-    if (cat.includes('cable') || cat.includes('containment') || cat.includes('conduit')) return '02'
-    if (
-      cat.includes('lighting') ||
-      ['luminaire', 'switch', 'mirror light', 'dimmer', 'pendant', 'emergency', 'exhaust fan'].some(
-        (k) => desc.includes(k),
-      )
-    ) {
-      if (desc.includes('water heater') || desc.includes('cooker') || desc.includes('shutter')) {
-        return desc.includes('shutter') ? '05' : '04'
+  // Lazy sheet hydration (P2-LS): fetch missing sheet on demand from /v1/preview/{token}/sheets/{id}
+  useEffect(() => {
+    if (!data?.preview_token || !onRequestLazySheet) return
+    if (activeTab === 'drawings') {
+      if (planSheet === 'paired_lp') {
+        if (!data.paired_lp_svg && !clientPairedLpSvg) {
+          onRequestLazySheet({ sheetId: 'paired_lp' })
+        }
+      } else if (planSheet === 'roof_solar') {
+        if (!data.roof_solar_svg) {
+          onRequestLazySheet({ sheetId: 'roof_solar' })
+        }
+      } else if (effectiveFloor !== 'ALL') {
+        if (!data.floor_sheets?.[effectiveFloor]?.[planSheet]) {
+          onRequestLazySheet({ sheetId: planSheet, floor: effectiveFloor })
+        }
+      } else {
+        const cur =
+          planSheet === 'lighting'
+            ? data.lighting_svg
+            : planSheet === 'heatmap'
+              ? data.lighting_heatmap_svg || data.heatmap_svg
+              : planSheet === 'power'
+                ? data.power_svg
+                : planSheet === 'elv'
+                  ? data.elv_svg
+                  : data.floorplan_svg
+        if (!cur) {
+          onRequestLazySheet({ sheetId: planSheet })
+        }
       }
-      return '03'
+      if (splitPlanSld && !data.sld_svg) {
+        onRequestLazySheet({ sheetId: 'sld' })
+      }
+      if (
+        availableFloors.length >= 2 &&
+        planSheet !== 'paired_lp' &&
+        planSheet !== 'roof_solar'
+      ) {
+        const timer = window.setTimeout(() => {
+          for (const flr of availableFloors) {
+            if (flr !== effectiveFloor && !data.floor_sheets?.[flr]?.[planSheet]) {
+              onRequestLazySheet({ sheetId: planSheet, floor: flr })
+            }
+          }
+          if (effectiveFloor !== 'ALL') {
+            const allCur =
+              planSheet === 'lighting'
+                ? data.lighting_svg
+                : planSheet === 'heatmap'
+                  ? data.lighting_heatmap_svg || data.heatmap_svg
+                  : planSheet === 'power'
+                    ? data.power_svg
+                    : planSheet === 'elv'
+                      ? data.elv_svg
+                      : data.floorplan_svg
+            if (!allCur) {
+              onRequestLazySheet({ sheetId: planSheet })
+            }
+          }
+        }, 120)
+        return () => window.clearTimeout(timer)
+      }
+      return
     }
-    if (
-      cat.includes('mechanical') ||
-      cat.includes('plant') ||
-      [
-        'split a/c',
-        'shutter',
-        'heat pump',
-        'vrv',
-        'pump',
-        'gate',
-        'pool',
-        'ev charger',
-        'pv ac',
-      ].some((k) => desc.includes(k))
-    ) {
-      return '05'
+    if (activeTab === 'circuits') {
+      if (!data.sld_svg) onRequestLazySheet({ sheetId: 'sld' })
+      if (!data.boards_svg) onRequestLazySheet({ sheetId: 'boards' })
+      return
     }
-    if (
-      cat.includes('elv') ||
-      cat.includes('data') ||
-      cat.includes('fire') ||
-      ['cat6', 'rj45', 'tv', 'wi-fi', 'smoke', 'alarm', 'knx', 'intercom', 'patch'].some((k) =>
-        desc.includes(k),
-      )
-    ) {
-      return '06'
+    if (activeTab === 'site' && !data.site_svg) {
+      onRequestLazySheet({ sheetId: 'site' })
+    } else if (activeTab === 'sld') {
+      if (effSldBoard === 'ALL' && !data.sld_svg) {
+        onRequestLazySheet({ sheetId: 'sld' })
+      } else if (effSldBoard !== 'ALL' && !data.board_sld_svgs?.[effSldBoard]) {
+        onRequestLazySheet({ sheetId: 'sld', board: effSldBoard })
+      }
+    } else if (activeTab === 'riser' && !data.riser_svg) {
+      onRequestLazySheet({ sheetId: 'riser' })
+    } else if (activeTab === 'selectivity' && !data.selectivity_svg) {
+      onRequestLazySheet({ sheetId: 'selectivity' })
+    } else if (activeTab === 'boards' && !data.boards_svg) {
+      onRequestLazySheet({ sheetId: 'boards' })
+    } else if (activeTab === 'details' && !data.details_svg) {
+      onRequestLazySheet({ sheetId: 'details' })
     }
-    if (
-      cat.includes('earthing') ||
-      cat.includes('lightning') ||
-      cat.includes('site') ||
-      ['earth', 'rod', 'spd', 'lps', 'trench', 'manhole', 'meter'].some((k) => desc.includes(k))
-    ) {
-      return '07'
-    }
-    if (cat.includes('power') || cat.includes('socket') || cat.includes('accessory')) return '04'
-    return '08'
-  }
+  }, [
+    activeTab,
+    availableFloors,
+    clientPairedLpSvg,
+    data,
+    effSldBoard,
+    effectiveFloor,
+    onRequestLazySheet,
+    planSheet,
+    splitPlanSld,
+  ])
 
-  const groupedBoqSections = (() => {
+  const activeSheetPaper = useMemo(
+    () => extractSheetPaperMeta(activeDrawingSvg || data?.floorplan_svg || ''),
+    [activeDrawingSvg, data?.floorplan_svg],
+  )
+
+  const unappliedCustomDevices = useMemo(() => {
+    if (overrides.customDevices.length === 0) return overrides.customDevices
+    const solvedDevIds = new Set((spatial?.devices ?? EMPTY_PLACED_DEVICES).map((d) => d.device_id))
+    return overrides.customDevices.filter((d) => !solvedDevIds.has(d.device_id))
+  }, [overrides.customDevices, spatial?.devices])
+
+  const boqGrouped = useMemo(() => {
+    if (activeTab !== 'boq') return []
     const items = design?.boq?.items ?? []
     const map = new Map<string, typeof items>()
     for (const item of items) {
@@ -555,12 +725,7 @@ export function ResultsWorkspace({
       list.push(item)
       map.set(sec, list)
     }
-    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))
-  })()
-
-  const boqGrouped = (() => {
-    const map = new Map(groupedBoqSections)
-    if (!map.has('10') && (design?.boq?.items?.length ?? 0) > 0) {
+    if (!map.has('10') && items.length > 0) {
       map.set('10', [
         {
           item_no: 'BOQ-T1',
@@ -575,9 +740,37 @@ export function ResultsWorkspace({
       ])
     }
     return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))
-  })()
+  }, [activeTab, design?.boq?.items])
 
-  const safeGuideHtml = useMemo(() => sanitizeHtmlMarkup(guideTabHtml), [guideTabHtml])
+  const flatBoqRows = useMemo(() => {
+    if (activeTab !== 'boq') return []
+    type BoqFlatRow =
+      | { kind: 'sec'; key: string; title: string }
+      | {
+          kind: 'item'
+          key: string
+          item: NonNullable<NonNullable<typeof design>['boq']>['items'][number]
+        }
+    const rows: BoqFlatRow[] = []
+    for (const [sec, items] of boqGrouped) {
+      const secTitleKey = BOQ_SEC_KEYS[sec]
+      const secTitle = secTitleKey
+        ? dict[secTitleKey]
+        : isEl
+          ? `ΕΝΟΤΗΤΑ ${sec}`
+          : `SEC ${sec}`
+      rows.push({ kind: 'sec', key: `sec-${sec}`, title: secTitle })
+      for (const it of items) {
+        rows.push({ kind: 'item', key: `${sec}-${it.item_no}`, item: it })
+      }
+    }
+    return rows
+  }, [activeTab, boqGrouped, dict, isEl])
+
+  const safeGuideHtml = useMemo(
+    () => (activeTab === 'guide' ? sanitizeHtmlMarkup(guideTabHtml) : ''),
+    [activeTab, guideTabHtml],
+  )
 
   const tabIdAttr = (id: WorkbenchTabId): string => {
     switch (id) {
@@ -731,7 +924,7 @@ export function ResultsWorkspace({
       isEl ? `E-103${flrCodeSfx} Ασθενή` : `E-103${flrCodeSfx} ELV`,
       isEl ? 'Δίκτυο Cat6 RJ45, Wi-Fi AP, TV, θυροτηλεόραση & πυρανίχνευση.' : 'Cat6 RJ45 outlets, PoE Wi-Fi APs, TV, intercom & BS 5839 fire detection.',
     ],
-    ...(data?.paired_lp_svg
+    ...(data?.paired_lp_svg || data?.available_sheets?.includes('paired_lp')
       ? ([
           [
             'paired_lp',
@@ -743,7 +936,7 @@ export function ResultsWorkspace({
           ],
         ] as Array<[PlanSheet, string, string, string]>)
       : []),
-    ...(data?.roof_solar_svg
+    ...(data?.roof_solar_svg || data?.available_sheets?.includes('roof_solar')
       ? ([
           [
             'roof_solar',
@@ -1022,34 +1215,38 @@ export function ResultsWorkspace({
           )}
 
           {activeTab === 'supply' && (
-            <SupplyStandardsPage
-              dict={dict}
-              uiLang={uiLang}
-              form={form}
-              buildingType={data?.result?.design?.building?.building_type}
-              isDirty={isDirty}
-              awaitingUploadGenerate={stage.kind !== 'benchmark' && !hasSolvedUpload}
-              primaryActionLabel={primaryButtonText}
-              primaryDisabled={primaryDisabled || isSolving}
-              onChange={onFormChange}
-              onApply={onApplyOverrides}
-              onNavigate={onActiveTabChange}
-            />
+            <Suspense fallback={<div className="surface-card" style={{ padding: '18px' }}>{isEl ? 'Φόρτωση...' : 'Loading…'}</div>}>
+              <SupplyStandardsPage
+                dict={dict}
+                uiLang={uiLang}
+                form={form}
+                buildingType={data?.result?.design?.building?.building_type}
+                isDirty={isDirty}
+                awaitingUploadGenerate={stage.kind !== 'benchmark' && !hasSolvedUpload}
+                primaryActionLabel={primaryButtonText}
+                primaryDisabled={primaryDisabled || isSolving}
+                onChange={onFormChange}
+                onApply={onApplyOverrides}
+                onNavigate={onActiveTabChange}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'systems' && (
-            <BuildingSystemsPage
-              dict={dict}
-              uiLang={uiLang}
-              form={form}
-              isDirty={isDirty}
-              awaitingUploadGenerate={stage.kind !== 'benchmark' && !hasSolvedUpload}
-              primaryActionLabel={primaryButtonText}
-              primaryDisabled={primaryDisabled || isSolving}
-              onChange={onFormChange}
-              onApply={onApplyOverrides}
-              onNavigate={onActiveTabChange}
-            />
+            <Suspense fallback={<div className="surface-card" style={{ padding: '18px' }}>{isEl ? 'Φόρτωση...' : 'Loading…'}</div>}>
+              <BuildingSystemsPage
+                dict={dict}
+                uiLang={uiLang}
+                form={form}
+                isDirty={isDirty}
+                awaitingUploadGenerate={stage.kind !== 'benchmark' && !hasSolvedUpload}
+                primaryActionLabel={primaryButtonText}
+                primaryDisabled={primaryDisabled || isSolving}
+                onChange={onFormChange}
+                onApply={onApplyOverrides}
+                onNavigate={onActiveTabChange}
+              />
+            </Suspense>
           )}
         </div>
       )}
@@ -1287,11 +1484,6 @@ export function ResultsWorkspace({
               ? hiResSourceUrls[activeSrcFloor.pageNo] ?? activeSrcFloor.thumbnailUrl
               : ''
 
-            const solvedDevIds = new Set((spatial?.devices ?? []).map((d) => d.device_id))
-            const unappliedCustomDevices = overrides.customDevices.filter(
-              (d) => !solvedDevIds.has(d.device_id),
-            )
-
               const floorplanExportTitle =
                 planSheet === 'lighting'
                   ? `E-101${flrCodeSfx} Lighting Layout`
@@ -1345,7 +1537,7 @@ export function ResultsWorkspace({
                     deviceCircuitOverrides={overrides.deviceCircuitOverrides}
                     deviceRotationOverridesDeg={overrides.deviceRotationOverridesDeg}
                     switchGroupOverrides={overrides.switchGroupOverrides}
-                    placedDevices={spatial?.devices ?? []}
+                    placedDevices={spatial?.devices ?? EMPTY_PLACED_DEVICES}
                     onSelectEntity={onSelect}
                     onPlaceAt={onPlaceAt}
                     onPlaceArray={onPlaceArray}
@@ -1743,206 +1935,248 @@ export function ResultsWorkspace({
                 </div>
 
                 {design.lumen_checks && design.lumen_checks.length > 0 && (
-                  <details className="collapsible-box" style={{ padding: '5px 8px' }}>
+                  <details
+                    className="collapsible-box"
+                    style={{ padding: '5px 8px' }}
+                    open={photometricsOpen}
+                    onToggle={(e) => setPhotometricsOpen(e.currentTarget.open)}
+                  >
                     <summary style={{ fontSize: '11px' }}>
                       {dict.photometricsLabel} —{' '}
                       {design.lumen_checks.filter((p) => p.compliant).length}/
                       {design.lumen_checks.length} {dict.compliantLabel}
                     </summary>
-                    <div className="data-table-wrap" style={{ marginTop: '6px' }}>
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>{isEl ? 'Χώρος' : 'Room'}</th>
-                            <th>{isEl ? 'Φωτιστικά' : 'Luminaires'}</th>
-                            <th>{isEl ? 'Στόχος (lx)' : 'Target (lx)'}</th>
-                            <th>{isEl ? 'Επιτευχθέν (lx)' : 'Achieved (lx)'}</th>
-                            <th>U0</th>
-                            <th>{isEl ? 'Κατάσταση' : 'Status'}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {design.lumen_checks.map((pc) => (
-                            <tr
-                              key={pc.room_id}
-                              className={
-                                selection.kind === 'room' && selection.roomId === pc.room_id
-                                  ? 'row-selected'
-                                  : 'row-clickable'
-                              }
-                              onClick={() => onSelect({ kind: 'room', roomId: pc.room_id })}
-                            >
-                              <td>{formatRoomLabel(pc.room_label || pc.room_id, isEl)}</td>
-                              <td className="mono">{pc.luminaire_count}</td>
-                              <td className="mono">{pc.target_lux}</td>
-                              <td className="mono">{pc.achieved_lux.toFixed(0)}</td>
-                              <td className="mono">
-                                {pc.uniformity_u0 !== null && pc.uniformity_u0 !== undefined
-                                  ? pc.uniformity_u0.toFixed(2)
-                                  : '—'}
-                              </td>
-                              <td>
-                                <span className={`badge ${pc.compliant ? 'b-pass' : 'b-warn'}`}>
-                                  {pc.compliant
-                                    ? isEl
-                                      ? 'ΕΓΚΡΙΤΟ'
-                                      : 'PASS'
-                                    : isEl
-                                      ? 'ΕΛΕΓΧΟΣ'
-                                      : 'CHECK'}
-                                </span>
-                              </td>
+                    {photometricsOpen && (
+                      <div className="data-table-wrap" style={{ marginTop: '6px' }}>
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>{isEl ? 'Χώρος' : 'Room'}</th>
+                              <th>{isEl ? 'Φωτιστικά' : 'Luminaires'}</th>
+                              <th>{isEl ? 'Στόχος (lx)' : 'Target (lx)'}</th>
+                              <th>{isEl ? 'Επιτευχθέν (lx)' : 'Achieved (lx)'}</th>
+                              <th>U0</th>
+                              <th>{isEl ? 'Κατάσταση' : 'Status'}</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody>
+                            {design.lumen_checks.map((pc) => (
+                              <tr
+                                key={pc.room_id}
+                                className={
+                                  selection.kind === 'room' && selection.roomId === pc.room_id
+                                    ? 'row-selected'
+                                    : 'row-clickable'
+                                }
+                                onClick={() => onSelect({ kind: 'room', roomId: pc.room_id })}
+                              >
+                                <td>{formatRoomLabel(pc.room_label || pc.room_id, isEl)}</td>
+                                <td className="mono">{pc.luminaire_count}</td>
+                                <td className="mono">{pc.target_lux}</td>
+                                <td className="mono">{pc.achieved_lux.toFixed(0)}</td>
+                                <td className="mono">
+                                  {pc.uniformity_u0 !== null && pc.uniformity_u0 !== undefined
+                                    ? pc.uniformity_u0.toFixed(2)
+                                    : '—'}
+                                </td>
+                                <td>
+                                  <span className={`badge ${pc.compliant ? 'b-pass' : 'b-warn'}`}>
+                                    {pc.compliant
+                                      ? isEl
+                                        ? 'ΕΓΚΡΙΤΟ'
+                                        : 'PASS'
+                                      : isEl
+                                        ? 'ΕΛΕΓΧΟΣ'
+                                        : 'CHECK'}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </details>
                 )}
               </div>
 
-              <div className="data-table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>{isEl ? 'Κωδ.' : 'ID'}</th>
-                      <th>{isEl ? 'Πίνακας' : 'Board'}</th>
-                      <th>{isEl ? 'Περιγραφή' : 'Description'}</th>
-                      <th>{isEl ? 'Φάση' : 'Phase'}</th>
-                      <th>{isEl ? 'Ομαδ.' : 'Grp'}</th>
-                      <th>Ib (A)</th>
-                      <th>{isEl ? 'Προστασία' : 'Device'}</th>
-                      <th>{isEl ? 'Καλώδιο/CPC' : 'Cable/CPC'}</th>
-                      <th>L (m)</th>
-                      <th>{isEl ? 'Iz/Απαιτ.' : 'Iz/Req'}</th>
-                      <th>ΔV (%)</th>
-                      <th>{isEl ? 'Κατάσταση' : 'Status'}</th>
-                    </tr>
-                  </thead>
-                  <tbody id="circuitsBody">
-                    {design.circuits.map((c) => {
-                      const cid = c.spec.circuit_id
-                      const is3p = c.phase === '3P'
-                      const draft = overrides.circuitOverrides[cid]
-                      const isSelected = selection.kind === 'circuit' && selection.circuitId === cid
-                      return (
-                        <tr
-                          key={cid}
-                          className={isSelected ? 'row-selected' : 'row-clickable'}
-                          data-circuit-row={cid}
-                          onClick={() => onSelect({ kind: 'circuit', circuitId: cid })}
-                        >
-                          <td>
-                            {c.cyprus_tag && form.circuitTagStyle !== 'sequential' ? (
-                              <>
-                                <strong>{c.cyprus_tag}</strong>
-                                <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
-                                  {cid}
-                                  {c.board_way_ref ? ` · ${c.board_way_ref}` : ''}
-                                </div>
-                              </>
-                            ) : (
-                              <>
-                                <strong>{cid}</strong>
-                                {c.board_way_ref && (
-                                  <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
-                                    ({c.board_way_ref})
-                                  </div>
-                                )}
-                              </>
-                            )}
-                          </td>
-                          <td>{c.spec.board_id ?? 'DB1'}</td>
-                          <td>
-                            {formatCircuitDescription(c.spec.description, isEl)}
-                            {typeof c.point_count === 'number' && c.point_count > 0 && (
-                              <span
-                                style={{
-                                  marginLeft: 6,
-                                  fontSize: '10.5px',
-                                  fontWeight: 600,
-                                  color: '#0369a1',
-                                }}
-                              >
-                                (×{c.point_count})
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {is3p ? (
-                              <span className="badge b-info">{isEl ? '3Φ' : '3P'}</span>
-                            ) : (
-                              <select
-                                className="select"
-                                style={{ padding: '2px 4px', fontSize: '11px', minWidth: '82px' }}
-                                value={draft?.phase ?? ''}
-                                onClick={(e) => e.stopPropagation()}
-                                onChange={(e) =>
-                                  onPatchCircuit(cid, {
-                                    phase: (e.target.value || undefined) as
-                                      | 'L1'
-                                      | 'L2'
-                                      | 'L3'
-                                      | undefined,
-                                  })
-                                }
-                              >
-                                <option value="">
-                                  {isEl ? `Αυτόματο (${c.phase})` : `Auto (${c.phase})`}
-                                </option>
-                                <option value="L1">L1</option>
-                                <option value="L2">L2</option>
-                                <option value="L3">L3</option>
-                              </select>
-                            )}
-                          </td>
-                          <td>
-                            <input
-                              className="input mono"
-                              style={{ width: '54px', padding: '2px 4px', fontSize: '11px' }}
-                              type="number"
-                              step="1"
-                              min="1"
-                              max="12"
-                              value={draft?.grouping_count ?? c.spec.grouping_count}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={(e) => {
-                                const val = Number.parseInt(e.target.value, 10)
-                                if (Number.isFinite(val) && val >= 1) {
-                                  onPatchCircuit(cid, {
-                                    grouping_count: val === c.spec.grouping_count ? undefined : val,
-                                  })
-                                }
-                              }}
-                            />
-                          </td>
-                          <td className="mono">{c.spec.design_current_ib_a.toFixed(2)}</td>
-                          <td>{formatDeviceProtection(c.device_label, isEl)}</td>
-                          <td className="mono">
-                            {c.cable_mm2}/{c.cpc_mm2}
-                          </td>
-                          <td className="mono">{c.spec.length_m.toFixed(1)}</td>
-                          <td className="mono">
-                            {c.iz_derated_a.toFixed(1)}/{c.required_iz_a.toFixed(1)}
-                          </td>
-                          <td className="mono">{c.voltage_drop_pct.toFixed(2)}%</td>
-                          <td>
-                            <span className={`badge ${c.overall_pass ? 'b-pass' : 'b-fail'}`}>
-                              {c.overall_pass
-                                ? isEl
-                                  ? 'ΕΓΚΡΙΤΟ'
-                                  : 'PASS'
-                                : isEl
-                                  ? 'ΑΠΟΡΡ.'
-                                  : 'FAIL'}
-                            </span>
-                          </td>
+              {(() => {
+                const circuits = design.circuits
+                const useVirtual = circuits.length > CIRCUITS_VIRTUAL_THRESHOLD
+                const overscan = 8
+                const startIdx = useVirtual
+                  ? Math.max(0, Math.floor(circuitsScrollTop / CIRCUIT_ROW_HEIGHT_PX) - overscan)
+                  : 0
+                const visibleCount = useVirtual
+                  ? Math.ceil(CIRCUITS_VIEWPORT_HEIGHT_PX / CIRCUIT_ROW_HEIGHT_PX) + overscan * 2
+                  : circuits.length
+                const endIdx = useVirtual ? Math.min(circuits.length, startIdx + visibleCount) : circuits.length
+                const slice = useVirtual ? circuits.slice(startIdx, endIdx) : circuits
+                const topPadPx = useVirtual ? startIdx * CIRCUIT_ROW_HEIGHT_PX : 0
+                const bottomPadPx = useVirtual ? Math.max(0, circuits.length - endIdx) * CIRCUIT_ROW_HEIGHT_PX : 0
+                return (
+                  <div
+                    className="data-table-wrap"
+                    style={
+                      useVirtual
+                        ? { maxHeight: `${CIRCUITS_VIEWPORT_HEIGHT_PX}px`, overflowY: 'auto' }
+                        : undefined
+                    }
+                    onScroll={useVirtual ? (e) => setCircuitsScrollTop(e.currentTarget.scrollTop) : undefined}
+                  >
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>{isEl ? 'Κωδ.' : 'ID'}</th>
+                          <th>{isEl ? 'Πίνακας' : 'Board'}</th>
+                          <th>{isEl ? 'Περιγραφή' : 'Description'}</th>
+                          <th>{isEl ? 'Φάση' : 'Phase'}</th>
+                          <th>{isEl ? 'Ομαδ.' : 'Grp'}</th>
+                          <th>Ib (A)</th>
+                          <th>{isEl ? 'Προστασία' : 'Device'}</th>
+                          <th>{isEl ? 'Καλώδιο/CPC' : 'Cable/CPC'}</th>
+                          <th>L (m)</th>
+                          <th>{isEl ? 'Iz/Απαιτ.' : 'Iz/Req'}</th>
+                          <th>ΔV (%)</th>
+                          <th>{isEl ? 'Κατάσταση' : 'Status'}</th>
                         </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                      </thead>
+                      <tbody id="circuitsBody">
+                        {topPadPx > 0 && (
+                          <tr aria-hidden="true" style={{ height: `${topPadPx}px` }}>
+                            <td colSpan={12} style={{ padding: 0, border: 'none' }} />
+                          </tr>
+                        )}
+                        {slice.map((c) => {
+                          const cid = c.spec.circuit_id
+                          const is3p = c.phase === '3P'
+                          const draft = overrides.circuitOverrides[cid]
+                          const isSelected = selection.kind === 'circuit' && selection.circuitId === cid
+                          return (
+                            <tr
+                              key={cid}
+                              className={isSelected ? 'row-selected' : 'row-clickable'}
+                              data-circuit-row={cid}
+                              onClick={() => onSelect({ kind: 'circuit', circuitId: cid })}
+                            >
+                              <td>
+                                {c.cyprus_tag && form.circuitTagStyle !== 'sequential' ? (
+                                  <>
+                                    <strong>{c.cyprus_tag}</strong>
+                                    <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
+                                      {cid}
+                                      {c.board_way_ref ? ` · ${c.board_way_ref}` : ''}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <strong>{cid}</strong>
+                                    {c.board_way_ref && (
+                                      <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
+                                        ({c.board_way_ref})
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </td>
+                              <td>{c.spec.board_id ?? 'DB1'}</td>
+                              <td>
+                                {formatCircuitDescription(c.spec.description, isEl)}
+                                {typeof c.point_count === 'number' && c.point_count > 0 && (
+                                  <span
+                                    style={{
+                                      marginLeft: 6,
+                                      fontSize: '10.5px',
+                                      fontWeight: 600,
+                                      color: '#0369a1',
+                                    }}
+                                  >
+                                    (×{c.point_count})
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                {is3p ? (
+                                  <span className="badge b-info">{isEl ? '3Φ' : '3P'}</span>
+                                ) : (
+                                  <select
+                                    className="select"
+                                    style={{ padding: '2px 4px', fontSize: '11px', minWidth: '82px' }}
+                                    value={draft?.phase ?? ''}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) =>
+                                      onPatchCircuit(cid, {
+                                        phase: (e.target.value || undefined) as
+                                          | 'L1'
+                                          | 'L2'
+                                          | 'L3'
+                                          | undefined,
+                                      })
+                                    }
+                                  >
+                                    <option value="">
+                                      {isEl ? `Αυτόματο (${c.phase})` : `Auto (${c.phase})`}
+                                    </option>
+                                    <option value="L1">L1</option>
+                                    <option value="L2">L2</option>
+                                    <option value="L3">L3</option>
+                                  </select>
+                                )}
+                              </td>
+                              <td>
+                                <input
+                                  className="input mono"
+                                  style={{ width: '54px', padding: '2px 4px', fontSize: '11px' }}
+                                  type="number"
+                                  step="1"
+                                  min="1"
+                                  max="12"
+                                  value={draft?.grouping_count ?? c.spec.grouping_count}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    const val = Number.parseInt(e.target.value, 10)
+                                    if (Number.isFinite(val) && val >= 1) {
+                                      onPatchCircuit(cid, {
+                                        grouping_count: val === c.spec.grouping_count ? undefined : val,
+                                      })
+                                    }
+                                  }}
+                                />
+                              </td>
+                              <td className="mono">{c.spec.design_current_ib_a.toFixed(2)}</td>
+                              <td>{formatDeviceProtection(c.device_label, isEl)}</td>
+                              <td className="mono">
+                                {c.cable_mm2}/{c.cpc_mm2}
+                              </td>
+                              <td className="mono">{c.spec.length_m.toFixed(1)}</td>
+                              <td className="mono">
+                                {c.iz_derated_a.toFixed(1)}/{c.required_iz_a.toFixed(1)}
+                              </td>
+                              <td className="mono">{c.voltage_drop_pct.toFixed(2)}%</td>
+                              <td>
+                                <span className={`badge ${c.overall_pass ? 'b-pass' : 'b-fail'}`}>
+                                  {c.overall_pass
+                                    ? isEl
+                                      ? 'ΕΓΚΡΙΤΟ'
+                                      : 'PASS'
+                                    : isEl
+                                      ? 'ΑΠΟΡΡ.'
+                                      : 'FAIL'}
+                                </span>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                        {bottomPadPx > 0 && (
+                          <tr aria-hidden="true" style={{ height: `${bottomPadPx}px` }}>
+                            <td colSpan={12} style={{ padding: 0, border: 'none' }} />
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              })()}
             </div>
           )}
 
@@ -1950,12 +2184,9 @@ export function ResultsWorkspace({
             data &&
             (() => {
               const boardMap = data.board_sld_svgs ?? {}
-              const boardIds = Object.keys(boardMap)
-              const effBoard =
-                selectedSldBoard !== 'ALL' && boardMap[selectedSldBoard]
-                  ? selectedSldBoard
-                  : 'ALL'
-              const activeSldSvg = effBoard === 'ALL' ? data.sld_svg : boardMap[effBoard]
+              const boardIds = availableBoardIds
+              const effBoard = effSldBoard
+              const activeSldSvg = effBoard === 'ALL' ? data.sld_svg : (boardMap[effBoard] ?? '')
               const activeTitle =
                 effBoard === 'ALL'
                   ? isEl
@@ -2255,88 +2486,119 @@ export function ResultsWorkspace({
                 </div>
               </div>
 
-              <div className="data-table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>{isEl ? 'Κωδ.' : 'Code'}</th>
-                      <th>{isEl ? 'Περιγραφή' : 'Description'}</th>
-                      <th>{isEl ? 'Μον.' : 'Unit'}</th>
-                      <th>{isEl ? 'Ποσ.' : 'Qty'}</th>
-                      <th>{isEl ? 'Τιμή (€)' : 'Rate (€)'}</th>
-                      <th>{isEl ? 'Σύνολο (€)' : 'Total (€)'}</th>
-                    </tr>
-                  </thead>
-                  <tbody id="boqBody">
-                    {boqGrouped.map(([sec, items]) => {
-                      const secTitleKey = BOQ_SEC_KEYS[sec]
-                      const secTitle = secTitleKey
-                        ? dict[secTitleKey]
-                        : isEl
-                          ? `ΕΝΟΤΗΤΑ ${sec}`
-                          : `SEC ${sec}`
-                      return (
-                        <Fragment key={sec}>
-                          <tr className="boq-sec-row">
-                            <td colSpan={6}>{secTitle}</td>
+              {(() => {
+                const useVirtual = flatBoqRows.length > BOQ_VIRTUAL_THRESHOLD
+                const overscan = 10
+                const startIdx = useVirtual
+                  ? Math.max(0, Math.floor(boqScrollTop / BOQ_ROW_HEIGHT_PX) - overscan)
+                  : 0
+                const visibleCount = useVirtual
+                  ? Math.ceil(BOQ_VIEWPORT_HEIGHT_PX / BOQ_ROW_HEIGHT_PX) + overscan * 2
+                  : flatBoqRows.length
+                const endIdx = useVirtual
+                  ? Math.min(flatBoqRows.length, startIdx + visibleCount)
+                  : flatBoqRows.length
+                const slice = useVirtual ? flatBoqRows.slice(startIdx, endIdx) : flatBoqRows
+                const topPadPx = useVirtual ? startIdx * BOQ_ROW_HEIGHT_PX : 0
+                const bottomPadPx = useVirtual
+                  ? Math.max(0, flatBoqRows.length - endIdx) * BOQ_ROW_HEIGHT_PX
+                  : 0
+                return (
+                  <div
+                    className="data-table-wrap"
+                    style={
+                      useVirtual
+                        ? { maxHeight: `${BOQ_VIEWPORT_HEIGHT_PX}px`, overflowY: 'auto' }
+                        : undefined
+                    }
+                    onScroll={useVirtual ? (e) => setBoqScrollTop(e.currentTarget.scrollTop) : undefined}
+                  >
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>{isEl ? 'Κωδ.' : 'Code'}</th>
+                          <th>{isEl ? 'Περιγραφή' : 'Description'}</th>
+                          <th>{isEl ? 'Μον.' : 'Unit'}</th>
+                          <th>{isEl ? 'Ποσ.' : 'Qty'}</th>
+                          <th>{isEl ? 'Τιμή (€)' : 'Rate (€)'}</th>
+                          <th>{isEl ? 'Σύνολο (€)' : 'Total (€)'}</th>
+                        </tr>
+                      </thead>
+                      <tbody id="boqBody">
+                        {topPadPx > 0 && (
+                          <tr aria-hidden="true" style={{ height: `${topPadPx}px` }}>
+                            <td colSpan={6} style={{ padding: 0, border: 'none' }} />
                           </tr>
-                          {items.map((it) => (
-                            <tr key={`${sec}-${it.item_no}`}>
-                              <td className="mono">{it.item_no}</td>
-                              <td>
-                                {(isEl || form.reportLanguage === 'el') && it.description_el
-                                  ? it.description_el
-                                  : it.description_en}
-                              </td>
-                              <td>{formatBoqUnit(it.unit, isEl)}</td>
-                              <td className="mono">{it.quantity}</td>
-                              <td className="mono">{it.unit_rate_eur.toFixed(2)}</td>
-                              <td className="mono">{it.total_eur.toFixed(2)}</td>
+                        )}
+                        {slice.map((row) =>
+                          row.kind === 'sec' ? (
+                            <tr key={row.key} className="boq-sec-row">
+                              <td colSpan={6}>{row.title}</td>
                             </tr>
-                          ))}
-                        </Fragment>
-                      )
-                    })}
-                    <tr className="boq-total-row">
-                      <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        {isEl ? 'Υποσύνολο (χωρίς ΦΠΑ)' : 'Subtotal (excl. VAT)'}
-                      </td>
-                      <td className="mono" style={{ fontWeight: 700 }}>
-                        €{(design.boq?.subtotal_eur ?? 0).toFixed(2)}
-                      </td>
-                    </tr>
-                    <tr className="boq-total-row">
-                      <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        {isEl ? 'ΦΠΑ' : 'VAT'} ({Math.round((design.boq?.vat_rate ?? 0.19) * 100)}%)
-                      </td>
-                      <td className="mono" style={{ fontWeight: 700 }}>
-                        €{(design.boq?.vat_eur ?? 0).toFixed(2)}
-                      </td>
-                    </tr>
-                    <tr className="boq-total-row">
-                      <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
-                        {isEl ? 'Γενικό Σύνολο' : 'Grand Total'}
-                      </td>
-                      <td className="mono" style={{ fontWeight: 700 }}>
-                        €{(design.boq?.grand_total_eur ?? 0).toFixed(2)}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+                          ) : (
+                            <tr key={row.key}>
+                              <td className="mono">{row.item.item_no}</td>
+                              <td>
+                                {(isEl || form.reportLanguage === 'el') && row.item.description_el
+                                  ? row.item.description_el
+                                  : row.item.description_en}
+                              </td>
+                              <td>{formatBoqUnit(row.item.unit, isEl)}</td>
+                              <td className="mono">{row.item.quantity}</td>
+                              <td className="mono">{row.item.unit_rate_eur.toFixed(2)}</td>
+                              <td className="mono">{row.item.total_eur.toFixed(2)}</td>
+                            </tr>
+                          ),
+                        )}
+                        {bottomPadPx > 0 && (
+                          <tr aria-hidden="true" style={{ height: `${bottomPadPx}px` }}>
+                            <td colSpan={6} style={{ padding: 0, border: 'none' }} />
+                          </tr>
+                        )}
+                        <tr className="boq-total-row">
+                          <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
+                            {isEl ? 'Υποσύνολο (χωρίς ΦΠΑ)' : 'Subtotal (excl. VAT)'}
+                          </td>
+                          <td className="mono" style={{ fontWeight: 700 }}>
+                            €{(design.boq?.subtotal_eur ?? 0).toFixed(2)}
+                          </td>
+                        </tr>
+                        <tr className="boq-total-row">
+                          <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
+                            {isEl ? 'ΦΠΑ' : 'VAT'} ({Math.round((design.boq?.vat_rate ?? 0.19) * 100)}%)
+                          </td>
+                          <td className="mono" style={{ fontWeight: 700 }}>
+                            €{(design.boq?.vat_eur ?? 0).toFixed(2)}
+                          </td>
+                        </tr>
+                        <tr className="boq-total-row">
+                          <td colSpan={5} style={{ textAlign: 'right', fontWeight: 700 }}>
+                            {isEl ? 'Γενικό Σύνολο' : 'Grand Total'}
+                          </td>
+                          <td className="mono" style={{ fontWeight: 700 }}>
+                            €{(design.boq?.grand_total_eur ?? 0).toFixed(2)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              })()}
             </div>
           )}
 
           {activeTab === 'eac_form' && (
-            <EacFormBrandingPage
-              dict={dict}
-              uiLang={uiLang}
-              form={form}
-              isDirty={isDirty}
-              onChange={onFormChange}
-              onApply={onApplyOverrides}
-              onNavigate={onActiveTabChange}
-            />
+            <Suspense fallback={<div className="surface-card" style={{ padding: '18px' }}>{isEl ? 'Φόρτωση...' : 'Loading…'}</div>}>
+              <EacFormBrandingPage
+                dict={dict}
+                uiLang={uiLang}
+                form={form}
+                isDirty={isDirty}
+                onChange={onFormChange}
+                onApply={onApplyOverrides}
+                onNavigate={onActiveTabChange}
+              />
+            </Suspense>
           )}
 
           {activeTab === 'export' && (
@@ -2490,7 +2752,7 @@ export function ResultsWorkspace({
                   </strong>
                   <p>
                     {isEl
-                      ? 'Αρχεία AutoCAD / BricsCAD DXF σε Paper Space ISO (με ξεχωριστά επίπεδα IEC) συν τρισδιάστατο μοντέλο IFC4 BIM (electrical_model.ifc) για Revit / ArchiCAD με πίνακες, φωτιστικά, πρίζες, σωληνώσεις & κυκλώματα.'
+                      ? 'Αρχεία AutoCAD / BricsCAD DXF σε Paper Space ISO (με ξεχωριστά επίπεδα IEC) συν τρισδιάστατο μοντέλο IFC4 BIM (electrical_model.ifc) για Revit / ArchiCAD με πίνακες, φωτιστικά, ρευματοδότες, σωληνώσεις & κυκλώματα.'
                       : 'AutoCAD / BricsCAD DXF with true-scale ISO Paper Space & IEC layers plus a standards-compliant 3D IFC4 BIM model (electrical_model.ifc) for Revit / ArchiCAD containing boards, devices, conduits & circuits.'}
                   </p>
                 </div>
@@ -2527,23 +2789,25 @@ export function ResultsWorkspace({
           )}
 
           {activeTab === 'workspace' && (
-            <WorkspacePanel
-              dict={dict}
-              uiLang={uiLang}
-              session={session}
-              stripeConfigured={Boolean(config.stripeConfigured)}
-              emailConfigured={Boolean(config.emailConfigured)}
-              mailProvider={config.mailProvider ?? 'console'}
-              currentResultPresent={Boolean(data)}
-              currentBuilding={
-                (data?.result.design.building as unknown as Record<string, unknown> | undefined) ??
-                null
-              }
-              currentOverridesPayload={buildOverridesPayload(form, overrides)}
-              onApiKeyChange={onApiKeyChange}
-              onLoadRevisionPreview={onLoadRevisionPreview}
-              onStatus={onStatus}
-            />
+            <Suspense fallback={<div className="surface-card" style={{ padding: '18px' }}>{isEl ? 'Φόρτωση...' : 'Loading…'}</div>}>
+              <WorkspacePanel
+                dict={dict}
+                uiLang={uiLang}
+                session={session}
+                stripeConfigured={Boolean(config.stripeConfigured)}
+                emailConfigured={Boolean(config.emailConfigured)}
+                mailProvider={config.mailProvider ?? 'console'}
+                currentResultPresent={Boolean(data)}
+                currentBuilding={
+                  (data?.result.design.building as unknown as Record<string, unknown> | undefined) ??
+                  null
+                }
+                currentOverridesPayload={buildOverridesPayload(form, overrides)}
+                onApiKeyChange={onApiKeyChange}
+                onLoadRevisionPreview={onLoadRevisionPreview}
+                onStatus={onStatus}
+              />
+            </Suspense>
           )}
         </div>
       )}
@@ -2571,13 +2835,15 @@ export function ResultsWorkspace({
               ← {isEl ? 'Επιστροφή στις Κατόψεις' : 'Back to Floorplans'}
             </button>
           </div>
-          <KnowledgeDrawerPanel
-            key={kbQuery || 'default'}
-            dict={dict}
-            uiLang={uiLang}
-            session={session}
-            initialQuery={kbQuery}
-          />
+          <Suspense fallback={<div style={{ padding: '18px' }}>{isEl ? 'Φόρτωση...' : 'Loading…'}</div>}>
+            <KnowledgeDrawerPanel
+              key={kbQuery || 'default'}
+              dict={dict}
+              uiLang={uiLang}
+              session={session}
+              initialQuery={kbQuery}
+            />
+          </Suspense>
         </div>
       )}
 

@@ -30,6 +30,8 @@ export interface CadOverridesHistory {
   past: CadOverridesState[]
   present: CadOverridesState
   future: CadOverridesState[]
+  lastCoalesceKey?: string
+  lastCoalesceAtMs?: number
 }
 
 export const INITIAL_CAD_HISTORY: CadOverridesHistory = {
@@ -49,27 +51,74 @@ export type CadOverrideAction =
   | { type: 'SET_ANCHOR'; anchor: AnchorTarget; coords: [number, number] }
   | { type: 'ADD_CUSTOM_DEVICE'; device: CustomDeviceDraft }
   | { type: 'ADD_CUSTOM_DEVICES_BATCH'; devices: CustomDeviceDraft[] }
-  | { type: 'MOVE_DEVICE'; deviceId: string; coords: [number, number] }
-  | { type: 'MOVE_DEVICES_BATCH'; moves: Record<string, [number, number]> }
+  | {
+      type: 'MOVE_DEVICE'
+      deviceId: string
+      coords: [number, number]
+      coalesceKey?: string
+      timestampMs?: number
+    }
+  | {
+      type: 'MOVE_DEVICES_BATCH'
+      moves: Record<string, [number, number]>
+      coalesceKey?: string
+      timestampMs?: number
+    }
   | { type: 'DELETE_DEVICE'; deviceId: string }
   | { type: 'DELETE_DEVICES_BATCH'; deviceIds: string[] }
   | { type: 'RESTORE_DEVICE'; deviceId: string }
   | { type: 'REASSIGN_DEVICE_CIRCUIT'; deviceId: string; circuitId: string | null }
   | { type: 'REASSIGN_DEVICES_CIRCUIT_BATCH'; deviceIds: string[]; circuitId: string | null }
-  | { type: 'SET_DEVICE_ROTATION'; deviceId: string; angleDeg: number | null }
-  | { type: 'SET_DEVICES_ROTATION_BATCH'; rotations: Record<string, number | null> }
+  | {
+      type: 'SET_DEVICE_ROTATION'
+      deviceId: string
+      angleDeg: number | null
+      coalesceKey?: string
+      timestampMs?: number
+    }
+  | {
+      type: 'SET_DEVICES_ROTATION_BATCH'
+      rotations: Record<string, number | null>
+      coalesceKey?: string
+      timestampMs?: number
+    }
   | { type: 'SET_SWITCH_GROUP'; deviceId: string; switchGroup: string | null }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'RESET_ALL' }
 
 const MAX_HISTORY = 40
+const COALESCE_WINDOW_MS = 300
 
-function pushHistory(state: CadOverridesHistory, nextPresent: CadOverridesState): CadOverridesHistory {
+function pushHistory(
+  state: CadOverridesHistory,
+  nextPresent: CadOverridesState,
+  coalesceKey?: string,
+  timestampMs?: number,
+): CadOverridesHistory {
+  if (
+    coalesceKey &&
+    timestampMs !== undefined &&
+    state.lastCoalesceKey === coalesceKey &&
+    state.lastCoalesceAtMs !== undefined &&
+    timestampMs - state.lastCoalesceAtMs >= 0 &&
+    timestampMs - state.lastCoalesceAtMs <= COALESCE_WINDOW_MS &&
+    state.past.length > 0
+  ) {
+    return {
+      past: state.past,
+      present: nextPresent,
+      future: [],
+      lastCoalesceKey: coalesceKey,
+      lastCoalesceAtMs: timestampMs,
+    }
+  }
   return {
     past: [...state.past.slice(-(MAX_HISTORY - 1)), state.present],
     present: nextPresent,
     future: [],
+    lastCoalesceKey: coalesceKey,
+    lastCoalesceAtMs: timestampMs,
   }
 }
 
@@ -110,6 +159,21 @@ function cleanCircuitDraft(draft: CircuitOverrideDraft): CircuitOverrideDraft | 
   return Object.keys(out).length > 0 ? out : null
 }
 
+function shallowEqualRecord(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (const k of ka) {
+    if (a[k] !== b[k]) return false
+  }
+  return true
+}
+
 export function cadOverridesReducer(
   state: CadOverridesHistory,
   action: CadOverrideAction,
@@ -141,11 +205,23 @@ export function cadOverridesReducer(
       return INITIAL_CAD_HISTORY
     }
     case 'PATCH_CIRCUIT': {
+      const prevEntry = cur.circuitOverrides[action.circuitId]
       const merged: CircuitOverrideDraft = {
-        ...(cur.circuitOverrides[action.circuitId] ?? {}),
+        ...(prevEntry ?? {}),
         ...action.patch,
       }
       const cleaned = cleanCircuitDraft(merged)
+      if (!cleaned && prevEntry === undefined) return state
+      if (
+        cleaned &&
+        prevEntry &&
+        shallowEqualRecord(
+          cleaned as unknown as Record<string, unknown>,
+          prevEntry as unknown as Record<string, unknown>,
+        )
+      ) {
+        return state
+      }
       const nextMap = { ...cur.circuitOverrides }
       if (cleaned) nextMap[action.circuitId] = cleaned
       else delete nextMap[action.circuitId]
@@ -205,21 +281,32 @@ export function cadOverridesReducer(
       })
     }
     case 'SET_ROOM_TYPE': {
+      const prev = cur.roomTypeOverrides[action.roomId]
+      if (!action.roomType) {
+        if (prev === undefined) return state
+      } else if (prev === action.roomType) {
+        return state
+      }
       const nextMap = { ...cur.roomTypeOverrides }
       if (!action.roomType) delete nextMap[action.roomId]
       else nextMap[action.roomId] = action.roomType
       return pushHistory(state, { ...cur, roomTypeOverrides: nextMap })
     }
     case 'SET_ROOM_CEILING': {
+      const prev = cur.roomCeilingOverridesMm[action.roomId]
+      const nextVal =
+        action.ceilingMm === null || !Number.isFinite(action.ceilingMm)
+          ? undefined
+          : Math.min(12000, Math.max(2000, Math.round(action.ceilingMm)))
+      if (prev === nextVal) return state
       const nextMap = { ...cur.roomCeilingOverridesMm }
-      if (action.ceilingMm === null || !Number.isFinite(action.ceilingMm)) {
-        delete nextMap[action.roomId]
-      } else {
-        nextMap[action.roomId] = Math.min(12000, Math.max(2000, Math.round(action.ceilingMm)))
-      }
+      if (nextVal === undefined) delete nextMap[action.roomId]
+      else nextMap[action.roomId] = nextVal
       return pushHistory(state, { ...cur, roomCeilingOverridesMm: nextMap })
     }
     case 'SET_ANCHOR': {
+      const prev = cur.anchorOverrides[action.anchor]
+      if (prev && prev[0] === action.coords[0] && prev[1] === action.coords[1]) return state
       return pushHistory(state, {
         ...cur,
         anchorOverrides: { ...cur.anchorOverrides, [action.anchor]: action.coords },
@@ -239,43 +326,73 @@ export function cadOverridesReducer(
       })
     }
     case 'MOVE_DEVICE': {
-      const isCustom = cur.customDevices.some((d) => d.device_id === action.deviceId)
-      if (isCustom) {
-        return pushHistory(state, {
-          ...cur,
-          customDevices: cur.customDevices.map((d) =>
-            d.device_id === action.deviceId
-              ? { ...d, x_mm: action.coords[0], y_mm: action.coords[1] }
-              : d,
-          ),
-        })
+      const customTarget = cur.customDevices.find((d) => d.device_id === action.deviceId)
+      if (customTarget) {
+        if (customTarget.x_mm === action.coords[0] && customTarget.y_mm === action.coords[1]) {
+          return state
+        }
+        return pushHistory(
+          state,
+          {
+            ...cur,
+            customDevices: cur.customDevices.map((d) =>
+              d.device_id === action.deviceId
+                ? { ...d, x_mm: action.coords[0], y_mm: action.coords[1] }
+                : d,
+            ),
+          },
+          action.coalesceKey,
+          action.timestampMs,
+        )
       }
-      return pushHistory(state, {
-        ...cur,
-        movedDevicesMm: { ...cur.movedDevicesMm, [action.deviceId]: action.coords },
-      })
+      const prev = cur.movedDevicesMm[action.deviceId]
+      if (prev && prev[0] === action.coords[0] && prev[1] === action.coords[1]) return state
+      return pushHistory(
+        state,
+        {
+          ...cur,
+          movedDevicesMm: { ...cur.movedDevicesMm, [action.deviceId]: action.coords },
+        },
+        action.coalesceKey,
+        action.timestampMs,
+      )
     }
     case 'MOVE_DEVICES_BATCH': {
       const entries = Object.entries(action.moves)
       if (entries.length === 0) return state
-      const customIds = new Set(cur.customDevices.map((d) => d.device_id))
+      const customById = new Map(cur.customDevices.map((d) => [d.device_id, d]))
       const nextMoved = { ...cur.movedDevicesMm }
       let changedCustom = false
+      let changedMoved = false
       for (const [id, coords] of entries) {
-        if (customIds.has(id)) changedCustom = true
-        else nextMoved[id] = coords
+        const customDev = customById.get(id)
+        if (customDev) {
+          if (customDev.x_mm !== coords[0] || customDev.y_mm !== coords[1]) changedCustom = true
+        } else {
+          const prev = nextMoved[id]
+          if (!prev || prev[0] !== coords[0] || prev[1] !== coords[1]) {
+            nextMoved[id] = coords
+            changedMoved = true
+          }
+        }
       }
+      if (!changedCustom && !changedMoved) return state
       const nextCustom = changedCustom
         ? cur.customDevices.map((d) => {
             const c = action.moves[d.device_id]
             return c ? { ...d, x_mm: c[0], y_mm: c[1] } : d
           })
         : cur.customDevices
-      return pushHistory(state, {
-        ...cur,
-        customDevices: nextCustom,
-        movedDevicesMm: nextMoved,
-      })
+      return pushHistory(
+        state,
+        {
+          ...cur,
+          customDevices: nextCustom,
+          movedDevicesMm: nextMoved,
+        },
+        action.coalesceKey,
+        action.timestampMs,
+      )
     }
     case 'DELETE_DEVICE': {
       const isCustom = cur.customDevices.some((d) => d.device_id === action.deviceId)
@@ -284,10 +401,13 @@ export function cadOverridesReducer(
         delete nextReassign[action.deviceId]
         const nextSw = { ...cur.switchGroupOverrides }
         delete nextSw[action.deviceId]
+        const nextRot = { ...cur.deviceRotationOverridesDeg }
+        delete nextRot[action.deviceId]
         return pushHistory(state, {
           ...cur,
           customDevices: cur.customDevices.filter((d) => d.device_id !== action.deviceId),
           deviceCircuitOverrides: nextReassign,
+          deviceRotationOverridesDeg: nextRot,
           switchGroupOverrides: nextSw,
         })
       }
@@ -296,30 +416,35 @@ export function cadOverridesReducer(
       delete nextMoved[action.deviceId]
       const nextReassign = { ...cur.deviceCircuitOverrides }
       delete nextReassign[action.deviceId]
+      const nextRot = { ...cur.deviceRotationOverridesDeg }
+      delete nextRot[action.deviceId]
       const nextSw = { ...cur.switchGroupOverrides }
       delete nextSw[action.deviceId]
       return pushHistory(state, {
         ...cur,
         movedDevicesMm: nextMoved,
         deviceCircuitOverrides: nextReassign,
+        deviceRotationOverridesDeg: nextRot,
         switchGroupOverrides: nextSw,
         deletedDeviceIds: [...cur.deletedDeviceIds, action.deviceId],
       })
     }
     case 'DELETE_DEVICES_BATCH': {
-      const uniqueIds = Array.from(new Set(action.deviceIds))
-      if (uniqueIds.length === 0) return state
+      const removeSet = new Set(action.deviceIds)
+      if (removeSet.size === 0) return state
       const customIds = new Set(cur.customDevices.map((d) => d.device_id))
-      const removeSet = new Set(uniqueIds)
+      const deletedSet = new Set(cur.deletedDeviceIds)
       const nextMoved = { ...cur.movedDevicesMm }
       const nextReassign = { ...cur.deviceCircuitOverrides }
+      const nextRot = { ...cur.deviceRotationOverridesDeg }
       const nextSw = { ...cur.switchGroupOverrides }
       const nextDeleted = [...cur.deletedDeviceIds]
       let changed = false
-      for (const id of uniqueIds) {
+      for (const id of removeSet) {
         if (customIds.has(id)) {
           changed = true
-        } else if (!nextDeleted.includes(id)) {
+        } else if (!deletedSet.has(id)) {
+          deletedSet.add(id)
           nextDeleted.push(id)
           changed = true
         }
@@ -327,8 +452,18 @@ export function cadOverridesReducer(
           delete nextMoved[id]
           changed = true
         }
-        if (id in nextReassign) delete nextReassign[id]
-        if (id in nextSw) delete nextSw[id]
+        if (id in nextReassign) {
+          delete nextReassign[id]
+          changed = true
+        }
+        if (id in nextRot) {
+          delete nextRot[id]
+          changed = true
+        }
+        if (id in nextSw) {
+          delete nextSw[id]
+          changed = true
+        }
       }
       if (!changed) return state
       return pushHistory(state, {
@@ -336,6 +471,7 @@ export function cadOverridesReducer(
         customDevices: cur.customDevices.filter((d) => !removeSet.has(d.device_id)),
         movedDevicesMm: nextMoved,
         deviceCircuitOverrides: nextReassign,
+        deviceRotationOverridesDeg: nextRot,
         switchGroupOverrides: nextSw,
         deletedDeviceIds: nextDeleted,
       })
@@ -348,71 +484,115 @@ export function cadOverridesReducer(
       })
     }
     case 'REASSIGN_DEVICE_CIRCUIT': {
+      const prev = cur.deviceCircuitOverrides[action.deviceId]
+      const nextVal = action.circuitId || undefined
+      if (prev === nextVal) return state
       const nextMap = { ...cur.deviceCircuitOverrides }
-      if (!action.circuitId) delete nextMap[action.deviceId]
-      else nextMap[action.deviceId] = action.circuitId
+      if (!nextVal) delete nextMap[action.deviceId]
+      else nextMap[action.deviceId] = nextVal
       return pushHistory(state, { ...cur, deviceCircuitOverrides: nextMap })
     }
     case 'REASSIGN_DEVICES_CIRCUIT_BATCH': {
       if (action.deviceIds.length === 0) return state
       const nextMap = { ...cur.deviceCircuitOverrides }
+      const nextVal = action.circuitId || undefined
+      let changed = false
       for (const id of action.deviceIds) {
-        if (!action.circuitId) delete nextMap[id]
-        else nextMap[id] = action.circuitId
+        if (nextMap[id] !== nextVal) {
+          if (!nextVal) delete nextMap[id]
+          else nextMap[id] = nextVal
+          changed = true
+        }
       }
+      if (!changed) return state
       return pushHistory(state, { ...cur, deviceCircuitOverrides: nextMap })
     }
     case 'SET_DEVICE_ROTATION': {
       const nextMap = { ...cur.deviceRotationOverridesDeg }
       let nextCustom = cur.customDevices
+      let changed = false
       if (action.angleDeg === null || !Number.isFinite(action.angleDeg)) {
-        delete nextMap[action.deviceId]
+        if (action.deviceId in nextMap) {
+          delete nextMap[action.deviceId]
+          changed = true
+        }
         // Also clear initial locked angle on custom devices so backend auto-orients to wall
         if (nextCustom.some((d) => d.device_id === action.deviceId && d.wall_angle_deg !== undefined)) {
           nextCustom = nextCustom.map((d) =>
             d.device_id === action.deviceId ? { ...d, wall_angle_deg: undefined } : d,
           )
+          changed = true
         }
       } else {
         const norm = Math.round((((action.angleDeg % 360) + 360) % 360) * 10) / 10
-        nextMap[action.deviceId] = norm >= 360 ? 0 : norm
+        const finalNorm = norm >= 360 ? 0 : norm
+        if (nextMap[action.deviceId] !== finalNorm) {
+          nextMap[action.deviceId] = finalNorm
+          changed = true
+        }
       }
-      return pushHistory(state, {
-        ...cur,
-        customDevices: nextCustom,
-        deviceRotationOverridesDeg: nextMap,
-      })
+      if (!changed) return state
+      return pushHistory(
+        state,
+        {
+          ...cur,
+          customDevices: nextCustom,
+          deviceRotationOverridesDeg: nextMap,
+        },
+        action.coalesceKey,
+        action.timestampMs,
+      )
     }
     case 'SET_DEVICES_ROTATION_BATCH': {
       const entries = Object.entries(action.rotations)
       if (entries.length === 0) return state
       const nextMap = { ...cur.deviceRotationOverridesDeg }
       const clearedCustom = new Set<string>()
+      let changed = false
       for (const [id, deg] of entries) {
         if (deg === null || !Number.isFinite(deg)) {
-          delete nextMap[id]
+          if (id in nextMap) {
+            delete nextMap[id]
+            changed = true
+          }
           clearedCustom.add(id)
         } else {
           const norm = Math.round((((deg % 360) + 360) % 360) * 10) / 10
-          nextMap[id] = norm >= 360 ? 0 : norm
+          const finalNorm = norm >= 360 ? 0 : norm
+          if (nextMap[id] !== finalNorm) {
+            nextMap[id] = finalNorm
+            changed = true
+          }
         }
       }
-      const nextCustom =
-        clearedCustom.size > 0
-          ? cur.customDevices.map((d) =>
-              clearedCustom.has(d.device_id) ? { ...d, wall_angle_deg: undefined } : d,
-            )
-          : cur.customDevices
-      return pushHistory(state, {
-        ...cur,
-        customDevices: nextCustom,
-        deviceRotationOverridesDeg: nextMap,
-      })
+      let nextCustom = cur.customDevices
+      if (
+        clearedCustom.size > 0 &&
+        cur.customDevices.some((d) => clearedCustom.has(d.device_id) && d.wall_angle_deg !== undefined)
+      ) {
+        nextCustom = cur.customDevices.map((d) =>
+          clearedCustom.has(d.device_id) ? { ...d, wall_angle_deg: undefined } : d,
+        )
+        changed = true
+      }
+      if (!changed) return state
+      return pushHistory(
+        state,
+        {
+          ...cur,
+          customDevices: nextCustom,
+          deviceRotationOverridesDeg: nextMap,
+        },
+        action.coalesceKey,
+        action.timestampMs,
+      )
     }
     case 'SET_SWITCH_GROUP': {
+      const clean = action.switchGroup?.trim() || undefined
+      if (cur.switchGroupOverrides[action.deviceId] === clean) return state
       const nextMap = { ...cur.switchGroupOverrides }
-      if (!action.switchGroup?.trim()) delete nextMap[action.deviceId]
-      else nextMap[action.deviceId] = action.switchGroup.trim()
+      if (!clean) delete nextMap[action.deviceId]
+      else nextMap[action.deviceId] = clean
       return pushHistory(state, { ...cur, switchGroupOverrides: nextMap })
     }
   }
@@ -503,12 +683,18 @@ export function useCadOverrides() {
     [],
   )
   const moveDevice = useCallback(
-    (deviceId: string, coords: [number, number]) =>
-      dispatch({ type: 'MOVE_DEVICE', deviceId, coords }),
+    (
+      deviceId: string,
+      coords: [number, number],
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'MOVE_DEVICE', deviceId, coords, ...opts }),
     [],
   )
   const moveDevicesBatch = useCallback(
-    (moves: Record<string, [number, number]>) => dispatch({ type: 'MOVE_DEVICES_BATCH', moves }),
+    (
+      moves: Record<string, [number, number]>,
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'MOVE_DEVICES_BATCH', moves, ...opts }),
     [],
   )
   const deleteDevice = useCallback(
@@ -534,13 +720,18 @@ export function useCadOverrides() {
     [],
   )
   const setDeviceRotation = useCallback(
-    (deviceId: string, angleDeg: number | null) =>
-      dispatch({ type: 'SET_DEVICE_ROTATION', deviceId, angleDeg }),
+    (
+      deviceId: string,
+      angleDeg: number | null,
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'SET_DEVICE_ROTATION', deviceId, angleDeg, ...opts }),
     [],
   )
   const setDevicesRotationBatch = useCallback(
-    (rotations: Record<string, number | null>) =>
-      dispatch({ type: 'SET_DEVICES_ROTATION_BATCH', rotations }),
+    (
+      rotations: Record<string, number | null>,
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'SET_DEVICES_ROTATION_BATCH', rotations, ...opts }),
     [],
   )
   const setSwitchGroup = useCallback(

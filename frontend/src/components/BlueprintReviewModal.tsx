@@ -163,9 +163,14 @@ export function BlueprintReviewModal({
   onExportAndSolve,
 }: BlueprintReviewModalProps) {
   const isEl = uiLang === 'el'
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
+  const canvasRectRef = useRef<DOMRect | null>(null)
+  const overlayRafRef = useRef<number | null>(null)
+  const dragMoveRafRef = useRef<number | null>(null)
+  const pendingDragPtRef = useRef<{ x: number; y: number } | null>(null)
   const pageImageCache = useRef<Map<number, { url: string; w: number; h: number }>>(new Map())
   const pendingZoomAnchorRef = useRef<{ fx: number; fy: number; cursorX: number; cursorY: number } | null>(null)
 
@@ -272,8 +277,12 @@ export function BlueprintReviewModal({
   useEffect(() => {
     const wrap = wrapRef.current
     if (!open || !wrap) return
+    const invalidateRect = () => {
+      canvasRectRef.current = null
+    }
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      invalidateRect()
       const canvas = canvasRef.current
       if (canvas) {
         pendingZoomAnchorRef.current = captureZoomAnchor(wrap, canvas, e.clientX, e.clientY)
@@ -284,10 +293,21 @@ export function BlueprintReviewModal({
       })
     }
     wrap.addEventListener('wheel', onWheel, { passive: false })
-    return () => wrap.removeEventListener('wheel', onWheel)
+    wrap.addEventListener('scroll', invalidateRect, { passive: true })
+    window.addEventListener('resize', invalidateRect, { passive: true })
+    return () => {
+      wrap.removeEventListener('wheel', onWheel)
+      wrap.removeEventListener('scroll', invalidateRect)
+      window.removeEventListener('resize', invalidateRect)
+      if (dragMoveRafRef.current !== null) {
+        window.cancelAnimationFrame(dragMoveRafRef.current)
+        dragMoveRafRef.current = null
+      }
+    }
   }, [open])
 
   useLayoutEffect(() => {
+    canvasRectRef.current = null
     const anchor = pendingZoomAnchorRef.current
     const wrap = wrapRef.current
     const canvas = canvasRef.current
@@ -296,150 +316,181 @@ export function BlueprintReviewModal({
     applyZoomAnchor(wrap, canvas, anchor)
   }, [zoom, canvasW, canvasH])
 
-  // Redraw canvas whenever image, zoom, activeFloor, drag, or selection changes
+  // Layer 1 (Static Background): draw blueprint raster ONLY when image or zoom changes (P2-F14)
+  useEffect(() => {
+    const bgCv = bgCanvasRef.current
+    const img = imgRef.current
+    if (!open || !bgCv || !img || canvasW === 0 || canvasH === 0) return
+    if (bgCv.width !== canvasW) bgCv.width = canvasW
+    if (bgCv.height !== canvasH) bgCv.height = canvasH
+    const ctx = bgCv.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, canvasW, canvasH)
+    ctx.drawImage(img, 0, 0, canvasW, canvasH)
+  }, [open, imgDims, canvasW, canvasH])
+
+  // Layer 2 (Interactive Vector Overlay): rAF-coalesced redraw of rooms, calibration, doors & drag box
   useEffect(() => {
     const cv = canvasRef.current
-    const img = imgRef.current
-    if (!open || !cv || !img || canvasW === 0 || canvasH === 0) return
+    if (!open || !cv || canvasW === 0 || canvasH === 0) return
 
-    const cw = canvasW
-    const ch = canvasH
-    if (cv.width !== cw) cv.width = cw
-    if (cv.height !== ch) cv.height = ch
-    const ctx = cv.getContext('2d')
-    if (!ctx) return
+    const drawOverlay = () => {
+      overlayRafRef.current = null
+      const cw = canvasW
+      const ch = canvasH
+      if (cv.width !== cw) cv.width = cw
+      if (cv.height !== ch) cv.height = ch
+      const ctx = cv.getContext('2d')
+      if (!ctx) return
 
-    const refW = activeFloor.imageWidthPx || imgDims.w
-    const refH = activeFloor.imageHeightPx || imgDims.h
-    const sx = cw / Math.max(refW, 1)
-    const sy = ch / Math.max(refH, 1)
+      const refW = activeFloor.imageWidthPx || imgDims.w
+      const refH = activeFloor.imageHeightPx || imgDims.h
+      const sx = cw / Math.max(refW, 1)
+      const sy = ch / Math.max(refH, 1)
 
-    ctx.clearRect(0, 0, cw, ch)
-    ctx.drawImage(img, 0, 0, cw, ch)
+      ctx.clearRect(0, 0, cw, ch)
 
-    if (activeFloor.calLine) {
-      const c = activeFloor.calLine
-      ctx.strokeStyle = '#dc2626'
-      ctx.lineWidth = 2.5
-      ctx.beginPath()
-      ctx.moveTo(c.x1 * sx, c.y1 * sy)
-      ctx.lineTo(c.x2 * sx, c.y2 * sy)
-      ctx.stroke()
-    }
-
-    if (calPt1) {
-      ctx.fillStyle = '#dc2626'
-      ctx.beginPath()
-      ctx.arc(calPt1.x * sx, calPt1.y * sy, 5, 0, Math.PI * 2)
-      ctx.fill()
-    }
-
-    // Draw excluded double-height voids (OPEN DOWN / ATRIUM) with dashed outline
-    for (const vPoly of activeFloor.voidPolygonsPx ?? []) {
-      if (vPoly.length < 3) continue
-      ctx.save()
-      ctx.beginPath()
-      ctx.moveTo(vPoly[0][0] * sx, vPoly[0][1] * sy)
-      for (let i = 1; i < vPoly.length; i++) {
-        ctx.lineTo(vPoly[i][0] * sx, vPoly[i][1] * sy)
-      }
-      ctx.closePath()
-      ctx.fillStyle = 'rgba(100, 116, 139, 0.14)'
-      ctx.strokeStyle = '#64748b'
-      ctx.lineWidth = 2
-      ctx.setLineDash([6, 4])
-      ctx.fill()
-      ctx.stroke()
-      const vx = (vPoly.reduce((s, p) => s + p[0], 0) / vPoly.length) * sx
-      const vy = (vPoly.reduce((s, p) => s + p[1], 0) / vPoly.length) * sy
-      ctx.setLineDash([])
-      ctx.fillStyle = '#475569'
-      ctx.font = 'bold 10px Inter, sans-serif'
-      ctx.fillText(isEl ? 'ΚΕΝΟ (ΕΞΑΙΡΕΙΤΑΙ)' : 'VOID (EXCLUDED)', vx - 46, vy)
-      ctx.restore()
-    }
-
-    // Draw wall-hugging room polygons (or rectangles for manual boxes)
-    for (const r of activeFloor.rooms) {
-      const isSel = r.id === selectedRoomId
-      const st = SOURCE_STYLE[r.source] ?? SOURCE_STYLE.ocr_auto
-      ctx.fillStyle = isSel ? 'rgba(15, 76, 129, 0.34)' : st.fill
-      ctx.strokeStyle = isSel ? '#0f4c81' : st.stroke
-      ctx.lineWidth = isSel ? 3 : 2
-
-      if (r.polygonPx && r.polygonPx.length >= 3) {
+      if (activeFloor.calLine) {
+        const c = activeFloor.calLine
+        ctx.strokeStyle = '#dc2626'
+        ctx.lineWidth = 2.5
         ctx.beginPath()
-        ctx.moveTo(r.polygonPx[0][0] * sx, r.polygonPx[0][1] * sy)
-        for (let i = 1; i < r.polygonPx.length; i++) {
-          ctx.lineTo(r.polygonPx[i][0] * sx, r.polygonPx[i][1] * sy)
+        ctx.moveTo(c.x1 * sx, c.y1 * sy)
+        ctx.lineTo(c.x2 * sx, c.y2 * sy)
+        ctx.stroke()
+      }
+
+      if (calPt1) {
+        ctx.fillStyle = '#dc2626'
+        ctx.beginPath()
+        ctx.arc(calPt1.x * sx, calPt1.y * sy, 5, 0, Math.PI * 2)
+        ctx.fill()
+      }
+
+      // Draw excluded double-height voids (OPEN DOWN / ATRIUM) with dashed outline
+      for (const vPoly of activeFloor.voidPolygonsPx ?? []) {
+        if (vPoly.length < 3) continue
+        ctx.save()
+        ctx.beginPath()
+        ctx.moveTo(vPoly[0][0] * sx, vPoly[0][1] * sy)
+        for (let i = 1; i < vPoly.length; i++) {
+          ctx.lineTo(vPoly[i][0] * sx, vPoly[i][1] * sy)
         }
         ctx.closePath()
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.14)'
+        ctx.strokeStyle = '#64748b'
+        ctx.lineWidth = 2
+        ctx.setLineDash([6, 4])
         ctx.fill()
         ctx.stroke()
-      } else {
-        const x = Math.min(r.x0Px, r.x1Px) * sx
-        const y = Math.min(r.y0Px, r.y1Px) * sy
-        const rw = Math.abs(r.x1Px - r.x0Px) * sx
-        const rh = Math.abs(r.y1Px - r.y0Px) * sy
+        const vx = (vPoly.reduce((s, p) => s + p[0], 0) / vPoly.length) * sx
+        const vy = (vPoly.reduce((s, p) => s + p[1], 0) / vPoly.length) * sy
+        ctx.setLineDash([])
+        ctx.fillStyle = '#475569'
+        ctx.font = 'bold 10px Inter, sans-serif'
+        ctx.fillText(isEl ? 'ΚΕΝΟ (ΕΞΑΙΡΕΙΤΑΙ)' : 'VOID (EXCLUDED)', vx - 46, vy)
+        ctx.restore()
+      }
+
+      // Draw wall-hugging room polygons (or rectangles for manual boxes)
+      for (const r of activeFloor.rooms) {
+        const isSel = r.id === selectedRoomId
+        const st = SOURCE_STYLE[r.source] ?? SOURCE_STYLE.ocr_auto
+        ctx.fillStyle = isSel ? 'rgba(15, 76, 129, 0.34)' : st.fill
+        ctx.strokeStyle = isSel ? '#0f4c81' : st.stroke
+        ctx.lineWidth = isSel ? 3 : 2
+
+        if (r.polygonPx && r.polygonPx.length >= 3) {
+          ctx.beginPath()
+          ctx.moveTo(r.polygonPx[0][0] * sx, r.polygonPx[0][1] * sy)
+          for (let i = 1; i < r.polygonPx.length; i++) {
+            ctx.lineTo(r.polygonPx[i][0] * sx, r.polygonPx[i][1] * sy)
+          }
+          ctx.closePath()
+          ctx.fill()
+          ctx.stroke()
+        } else {
+          const x = Math.min(r.x0Px, r.x1Px) * sx
+          const y = Math.min(r.y0Px, r.y1Px) * sy
+          const rw = Math.abs(r.x1Px - r.x0Px) * sx
+          const rh = Math.abs(r.y1Px - r.y0Px) * sy
+          ctx.fillRect(x, y, rw, rh)
+          ctx.strokeRect(x, y, rw, rh)
+        }
+
+        const cx = ((r.x0Px + r.x1Px) * 0.5) * sx
+        const cy = ((r.y0Px + r.y1Px) * 0.5) * sy
+        const areaNum = computeRoomAreaM2(r, activeFloor.mmPerPx)
+        const areaTxt = areaNum !== null ? ` (${areaNum.toFixed(0)}m²)` : ''
+        const fullTxt = `${r.label}${areaTxt}`
+        ctx.font = 'bold 11px Inter, sans-serif'
+        const tw = ctx.measureText(fullTxt).width
+        const tx = Math.max(4, Math.min(cw - tw - 6, cx - tw * 0.5))
+        const ty = Math.max(13, Math.min(ch - 6, cy + 4))
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.82)'
+        ctx.fillRect(tx - 3, ty - 11, tw + 6, 14)
+        ctx.fillStyle = '#0f172a'
+        ctx.fillText(fullTxt, tx, ty)
+      }
+
+      // Draw detected doorways as crisp green markers
+      if (activeFloor.doorsPx && activeFloor.doorsPx.length > 0) {
+        ctx.fillStyle = '#059669'
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 1.5
+        for (const [dx, dy] of activeFloor.doorsPx) {
+          ctx.beginPath()
+          ctx.arc(dx * sx, dy * sy, 3.5, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.stroke()
+        }
+      }
+
+      if (dragStart && dragCur) {
+        const x = Math.min(dragStart.x, dragCur.x) * sx
+        const y = Math.min(dragStart.y, dragCur.y) * sy
+        const rw = Math.abs(dragCur.x - dragStart.x) * sx
+        const rh = Math.abs(dragCur.y - dragStart.y) * sy
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.22)'
+        ctx.strokeStyle = '#d97706'
+        ctx.lineWidth = 2
         ctx.fillRect(x, y, rw, rh)
         ctx.strokeRect(x, y, rw, rh)
       }
 
-      const cx = ((r.x0Px + r.x1Px) * 0.5) * sx
-      const cy = ((r.y0Px + r.y1Px) * 0.5) * sy
-      const areaNum = computeRoomAreaM2(r, activeFloor.mmPerPx)
-      const areaTxt = areaNum !== null ? ` (${areaNum.toFixed(0)}m²)` : ''
-      const fullTxt = `${r.label}${areaTxt}`
-      ctx.font = 'bold 11px Inter, sans-serif'
-      const tw = ctx.measureText(fullTxt).width
-      const tx = Math.max(4, Math.min(cw - tw - 6, cx - tw * 0.5))
-      const ty = Math.max(13, Math.min(ch - 6, cy + 4))
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.82)'
-      ctx.fillRect(tx - 3, ty - 11, tw + 6, 14)
-      ctx.fillStyle = '#0f172a'
-      ctx.fillText(fullTxt, tx, ty)
-    }
-
-    // Draw detected doorways as crisp green markers
-    if (activeFloor.doorsPx && activeFloor.doorsPx.length > 0) {
-      ctx.fillStyle = '#059669'
-      ctx.strokeStyle = '#ffffff'
-      ctx.lineWidth = 1.5
-      for (const [dx, dy] of activeFloor.doorsPx) {
-        ctx.beginPath()
-        ctx.arc(dx * sx, dy * sy, 3.5, 0, Math.PI * 2)
-        ctx.fill()
-        ctx.stroke()
+      if (activeFloor.dbPx) {
+        const dx = activeFloor.dbPx.x * sx
+        const dy = activeFloor.dbPx.y * sy
+        ctx.fillStyle = '#dc2626'
+        ctx.fillRect(dx - 9, dy - 9, 18, 18)
+        ctx.fillStyle = '#ffffff'
+        ctx.font = 'bold 10px Inter, sans-serif'
+        ctx.fillText('DB', dx - 7, dy + 3)
       }
     }
 
-    if (dragStart && dragCur) {
-      const x = Math.min(dragStart.x, dragCur.x) * sx
-      const y = Math.min(dragStart.y, dragCur.y) * sy
-      const rw = Math.abs(dragCur.x - dragStart.x) * sx
-      const rh = Math.abs(dragCur.y - dragStart.y) * sy
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.22)'
-      ctx.strokeStyle = '#d97706'
-      ctx.lineWidth = 2
-      ctx.fillRect(x, y, rw, rh)
-      ctx.strokeRect(x, y, rw, rh)
+    if (overlayRafRef.current !== null) {
+      window.cancelAnimationFrame(overlayRafRef.current)
     }
-
-    if (activeFloor.dbPx) {
-      const dx = activeFloor.dbPx.x * sx
-      const dy = activeFloor.dbPx.y * sy
-      ctx.fillStyle = '#dc2626'
-      ctx.fillRect(dx - 9, dy - 9, 18, 18)
-      ctx.fillStyle = '#ffffff'
-      ctx.font = 'bold 10px Inter, sans-serif'
-      ctx.fillText('DB', dx - 7, dy + 3)
+    overlayRafRef.current = window.requestAnimationFrame(drawOverlay)
+    return () => {
+      if (overlayRafRef.current !== null) {
+        window.cancelAnimationFrame(overlayRafRef.current)
+        overlayRafRef.current = null
+      }
     }
   }, [open, imgDims, canvasW, canvasH, activeFloor, selectedRoomId, calPt1, dragStart, dragCur, isEl])
 
   if (!open) return null
 
   const getImgCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect()
+    let rect = canvasRectRef.current
+    if (!rect || rect.width === 0 || rect.height === 0) {
+      rect = e.currentTarget.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        canvasRectRef.current = rect
+      }
+    }
     const refW = activeFloor.imageWidthPx || imgDims.w || 1800
     const refH = activeFloor.imageHeightPx || imgDims.h || 1200
     return {
@@ -531,13 +582,27 @@ export function BlueprintReviewModal({
 
   const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!dragStart) return
-    setDragCur(getImgCoords(e))
+    pendingDragPtRef.current = getImgCoords(e)
+    if (dragMoveRafRef.current === null) {
+      dragMoveRafRef.current = window.requestAnimationFrame(() => {
+        dragMoveRafRef.current = null
+        if (pendingDragPtRef.current) {
+          setDragCur(pendingDragPtRef.current)
+        }
+      })
+    }
   }
 
   const handleCanvasUp = () => {
-    if (!dragStart || !dragCur) return
-    const rw = Math.abs(dragCur.x - dragStart.x)
-    const rh = Math.abs(dragCur.y - dragStart.y)
+    if (dragMoveRafRef.current !== null) {
+      window.cancelAnimationFrame(dragMoveRafRef.current)
+      dragMoveRafRef.current = null
+    }
+    const endPt = pendingDragPtRef.current ?? dragCur
+    pendingDragPtRef.current = null
+    if (!dragStart || !endPt) return
+    const rw = Math.abs(endPt.x - dragStart.x)
+    const rh = Math.abs(endPt.y - dragStart.y)
     if (rw >= 14 && rh >= 14) {
       const opt = ROOM_OPTIONS.find((o) => o.value === roomType)
       const label =
@@ -546,10 +611,10 @@ export function BlueprintReviewModal({
         id: `man_${Date.now()}_${Math.round(dragStart.x)}`,
         label,
         roomType,
-        x0Px: Math.min(dragStart.x, dragCur.x),
-        y0Px: Math.min(dragStart.y, dragCur.y),
-        x1Px: Math.max(dragStart.x, dragCur.x),
-        y1Px: Math.max(dragStart.y, dragCur.y),
+        x0Px: Math.min(dragStart.x, endPt.x),
+        y0Px: Math.min(dragStart.y, endPt.y),
+        x1Px: Math.max(dragStart.x, endPt.x),
+        y1Px: Math.max(dragStart.y, endPt.y),
         source: 'manual',
       }
       onUpdateFloor(activePageNo, (fl) => ({ ...fl, rooms: [...fl.rooms, newRoom] }))
@@ -798,16 +863,29 @@ export function BlueprintReviewModal({
           </div>
 
           <div ref={wrapRef} className="bp-canvas-wrap">
-            <canvas
-              ref={canvasRef}
-              id="tracerCanvas"
-              width={canvasW}
-              height={canvasH}
-              data-loaded={canvasW > 0 ? '1' : '0'}
-              onMouseDown={handleCanvasDown}
-              onMouseMove={handleCanvasMove}
-              onMouseUp={handleCanvasUp}
-            />
+            <div
+              className="bp-canvas-stack"
+              style={{ position: 'relative', display: 'inline-block', width: canvasW, height: canvasH }}
+            >
+              <canvas
+                ref={bgCanvasRef}
+                aria-hidden="true"
+                width={canvasW}
+                height={canvasH}
+                style={{ display: 'block', pointerEvents: 'none' }}
+              />
+              <canvas
+                ref={canvasRef}
+                id="tracerCanvas"
+                width={canvasW}
+                height={canvasH}
+                data-loaded={canvasW > 0 ? '1' : '0'}
+                style={{ position: 'absolute', inset: 0 }}
+                onMouseDown={handleCanvasDown}
+                onMouseMove={handleCanvasMove}
+                onMouseUp={handleCanvasUp}
+              />
+            </div>
           </div>
 
           <div className="bp-side">

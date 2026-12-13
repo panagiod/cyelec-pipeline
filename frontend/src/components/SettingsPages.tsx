@@ -800,7 +800,7 @@ export function BuildingSystemsPage({
       stdEn: 'BS 7671 Sec 714',
       stdEl: 'BS 7671 Τμ. 714',
       impactEn: 'Adds TWL DIN timer, facade/bollard lights, IP65 sockets & E-104 site works.',
-      impactEl: 'Προσθέτει χρονοδιακόπτη TWL, εξωτ. φωτιστικά, πρίζες IP65 & E-104.',
+      impactEl: 'Προσθέτει χρονοδιακόπτη TWL, εξωτ. φωτιστικά, ρευματοδότες IP65 & E-104.',
     },
     {
       id: 'briefEvParking',

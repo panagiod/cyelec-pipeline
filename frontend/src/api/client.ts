@@ -242,7 +242,7 @@ export function buildOverridesPayload(
   return overrides
 }
 
-export const DIRECT_UPLOAD_THRESHOLD_BYTES = 20 * 1024 * 1024 // >20 MiB bypasses Cloud Run 32 MiB HTTP/1.1 cap
+export const DIRECT_UPLOAD_THRESHOLD_BYTES = 256 * 1024 // >=256 KiB staged once & reused across auto-recalc
 export const MAX_STAGED_UPLOAD_BYTES = 100 * 1024 * 1024
 
 interface StagedUploadInitResponse {
@@ -259,11 +259,18 @@ interface StagedUploadInitResponse {
 }
 
 const STAGED_UPLOAD_CACHE_TTL_MS = 10 * 60 * 1000
+const MULTIFLOOR_STAGE_CONCURRENCY = 3
 
-const stagedUploadCache = new WeakMap<
-  File,
-  { sessionKey: string; promise: Promise<string>; expiresAt: number }
->()
+interface StagedUploadEntry {
+  sessionKey: string
+  promise: Promise<string>
+  expiresAt: number
+  controller: AbortController
+  activeWaiters: number
+  settled: boolean
+}
+
+const stagedUploadCache = new WeakMap<File, StagedUploadEntry>()
 
 function sessionCacheKey(session: AuthSession): string {
   const credentialPart = session.token ? `jwt:${session.token}` : `key:${session.apiKey.trim()}`
@@ -330,6 +337,7 @@ async function performStagedUpload(
     return init.upload_id
   }
 
+  // Keep per-file local_chunked sequential so chunk_index stays strictly ordered (HTTP 409 guard)
   const chunkSize = init.chunk_size_bytes ?? 8 * 1024 * 1024
   const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize))
   for (let idx = 0; idx < totalChunks; idx += 1) {
@@ -351,27 +359,81 @@ async function performStagedUpload(
   return init.upload_id
 }
 
+function makeAbortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError')
+}
+
+function awaitWithIsolatedAbort<T>(entry: StagedUploadEntry, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(makeAbortError())
+  }
+  entry.activeWaiters += 1
+  return new Promise<T>((resolve, reject) => {
+    let done = false
+    const cleanup = () => {
+      if (done) return
+      done = true
+      signal?.removeEventListener('abort', onAbort)
+      entry.activeWaiters = Math.max(0, entry.activeWaiters - 1)
+    }
+    const onAbort = () => {
+      cleanup()
+      if (!entry.settled && entry.activeWaiters === 0) {
+        entry.controller.abort()
+      }
+      reject(makeAbortError())
+    }
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    entry.promise.then(
+      (val) => {
+        if (done) return
+        cleanup()
+        resolve(val as T)
+      },
+      (err) => {
+        if (done) return
+        cleanup()
+        reject(err)
+      },
+    )
+  })
+}
+
 export async function ensureStagedUpload(
   file: File,
   session: AuthSession,
   signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw makeAbortError()
   const key = sessionCacheKey(session)
   const cached = stagedUploadCache.get(file)
   if (cached && cached.sessionKey === key && Date.now() < cached.expiresAt) {
-    return cached.promise
+    return awaitWithIsolatedAbort<string>(cached, signal)
   }
-  const promise = performStagedUpload(file, session, signal).catch((err) => {
-    const cur = stagedUploadCache.get(file)
-    if (cur?.promise === promise) stagedUploadCache.delete(file)
-    throw err
-  })
-  stagedUploadCache.set(file, {
+  const controller = new AbortController()
+  const entry: StagedUploadEntry = {
     sessionKey: key,
-    promise,
+    promise: Promise.resolve(''),
     expiresAt: Date.now() + STAGED_UPLOAD_CACHE_TTL_MS,
-  })
-  return promise
+    controller,
+    activeWaiters: 0,
+    settled: false,
+  }
+  entry.promise = performStagedUpload(file, session, controller.signal)
+    .then((uploadId) => {
+      entry.settled = true
+      return uploadId
+    })
+    .catch((err) => {
+      entry.settled = true
+      const cur = stagedUploadCache.get(file)
+      if (cur === entry) stagedUploadCache.delete(file)
+      throw err
+    })
+  stagedUploadCache.set(file, entry)
+  return awaitWithIsolatedAbort<string>(entry, signal)
 }
 
 export function releaseStagedUploadApi(file: File | null | undefined, session: AuthSession): void {
@@ -403,6 +465,87 @@ async function appendFileOrStagedUpload(
     return
   }
   fd.append('file', file)
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, idx: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIdx = 0
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx
+      nextIdx += 1
+      results[idx] = await worker(items[idx], idx)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
+
+async function appendMultifloorFilesOrStaged(
+  fd: FormData,
+  files: File[],
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<void> {
+  const totalBytes = files.reduce((acc, fl) => acc + fl.size, 0)
+  const shouldStage =
+    totalBytes > DIRECT_UPLOAD_THRESHOLD_BYTES ||
+    files.some((fl) => fl.size > DIRECT_UPLOAD_THRESHOLD_BYTES)
+  if (!shouldStage) {
+    for (const fl of files) fd.append('files', fl)
+    return
+  }
+  const uploadIds = await mapWithConcurrency(
+    files,
+    MULTIFLOOR_STAGE_CONCURRENCY,
+    (fl) => ensureStagedUpload(fl, session, signal),
+  )
+  fd.append('upload_ids_json', JSON.stringify(uploadIds))
+}
+
+export interface PreviewRequestOptions {
+  sheets?: 'all' | 'active'
+  activeSheet?: string
+  activeFloor?: string
+  splitSld?: boolean
+}
+
+function appendPreviewQuery(baseUrl: string, opts?: PreviewRequestOptions): string {
+  if (!opts || (!opts.sheets && !opts.activeSheet && !opts.activeFloor && !opts.splitSld)) {
+    return baseUrl
+  }
+  const params = new URLSearchParams()
+  if (opts.sheets) params.set('sheets', opts.sheets)
+  if (opts.activeSheet) params.set('active_sheet', opts.activeSheet)
+  if (opts.activeFloor && opts.activeFloor !== 'ALL') params.set('active_floor', opts.activeFloor)
+  if (opts.splitSld) params.set('split_sld', 'true')
+  const qs = params.toString()
+  return qs ? `${baseUrl}?${qs}` : baseUrl
+}
+
+export async function fetchPreviewSheetApi(
+  previewToken: string,
+  sheetId: string,
+  session: AuthSession,
+  opts?: { floor?: string; board?: string; overlay?: string; signal?: AbortSignal },
+): Promise<string> {
+  const params = new URLSearchParams()
+  if (opts?.floor && opts.floor !== 'ALL') params.set('floor', opts.floor)
+  if (opts?.board) params.set('board', opts.board)
+  if (opts?.overlay) params.set('overlay', opts.overlay)
+  const qs = params.toString()
+  const url = `/v1/preview/${encodeURIComponent(previewToken)}/sheets/${encodeURIComponent(sheetId)}${qs ? `?${qs}` : ''}`
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: buildAuthHeaders(session, false),
+    signal: opts?.signal,
+  })
+  if (!resp.ok) throw new ApiError(resp.status, await parseErrorDetail(resp))
+  return resp.text()
 }
 
 export async function inspectDxfLayersApi(
@@ -479,14 +622,16 @@ export async function extractVectorPdfFloorsApi(
   file: File,
   specs: Array<{ page_no: number; floor: string; submain_m: number }>,
   session: AuthSession,
+  signal?: AbortSignal,
 ): Promise<ExportedFloorDxf[]> {
   const fd = new FormData()
-  await appendFileOrStagedUpload(fd, file, session)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   fd.append('pages_json', JSON.stringify(specs))
   const { data } = await requestJson<{ floors: ExportedFloorDxf[] }>('/v1/pdf/extract-floors-dxf', {
     method: 'POST',
     headers: buildAuthHeaders(session, false),
     body: fd,
+    signal,
   })
   return data.floors
 }
@@ -494,11 +639,13 @@ export async function extractVectorPdfFloorsApi(
 export async function exportTracedDxfApi(
   payload: Record<string, unknown>,
   session: AuthSession,
+  signal?: AbortSignal,
 ): Promise<ExportedFloorDxf[]> {
   const { data } = await requestJson<{ floors: ExportedFloorDxf[] }>('/v1/trace/export-dxf', {
     method: 'POST',
     headers: buildAuthHeaders(session, true),
     body: JSON.stringify(payload),
+    signal,
   })
   return data.floors
 }
@@ -530,13 +677,17 @@ export async function solveBenchmarkApi(
   overrides: Record<string, unknown>,
   session: AuthSession,
   signal?: AbortSignal,
+  previewOpts?: PreviewRequestOptions,
 ): Promise<{ data: SolvePreviewEnvelope; processTimeMs: string }> {
-  return requestJson<SolvePreviewEnvelope>(`/v1/solve/benchmark/${template}`, {
-    method: 'POST',
-    headers: buildAuthHeaders(session, true),
-    body: JSON.stringify(overrides),
-    signal,
-  })
+  return requestJson<SolvePreviewEnvelope>(
+    appendPreviewQuery(`/v1/solve/benchmark/${template}`, previewOpts),
+    {
+      method: 'POST',
+      headers: buildAuthHeaders(session, true),
+      body: JSON.stringify(overrides),
+      signal,
+    },
+  )
 }
 
 export async function solveBuildingPreviewApi(
@@ -544,13 +695,17 @@ export async function solveBuildingPreviewApi(
   overrides: Record<string, unknown>,
   session: AuthSession,
   signal?: AbortSignal,
+  previewOpts?: PreviewRequestOptions,
 ): Promise<{ data: SolvePreviewEnvelope; processTimeMs: string }> {
-  return requestJson<SolvePreviewEnvelope>('/v1/solve/building/preview', {
-    method: 'POST',
-    headers: buildAuthHeaders(session, true),
-    body: JSON.stringify({ building, overrides }),
-    signal,
-  })
+  return requestJson<SolvePreviewEnvelope>(
+    appendPreviewQuery('/v1/solve/building/preview', previewOpts),
+    {
+      method: 'POST',
+      headers: buildAuthHeaders(session, true),
+      body: JSON.stringify({ building, overrides }),
+      signal,
+    },
+  )
 }
 
 const LAYER_ROLE_ALIASES: Record<string, string> = {
@@ -587,11 +742,12 @@ export async function solveCadFilesApi(
   overrides: Record<string, unknown>,
   session: AuthSession,
   signal?: AbortSignal,
+  previewOpts?: PreviewRequestOptions,
 ): Promise<{ data: SolvePreviewEnvelope; processTimeMs: string }> {
   const fd = new FormData()
   const layerMapping = buildLayerMappingPayload(layerChoices)
   if (files.length > 1) {
-    for (const fl of files) fd.append('files', fl)
+    await appendMultifloorFilesOrStaged(fd, files, session, signal)
     fd.append(
       'floors_json',
       JSON.stringify(floorRows.map((r, i) => r.floor || (i === 0 ? 'GF' : `${i}F`))),
@@ -605,12 +761,15 @@ export async function solveCadFilesApi(
     if (Object.keys(layerMapping).length > 0) {
       fd.append('layer_mapping_json', JSON.stringify(layerMapping))
     }
-    return requestJson<SolvePreviewEnvelope>('/v1/solve/dxf/multifloor', {
-      method: 'POST',
-      headers: buildAuthHeaders(session, false),
-      body: fd,
-      signal,
-    })
+    return requestJson<SolvePreviewEnvelope>(
+      appendPreviewQuery('/v1/solve/dxf/multifloor', previewOpts),
+      {
+        method: 'POST',
+        headers: buildAuthHeaders(session, false),
+        body: fd,
+        signal,
+      },
+    )
   }
 
   await appendFileOrStagedUpload(fd, files[0], session, signal)
@@ -618,12 +777,15 @@ export async function solveCadFilesApi(
   if (Object.keys(layerMapping).length > 0) {
     fd.append('layer_mapping_json', JSON.stringify(layerMapping))
   }
-  return requestJson<SolvePreviewEnvelope>('/v1/solve/dxf/preview', {
-    method: 'POST',
-    headers: buildAuthHeaders(session, false),
-    body: fd,
-    signal,
-  })
+  return requestJson<SolvePreviewEnvelope>(
+    appendPreviewQuery('/v1/solve/dxf/preview', previewOpts),
+    {
+      method: 'POST',
+      headers: buildAuthHeaders(session, false),
+      body: fd,
+      signal,
+    },
+  )
 }
 
 export async function downloadBundleApi(
@@ -638,6 +800,7 @@ export async function downloadBundleApi(
       },
   overrides: Record<string, unknown>,
   session: AuthSession,
+  signal?: AbortSignal,
 ): Promise<Blob> {
   let resp: Response
   if (mode.kind === 'benchmark') {
@@ -645,17 +808,19 @@ export async function downloadBundleApi(
       method: 'POST',
       headers: buildAuthHeaders(session, true),
       body: JSON.stringify(overrides),
+      signal,
     })
   } else if (mode.kind === 'building') {
     resp = await fetch('/v1/solve/building/bundle', {
       method: 'POST',
       headers: buildAuthHeaders(session, true),
       body: JSON.stringify({ building: mode.building, overrides }),
+      signal,
     })
   } else if (mode.files.length > 1) {
     const fd = new FormData()
     const layerMapping = buildLayerMappingPayload(mode.layerChoices)
-    for (const fl of mode.files) fd.append('files', fl)
+    await appendMultifloorFilesOrStaged(fd, mode.files, session, signal)
     fd.append(
       'floors_json',
       JSON.stringify(mode.floorRows.map((r, i) => r.floor || (i === 0 ? 'GF' : `${i}F`))),
@@ -673,11 +838,12 @@ export async function downloadBundleApi(
       method: 'POST',
       headers: buildAuthHeaders(session, false),
       body: fd,
+      signal,
     })
   } else {
     const fd = new FormData()
     const layerMapping = buildLayerMappingPayload(mode.layerChoices)
-    await appendFileOrStagedUpload(fd, mode.files[0], session)
+    await appendFileOrStagedUpload(fd, mode.files[0], session, signal)
     fd.append('overrides_json', JSON.stringify(overrides))
     if (Object.keys(layerMapping).length > 0) {
       fd.append('layer_mapping_json', JSON.stringify(layerMapping))
@@ -686,10 +852,37 @@ export async function downloadBundleApi(
       method: 'POST',
       headers: buildAuthHeaders(session, false),
       body: fd,
+      signal,
     })
   }
   if (!resp.ok) throw new ApiError(resp.status, await parseErrorDetail(resp))
   return resp.blob()
+}
+
+const knowledgeGetCache = new Map<string, unknown>()
+const MAX_KNOWLEDGE_CACHE_ENTRIES = 128
+
+export function clearKnowledgeCache(): void {
+  knowledgeGetCache.clear()
+}
+
+async function cachedKnowledgeGet<T>(
+  url: string,
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<T> {
+  const hit = knowledgeGetCache.get(url)
+  if (hit !== undefined) return hit as T
+  const { data } = await requestJson<T>(url, {
+    method: 'GET',
+    headers: buildAuthHeaders(session, false),
+    signal,
+  })
+  if (knowledgeGetCache.size >= MAX_KNOWLEDGE_CACHE_ENTRIES) {
+    knowledgeGetCache.clear()
+  }
+  knowledgeGetCache.set(url, data)
+  return data
 }
 
 export async function knowledgeSearchApi(
@@ -699,15 +892,11 @@ export async function knowledgeSearchApi(
   signal?: AbortSignal,
 ): Promise<KnowledgeSearchResponse> {
   const params = new URLSearchParams({ q: query, limit: String(limit) })
-  const { data } = await requestJson<KnowledgeSearchResponse>(
+  return cachedKnowledgeGet<KnowledgeSearchResponse>(
     `/v1/knowledge/search?${params.toString()}`,
-    {
-      method: 'GET',
-      headers: buildAuthHeaders(session, false),
-      signal,
-    },
+    session,
+    signal,
   )
-  return data
 }
 
 export async function knowledgeRoomApi(
@@ -715,25 +904,20 @@ export async function knowledgeRoomApi(
   session: AuthSession,
   signal?: AbortSignal,
 ): Promise<KnowledgeRoomResponse> {
-  const { data } = await requestJson<KnowledgeRoomResponse>(
+  return cachedKnowledgeGet<KnowledgeRoomResponse>(
     `/v1/knowledge/room/${encodeURIComponent(roomType)}`,
-    {
-      method: 'GET',
-      headers: buildAuthHeaders(session, false),
-      signal,
-    },
+    session,
+    signal,
   )
-  return data
 }
 
 export async function knowledgeReferencesApi(
   session: AuthSession,
   signal?: AbortSignal,
 ): Promise<KnowledgeReferencesResponse> {
-  const { data } = await requestJson<KnowledgeReferencesResponse>('/v1/knowledge/references', {
-    method: 'GET',
-    headers: buildAuthHeaders(session, false),
+  return cachedKnowledgeGet<KnowledgeReferencesResponse>(
+    '/v1/knowledge/references',
+    session,
     signal,
-  })
-  return data
+  )
 }

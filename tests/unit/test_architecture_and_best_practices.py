@@ -237,21 +237,24 @@ def test_packaged_render_templates_load_and_render_without_leaked_tokens(tmp_pat
 def test_workbench_js_passes_node_syntax_check() -> None:
     """Built React SPA JS assets and frontend/src TypeScript workspace exist and load cleanly."""
     spa_assets = _SRC_ROOT / "api" / "static" / "spa" / "app-assets"
-    js_files = list(spa_assets.glob("*.js"))
-    css_files = list(spa_assets.glob("*.css"))
+    js_files = sorted(spa_assets.glob("*.js"))
+    css_files = sorted(spa_assets.glob("*.css"))
     assert js_files, f"No built Vite JS bundle found under {spa_assets}"
     assert css_files, f"No built Vite CSS bundle found under {spa_assets}"
-    # Verify Node can parse the built ES module bundle cleanly
+    # Verify Node can parse every built ES module chunk cleanly
     node = shutil.which("node")
     if node is not None:
-        proc = subprocess.run(
-            [node, "--input-type=module", "--check"],
-            input=js_files[0].read_text(encoding="utf-8"),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode == 0, f"Built SPA bundle syntax error:\n{proc.stderr}"
+        for js_file in js_files:
+            proc = subprocess.run(
+                [node, "--input-type=module", "--check"],
+                input=js_file.read_text(encoding="utf-8"),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, (
+                f"Built SPA chunk syntax error in {js_file.name}:\n{proc.stderr}"
+            )
 
 
 def test_decomposed_api_registers_all_expected_routes(tmp_path: Path) -> None:

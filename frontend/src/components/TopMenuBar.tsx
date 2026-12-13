@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type { I18nDict } from '../i18n'
 import type {
   AnchorTarget,
@@ -193,7 +193,7 @@ function RibbonPanel({ title, id, children }: { title: string; id?: string; chil
   )
 }
 
-export function TopMenuBar({
+function TopMenuBarImpl({
   config,
   dict,
   session,
@@ -1519,6 +1519,8 @@ export function TopMenuBar({
     </div>
   )
 }
+
+export const TopMenuBar = memo(TopMenuBarImpl)
 
 function uiLangIsEl(lang: 'en' | 'el'): boolean {
   return lang === 'el'

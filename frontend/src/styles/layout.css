@@ -86,134 +86,6 @@
   flex-wrap: wrap;
 }
 
-/* Row 2: Autodesk Revit-Style Light Matte Engineering Ribbon */
-.wb-header {
-  position: sticky;
-  top: 32px;
-  z-index: 45;
-  background: linear-gradient(180deg, var(--cad-ribbon-top) 0%, var(--cad-ribbon-bot) 100%);
-  border-bottom: 1px solid var(--cad-ribbon-border);
-  color: var(--slate-900);
-  padding: 4px 10px 2px;
-  min-height: 46px;
-  display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset;
-}
-
-.wb-hdr-left {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.wb-hdr-right {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.ribbon-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: space-between;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ribbon-panel-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.ribbon-panel-lbl {
-  font-size: 8.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: #6b7788;
-  line-height: 1;
-  user-select: none;
-  white-space: nowrap;
-}
-
-.ribbon-divider {
-  width: 1px;
-  align-self: stretch;
-  margin: 2px 3px 4px;
-  background: #cfd7e2;
-  flex-shrink: 0;
-}
-
-.wb-stepper {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  background: rgba(15, 23, 42, 0.045);
-  padding: 2px;
-  border-radius: var(--cad-radius);
-  border: 1px solid #d4dbe4;
-}
-
-.step-pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: transparent;
-  border: 1px solid transparent;
-  color: #3a4656;
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 3px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
-}
-
-.step-pill:hover {
-  background: rgba(255, 255, 255, 0.72);
-  color: #0f172a;
-}
-
-.step-pill.active {
-  background: #ffffff;
-  color: var(--cad-active-text);
-  border-color: #c6d0dd;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-}
-
-.step-pill.active::after {
-  content: '';
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  bottom: -1px;
-  height: 2px;
-  background: var(--accent);
-  border-radius: 2px 2px 0 0;
-}
-
-.step-pill.active .ribbon-btn-ico {
-  color: var(--accent);
-}
-
-.ribbon-btn-ico {
-  display: inline-flex;
-  align-items: center;
-  color: #5b6778;
-  flex-shrink: 0;
-}
-
 /* Main 3-Column Docked Studio Shell: Flush Project Browser + Max Canvas + On-Demand Properties */
 .wb-cad-shell {
   flex: 1;
@@ -302,12 +174,6 @@
   min-width: 0;
 }
 
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-}
-
 .row2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -338,9 +204,6 @@
 }
 
 @media (max-width: 1120px) {
-  .kpi-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   .cad-split-grid,
   .cad-workspace-split {
     grid-template-columns: minmax(0, 1fr);
@@ -348,15 +211,6 @@
 }
 
 @media (max-width: 820px) {
-  .wb-header {
-    position: static;
-    padding: 5px 8px 4px;
-    min-height: 0;
-  }
-  .ribbon-panel-lbl,
-  .ribbon-divider {
-    display: none;
-  }
   .app-menubar {
     position: static;
     padding: 4px 8px;
@@ -371,25 +225,14 @@
   .wb-main {
     padding: 6px 8px;
   }
-  .wb-stepper {
-    max-width: 100%;
-    overflow-x: auto;
-  }
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 480px) {
-  .wb-header {
-    padding: 5px 6px;
-  }
   .menubar-project-chip,
   .menubar-brand-tag,
   .menubar-sep {
     display: none;
   }
-  .kpi-grid,
   .row2 {
     grid-template-columns: 1fr;
   }

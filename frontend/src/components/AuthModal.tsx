@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AuthSession } from '../types/cyelec'
 
 interface AuthModalProps {
@@ -33,6 +33,18 @@ export function AuthModal({
   const [errMsg, setErrMsg] = useState('')
   const [infoMsg, setInfoMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const submitAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    if (!open && submitAbortRef.current) {
+      submitAbortRef.current.abort()
+      submitAbortRef.current = null
+    }
+    return () => {
+      submitAbortRef.current?.abort()
+      submitAbortRef.current = null
+    }
+  }, [open])
 
   if (!open) return null
 
@@ -43,6 +55,8 @@ export function AuthModal({
   }
 
   const handleClose = () => {
+    submitAbortRef.current?.abort()
+    submitAbortRef.current = null
     setPassword('')
     setErrMsg('')
     setInfoMsg('')
@@ -73,6 +87,9 @@ export function AuthModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    submitAbortRef.current?.abort()
+    const ac = new AbortController()
+    submitAbortRef.current = ac
     setBusy(true)
     setErrMsg('')
     setInfoMsg('')
@@ -82,6 +99,7 @@ export function AuthModal({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: email.trim() }),
+          signal: ac.signal,
         })
         if (!resp.ok) throw new Error(await extractDetail(resp))
         const body = (await resp.json()) as { message?: string; email_configured?: boolean }
@@ -101,6 +119,7 @@ export function AuthModal({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token: resetToken.trim(), new_password: password }),
+          signal: ac.signal,
         })
         if (!resp.ok) throw new Error(await extractDetail(resp))
         const body = (await resp.json()) as { email?: string }
@@ -131,6 +150,7 @@ export function AuthModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: ac.signal,
       })
       if (!resp.ok) throw new Error(await extractDetail(resp))
       const data = (await resp.json()) as {
@@ -142,6 +162,7 @@ export function AuthModal({
       onAuthenticated(data.access_token, data.user)
       onClose()
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
       setErrMsg(
         err instanceof Error
           ? err.message
@@ -150,7 +171,10 @@ export function AuthModal({
             : 'Authentication failed',
       )
     } finally {
-      setBusy(false)
+      if (submitAbortRef.current === ac) {
+        submitAbortRef.current = null
+        setBusy(false)
+      }
     }
   }
 

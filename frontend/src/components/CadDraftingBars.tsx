@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { SYMBOL_BY_TYPE } from '../data/symbolCatalog'
 import type { I18nDict } from '../i18n'
 import { formatDeviceType } from '../i18n/labels'
@@ -51,7 +51,7 @@ interface CadToolStripProps {
   onOpenBlueprintReview: () => void
 }
 
-export function CadToolStrip({
+function CadToolStripImpl({
   dict,
   isEl,
   activeTool,
@@ -399,7 +399,9 @@ interface CadContextOptionsBarProps {
   onSetSelectedAngle?: (angleDeg: number | null) => void
 }
 
-export function CadContextOptionsBar({
+export const CadToolStrip = memo(CadToolStripImpl)
+
+function CadContextOptionsBarImpl({
   isEl,
   activeTool,
   placeDeviceType,
@@ -1077,3 +1079,5 @@ export function CadContextOptionsBar({
     </div>
   )
 }
+
+export const CadContextOptionsBar = memo(CadContextOptionsBarImpl)

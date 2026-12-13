@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
   authMeApi,
@@ -7,6 +7,7 @@ import {
   downloadBundleApi,
   exportTracedDxfApi,
   extractVectorPdfFloorsApi,
+  fetchPreviewSheetApi,
   inspectDxfLayersApi,
   pdfAutoDetectApi,
   pdfPreflightApi,
@@ -14,10 +15,9 @@ import {
   solveBenchmarkApi,
   solveBuildingPreviewApi,
   solveCadFilesApi,
+  type PreviewRequestOptions,
 } from './api/client'
 import { AppNavSidebar } from './components/AppNavSidebar'
-import { AuthModal } from './components/AuthModal'
-import { BlueprintReviewModal } from './components/BlueprintReviewModal'
 import {
   IconAutoSync,
   IconCrosshair,
@@ -27,14 +27,12 @@ import {
 } from './components/CadIcons'
 import { CadContextOptionsBar } from './components/CadDraftingBars'
 import { CursorCoordsReadout } from './components/CursorCoordsReadout'
-import { FullscreenSvgModal } from './components/FullscreenSvgModal'
 import { Header, type WorkflowStage } from './components/Header'
-import { HowItWorksModal } from './components/HowItWorksModal'
 import { PropertyInspector } from './components/PropertyInspector'
-import { ResultsWorkspace } from './components/ResultsWorkspace'
+import { ResultsWorkspace, type LazySheetRequest } from './components/ResultsWorkspace'
 import type { ClearanceCircle } from './components/SvgSheetViewer'
 import { TopMenuBar, type RibbonTabKey } from './components/TopMenuBar'
-import { getDict } from './i18n'
+import { getDict, isDictLoaded, loadDict, type I18nDict } from './i18n'
 import {
   formatAnchorShort,
   formatCadTool,
@@ -58,6 +56,7 @@ import {
   normalizeAngleDeg,
 } from './utils/cadGeometry'
 import { createCursorEmitter } from './utils/cursorEmitter'
+import { mergeLazySheetIntoEnvelope, resolveActiveSheetId } from './utils/lazySheets'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
 import type {
   AlignMode,
@@ -78,12 +77,35 @@ import type {
   ExportedFloorDxf,
   FloorRowSpec,
   MeasureMode,
+  PlacedDeviceModel,
   PlanSheet,
   SolvePreviewEnvelope,
   TracedFloorState,
   VectorPagePick,
   WorkbenchTabId,
 } from './types/cyelec'
+
+import type { FullscreenSvgModal as FullscreenSvgModalType } from './components/FullscreenSvgModal'
+
+const loadFullscreenSvgModal = () =>
+  import('./components/FullscreenSvgModal').then((m) => {
+    preloadedFullscreenSvgModal = m.FullscreenSvgModal
+    return { default: m.FullscreenSvgModal }
+  })
+let preloadedFullscreenSvgModal: typeof FullscreenSvgModalType | null = null
+
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal })),
+)
+const BlueprintReviewModal = lazy(() =>
+  import('./components/BlueprintReviewModal').then((m) => ({ default: m.BlueprintReviewModal })),
+)
+const FullscreenSvgModal = lazy(loadFullscreenSvgModal)
+const HowItWorksModal = lazy(() =>
+  import('./components/HowItWorksModal').then((m) => ({ default: m.HowItWorksModal })),
+)
+
+const EMPTY_CAD_OVERRIDES_KEY = JSON.stringify(EMPTY_CAD_OVERRIDES)
 
 function readBootstrapConfigFromDom(): CyElecBootstrapConfig | null {
   try {
@@ -213,8 +235,19 @@ function triggerFileDownload(blob: Blob, filename: string) {
 
 export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }) {
   const [config] = useState<CyElecBootstrapConfig>(() => initialConfig ?? defaultConfig())
-  const dict = getDict(config.uiLang)
+  const [dict, setDict] = useState<I18nDict>(() => getDict(config.uiLang))
   const isEl = config.uiLang === 'el'
+
+  useEffect(() => {
+    if (isDictLoaded(config.uiLang)) return
+    let cancelled = false
+    void loadDict(config.uiLang).then((loaded) => {
+      if (!cancelled) setDict(loaded)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [config.uiLang])
 
   const [benchmark, setBenchmark] = useState<BenchmarkId>('apartment_3bed')
   const [stage, setStage] = useState<InputStage>({ kind: 'benchmark', template: 'apartment_3bed' })
@@ -262,9 +295,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [howToUseOpen, setHowToUseOpen] = useState<boolean>(false)
 
   const cad = useCadOverrides()
-  const [appliedOverridesKey, setAppliedOverridesKey] = useState<string>(() =>
-    JSON.stringify(EMPTY_CAD_OVERRIDES),
-  )
+  const overridesKey = useMemo(() => JSON.stringify(cad.overrides), [cad.overrides])
+  const [appliedOverridesKey, setAppliedOverridesKey] = useState<string>(EMPTY_CAD_OVERRIDES_KEY)
 
   const [result, setResult] = useState<SolvePreviewEnvelope | null>(null)
 
@@ -274,12 +306,23 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }, [activeTab, result, cursorEmitter])
 
+  const placedById = useMemo(() => {
+    const map = new Map<string, PlacedDeviceModel>()
+    for (const d of result?.result.spatial.devices ?? []) map.set(d.device_id, d)
+    return map
+  }, [result?.result.spatial.devices])
+
+  const customById = useMemo(() => {
+    const map = new Map<string, CustomDeviceDraft>()
+    for (const c of cad.overrides.customDevices) map.set(c.device_id, c)
+    return map
+  }, [cad.overrides.customDevices])
+
   const liveDeviceIdSet = useMemo(() => {
-    const ids = new Set<string>()
-    for (const d of result?.result.spatial.devices ?? []) ids.add(d.device_id)
-    for (const c of cad.overrides.customDevices) ids.add(c.device_id)
+    const ids = new Set<string>(placedById.keys())
+    for (const id of customById.keys()) ids.add(id)
     return ids
-  }, [cad.overrides.customDevices, result])
+  }, [customById, placedById])
 
   const selectedDeviceIds = useMemo(
     () =>
@@ -330,10 +373,85 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const initAbortRef = useRef<AbortController | null>(null)
   const uploadAbortRef = useRef<AbortController | null>(null)
   const solveAbortRef = useRef<AbortController | null>(null)
+  const lazySheetAbortRef = useRef<AbortController | null>(null)
+  const lazySheetInFlightRef = useRef<Set<string>>(new Set())
   const uploadSeqRef = useRef<number>(0)
   const customDevCounterRef = useRef<number>(1)
   const autoEnabledPoolRef = useRef<boolean>(false)
   const initialSolveStartedRef = useRef<boolean>(false)
+  const manualActionStartedRef = useRef<boolean>(false)
+  const previewViewRef = useRef<{
+    activeTab: WorkbenchTabId
+    planSheet: PlanSheet
+    activeFloor: string
+    splitPlanSld: boolean
+  }>({ activeTab, planSheet, activeFloor, splitPlanSld })
+  const sessionRef = useRef<AuthSession>(session)
+  const resultTokenRef = useRef<string>('')
+
+  useLayoutEffect(() => {
+    previewViewRef.current = { activeTab, planSheet, activeFloor, splitPlanSld }
+    sessionRef.current = session
+    const nextToken = result?.preview_token ?? ''
+    if (resultTokenRef.current !== nextToken) {
+      resultTokenRef.current = nextToken
+      lazySheetAbortRef.current?.abort()
+      lazySheetAbortRef.current = new AbortController()
+      lazySheetInFlightRef.current.clear()
+    }
+  })
+
+  // Abort any in-flight lazy sheet fetches strictly on unmount (token rotation happens in useLayoutEffect
+  // above so child useEffect lazy fetches on a new token are never aborted by parent cleanup order).
+  useEffect(() => {
+    return () => {
+      lazySheetAbortRef.current?.abort()
+    }
+  }, [])
+
+  // Warm the tiny FullscreenSvgModal split chunk during idle time so opening fullscreen has 0ms flicker
+  useEffect(() => {
+    if (preloadedFullscreenSvgModal) return
+    const timer = window.setTimeout(() => {
+      void loadFullscreenSvgModal().catch(() => {
+        // Retry lazily on user click if offline during idle warmup
+      })
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const handleRequestLazySheet = useCallback((req: LazySheetRequest) => {
+    const token = resultTokenRef.current
+    if (!token) return
+    const key = `${token}|${req.sheetId}|${req.floor ?? ''}|${req.board ?? ''}|${req.overlay ?? ''}`
+    if (lazySheetInFlightRef.current.has(key)) return
+    lazySheetInFlightRef.current.add(key)
+    if (!lazySheetAbortRef.current) {
+      lazySheetAbortRef.current = new AbortController()
+    }
+    const signal = lazySheetAbortRef.current.signal
+    void fetchPreviewSheetApi(token, req.sheetId, sessionRef.current, {
+      floor: req.floor,
+      board: req.board,
+      overlay: req.overlay,
+      signal,
+    })
+      .then((svg) => {
+        if (signal.aborted || !svg) return
+        setResult((prev) =>
+          prev && prev.preview_token === token
+            ? mergeLazySheetIntoEnvelope(prev, req, svg)
+            : prev,
+        )
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        // Allow retry on transient network error
+      })
+      .finally(() => {
+        lazySheetInFlightRef.current.delete(key)
+      })
+  }, [])
 
   const acceptExts = ['.dxf']
   if (config.dwgAvailable) acceptExts.push('.dwg')
@@ -351,7 +469,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     (env: SolvePreviewEnvelope, resetToPrimary: boolean) => {
       const flrs = env.floors ?? []
       const sheets = env.floor_sheets ?? {}
-      const validFloors = flrs.filter((f) => Boolean(sheets[f]))
+      const validFloors = env.preview_token ? flrs : flrs.filter((f) => Boolean(sheets[f]))
       if (validFloors.length < 2) {
         setActiveFloor('ALL')
         return
@@ -369,7 +487,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const clearOverrides = useCallback(() => {
     cad.resetAll()
-    setAppliedOverridesKey(JSON.stringify(EMPTY_CAD_OVERRIDES))
+    setAppliedOverridesKey(EMPTY_CAD_OVERRIDES_KEY)
     setSelection({ kind: 'none' })
     setActiveTool('select')
   }, [cad])
@@ -384,6 +502,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       overrideCad?: CadOverridesState,
       opts?: { navigateToDrawingsOnSuccess?: boolean; resetFloorToPrimary?: boolean },
     ) => {
+      manualActionStartedRef.current = true
       if (autoSyncTimerRef.current !== null) {
         window.clearTimeout(autoSyncTimerRef.current)
         autoSyncTimerRef.current = null
@@ -397,15 +516,40 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       setStatus({ msg: dict.solvingBtn, tone: '' })
       const activeForm = overrideForm ?? form
       const activeCad = overrideCad ?? cad.overrides
-      const activeCadKey = JSON.stringify(activeCad)
+      const activeCadKey =
+        overrideCad === undefined || overrideCad === cad.overrides
+          ? overridesKey
+          : overrideCad === EMPTY_CAD_OVERRIDES
+            ? EMPTY_CAD_OVERRIDES_KEY
+            : JSON.stringify(activeCad)
       inFlightOverridesKeyRef.current = activeCadKey
       const payload = buildOverridesPayload(activeForm, activeCad)
+      const view = previewViewRef.current
+      const previewOpts: PreviewRequestOptions = {
+        sheets: 'active',
+        activeSheet: opts?.navigateToDrawingsOnSuccess
+          ? view.planSheet
+          : resolveActiveSheetId(view.activeTab, view.planSheet),
+        activeFloor:
+          opts?.resetFloorToPrimary || opts?.navigateToDrawingsOnSuccess
+            ? undefined
+            : view.activeFloor !== 'ALL'
+              ? view.activeFloor
+              : undefined,
+        splitSld: view.splitPlanSld,
+      }
       try {
         const res =
           target.kind === 'benchmark'
-            ? await solveBenchmarkApi(target.template, payload, session, ac.signal)
+            ? await solveBenchmarkApi(target.template, payload, session, ac.signal, previewOpts)
             : target.kind === 'building'
-              ? await solveBuildingPreviewApi(target.building, payload, session, ac.signal)
+              ? await solveBuildingPreviewApi(
+                  target.building,
+                  payload,
+                  session,
+                  ac.signal,
+                  previewOpts,
+                )
               : await solveCadFilesApi(
                   target.files,
                   target.floorRows,
@@ -413,6 +557,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                   payload,
                   session,
                   ac.signal,
+                  previewOpts,
                 )
         if (ac.signal.aborted) return
         setResult(res.data)
@@ -447,7 +592,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
       }
     },
-    [form, cad.overrides, session, dict, syncFloorSelectionForEnvelope],
+    [form, cad.overrides, overridesKey, session, dict, syncFloorSelectionForEnvelope],
   )
 
   // Hydrate persisted JWT session profile on page reload (and purge expired tokens on 401)
@@ -493,17 +638,22 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     return () => ac.abort()
   }, [session.token, session.user])
 
-  // Initial auto-solve of default benchmark on first mount (or immediately after auth-gated sign-in)
+  // Initial auto-solve of default benchmark on first mount (StrictMode-safe cleanup without replay after manual upload)
   useEffect(() => {
-    if (initialSolveStartedRef.current) return
+    if (initialSolveStartedRef.current || manualActionStartedRef.current) return
     if (config.authRequired && !session.token) return
     initialSolveStartedRef.current = true
+    let settled = false
     const ac = new AbortController()
     initAbortRef.current = ac
     const payload = buildOverridesPayload(defaultForm(config.uiLang), EMPTY_CAD_OVERRIDES)
-    solveBenchmarkApi('apartment_3bed', payload, session, ac.signal)
+    solveBenchmarkApi('apartment_3bed', payload, session, ac.signal, {
+      sheets: 'active',
+      activeSheet: 'combined',
+    })
       .then((res) => {
         if (ac.signal.aborted) return
+        settled = true
         setResult(res.data)
         syncFloorSelectionForEnvelope(res.data, true)
         setHasSolvedUpload(false)
@@ -515,20 +665,29 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return
+        settled = true
         initialSolveStartedRef.current = false
         setStatus({
           msg: `${dict.solveFailed}: ${err instanceof Error ? err.message : String(err)}`,
           tone: 'err',
         })
       })
-    return () => ac.abort()
+    return () => {
+      ac.abort()
+      // Under React <StrictMode> double-mount, reset guard if aborted before settling & before any manual upload/solve
+      if (!settled && !manualActionStartedRef.current) {
+        initialSolveStartedRef.current = false
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.authRequired, session.token])
 
-  // Keyboard shortcuts: Escape cancels active CAD mode, Ctrl+Z/Y undo/redo,
-  // V/H/A/G/M/C/X/K/L/R tools, F3/F7/F8/F9 drafting aids, Delete, Arrow nudge, [/] array count.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+  // Keyboard shortcuts: single mount listener backed by ref (P2-F10) so window listener never churns.
+  // Escape cancels active CAD mode, Ctrl+Z/Y undo/redo, V/H/A/G/M/C/X/K/L/R tools,
+  // F3/F7/F8/F9 drafting aids, Delete, Arrow nudge (300 ms coalesced), [/] array count.
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  useLayoutEffect(() => {
+    keyHandlerRef.current = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setFsModal({ title: '', svg: null })
         setBlueprintModalOpen(false)
@@ -603,7 +762,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         return
       }
 
-      // Arrow keys nudge selected device(s) by gridStepMm (or 50 mm; Shift = 5×)
+      // Arrow keys nudge selected device(s) by gridStepMm (or 50 mm; Shift = 5×), coalesced over 300 ms
       if (
         (e.key === 'ArrowLeft' ||
           e.key === 'ArrowRight' ||
@@ -627,15 +786,21 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0
           const moves: Record<string, [number, number]> = {}
           for (const id of ids) {
-            const c = getEffectiveDeviceCoord(
-              id,
-              result.result.spatial.devices,
-              cad.overrides.customDevices,
-              cad.overrides.movedDevicesMm,
-            )
-            if (c) moves[id] = [Math.round(c.xMm + dx), Math.round(c.yMm + dy)]
+            const moved = cad.overrides.movedDevicesMm[id]
+            const custom = customById.get(id)
+            const placed = placedById.get(id)
+            const cx = moved ? moved[0] : custom ? custom.x_mm : placed?.location_mm.x_mm
+            const cy = moved ? moved[1] : custom ? custom.y_mm : placed?.location_mm.y_mm
+            if (cx !== undefined && cy !== undefined) {
+              moves[id] = [Math.round(cx + dx), Math.round(cy + dy)]
+            }
           }
-          if (Object.keys(moves).length > 0) cad.moveDevicesBatch(moves)
+          if (Object.keys(moves).length > 0) {
+            cad.moveDevicesBatch(moves, {
+              coalesceKey: `arrow_nudge:${ids.join(',')}`,
+              timestampMs: Date.now(),
+            })
+          }
         }
         return
       }
@@ -711,13 +876,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 for (const id of ids) map[id] = null
                 cad.setDevicesRotationBatch(map)
               } else {
-                const placed = result?.result.spatial.devices ?? []
                 const map: Record<string, number | null> = {}
                 for (const id of ids) {
                   const cur =
                     cad.overrides.deviceRotationOverridesDeg[id] ??
-                    cad.overrides.customDevices.find((d) => d.device_id === id)?.wall_angle_deg ??
-                    placed.find((d) => d.device_id === id)?.wall_angle_deg ??
+                    customById.get(id)?.wall_angle_deg ??
+                    placedById.get(id)?.wall_angle_deg ??
                     0
                   map[id] = normalizeAngleDeg(cur + delta)
                 }
@@ -728,20 +892,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
       }
     }
+  })
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [
-    activeTab,
-    activeTool,
-    cad,
-    copySourceDeviceId,
-    draftingAids.gridStepMm,
-    draftingAids.snapEnabled,
-    measureMode,
-    result,
-    selectedDeviceIds,
-    selection,
-  ])
+  }, [])
 
   const inspectUploadedPdf = useCallback(
     async (file: File) => {
@@ -838,6 +995,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleFilesSelected = useCallback(
     async (files: File[]) => {
+      manualActionStartedRef.current = true
       initAbortRef.current?.abort()
       solveAbortRef.current?.abort()
       uploadAbortRef.current?.abort()
@@ -1260,13 +1418,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }
 
-  const overridesKey = useMemo(() => JSON.stringify(cad.overrides), [cad.overrides])
   const hasUnappliedOverrides = overridesKey !== appliedOverridesKey
   const unappliedPendingCount = hasUnappliedOverrides ? Math.max(1, cad.pendingCount) : 0
 
   const handleDiscardOverrides = useCallback(() => {
-    const emptyKey = JSON.stringify(EMPTY_CAD_OVERRIDES)
-    const hadApplied = appliedOverridesKey !== emptyKey
+    const hadApplied = appliedOverridesKey !== EMPTY_CAD_OVERRIDES_KEY
     cad.resetAll()
     setSelection({ kind: 'none' })
     setSelectedDeviceIds([])
@@ -1275,9 +1431,29 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     if (hadApplied && result) {
       void runCurrentTargetWithOverrides(EMPTY_CAD_OVERRIDES)
     } else {
-      setAppliedOverridesKey(emptyKey)
+      setAppliedOverridesKey(EMPTY_CAD_OVERRIDES_KEY)
     }
   }, [appliedOverridesKey, cad, result, runCurrentTargetWithOverrides])
+
+  const autoSyncDispatchRef = useRef<{
+    overrides: CadOverridesState
+    run: (nextCad?: CadOverridesState) => Promise<void>
+  }>({ overrides: cad.overrides, run: runCurrentTargetWithOverrides })
+  useLayoutEffect(() => {
+    autoSyncDispatchRef.current = {
+      overrides: cad.overrides,
+      run: runCurrentTargetWithOverrides,
+    }
+  })
+
+  const hasResult = result !== null
+  const autoSyncTargetSolved =
+    stage.kind === 'benchmark' ||
+    stage.kind === 'saved_revision' ||
+    (hasSolvedUpload &&
+      (stage.kind === 'cad_ready' ||
+        stage.kind === 'traced_cad_ready' ||
+        stage.kind === 'pdf_vector_single'))
 
   // Automatic live recalculation for all CAD edits (add, move, drag, rotate, erase, circuit, switch, undo/redo)
   useEffect(() => {
@@ -1285,21 +1461,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       window.clearTimeout(autoSyncTimerRef.current)
       autoSyncTimerRef.current = null
     }
-    if (!autoSyncEnabled || !hasUnappliedOverrides || !result) return
-    const targetSolved =
-      stage.kind === 'benchmark' ||
-      stage.kind === 'saved_revision' ||
-      (hasSolvedUpload &&
-        (stage.kind === 'cad_ready' ||
-          stage.kind === 'traced_cad_ready' ||
-          stage.kind === 'pdf_vector_single'))
-    if (!targetSolved) return
+    if (!autoSyncEnabled || !hasUnappliedOverrides || !hasResult || !autoSyncTargetSolved) return
     if (inFlightOverridesKeyRef.current === overridesKey) return
 
-    const snapshotCad = cad.overrides
+    const snapshotCad = autoSyncDispatchRef.current.overrides
     autoSyncTimerRef.current = window.setTimeout(() => {
       autoSyncTimerRef.current = null
-      void runCurrentTargetWithOverrides(snapshotCad)
+      void autoSyncDispatchRef.current.run(snapshotCad)
     }, 380)
 
     return () => {
@@ -1310,13 +1478,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }, [
     autoSyncEnabled,
-    cad.overrides,
-    hasSolvedUpload,
+    autoSyncTargetSolved,
+    hasResult,
     hasUnappliedOverrides,
     overridesKey,
-    result,
-    runCurrentTargetWithOverrides,
-    stage.kind,
   ])
 
   const primaryButtonText = (() => {
@@ -1423,13 +1588,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleRotateDevices = (deviceIds: string[], deltaDeg: number) => {
     if (deviceIds.length === 0) return
-    const placed = result?.result.spatial.devices ?? []
     const rotations: Record<string, number | null> = {}
     for (const id of deviceIds) {
       const cur =
         cad.overrides.deviceRotationOverridesDeg[id] ??
-        cad.overrides.customDevices.find((d) => d.device_id === id)?.wall_angle_deg ??
-        placed.find((d) => d.device_id === id)?.wall_angle_deg ??
+        customById.get(id)?.wall_angle_deg ??
+        placedById.get(id)?.wall_angle_deg ??
         0
       rotations[id] = normalizeAngleDeg(cur + deltaDeg)
     }
@@ -1545,7 +1709,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const resolveDeviceMeta = (deviceId: string) => {
-    const placed = result?.result.spatial.devices.find((d) => d.device_id === deviceId)
+    const placed = placedById.get(deviceId)
     if (placed) {
       return {
         deviceType: placed.device_type,
@@ -1555,7 +1719,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         roomId: placed.room_id,
       }
     }
-    const cust = cad.overrides.customDevices.find((d) => d.device_id === deviceId)
+    const cust = customById.get(deviceId)
     if (cust) {
       return {
         deviceType: cust.device_type,
@@ -1891,6 +2055,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       revisionNumber: number
       envelope: SolvePreviewEnvelope
     }) => {
+      manualActionStartedRef.current = true
       initAbortRef.current?.abort()
       uploadAbortRef.current?.abort()
       solveAbortRef.current?.abort()
@@ -1935,21 +2100,25 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setSelectedDeviceIds([])
     setSelection(sel)
     if (sel.kind !== 'none') setShowInspector(true)
-    if (result?.floor_sheets && activeFloor !== 'ALL') {
+    if (result && activeFloor !== 'ALL' && (result.floor_sheets || result.preview_token)) {
       const rooms = result.result.design.building.rooms
       const subBoards = result.result.design.building.sub_boards ?? []
       let targetFloor: string | undefined
       if (sel.kind === 'room') {
         targetFloor = rooms.find((r) => r.id === sel.roomId)?.floor
       } else if (sel.kind === 'device') {
-        const dev = result.result.spatial.devices.find((d) => d.device_id === sel.deviceId)
+        const dev = placedById.get(sel.deviceId)
         if (dev) {
           targetFloor = rooms.find((r) => r.id === dev.room_id)?.floor
         }
       } else if (sel.kind === 'board') {
         targetFloor = subBoards.find((sb) => sb.board_id === sel.boardId)?.floor
       }
-      if (targetFloor && targetFloor !== activeFloor && result.floor_sheets[targetFloor]) {
+      const floorAvailable =
+        Boolean(targetFloor) &&
+        (Boolean(result.floor_sheets?.[targetFloor as string]) ||
+          (Boolean(result.preview_token) && Boolean(result.floors?.includes(targetFloor as string))))
+      if (targetFloor && targetFloor !== activeFloor && floorAvailable) {
         setActiveFloor(targetFloor)
       }
     }
@@ -1992,8 +2161,17 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const design = result?.result.design
-  const blockers = design?.review_flags.filter((f) => f.severity === 'blocker').length ?? 0
-  const warnings = design?.review_flags.filter((f) => f.severity === 'warning').length ?? 0
+  const { blockers, warnings, infos } = useMemo(() => {
+    let b = 0
+    let w = 0
+    let i = 0
+    for (const fl of design?.review_flags ?? []) {
+      if (fl.severity === 'blocker') b += 1
+      else if (fl.severity === 'warning') w += 1
+      else if (fl.severity === 'info') i += 1
+    }
+    return { blockers: b, warnings: w, infos: i }
+  }, [design?.review_flags])
   const roomCount = design?.building.rooms.length ?? 0
   const circuitCount = design?.circuits.length ?? 0
   const hasUploadedFile = stage.kind !== 'benchmark'
@@ -2056,7 +2234,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             : 4
 
   const spatial = result?.result.spatial ?? null
-  const infos = design?.review_flags.filter((f) => f.severity === 'info').length ?? 0
   const isUnpricedTender =
     Boolean(design?.boq) &&
     (Boolean(design?.boq?.is_tender_blank_rates || design?.boq?.tender_blank_rates) ||
@@ -2080,18 +2257,18 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     const did = selection.deviceId
     const ovr = cad.overrides.deviceRotationOverridesDeg[did]
     if (ovr !== undefined) return ovr
-    const cust = cad.overrides.customDevices.find((d) => d.device_id === did)
+    const cust = customById.get(did)
     if (cust?.wall_angle_deg !== undefined) return cust.wall_angle_deg
-    const pl = spatial?.devices.find((d) => d.device_id === did)
+    const pl = placedById.get(did)
     return pl?.wall_angle_deg ?? 0
   })()
   const selectedDeviceAngleManual = (() => {
     if (selection.kind !== 'device') return false
     const did = selection.deviceId
     if (cad.overrides.deviceRotationOverridesDeg[did] !== undefined) return true
-    const cust = cad.overrides.customDevices.find((d) => d.device_id === did)
+    const cust = customById.get(did)
     if (cust?.wall_angle_deg !== undefined) return true
-    const pl = spatial?.devices.find((d) => d.device_id === did)
+    const pl = placedById.get(did)
     return Boolean(pl?.rotation_is_manual)
   })()
   const handleRibbonRotate = (deltaDeg: number) => {
@@ -2600,6 +2777,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onDeleteSubBoard={cad.deleteSubBoard}
           onAddCustomCircuit={cad.addCustomCircuit}
           onDeleteCircuit={cad.deleteCircuit}
+          onRequestLazySheet={handleRequestLazySheet}
           onStatus={(msg, tone) => setStatus({ msg, tone })}
         />
 
@@ -2799,75 +2977,102 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         </div>
       </footer>
 
-      {stage.kind === 'pdf_scanned_review' && (
-        <BlueprintReviewModal
-          open={blueprintModalOpen}
-          dict={dict}
-          uiLang={config.uiLang}
-          file={stage.file}
-          preflight={stage.preflight}
-          floors={stage.floors}
-          activePageNo={stage.activePageNo}
-          session={session}
-          ocrAvailable={stage.ocrAvailable}
-          overallCoveragePct={stage.overallCoveragePct}
-          crossCheckStatus={stage.crossCheckStatus}
-          detectedFeatures={stage.detectedFeatures}
-          onClose={() => setBlueprintModalOpen(false)}
-          onSelectPage={(pageNo) =>
-            setStage((prev) =>
-              prev.kind === 'pdf_scanned_review' ? { ...prev, activePageNo: pageNo } : prev,
-            )
-          }
-          onUpdateFloor={(pageNo, updater: (fl: TracedFloorState) => TracedFloorState) =>
-            setStage((prev) => {
-              if (prev.kind !== 'pdf_scanned_review') return prev
-              const cur = prev.floors[pageNo]
-              if (!cur) return prev
-              return { ...prev, floors: { ...prev.floors, [pageNo]: updater(cur) } }
-            })
-          }
-          onExportAndSolve={handleExportBlueprint}
-        />
+      {stage.kind === 'pdf_scanned_review' && blueprintModalOpen && (
+        <Suspense fallback={null}>
+          <BlueprintReviewModal
+            open={blueprintModalOpen}
+            dict={dict}
+            uiLang={config.uiLang}
+            file={stage.file}
+            preflight={stage.preflight}
+            floors={stage.floors}
+            activePageNo={stage.activePageNo}
+            session={session}
+            ocrAvailable={stage.ocrAvailable}
+            overallCoveragePct={stage.overallCoveragePct}
+            crossCheckStatus={stage.crossCheckStatus}
+            detectedFeatures={stage.detectedFeatures}
+            onClose={() => setBlueprintModalOpen(false)}
+            onSelectPage={(pageNo) =>
+              setStage((prev) =>
+                prev.kind === 'pdf_scanned_review' ? { ...prev, activePageNo: pageNo } : prev,
+              )
+            }
+            onUpdateFloor={(pageNo, updater: (fl: TracedFloorState) => TracedFloorState) =>
+              setStage((prev) => {
+                if (prev.kind !== 'pdf_scanned_review') return prev
+                const cur = prev.floors[pageNo]
+                if (!cur) return prev
+                return { ...prev, floors: { ...prev.floors, [pageNo]: updater(cur) } }
+              })
+            }
+            onExportAndSolve={handleExportBlueprint}
+          />
+        </Suspense>
       )}
 
-      <HowItWorksModal
-        open={howToUseOpen}
-        config={config}
-        dict={dict}
-        onClose={() => setHowToUseOpen(false)}
-        onStartUpload={() => setActiveTab('setup')}
-        onStartEditing={() => setActiveTab('drawings')}
-      />
+      {howToUseOpen && (
+        <Suspense fallback={null}>
+          <HowItWorksModal
+            open={howToUseOpen}
+            config={config}
+            dict={dict}
+            onClose={() => setHowToUseOpen(false)}
+            onStartUpload={() => setActiveTab('setup')}
+            onStartEditing={() => setActiveTab('drawings')}
+          />
+        </Suspense>
+      )}
 
-      <AuthModal
-        key={initialResetToken || 'auth'}
-        open={authModalOpen}
-        uiLang={config.uiLang}
-        inviteRequired={config.inviteCodeRequired}
-        emailConfigured={Boolean(config.emailConfigured)}
-        initialResetToken={initialResetToken}
-        onClose={() => {
-          setAuthModalOpen(false)
-          setInitialResetToken('')
-        }}
-        onAuthenticated={(token, user) => {
-          safeStorageSet('cyelec_jwt', token)
-          setSession((s) => ({
-            ...s,
-            token,
-            tenantId: user.tenant_id || s.tenantId,
-            user,
-          }))
-        }}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal
+            key={initialResetToken || 'auth'}
+            open={authModalOpen}
+            uiLang={config.uiLang}
+            inviteRequired={config.inviteCodeRequired}
+            emailConfigured={Boolean(config.emailConfigured)}
+            initialResetToken={initialResetToken}
+            onClose={() => {
+              setAuthModalOpen(false)
+              setInitialResetToken('')
+            }}
+            onAuthenticated={(token, user) => {
+              safeStorageSet('cyelec_jwt', token)
+              setSession((s) => ({
+                ...s,
+                token,
+                tenantId: user.tenant_id || s.tenantId,
+                user,
+              }))
+            }}
+          />
+        </Suspense>
+      )}
 
-      <FullscreenSvgModal
-        title={fsModal.title}
-        svgMarkup={fsModal.svg}
-        uiLang={config.uiLang}
-        onClose={() => setFsModal({ title: '', svg: null })}
-      />
+      {Boolean(fsModal.svg) &&
+        (preloadedFullscreenSvgModal ? (
+          (() => {
+            const FsModal = preloadedFullscreenSvgModal
+            return (
+              <FsModal
+                title={fsModal.title}
+                svgMarkup={fsModal.svg}
+                uiLang={config.uiLang}
+                onClose={() => setFsModal({ title: '', svg: null })}
+              />
+            )
+          })()
+        ) : (
+          <Suspense fallback={null}>
+            <FullscreenSvgModal
+              title={fsModal.title}
+              svgMarkup={fsModal.svg}
+              uiLang={config.uiLang}
+              onClose={() => setFsModal({ title: '', svg: null })}
+            />
+          </Suspense>
+        ))}
     </div>
   )
 }

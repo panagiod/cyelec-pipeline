@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { knowledgeRoomApi } from '../api/client'
 import type { I18nDict } from '../i18n'
 import { IconFlip180, IconRotateCcw, IconRotateCw, IconSnapMagnet } from './CadIcons'
@@ -72,7 +72,7 @@ const SWITCH_GROUP_DEVICES = new Set([
   'dimmer_switch',
 ])
 
-export function PropertyInspector({
+function PropertyInspectorImpl({
   dict,
   uiLang = 'en',
   data,
@@ -1461,3 +1461,5 @@ export function PropertyInspector({
     </div>
   )
 }
+
+export const PropertyInspector = memo(PropertyInspectorImpl)

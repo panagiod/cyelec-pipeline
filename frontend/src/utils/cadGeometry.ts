@@ -58,21 +58,132 @@ export function applyOrthoConstraint(origin: PointMm, target: PointMm): {
   return { xMm: Math.round(origin.xMm), yMm: Math.round(target.yMm), axis: 'v' }
 }
 
+function projectPointToSegmentSq(
+  px: number,
+  py: number,
+  seg: WallSegmentMm,
+): { x: number; y: number; distSq: number; t: number } {
+  const vx = seg.x2 - seg.x1
+  const vy = seg.y2 - seg.y1
+  const lenSq = vx * vx + vy * vy
+  if (lenSq < 1e-3) {
+    const dx = px - seg.x1
+    const dy = py - seg.y1
+    return { x: seg.x1, y: seg.y1, distSq: dx * dx + dy * dy, t: 0 }
+  }
+  const t = Math.max(0, Math.min(1, ((px - seg.x1) * vx + (py - seg.y1) * vy) / lenSq))
+  const x = seg.x1 + t * vx
+  const y = seg.y1 + t * vy
+  const dx = px - x
+  const dy = py - y
+  return { x, y, distSq: dx * dx + dy * dy, t }
+}
+
 function projectPointToSegment(
   px: number,
   py: number,
   seg: WallSegmentMm,
 ): { x: number; y: number; dist: number; t: number } {
-  const vx = seg.x2 - seg.x1
-  const vy = seg.y2 - seg.y1
-  const lenSq = vx * vx + vy * vy
-  if (lenSq < 1e-3) {
-    return { x: seg.x1, y: seg.y1, dist: Math.hypot(px - seg.x1, py - seg.y1), t: 0 }
+  const res = projectPointToSegmentSq(px, py, seg)
+  return { x: res.x, y: res.y, dist: Math.sqrt(res.distSq), t: res.t }
+}
+
+export interface FloorGeometryExtract {
+  wallSegments: WallSegmentMm[]
+  roomPolygons: RoomPolyMm[]
+}
+
+/**
+ * Single-pass architectural wall & room polygon extractor from the rendered floorplan SVG.
+ * Removes legacy 600/900 segment truncation caps so large multi-storey plans retain full OSNAP.
+ */
+export function extractFloorGeometryFromSvg(
+  svgEl: SVGSVGElement | null,
+  meta: ArchTransformMeta | null,
+): FloorGeometryExtract {
+  if (!svgEl || !meta || meta.scale <= 0) return { wallSegments: [], roomPolygons: [] }
+  const invScale = 1 / meta.scale
+  const minx = meta.minx
+  const maxy = meta.maxy
+  const padLeft = meta.padLeft
+  const padTop = meta.padTop
+
+  const seen = new Set<string>()
+  const wallSegments: WallSegmentMm[] = []
+  const roomPolygons: RoomPolyMm[] = []
+
+  const pushSeg = (x1: number, y1: number, x2: number, y2: number) => {
+    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+      return
+    }
+    const dx = x2 - x1
+    const dy = y2 - y1
+    if (dx * dx + dy * dy < 14400) return // < 120 mm
+    const rx1 = Math.round(x1 * 0.1) * 10
+    const ry1 = Math.round(y1 * 0.1) * 10
+    const rx2 = Math.round(x2 * 0.1) * 10
+    const ry2 = Math.round(y2 * 0.1) * 10
+    const key =
+      rx1 < rx2 || (rx1 === rx2 && ry1 <= ry2)
+        ? `${rx1},${ry1}:${rx2},${ry2}`
+        : `${rx2},${ry2}:${rx1},${ry1}`
+    if (seen.has(key)) return
+    seen.add(key)
+    wallSegments.push({ x1, y1, x2, y2 })
   }
-  const t = Math.max(0, Math.min(1, ((px - seg.x1) * vx + (py - seg.y1) * vy) / lenSq))
-  const x = seg.x1 + t * vx
-  const y = seg.y1 + t * vy
-  return { x, y, dist: Math.hypot(px - x, py - y), t }
+
+  // 1. Explicit architectural wall lines
+  const wallLines = svgEl.querySelectorAll('line[data-layer="walls"], [data-layer="walls"] line')
+  for (const ln of wallLines) {
+    const sx1 = Number.parseFloat(ln.getAttribute('x1') ?? '')
+    const sy1 = Number.parseFloat(ln.getAttribute('y1') ?? '')
+    const sx2 = Number.parseFloat(ln.getAttribute('x2') ?? '')
+    const sy2 = Number.parseFloat(ln.getAttribute('y2') ?? '')
+    pushSeg(
+      minx + (sx1 - padLeft) * invScale,
+      maxy - (sy1 - padTop) * invScale,
+      minx + (sx2 - padLeft) * invScale,
+      maxy - (sy2 - padTop) * invScale,
+    )
+  }
+
+  // 2. Room boundary polygons (single pass builds both roomPolygons and wall edge segments)
+  const roomPolys = svgEl.querySelectorAll('polygon.room-poly')
+  for (const poly of roomPolys) {
+    const ptsRaw = (poly.getAttribute('points') ?? '').trim()
+    if (!ptsRaw) continue
+    const tokens = ptsRaw.split(/[\s,]+/)
+    const coords: number[] = []
+    for (let k = 0; k < tokens.length; k += 1) {
+      const v = Number.parseFloat(tokens[k])
+      if (Number.isFinite(v)) coords.push(v)
+    }
+    const n = Math.floor(coords.length / 2)
+    if (n < 3) continue
+    const points: PointMm[] = new Array(n)
+    let sx = 0
+    let sy = 0
+    for (let i = 0; i < n; i += 1) {
+      const xMm = minx + (coords[i * 2] - padLeft) * invScale
+      const yMm = maxy - (coords[i * 2 + 1] - padTop) * invScale
+      points[i] = { xMm, yMm }
+      sx += xMm
+      sy += yMm
+    }
+    roomPolygons.push({
+      roomId: poly.getAttribute('data-room-id') ?? '',
+      points,
+      cx: sx / n,
+      cy: sy / n,
+    })
+    for (let i = 0; i < n; i += 1) {
+      const a = points[i]
+      const b = points[(i + 1) % n]
+      pushSeg(a.xMm, a.yMm, b.xMm, b.yMm)
+    }
+  }
+
+  return { wallSegments, roomPolygons }
 }
 
 /**
@@ -83,64 +194,256 @@ export function extractWallSegmentsFromSvg(
   svgEl: SVGSVGElement | null,
   meta: ArchTransformMeta | null,
 ): WallSegmentMm[] {
-  if (!svgEl || !meta || meta.scale <= 0) return []
-  const toArch = (sx: number, sy: number): [number, number] => [
-    meta.minx + (sx - meta.padLeft) / meta.scale,
-    meta.maxy - (sy - meta.padTop) / meta.scale,
-  ]
-  const seen = new Set<string>()
-  const segs: WallSegmentMm[] = []
-  const pushSeg = (x1: number, y1: number, x2: number, y2: number) => {
-    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
-      return
+  return extractFloorGeometryFromSvg(svgEl, meta).wallSegments
+}
+
+export interface WasmSpatialIndexLike {
+  set_devices(devXy: Float64Array): void
+  resolve_snap(
+    rawX: number,
+    rawY: number,
+    flags: number,
+    gridStepMm: number,
+    anchorX: number,
+    anchorY: number,
+    tolMm: number,
+    out: Float64Array,
+  ): void
+  smart_wall_angle(px: number, py: number, fallbackDeg: number): number
+  free(): void
+}
+
+export interface SpatialIndexBackend {
+  setDevices(points: PointMm[]): void
+  resolveSnap(raw: PointMm, aids: DraftingAids, anchorMm: PointMm | null, shiftKey: boolean, toleranceMm: number): SnapResult
+  smartWallAngle(pt: PointMm, fallbackDeg?: number): { angleDeg: number; source: 'wall' | 'default' }
+  free(): void
+}
+
+const DEFAULT_CELL_SIZE_MM = 1000
+
+/**
+ * 2D uniform spatial hash grid for O(1) average-case OSNAP (END/MID/WALL),
+ * device alignment, and room-polygon smart-wall orientation queries.
+ */
+export class TsFloorSpatialIndex implements SpatialIndexBackend {
+  private readonly cellSize: number
+  private readonly invCell: number
+  private readonly segments: WallSegmentMm[]
+  private readonly roomPolys: RoomPolyMm[]
+  private readonly segGrid = new Map<string, number[]>()
+  private readonly roomBounds: Array<{ minX: number; minY: number; maxX: number; maxY: number }>
+  private devicePoints: PointMm[] = []
+  private wasmHandle: WasmSpatialIndexLike | null = null
+  private readonly wasmOut = new Float64Array(6)
+
+  constructor(
+    segments: WallSegmentMm[],
+    roomPolys: RoomPolyMm[],
+    cellSizeMm = DEFAULT_CELL_SIZE_MM,
+    wasmHandle?: WasmSpatialIndexLike | null,
+  ) {
+    this.cellSize = Math.max(100, cellSizeMm)
+    this.invCell = 1 / this.cellSize
+    this.segments = segments
+    this.roomPolys = roomPolys
+    this.wasmHandle = wasmHandle ?? null
+
+    for (let idx = 0; idx < segments.length; idx += 1) {
+      const s = segments[idx]
+      const cMinX = Math.floor(Math.min(s.x1, s.x2) * this.invCell)
+      const cMaxX = Math.floor(Math.max(s.x1, s.x2) * this.invCell)
+      const cMinY = Math.floor(Math.min(s.y1, s.y2) * this.invCell)
+      const cMaxY = Math.floor(Math.max(s.y1, s.y2) * this.invCell)
+      for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+        for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+          const k = `${cx},${cy}`
+          let bucket = this.segGrid.get(k)
+          if (!bucket) {
+            bucket = []
+            this.segGrid.set(k, bucket)
+          }
+          bucket.push(idx)
+        }
+      }
     }
-    if (Math.hypot(x2 - x1, y2 - y1) < 120) return
-    const rx1 = Math.round(x1 / 10) * 10
-    const ry1 = Math.round(y1 / 10) * 10
-    const rx2 = Math.round(x2 / 10) * 10
-    const ry2 = Math.round(y2 / 10) * 10
-    const key =
-      rx1 < rx2 || (rx1 === rx2 && ry1 <= ry2)
-        ? `${rx1},${ry1}:${rx2},${ry2}`
-        : `${rx2},${ry2}:${rx1},${ry1}`
-    if (seen.has(key)) return
-    seen.add(key)
-    segs.push({ x1, y1, x2, y2 })
+
+    this.roomBounds = roomPolys.map((rp) => {
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      for (const p of rp.points) {
+        if (p.xMm < minX) minX = p.xMm
+        if (p.yMm < minY) minY = p.yMm
+        if (p.xMm > maxX) maxX = p.xMm
+        if (p.yMm > maxY) maxY = p.yMm
+      }
+      return { minX, minY, maxX, maxY }
+    })
   }
 
-  // 1. Explicit architectural wall lines
-  const wallLines = svgEl.querySelectorAll('line[data-layer="walls"], [data-layer="walls"] line')
-  for (const ln of wallLines) {
-    if (segs.length >= 600) break
-    const sx1 = Number.parseFloat(ln.getAttribute('x1') ?? '')
-    const sy1 = Number.parseFloat(ln.getAttribute('y1') ?? '')
-    const sx2 = Number.parseFloat(ln.getAttribute('x2') ?? '')
-    const sy2 = Number.parseFloat(ln.getAttribute('y2') ?? '')
-    const [x1, y1] = toArch(sx1, sy1)
-    const [x2, y2] = toArch(sx2, sy2)
-    pushSeg(x1, y1, x2, y2)
-  }
-
-  // 2. Room boundary polygons (also catches single-line / traced plans cleanly)
-  const roomPolys = svgEl.querySelectorAll('polygon.room-poly')
-  for (const poly of roomPolys) {
-    if (segs.length >= 900) break
-    const ptsRaw = (poly.getAttribute('points') ?? '').trim()
-    if (!ptsRaw) continue
-    const coords = ptsRaw
-      .split(/[\s,]+/)
-      .map((v) => Number.parseFloat(v))
-      .filter((v) => Number.isFinite(v))
-    const n = Math.floor(coords.length / 2)
-    if (n < 3) continue
-    for (let i = 0; i < n; i += 1) {
-      const j = (i + 1) % n
-      const [x1, y1] = toArch(coords[i * 2], coords[i * 2 + 1])
-      const [x2, y2] = toArch(coords[j * 2], coords[j * 2 + 1])
-      pushSeg(x1, y1, x2, y2)
+  attachWasm(handle: WasmSpatialIndexLike): void {
+    if (this.wasmHandle && this.wasmHandle !== handle) {
+      try {
+        this.wasmHandle.free()
+      } catch {
+        // Ignore double-free
+      }
+    }
+    this.wasmHandle = handle
+    if (this.devicePoints.length > 0) {
+      this.syncWasmDevices()
     }
   }
-  return segs
+
+  private syncWasmDevices(): void {
+    if (!this.wasmHandle) return
+    const buf = new Float64Array(this.devicePoints.length * 2)
+    for (let i = 0; i < this.devicePoints.length; i += 1) {
+      buf[i * 2] = this.devicePoints[i].xMm
+      buf[i * 2 + 1] = this.devicePoints[i].yMm
+    }
+    this.wasmHandle.set_devices(buf)
+  }
+
+  setDevices(points: PointMm[]): void {
+    this.devicePoints = points
+    this.syncWasmDevices()
+  }
+
+  free(): void {
+    if (this.wasmHandle) {
+      try {
+        this.wasmHandle.free()
+      } catch {
+        // Ignore already freed handle
+      }
+      this.wasmHandle = null
+    }
+  }
+
+  queryNearbySegments(x: number, y: number, radiusMm: number): WallSegmentMm[] {
+    if (this.segments.length === 0) return []
+    const rCells = Math.max(1, Math.ceil(radiusMm * this.invCell))
+    const cx0 = Math.floor(x * this.invCell)
+    const cy0 = Math.floor(y * this.invCell)
+    const seen = new Set<number>()
+    const out: WallSegmentMm[] = []
+    for (let cx = cx0 - rCells; cx <= cx0 + rCells; cx += 1) {
+      for (let cy = cy0 - rCells; cy <= cy0 + rCells; cy += 1) {
+        const bucket = this.segGrid.get(`${cx},${cy}`)
+        if (!bucket) continue
+        for (let i = 0; i < bucket.length; i += 1) {
+          const idx = bucket[i]
+          if (!seen.has(idx)) {
+            seen.add(idx)
+            out.push(this.segments[idx])
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  resolveSnap(
+    raw: PointMm,
+    aids: DraftingAids,
+    anchorMm: PointMm | null,
+    shiftKey: boolean,
+    toleranceMm: number,
+  ): SnapResult {
+    if (this.wasmHandle) {
+      const flags =
+        (aids.osnapEnabled ? 1 : 0) |
+        (aids.snapEnabled ? 2 : 0) |
+        (aids.orthoEnabled || shiftKey ? 4 : 0) |
+        (anchorMm !== null ? 8 : 0)
+      this.wasmHandle.resolve_snap(
+        raw.xMm,
+        raw.yMm,
+        flags,
+        aids.gridStepMm,
+        anchorMm?.xMm ?? 0,
+        anchorMm?.yMm ?? 0,
+        toleranceMm,
+        this.wasmOut,
+      )
+      const kindCode = Math.round(this.wasmOut[2])
+      const orthoCode = Math.round(this.wasmOut[5])
+      const orthoLocked: 'h' | 'v' | undefined =
+        orthoCode === 1 ? 'h' : orthoCode === 2 ? 'v' : undefined
+      const kindMap: SnapKind[] = ['none', 'grid', 'wall', 'mid', 'end', 'align']
+      const kind = kindMap[kindCode] ?? 'none'
+      const label =
+        kind === 'end'
+          ? 'END'
+          : kind === 'mid'
+            ? 'MID'
+            : kind === 'wall'
+              ? 'WALL'
+              : kind === 'align'
+                ? 'ALIGN'
+                : kind === 'grid'
+                  ? orthoLocked
+                    ? `ORTHO · ${aids.gridStepMm}`
+                    : `GRID ${aids.gridStepMm}`
+                  : orthoLocked
+                    ? 'ORTHO'
+                    : ''
+      return {
+        xMm: this.wasmOut[0],
+        yMm: this.wasmOut[1],
+        kind,
+        label,
+        guideXMm: Number.isFinite(this.wasmOut[3]) ? this.wasmOut[3] : undefined,
+        guideYMm: Number.isFinite(this.wasmOut[4]) ? this.wasmOut[4] : undefined,
+        orthoLocked,
+      }
+    }
+
+    const nearby = this.queryNearbySegments(raw.xMm, raw.yMm, toleranceMm + 200)
+    return resolveSnappedPoint(raw, {
+      aids,
+      wallSegments: nearby,
+      devicePoints: this.devicePoints,
+      anchorMm,
+      shiftKey,
+      toleranceMm,
+    })
+  }
+
+  hasWasm(): boolean {
+    return this.wasmHandle !== null
+  }
+
+  findContainingRoom(pt: PointMm): RoomPolyMm | null {
+    for (let i = 0; i < this.roomPolys.length; i += 1) {
+      const b = this.roomBounds[i]
+      if (pt.xMm >= b.minX && pt.xMm <= b.maxX && pt.yMm >= b.minY && pt.yMm <= b.maxY) {
+        const rp = this.roomPolys[i]
+        if (pointInPolygonMm(pt.xMm, pt.yMm, rp.points)) {
+          return rp
+        }
+      }
+    }
+    return null
+  }
+
+  smartWallAngle(pt: PointMm, fallbackDeg = 0): { angleDeg: number; source: 'wall' | 'default' } {
+    if (this.wasmHandle) {
+      const ang = this.wasmHandle.smart_wall_angle(pt.xMm, pt.yMm, fallbackDeg)
+      if (Number.isFinite(ang)) {
+        const hasGeom = this.roomPolys.length > 0 || this.segments.length > 0
+        return { angleDeg: normalizeAngleDeg(ang), source: hasGeom ? 'wall' : 'default' }
+      }
+    }
+    const host = this.findContainingRoom(pt)
+    if (host) {
+      return computeSmartWallAngleMm(pt, this.segments, [host], fallbackDeg)
+    }
+    return computeSmartWallAngleMm(pt, this.segments, this.roomPolys, fallbackDeg)
+  }
 }
 
 export interface ResolveSnapOptions {
@@ -151,13 +454,16 @@ export interface ResolveSnapOptions {
   shiftKey?: boolean
   /** World mm snap tolerance (scales slightly with zoom) */
   toleranceMm?: number
+  /** Optional prebuilt 2D spatial hash grid */
+  spatialIndex?: TsFloorSpatialIndex | null
 }
 
 /**
  * Resolve raw cursor millimeter coordinate through Ortho -> OSNAP (END / MID / WALL / ALIGN) -> Grid Snap.
  */
 export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): SnapResult {
-  const { aids, wallSegments, devicePoints = [], anchorMm = null, shiftKey = false } = opts
+  const { aids, wallSegments, devicePoints = [], anchorMm = null, shiftKey = false, spatialIndex } =
+    opts
   const tol = opts.toleranceMm ?? 220
 
   let x = raw.xMm
@@ -172,33 +478,45 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
   }
 
   // Priority 1: AutoCAD OSNAP (Wall Endpoint -> Wall Midpoint -> Wall Edge -> Device Align)
-  if (aids.osnapEnabled && !orthoLocked && wallSegments.length > 0) {
-    let bestEnd: { x: number; y: number; dist: number } | null = null
-    let bestMid: { x: number; y: number; dist: number } | null = null
-    let bestWall: { x: number; y: number; dist: number } | null = null
+  const candidateSegs =
+    spatialIndex && aids.osnapEnabled && !orthoLocked
+      ? spatialIndex.queryNearbySegments(x, y, tol)
+      : wallSegments
 
-    const endTol = tol * 0.9
-    const midTol = tol * 0.85
-    const wallTol = tol * 0.85
+  if (aids.osnapEnabled && !orthoLocked && candidateSegs.length > 0) {
+    let bestEnd: { x: number; y: number; distSq: number } | null = null
+    let bestMid: { x: number; y: number; distSq: number } | null = null
+    let bestWall: { x: number; y: number; distSq: number } | null = null
 
-    for (const seg of wallSegments) {
-      const d1 = Math.hypot(x - seg.x1, y - seg.y1)
-      if (d1 <= endTol && (!bestEnd || d1 < bestEnd.dist)) {
-        bestEnd = { x: seg.x1, y: seg.y1, dist: d1 }
+    const endTolSq = (tol * 0.9) ** 2
+    const midTolSq = (tol * 0.85) ** 2
+    const wallTolSq = (tol * 0.85) ** 2
+
+    for (let i = 0; i < candidateSegs.length; i += 1) {
+      const seg = candidateSegs[i]
+      const dx1 = x - seg.x1
+      const dy1 = y - seg.y1
+      const d1Sq = dx1 * dx1 + dy1 * dy1
+      if (d1Sq <= endTolSq && (!bestEnd || d1Sq < bestEnd.distSq)) {
+        bestEnd = { x: seg.x1, y: seg.y1, distSq: d1Sq }
       }
-      const d2 = Math.hypot(x - seg.x2, y - seg.y2)
-      if (d2 <= endTol && (!bestEnd || d2 < bestEnd.dist)) {
-        bestEnd = { x: seg.x2, y: seg.y2, dist: d2 }
+      const dx2 = x - seg.x2
+      const dy2 = y - seg.y2
+      const d2Sq = dx2 * dx2 + dy2 * dy2
+      if (d2Sq <= endTolSq && (!bestEnd || d2Sq < bestEnd.distSq)) {
+        bestEnd = { x: seg.x2, y: seg.y2, distSq: d2Sq }
       }
-      const mx = (seg.x1 + seg.x2) / 2
-      const my = (seg.y1 + seg.y2) / 2
-      const dm = Math.hypot(x - mx, y - my)
-      if (dm <= midTol && (!bestMid || dm < bestMid.dist)) {
-        bestMid = { x: mx, y: my, dist: dm }
+      const mx = (seg.x1 + seg.x2) * 0.5
+      const my = (seg.y1 + seg.y2) * 0.5
+      const dmx = x - mx
+      const dmy = y - my
+      const dmSq = dmx * dmx + dmy * dmy
+      if (dmSq <= midTolSq && (!bestMid || dmSq < bestMid.distSq)) {
+        bestMid = { x: mx, y: my, distSq: dmSq }
       }
-      const proj = projectPointToSegment(x, y, seg)
-      if (proj.dist <= wallTol && (!bestWall || proj.dist < bestWall.dist)) {
-        bestWall = { x: proj.x, y: proj.y, dist: proj.dist }
+      const proj = projectPointToSegmentSq(x, y, seg)
+      if (proj.distSq <= wallTolSq && (!bestWall || proj.distSq < bestWall.distSq)) {
+        bestWall = { x: proj.x, y: proj.y, distSq: proj.distSq }
       }
     }
 
@@ -233,7 +551,8 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
     const alignTol = Math.min(140, tol * 0.65)
     let bestGx: { val: number; dist: number } | null = null
     let bestGy: { val: number; dist: number } | null = null
-    for (const dp of devicePoints) {
+    for (let i = 0; i < devicePoints.length; i += 1) {
+      const dp = devicePoints[i]
       const dx = Math.abs(x - dp.xMm)
       const dy = Math.abs(y - dp.yMm)
       if (dx <= alignTol && (!bestGx || dx < bestGx.dist) && orthoLocked !== 'v') {

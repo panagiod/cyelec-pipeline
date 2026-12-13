@@ -11,6 +11,24 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     manifest: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-dompurify',
+              test: /[\\/]node_modules[\\/]dompurify[\\/]/,
+              priority: 15,
+            },
+          ],
+        },
+      },
+    },
   },
   server: {
     proxy: {

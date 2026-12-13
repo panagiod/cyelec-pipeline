@@ -221,8 +221,8 @@ describe('Scanned PDF real-user regression (never hits /v1/solve/dxf/preview 422
       expect(calledUrls.some((u) => u.includes('/v1/trace/export-dxf'))).toBe(true)
       expect(calledUrls.some((u) => u.includes('/v1/solve/dxf/preview'))).toBe(true)
     })
-    expect(calledUrls.indexOf('/v1/trace/export-dxf')).toBeLessThan(
-      calledUrls.indexOf('/v1/solve/dxf/preview'),
+    expect(calledUrls.findIndex((u) => u.includes('/v1/trace/export-dxf'))).toBeLessThan(
+      calledUrls.findIndex((u) => u.includes('/v1/solve/dxf/preview')),
     )
 
     // Default Floorplan CAD view shows Cross-Check bar immediately; toggle side-by-side comparison!

@@ -1,11 +1,107 @@
 {
+  "_vendor-dompurify-Ju2d-MJq.js": {
+    "file": "app-assets/vendor-dompurify-Ju2d-MJq.js",
+    "name": "vendor-dompurify"
+  },
+  "_vendor-react-CGdZo7tJ.js": {
+    "file": "app-assets/vendor-react-CGdZo7tJ.js",
+    "name": "vendor-react"
+  },
   "index.html": {
-    "file": "app-assets/index-BKjv3YU8.js",
+    "file": "app-assets/index-DQblg9V8.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js",
+      "_vendor-dompurify-Ju2d-MJq.js"
+    ],
+    "dynamicImports": [
+      "src/components/KnowledgeDrawerPanel.tsx",
+      "src/components/SettingsPages.tsx",
+      "src/components/WorkspacePanel.tsx",
+      "src/i18n/el.json",
+      "src/components/FullscreenSvgModal.tsx",
+      "src/components/AuthModal.tsx",
+      "src/components/BlueprintReviewModal.tsx",
+      "src/components/HowItWorksModal.tsx"
+    ],
     "css": [
-      "app-assets/index-m0Zk2Rmo.css"
+      "app-assets/index-CGqKg369.css"
     ]
+  },
+  "src/components/AuthModal.tsx": {
+    "file": "app-assets/AuthModal-CQv2Pvz0.js",
+    "name": "AuthModal",
+    "src": "src/components/AuthModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js"
+    ]
+  },
+  "src/components/BlueprintReviewModal.tsx": {
+    "file": "app-assets/BlueprintReviewModal-BH0xjqV7.js",
+    "name": "BlueprintReviewModal",
+    "src": "src/components/BlueprintReviewModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js",
+      "index.html"
+    ]
+  },
+  "src/components/FullscreenSvgModal.tsx": {
+    "file": "app-assets/FullscreenSvgModal-zFSmf5Mh.js",
+    "name": "FullscreenSvgModal",
+    "src": "src/components/FullscreenSvgModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js",
+      "index.html"
+    ]
+  },
+  "src/components/HowItWorksModal.tsx": {
+    "file": "app-assets/HowItWorksModal-ChSyuGha.js",
+    "name": "HowItWorksModal",
+    "src": "src/components/HowItWorksModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js"
+    ]
+  },
+  "src/components/KnowledgeDrawerPanel.tsx": {
+    "file": "app-assets/KnowledgeDrawerPanel-BhaT2-La.js",
+    "name": "KnowledgeDrawerPanel",
+    "src": "src/components/KnowledgeDrawerPanel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js",
+      "index.html"
+    ]
+  },
+  "src/components/SettingsPages.tsx": {
+    "file": "app-assets/SettingsPages-D8umVhc1.js",
+    "name": "SettingsPages",
+    "src": "src/components/SettingsPages.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "index.html",
+      "_vendor-react-CGdZo7tJ.js"
+    ]
+  },
+  "src/components/WorkspacePanel.tsx": {
+    "file": "app-assets/WorkspacePanel-BRULdWYo.js",
+    "name": "WorkspacePanel",
+    "src": "src/components/WorkspacePanel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js",
+      "index.html"
+    ]
+  },
+  "src/i18n/el.json": {
+    "file": "app-assets/el-Ba6Wzuzx.js",
+    "name": "el",
+    "src": "src/i18n/el.json",
+    "isDynamicEntry": true
   }
 }

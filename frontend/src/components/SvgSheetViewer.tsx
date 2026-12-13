@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { SYMBOL_SHORT_CODE } from '../data/symbolCatalog'
 import { formatDeviceType } from '../i18n/labels'
 import { measureDistanceMm } from '../state/useCadOverrides'
@@ -17,14 +17,14 @@ import {
   type PointMm,
   type RoomPolyMm,
   type SnapResult,
+  TsFloorSpatialIndex,
   type WallSegmentMm,
   computeAngleDeg,
   computeGridArray,
   computeLinearArray,
   computePolylineLengthMm,
   computeSmartWallAngleMm,
-  extractRoomPolygonsFromSvg,
-  extractWallSegmentsFromSvg,
+  extractFloorGeometryFromSvg,
   getEffectiveDeviceCoord,
   resolveSnappedPoint,
 } from '../utils/cadGeometry'
@@ -39,6 +39,16 @@ import {
 } from '../utils/zoomMath'
 import type { CadContextMenuTarget } from './CadContextMenu'
 import { IconIsoSheet, IconPlanCrop } from './CadIcons'
+
+const EMPTY_CLEARANCE_CIRCLES: ClearanceCircle[] = []
+const EMPTY_SELECTION: CadSelection = { kind: 'none' }
+const EMPTY_STRING_ARRAY: string[] = []
+const EMPTY_HIDDEN_LAYERS: Partial<Record<CadLayerKey, boolean>> = {}
+const EMPTY_CUSTOM_DEVICES: CustomDeviceDraft[] = []
+const EMPTY_MOVED_DEVICES: Record<string, [number, number]> = {}
+const EMPTY_STR_RECORD: Record<string, string> = {}
+const EMPTY_NUM_RECORD: Record<string, number> = {}
+const EMPTY_PLACED_DEVICES: PlacedDeviceModel[] = []
 
 interface PinnedDimension {
   id: number
@@ -132,7 +142,7 @@ function findRootSvg(host: HTMLDivElement | null): SVGSVGElement | null {
   return null
 }
 
-export function SvgSheetViewer({
+function SvgSheetViewerImpl({
   id,
   uiLang = 'en',
   title,
@@ -152,24 +162,24 @@ export function SvgSheetViewer({
   brushCircuitId = '',
   measureMode = 'distance',
   clearanceRadiusMm = 3000,
-  clearanceCircles = [],
+  clearanceCircles = EMPTY_CLEARANCE_CIRCLES,
   onAddClearanceCircle,
   draftingAids = DEFAULT_DRAFTING_AIDS,
   relocateActive = false,
   modeBanner = null,
   onCancelMode,
-  selection = { kind: 'none' },
-  selectedDeviceIds = [],
+  selection = EMPTY_SELECTION,
+  selectedDeviceIds = EMPTY_STRING_ARRAY,
   onToggleMultiSelect,
   onMarqueeSelect,
-  hiddenLayers = {},
-  pendingCustomDevices = [],
-  movedDevicesMm = {},
-  deletedDeviceIds = [],
-  deviceCircuitOverrides = {},
-  deviceRotationOverridesDeg = {},
-  switchGroupOverrides = {},
-  placedDevices = [],
+  hiddenLayers = EMPTY_HIDDEN_LAYERS,
+  pendingCustomDevices = EMPTY_CUSTOM_DEVICES,
+  movedDevicesMm = EMPTY_MOVED_DEVICES,
+  deletedDeviceIds = EMPTY_STRING_ARRAY,
+  deviceCircuitOverrides = EMPTY_STR_RECORD,
+  deviceRotationOverridesDeg = EMPTY_NUM_RECORD,
+  switchGroupOverrides = EMPTY_STR_RECORD,
+  placedDevices = EMPTY_PLACED_DEVICES,
   onSelectEntity,
   onPlaceAt,
   onPlaceArray,
@@ -271,9 +281,12 @@ export function SvgSheetViewer({
   const hoverSnapRef = useRef<SnapResult | null>(null)
   const [hoverAutoAngleDeg, setHoverAutoAngleDeg] = useState<number>(0)
 
-  // Cached architectural wall segments & room polygons parsed from SVG DOM (refs avoid extra renders)
+  // Cached architectural wall segments, room polygons & 2D spatial hash grid parsed from SVG DOM
   const wallSegmentsRef = useRef<WallSegmentMm[]>([])
   const roomPolysRef = useRef<RoomPolyMm[]>([])
+  const spatialIndexRef = useRef<TsFloorSpatialIndex | null>(null)
+  const origDevTransformsRef = useRef<WeakMap<Element, string | null>>(new WeakMap())
+  const optimisticElsRef = useRef<Set<Element>>(new Set())
 
   const [isPanning, setIsPanning] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
@@ -559,25 +572,25 @@ export function SvgSheetViewer({
     return () => ro.disconnect()
   }, [safeSvgMarkup, invalidateSvgRect])
 
-  // Extract wall segments & room polygons once per floorplan SVG change for OSNAP & smart orientation
-  useEffect(() => {
-    if (!isFloorplan || !svgGeom.archMeta) {
-      wallSegmentsRef.current = []
-      roomPolysRef.current = []
-      return
-    }
-    const svgEl = svgElRef.current?.isConnected
-      ? svgElRef.current
-      : (svgElRef.current = findRootSvg(hostRef.current))
-    wallSegmentsRef.current = extractWallSegmentsFromSvg(svgEl, svgGeom.archMeta)
-    roomPolysRef.current = extractRoomPolygonsFromSvg(svgEl, svgGeom.archMeta)
-  }, [safeSvgMarkup, isFloorplan, svgGeom.archMeta])
+  const placedById = useMemo(() => {
+    const map = new Map<string, PlacedDeviceModel>()
+    for (const d of placedDevices) map.set(d.device_id, d)
+    return map
+  }, [placedDevices])
+
+  const customById = useMemo(() => {
+    const map = new Map<string, CustomDeviceDraft>()
+    for (const d of pendingCustomDevices) map.set(d.device_id, d)
+    return map
+  }, [pendingCustomDevices])
+
+  const deletedSet = useMemo(() => new Set(deletedDeviceIds), [deletedDeviceIds])
+  const selectedSet = useMemo(() => new Set(selectedDeviceIds), [selectedDeviceIds])
 
   const allDevicePoints = useMemo<PointMm[]>(() => {
     const pts: PointMm[] = []
-    const delSet = new Set(deletedDeviceIds)
     for (const d of placedDevices) {
-      if (delSet.has(d.device_id)) continue
+      if (deletedSet.has(d.device_id)) continue
       const moved = movedDevicesMm[d.device_id]
       pts.push(moved ? { xMm: moved[0], yMm: moved[1] } : { xMm: d.location_mm.x_mm, yMm: d.location_mm.y_mm })
     }
@@ -585,7 +598,110 @@ export function SvgSheetViewer({
       pts.push({ xMm: c.x_mm, yMm: c.y_mm })
     }
     return pts
-  }, [deletedDeviceIds, movedDevicesMm, pendingCustomDevices, placedDevices])
+  }, [deletedSet, movedDevicesMm, pendingCustomDevices, placedDevices])
+
+  // Single-pass wall & room polygon extraction + 2D spatial hash grid once per floorplan SVG change
+  useEffect(() => {
+    if (!isFloorplan || !svgGeom.archMeta) {
+      wallSegmentsRef.current = []
+      roomPolysRef.current = []
+      spatialIndexRef.current?.free()
+      spatialIndexRef.current = null
+      return
+    }
+    const svgEl = svgElRef.current?.isConnected
+      ? svgElRef.current
+      : (svgElRef.current = findRootSvg(hostRef.current))
+    const { wallSegments, roomPolygons } = extractFloorGeometryFromSvg(svgEl, svgGeom.archMeta)
+    wallSegmentsRef.current = wallSegments
+    roomPolysRef.current = roomPolygons
+    spatialIndexRef.current?.free()
+    const idx = new TsFloorSpatialIndex(wallSegments, roomPolygons)
+    idx.setDevices(allDevicePoints)
+    spatialIndexRef.current = idx
+    return () => {
+      idx.free()
+      if (spatialIndexRef.current === idx) {
+        spatialIndexRef.current = null
+      }
+    }
+    // allDevicePoints synced via dedicated lightweight effect below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [safeSvgMarkup, isFloorplan, svgGeom.archMeta])
+
+  useEffect(() => {
+    spatialIndexRef.current?.setDevices(allDevicePoints)
+  }, [allDevicePoints])
+
+  // 0 ms optimistic local SVG transform on pending device rotate/move (never mutates data-wall-angle or data-rot-manual)
+  useLayoutEffect(() => {
+    const restored = optimisticElsRef.current
+    const origMap = origDevTransformsRef.current
+    for (const el of restored) {
+      if (!el.isConnected) continue
+      const prev = origMap.get(el)
+      if (prev === null || prev === undefined) el.removeAttribute('transform')
+      else el.setAttribute('transform', prev)
+    }
+    restored.clear()
+
+    if (!isFloorplan || !svgGeom.archMeta) return
+    const svgEl = svgElRef.current?.isConnected
+      ? svgElRef.current
+      : (svgElRef.current = findRootSvg(hostRef.current))
+    if (!svgEl) return
+
+    const { minx, maxy, scale, padLeft, padTop } = svgGeom.archMeta
+    const pendingIds = new Set<string>([
+      ...Object.keys(movedDevicesMm),
+      ...Object.keys(deviceRotationOverridesDeg),
+    ])
+    if (pendingIds.size === 0) return
+
+    for (const devId of pendingIds) {
+      if (deletedSet.has(devId)) continue
+      const dev = placedById.get(devId)
+      if (!dev) continue
+      const moved = movedDevicesMm[devId]
+      const rotOvr = deviceRotationOverridesDeg[devId]
+      const origX = dev.location_mm.x_mm
+      const origY = dev.location_mm.y_mm
+      const dxSvg = moved ? (moved[0] - origX) * scale : 0
+      const dySvg = moved ? -(moved[1] - origY) * scale : 0
+      const origAng = dev.wall_angle_deg ?? 0
+      const deltaDeg = rotOvr !== undefined ? ((rotOvr - origAng + 540) % 360) - 180 : 0
+      if (Math.abs(dxSvg) < 0.05 && Math.abs(dySvg) < 0.05 && Math.abs(deltaDeg) < 0.1) continue
+
+      const tx = padLeft + (origX - minx) * scale
+      const ty = padTop + (maxy - origY) * scale
+      const ops: string[] = []
+      if (Math.abs(dxSvg) >= 0.05 || Math.abs(dySvg) >= 0.05) {
+        ops.push(`translate(${dxSvg.toFixed(1)} ${dySvg.toFixed(1)})`)
+      }
+      if (Math.abs(deltaDeg) >= 0.1) {
+        ops.push(`rotate(${(-deltaDeg).toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)})`)
+      }
+      const prefix = ops.join(' ')
+      const safeId = escapeCssAttrValue(devId)
+      const els = svgEl.querySelectorAll(`[data-device-id="${safeId}"]`)
+      for (const el of els) {
+        if (!origMap.has(el)) {
+          origMap.set(el, el.getAttribute('transform'))
+        }
+        const origTransform = origMap.get(el)
+        el.setAttribute('transform', origTransform ? `${prefix} ${origTransform}` : prefix)
+        restored.add(el)
+      }
+    }
+  }, [
+    deletedSet,
+    deviceRotationOverridesDeg,
+    isFloorplan,
+    movedDevicesMm,
+    placedById,
+    safeSvgMarkup,
+    svgGeom.archMeta,
+  ])
 
   const activeAnchorMm = useMemo<PointMm | null>(() => {
     if (dragMoveDev) return dragMoveDev.originMm
@@ -683,17 +799,25 @@ export function SvgSheetViewer({
         }
       }
       const tolMm = Math.max(80, Math.min(260, Math.round(210 * (100 / Math.max(100, zoomPct)))))
-      const snap = resolveSnappedPoint(
-        { xMm: raw.xMm, yMm: raw.yMm },
-        {
-          aids: draftingAids,
-          wallSegments: wallSegmentsRef.current,
-          devicePoints: allDevicePoints,
-          anchorMm: activeAnchorMm,
-          shiftKey,
-          toleranceMm: tolMm,
-        },
-      )
+      const snap = spatialIndexRef.current
+        ? spatialIndexRef.current.resolveSnap(
+            { xMm: raw.xMm, yMm: raw.yMm },
+            draftingAids,
+            activeAnchorMm,
+            shiftKey,
+            tolMm,
+          )
+        : resolveSnappedPoint(
+            { xMm: raw.xMm, yMm: raw.yMm },
+            {
+              aids: draftingAids,
+              wallSegments: wallSegmentsRef.current,
+              devicePoints: allDevicePoints,
+              anchorMm: activeAnchorMm,
+              shiftKey,
+              toleranceMm: tolMm,
+            },
+          )
       return {
         xMm: snap.xMm,
         yMm: snap.yMm,
@@ -1020,11 +1144,19 @@ export function SvgSheetViewer({
             placeAngleDeg === null &&
             (activeTool === 'place' || activeTool === 'array' || activeTool === 'copy')
           ) {
-            const autoRot = computeSmartWallAngleMm(
-              { xMm: pt.xMm, yMm: pt.yMm },
-              wallSegmentsRef.current,
-              roomPolysRef.current,
-            )
+            const idx = spatialIndexRef.current
+            const ptMm = { xMm: pt.xMm, yMm: pt.yMm }
+            const autoRot =
+              idx && idx.hasWasm()
+                ? idx.smartWallAngle(ptMm)
+                : (() => {
+                    const host = idx ? idx.findContainingRoom(ptMm) : null
+                    return computeSmartWallAngleMm(
+                      ptMm,
+                      wallSegmentsRef.current,
+                      host ? [host] : roomPolysRef.current,
+                    )
+                  })()
             setHoverAutoAngleDeg(autoRot.angleDeg)
           }
         } else if (hoverSnapRef.current !== null) {
@@ -1060,11 +1192,19 @@ export function SvgSheetViewer({
       snap !== null &&
       (activeTool === 'place' || activeTool === 'array' || activeTool === 'copy')
     ) {
-      const autoRot = computeSmartWallAngleMm(
-        { xMm: snap.xMm, yMm: snap.yMm },
-        wallSegmentsRef.current,
-        roomPolysRef.current,
-      )
+      const idx = spatialIndexRef.current
+      const ptMm = { xMm: snap.xMm, yMm: snap.yMm }
+      const autoRot =
+        idx && idx.hasWasm()
+          ? idx.smartWallAngle(ptMm)
+          : (() => {
+              const host = idx ? idx.findContainingRoom(ptMm) : null
+              return computeSmartWallAngleMm(
+                ptMm,
+                wallSegmentsRef.current,
+                host ? [host] : roomPolysRef.current,
+              )
+            })()
       setHoverAutoAngleDeg(autoRot.angleDeg)
     }
   }, [placeAngleDeg, activeTool])
@@ -1254,7 +1394,7 @@ export function SvgSheetViewer({
                 ? '#059669'
                 : '#0284c7'
         rules.push(
-          `#${id} [data-device-id]:hover { filter: drop-shadow(0 0 3.5px ${hoverColor}); cursor: pointer; }`,
+          `#${id} [data-device-id]:hover { stroke: ${hoverColor} !important; stroke-width: 2.2 !important; cursor: pointer; }`,
         )
       }
       for (const [layer, hidden] of Object.entries(hiddenLayers)) {
@@ -1267,7 +1407,7 @@ export function SvgSheetViewer({
       for (const delId of deletedDeviceIds) {
         const d = escapeCssAttrValue(delId)
         rules.push(
-          `#${id} [data-device-id="${d}"] { opacity: 0.22 !important; filter: grayscale(1); }`,
+          `#${id} [data-device-id="${d}"] { opacity: 0.22 !important; }`,
         )
       }
       // Highlight target circuit while Circuit Brush is active
@@ -1275,14 +1415,14 @@ export function SvgSheetViewer({
         const cid = escapeCssAttrValue(brushCircuitId)
         rules.push(`#${id} [data-layer="conduits"] { opacity: 0.18; }`)
         rules.push(
-          `#${id} [data-circuit-id="${cid}"] { opacity: 1 !important; filter: drop-shadow(0 0 3px #d97706); }`,
+          `#${id} [data-circuit-id="${cid}"] { opacity: 1 !important; stroke: #d97706 !important; stroke-width: 2.6 !important; }`,
         )
       }
-      // Multi-select highlight halos
+      // Multi-select highlight halos (crisp vector stroke rings, no blur filter)
       for (const sid of selectedDeviceIds) {
         const safe = escapeCssAttrValue(sid)
         rules.push(
-          `#${id} [data-device-id="${safe}"] { filter: drop-shadow(0 0 4px #0c5ca8); stroke: #0c5ca8 !important; stroke-width: 2.5 !important; }`,
+          `#${id} [data-device-id="${safe}"] { stroke: #0c5ca8 !important; stroke-width: 2.6 !important; }`,
         )
       }
     }
@@ -1294,18 +1434,18 @@ export function SvgSheetViewer({
     } else if (selection.kind === 'device' && isFloorplan) {
       const did = escapeCssAttrValue(selection.deviceId)
       rules.push(
-        `#${id} [data-device-id="${did}"] { filter: drop-shadow(0 0 4px #2563eb); stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
+        `#${id} [data-device-id="${did}"] { stroke: #1d4ed8 !important; stroke-width: 2.6 !important; }`,
       )
     } else if (selection.kind === 'circuit') {
       const cid = escapeCssAttrValue(selection.circuitId)
       if (isFloorplan) {
         rules.push(`#${id} [data-layer="conduits"] { opacity: 0.22; }`)
         rules.push(
-          `#${id} [data-circuit-id="${cid}"] { opacity: 1 !important; filter: drop-shadow(0 0 3px #f59e0b); stroke-width: 2.6 !important; }`,
+          `#${id} [data-circuit-id="${cid}"] { opacity: 1 !important; stroke: #d97706 !important; stroke-width: 2.8 !important; }`,
         )
       } else {
         rules.push(
-          `#${id} [data-circuit-id="${cid}"] { filter: drop-shadow(0 0 3px #2563eb); }`,
+          `#${id} [data-circuit-id="${cid}"] { stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
         )
         rules.push(
           `#${id} rect[data-circuit-id="${cid}"] { stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
@@ -1314,7 +1454,7 @@ export function SvgSheetViewer({
     } else if (selection.kind === 'board') {
       const bid = escapeCssAttrValue(selection.boardId)
       rules.push(
-        `#${id} [data-board-id="${bid}"] { filter: drop-shadow(0 0 4px #dc2626); }`,
+        `#${id} [data-board-id="${bid}"] { stroke: #dc2626 !important; stroke-width: 2.8 !important; }`,
       )
     }
     return rules.join('\n')
@@ -1343,8 +1483,8 @@ export function SvgSheetViewer({
       if (!grp) continue
       const pt = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
       if (!pt) continue
-      const dev = placedDevices.find((d) => d.device_id === devId)
-      const cust = pendingCustomDevices.find((d) => d.device_id === devId)
+      const dev = placedById.get(devId)
+      const cust = customById.get(devId)
       const dt = (dev?.device_type ?? cust?.device_type ?? '').toLowerCase()
       const isSw = dt.includes('switch') || dt.includes('dimmer') || dt.includes('pushbutton') || dt.includes('knx')
       const arr = groups.get(grp) ?? []
@@ -1361,7 +1501,7 @@ export function SvgSheetViewer({
       }
     }
     return arcs
-  }, [movedDevicesMm, pendingCustomDevices, placedDevices, switchGroupOverrides])
+  }, [customById, movedDevicesMm, pendingCustomDevices, placedById, placedDevices, switchGroupOverrides])
 
   // Array live preview points
   const arrayPreviewPoints = useMemo<PointMm[]>(() => {
@@ -1372,7 +1512,7 @@ export function SvgSheetViewer({
       : computeLinearArray(arrayStart, end, arrayCount)
   }, [activeTool, arrayCols, arrayCount, arrayMode, arrayRows, arrayStart, hoverSnap])
 
-  const { stageStyle, hasFixedStageSize } = useMemo(() => {
+  const { stageStyle, innerStageStyle, hasFixedStageSize } = useMemo(() => {
     const vbW = activeVb.w
     const vbH = activeVb.h
     const hasVp = vpSize.w > 40 && vpSize.h > 40
@@ -1380,9 +1520,11 @@ export function SvgSheetViewer({
       const availW = Math.max(120, vpSize.w - 4)
       const availH = Math.max(120, vpSize.h - 4)
       const fitScale = Math.min(availW / vbW, availH / vbH)
+      const baseW = Math.max(120, Math.round(vbW * fitScale))
+      const baseH = Math.max(120, Math.round(vbH * fitScale))
       const factor = fitToViewport ? 1 : zoomPct / 100
-      const pxW = Math.max(120, Math.round(vbW * fitScale * factor))
-      const pxH = Math.max(120, Math.round(vbH * fitScale * factor))
+      const pxW = Math.max(120, Math.round(baseW * factor))
+      const pxH = Math.max(120, Math.round(baseH * factor))
       return {
         hasFixedStageSize: true,
         stageStyle: {
@@ -1390,6 +1532,14 @@ export function SvgSheetViewer({
           height: `${pxH}px`,
           position: 'relative' as const,
           margin: fitToViewport ? undefined : '0 auto',
+        },
+        innerStageStyle: {
+          width: `${baseW}px`,
+          height: `${baseH}px`,
+          position: 'relative' as const,
+          transformOrigin: '0 0',
+          transform: factor === 1 ? 'translate3d(0,0,0)' : `translate3d(0,0,0) scale(${factor})`,
+          willChange: factor === 1 ? undefined : ('transform' as const),
         },
       }
     }
@@ -1400,6 +1550,7 @@ export function SvgSheetViewer({
           width: '100%',
           position: 'relative' as const,
         },
+        innerStageStyle: undefined,
       }
     }
     return {
@@ -1410,6 +1561,7 @@ export function SvgSheetViewer({
         position: 'relative' as const,
         transformOrigin: 'top left',
       },
+      innerStageStyle: undefined,
     }
   }, [activeVb.h, activeVb.w, fitToViewport, isFloorplan, vpSize.h, vpSize.w, zoomPct])
 
@@ -1827,102 +1979,402 @@ export function SvgSheetViewer({
           style={stageStyle}
         >
           <div
-            ref={hostRef}
-            className="svg-markup-host"
-            // Server-generated deterministic SVG from trusted FastAPI backend
-            dangerouslySetInnerHTML={svgInnerHtml}
-          />
+            className="svg-gpu-stage"
+            style={innerStageStyle}
+          >
+            <div
+              ref={hostRef}
+              className="svg-markup-host"
+              // Server-generated deterministic SVG from trusted FastAPI backend
+              dangerouslySetInnerHTML={svgInnerHtml}
+            />
+          </div>
 
-          {/* True-scale metric CAD drafting grid overlay (F7) */}
-          {gridPattern && (
-            <svg
-              className="cad-ruler-overlay cad-grid-overlay"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <defs>
-                <pattern
-                  id={`cadGrid_${id}`}
-                  x={gridPattern.xPct}
-                  y={gridPattern.yPct}
-                  width={gridPattern.wPct}
-                  height={gridPattern.hPct}
-                  patternUnits="userSpaceOnUse"
-                >
-                  <path
-                    d={`M ${gridPattern.wPct} 0 L 0 0 0 ${gridPattern.hPct}`}
-                    fill="none"
-                    stroke="#0c5ca8"
-                    strokeOpacity="0.14"
-                    strokeWidth="0.08"
-                  />
-                </pattern>
-              </defs>
-              <rect x="0" y="0" width="100" height="100" fill={`url(#cadGrid_${id})`} />
-            </svg>
-          )}
+          {/* Single conditionally mounted vector overlay <svg> (strictly unmounted when idle) */}
+          {(() => {
+            const hasClearanceLive = Boolean(
+              svgGeom.archMeta &&
+                activeTool === 'measure' &&
+                measureMode === 'clearance' &&
+                hoverSnap,
+            )
+            const hasArrayVec = Boolean(
+              svgGeom.archMeta &&
+                activeTool === 'array' &&
+                arrayPreviewPoints.length > 0 &&
+                arrayStart &&
+                hoverSnap,
+            )
+            const hasHoverVec = Boolean(
+              svgGeom.archMeta &&
+                isDraftingMode &&
+                hoverSnap &&
+                (draftingAids.crosshairEnabled ||
+                  hoverSnap.guideXMm !== undefined ||
+                  hoverSnap.guideYMm !== undefined ||
+                  hoverSnap.kind === 'end' ||
+                  hoverSnap.kind === 'mid' ||
+                  hoverSnap.kind === 'wall'),
+            )
+            const hasVectorOverlay = Boolean(
+              gridPattern ||
+                (svgGeom.archMeta && clearanceCircles.length > 0) ||
+                hasClearanceLive ||
+                (svgGeom.archMeta && switchLinkArcs.length > 0) ||
+                (svgGeom.archMeta && movedEntries.length > 0) ||
+                (svgGeom.archMeta && movePreviewVec) ||
+                hasArrayVec ||
+                (svgGeom.archMeta && pinnedDims.length > 0) ||
+                rulerStart ||
+                (svgGeom.archMeta && polyWithHover.length > 0) ||
+                hasHoverVec,
+            )
+            if (!hasVectorOverlay) return null
 
-          {/* Dropped wet-zone clearance circles (3.0 m EAC / 2.5 m 18th / 0.6 m Zone 1) */}
-          {svgGeom.archMeta && clearanceCircles.length > 0 && (
-            <svg
-              className="cad-ruler-overlay"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              {clearanceCircles.map((cc) => {
-                const c = toPct(cc.xMm, cc.yMm)
-                const { rx, ry } = mmRadiusToPct(cc.radiusMm)
-                return (
-                  <g key={cc.id}>
-                    <ellipse
-                      cx={c.leftPct}
-                      cy={c.topPct}
-                      rx={rx}
-                      ry={ry}
-                      fill="#dc2626"
-                      fillOpacity="0.07"
-                      stroke="#dc2626"
-                      strokeWidth="0.24"
-                      strokeDasharray="1.1,0.7"
-                    />
-                    <circle cx={c.leftPct} cy={c.topPct} r="0.45" fill="#dc2626" />
+            const rulerP1 = rulerStart
+              ? svgGeom.archMeta
+                ? toPct(rulerStart.xMm, rulerStart.yMm)
+                : { leftPct: rulerStart.xPct, topPct: rulerStart.yPct }
+              : null
+            const rulerEndPt = rulerStart ? (rulerEnd ?? liveRulerEnd) : null
+            const rulerP2 =
+              rulerP1 && rulerEndPt
+                ? svgGeom.archMeta
+                  ? toPct(rulerEndPt.xMm, rulerEndPt.yMm)
+                  : { leftPct: rulerEnd?.xPct ?? rulerP1.leftPct, topPct: rulerEnd?.yPct ?? rulerP1.topPct }
+                : null
+
+            const hoverPt = hasHoverVec && hoverSnap ? toPct(hoverSnap.xMm, hoverSnap.yMm) : null
+            const snapCol = hoverSnap
+              ? hoverSnap.kind === 'end' || hoverSnap.kind === 'mid'
+                ? '#d97706'
+                : hoverSnap.kind === 'wall'
+                  ? '#0d9488'
+                  : hoverSnap.kind === 'align'
+                    ? '#0284c7'
+                    : '#0c5ca8'
+              : '#0c5ca8'
+            const hoverGx =
+              hasHoverVec && hoverSnap && hoverSnap.guideXMm !== undefined
+                ? toPct(hoverSnap.guideXMm, 0).leftPct
+                : null
+            const hoverGy =
+              hasHoverVec && hoverSnap && hoverSnap.guideYMm !== undefined
+                ? toPct(0, hoverSnap.guideYMm).topPct
+                : null
+
+            return (
+              <svg
+                className={`cad-ruler-overlay ${gridPattern ? 'cad-grid-overlay' : ''}`}
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {gridPattern && (
+                  <>
+                    <defs>
+                      <pattern
+                        id={`cadGrid_${id}`}
+                        x={gridPattern.xPct}
+                        y={gridPattern.yPct}
+                        width={gridPattern.wPct}
+                        height={gridPattern.hPct}
+                        patternUnits="userSpaceOnUse"
+                      >
+                        <path
+                          d={`M ${gridPattern.wPct} 0 L 0 0 0 ${gridPattern.hPct}`}
+                          fill="none"
+                          stroke="#0c5ca8"
+                          strokeOpacity="0.14"
+                          strokeWidth="0.08"
+                        />
+                      </pattern>
+                    </defs>
+                    <rect x="0" y="0" width="100" height="100" fill={`url(#cadGrid_${id})`} />
+                  </>
+                )}
+
+                {svgGeom.archMeta &&
+                  clearanceCircles.map((cc) => {
+                    const c = toPct(cc.xMm, cc.yMm)
+                    const { rx, ry } = mmRadiusToPct(cc.radiusMm)
+                    return (
+                      <g key={`cc_${cc.id}`}>
+                        <ellipse
+                          cx={c.leftPct}
+                          cy={c.topPct}
+                          rx={rx}
+                          ry={ry}
+                          fill="#dc2626"
+                          fillOpacity="0.07"
+                          stroke="#dc2626"
+                          strokeWidth="0.24"
+                          strokeDasharray="1.1,0.7"
+                        />
+                        <circle cx={c.leftPct} cy={c.topPct} r="0.45" fill="#dc2626" />
+                      </g>
+                    )
+                  })}
+
+                {hasClearanceLive &&
+                  hoverSnap &&
+                  (() => {
+                    const c = toPct(hoverSnap.xMm, hoverSnap.yMm)
+                    const { rx, ry } = mmRadiusToPct(clearanceRadiusMm)
+                    return (
+                      <ellipse
+                        cx={c.leftPct}
+                        cy={c.topPct}
+                        rx={rx}
+                        ry={ry}
+                        fill="#dc2626"
+                        fillOpacity="0.05"
+                        stroke="#dc2626"
+                        strokeWidth="0.2"
+                        strokeDasharray="0.9,0.6"
+                      />
+                    )
+                  })()}
+
+                {svgGeom.archMeta &&
+                  switchLinkArcs.map((arc) => {
+                    const p1 = toPct(arc.a.xMm, arc.a.yMm)
+                    const p2 = toPct(arc.b.xMm, arc.b.yMm)
+                    const mx = (p1.leftPct + p2.leftPct) / 2
+                    const my = (p1.topPct + p2.topPct) / 2 - 2.2
+                    return (
+                      <path
+                        key={arc.key}
+                        d={`M ${p1.leftPct} ${p1.topPct} Q ${mx} ${my} ${p2.leftPct} ${p2.topPct}`}
+                        fill="none"
+                        stroke="#059669"
+                        strokeWidth="0.28"
+                        strokeDasharray="0.9,0.6"
+                      />
+                    )
+                  })}
+
+                {svgGeom.archMeta &&
+                  movedEntries.map(([devId, [nx, ny]]) => {
+                    const dst = toPct(nx, ny)
+                    const orig = placedById.get(devId)
+                    const src = orig ? toPct(orig.location_mm.x_mm, orig.location_mm.y_mm) : null
+                    return (
+                      <g key={`mv_${devId}`}>
+                        {src && (
+                          <line
+                            x1={src.leftPct}
+                            y1={src.topPct}
+                            x2={dst.leftPct}
+                            y2={dst.topPct}
+                            stroke="#2563eb"
+                            strokeWidth="0.32"
+                            strokeDasharray="1.0,0.7"
+                          />
+                        )}
+                        <circle cx={dst.leftPct} cy={dst.topPct} r="0.8" fill="#2563eb" />
+                      </g>
+                    )
+                  })}
+
+                {svgGeom.archMeta &&
+                  movePreviewVec &&
+                  (() => {
+                    const p1 = toPct(movePreviewVec.from.xMm, movePreviewVec.from.yMm)
+                    const p2 = toPct(movePreviewVec.to.xMm, movePreviewVec.to.yMm)
+                    return (
+                      <g>
+                        <line
+                          x1={p1.leftPct}
+                          y1={p1.topPct}
+                          x2={p2.leftPct}
+                          y2={p2.topPct}
+                          stroke="#0c5ca8"
+                          strokeWidth="0.32"
+                          strokeDasharray="0.8,0.5"
+                        />
+                        <circle cx={p1.leftPct} cy={p1.topPct} r="0.55" fill="none" stroke="#0c5ca8" strokeWidth="0.25" />
+                        <circle cx={p2.leftPct} cy={p2.topPct} r="0.7" fill="#0c5ca8" fillOpacity="0.8" />
+                      </g>
+                    )
+                  })()}
+
+                {hasArrayVec &&
+                  arrayStart &&
+                  hoverSnap &&
+                  (() => {
+                    const p1 = toPct(arrayStart.xMm, arrayStart.yMm)
+                    const p2 = toPct(hoverSnap.xMm, hoverSnap.yMm)
+                    return arrayMode === 'grid' ? (
+                      <rect
+                        x={Math.min(p1.leftPct, p2.leftPct)}
+                        y={Math.min(p1.topPct, p2.topPct)}
+                        width={Math.abs(p2.leftPct - p1.leftPct)}
+                        height={Math.abs(p2.topPct - p1.topPct)}
+                        fill="#0c5ca8"
+                        fillOpacity="0.06"
+                        stroke="#0c5ca8"
+                        strokeWidth="0.22"
+                        strokeDasharray="0.9,0.6"
+                      />
+                    ) : (
+                      <line
+                        x1={p1.leftPct}
+                        y1={p1.topPct}
+                        x2={p2.leftPct}
+                        y2={p2.topPct}
+                        stroke="#0c5ca8"
+                        strokeWidth="0.24"
+                        strokeDasharray="0.9,0.6"
+                      />
+                    )
+                  })()}
+
+                {svgGeom.archMeta &&
+                  pinnedDims.map((pd) => {
+                    const p1 = toPct(pd.a.xMm, pd.a.yMm)
+                    const p2 = toPct(pd.b.xMm, pd.b.yMm)
+                    return (
+                      <g key={`pd_${pd.id}`}>
+                        <line
+                          x1={p1.leftPct}
+                          y1={p1.topPct}
+                          x2={p2.leftPct}
+                          y2={p2.topPct}
+                          stroke="#b91c1c"
+                          strokeWidth="0.25"
+                        />
+                        <circle cx={p1.leftPct} cy={p1.topPct} r="0.45" fill="#b91c1c" />
+                        <circle cx={p2.leftPct} cy={p2.topPct} r="0.45" fill="#b91c1c" />
+                      </g>
+                    )
+                  })}
+
+                {rulerP1 && (
+                  <g>
+                    <circle cx={rulerP1.leftPct} cy={rulerP1.topPct} r="0.65" fill="#dc2626" />
+                    {rulerP2 && (
+                      <>
+                        <line
+                          x1={rulerP1.leftPct}
+                          y1={rulerP1.topPct}
+                          x2={rulerP2.leftPct}
+                          y2={rulerP2.topPct}
+                          stroke="#dc2626"
+                          strokeWidth="0.34"
+                          strokeDasharray="1.1,0.7"
+                        />
+                        <circle cx={rulerP2.leftPct} cy={rulerP2.topPct} r="0.65" fill="#dc2626" />
+                      </>
+                    )}
                   </g>
-                )
-              })}
-            </svg>
-          )}
+                )}
 
-          {/* Live clearance circle preview before click */}
-          {svgGeom.archMeta &&
-            activeTool === 'measure' &&
-            measureMode === 'clearance' &&
-            hoverSnap &&
-            (() => {
-              const c = toPct(hoverSnap.xMm, hoverSnap.yMm)
-              const { rx, ry } = mmRadiusToPct(clearanceRadiusMm)
-              return (
-                <svg
-                  className="cad-ruler-overlay"
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                >
-                  <ellipse
-                    cx={c.leftPct}
-                    cy={c.topPct}
-                    rx={rx}
-                    ry={ry}
-                    fill="#dc2626"
-                    fillOpacity="0.05"
-                    stroke="#dc2626"
-                    strokeWidth="0.2"
-                    strokeDasharray="0.9,0.6"
-                  />
-                </svg>
-              )
-            })()}
+                {svgGeom.archMeta && polyWithHover.length > 0 && (
+                  <g>
+                    {polyWithHover.length >= 2 && (
+                      <polyline
+                        points={polyWithHover
+                          .map((p) => {
+                            const q = toPct(p.xMm, p.yMm)
+                            return `${q.leftPct},${q.topPct}`
+                          })
+                          .join(' ')}
+                        fill="none"
+                        stroke="#0284c7"
+                        strokeWidth="0.34"
+                        strokeDasharray={polyClosed ? undefined : '1.0,0.6'}
+                      />
+                    )}
+                    {polyPoints.map((p, i) => {
+                      const q = toPct(p.xMm, p.yMm)
+                      return <circle key={`pp_${i}`} cx={q.leftPct} cy={q.topPct} r="0.55" fill="#0284c7" />
+                    })}
+                  </g>
+                )}
+
+                {hoverPt && hoverSnap && (
+                  <g>
+                    {draftingAids.crosshairEnabled && (
+                      <>
+                        <line
+                          x1={hoverPt.leftPct}
+                          y1="0"
+                          x2={hoverPt.leftPct}
+                          y2="100"
+                          stroke="#334155"
+                          strokeOpacity="0.22"
+                          strokeWidth="0.1"
+                          strokeDasharray="0.8,0.8"
+                        />
+                        <line
+                          x1="0"
+                          y1={hoverPt.topPct}
+                          x2="100"
+                          y2={hoverPt.topPct}
+                          stroke="#334155"
+                          strokeOpacity="0.22"
+                          strokeWidth="0.1"
+                          strokeDasharray="0.8,0.8"
+                        />
+                      </>
+                    )}
+                    {hoverGx !== null && (
+                      <line
+                        x1={hoverGx}
+                        y1="0"
+                        x2={hoverGx}
+                        y2="100"
+                        stroke="#0284c7"
+                        strokeOpacity="0.55"
+                        strokeWidth="0.16"
+                        strokeDasharray="1.0,0.6"
+                      />
+                    )}
+                    {hoverGy !== null && (
+                      <line
+                        x1="0"
+                        y1={hoverGy}
+                        x2="100"
+                        y2={hoverGy}
+                        stroke="#0284c7"
+                        strokeOpacity="0.55"
+                        strokeWidth="0.16"
+                        strokeDasharray="1.0,0.6"
+                      />
+                    )}
+                    {hoverSnap.kind === 'end' && (
+                      <rect
+                        x={hoverPt.leftPct - 0.65}
+                        y={hoverPt.topPct - 0.85}
+                        width="1.3"
+                        height="1.7"
+                        fill="none"
+                        stroke={snapCol}
+                        strokeWidth="0.26"
+                      />
+                    )}
+                    {hoverSnap.kind === 'mid' && (
+                      <polygon
+                        points={`${hoverPt.leftPct},${hoverPt.topPct - 0.95} ${hoverPt.leftPct - 0.75},${hoverPt.topPct + 0.75} ${hoverPt.leftPct + 0.75},${hoverPt.topPct + 0.75}`}
+                        fill="none"
+                        stroke={snapCol}
+                        strokeWidth="0.26"
+                      />
+                    )}
+                    {hoverSnap.kind === 'wall' && (
+                      <polygon
+                        points={`${hoverPt.leftPct},${hoverPt.topPct - 0.85} ${hoverPt.leftPct + 0.65},${hoverPt.topPct} ${hoverPt.leftPct},${hoverPt.topPct + 0.85} ${hoverPt.leftPct - 0.65},${hoverPt.topPct}`}
+                        fill="none"
+                        stroke={snapCol}
+                        strokeWidth="0.26"
+                      />
+                    )}
+                  </g>
+                )}
+              </svg>
+            )
+          })()}
 
           {/* Ghost markers for unsaved engineer-placed devices prior to Recalculate */}
           {svgGeom.archMeta && pendingCustomDevices.length > 0 && (
@@ -1933,7 +2385,7 @@ export function SvgSheetViewer({
                 return (
                   <span
                     key={d.device_id}
-                    className={`cad-ghost-pin ${selectedDeviceIds.includes(d.device_id) ? 'is-selected' : ''}`}
+                    className={`cad-ghost-pin ${selectedSet.has(d.device_id) ? 'is-selected' : ''}`}
                     style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                     title={`${isEl ? 'Εκκρεμής προσθήκη' : 'Pending'}: ${formatDeviceType(d.device_type, isEl)} (${Math.round(d.x_mm)}, ${Math.round(d.y_mm)} mm)`}
                   >
@@ -1948,7 +2400,7 @@ export function SvgSheetViewer({
           {svgGeom.archMeta && deletedDeviceIds.length > 0 && (
             <div className="cad-overlay-layer" aria-hidden="true">
               {deletedDeviceIds.map((delId) => {
-                const dev = placedDevices.find((d) => d.device_id === delId)
+                const dev = placedById.get(delId)
                 if (!dev) return null
                 const { leftPct, topPct } = toPct(dev.location_mm.x_mm, dev.location_mm.y_mm)
                 return (
@@ -1970,20 +2422,20 @@ export function SvgSheetViewer({
             if (selection.kind === 'device' && activeTool !== 'erase') {
               targetIds.add(selection.deviceId)
             }
-            for (const id of Object.keys(deviceRotationOverridesDeg)) {
-              const pDev = placedDevices.find((d) => d.device_id === id)
-              if (pDev && Math.abs(((pDev.wall_angle_deg ?? 0) - deviceRotationOverridesDeg[id] + 540) % 360 - 180) > 0.5) {
-                targetIds.add(id)
+            for (const devId of Object.keys(deviceRotationOverridesDeg)) {
+              const pDev = placedById.get(devId)
+              if (pDev && Math.abs(((pDev.wall_angle_deg ?? 0) - deviceRotationOverridesDeg[devId] + 540) % 360 - 180) > 0.5) {
+                targetIds.add(devId)
               }
             }
             if (targetIds.size === 0) return null
             const rings: Array<{ id: string; leftPct: number; topPct: number; ang: number; isManual: boolean; isSel: boolean }> = []
             for (const devId of targetIds) {
-              if (deletedDeviceIds.includes(devId)) continue
+              if (deletedSet.has(devId)) continue
               const pt = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
               if (!pt) continue
-              const placed = placedDevices.find((d) => d.device_id === devId)
-              const custom = pendingCustomDevices.find((d) => d.device_id === devId)
+              const placed = placedById.get(devId)
+              const custom = customById.get(devId)
               const ovr = deviceRotationOverridesDeg[devId]
               const isManual =
                 ovr !== undefined ||
@@ -2049,315 +2501,96 @@ export function SvgSheetViewer({
             </div>
           )}
 
-          {/* Pending switch-group link preview arcs */}
-          {svgGeom.archMeta && switchLinkArcs.length > 0 && (
-            <svg
-              className="cad-ruler-overlay"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              {switchLinkArcs.map((arc) => {
-                const p1 = toPct(arc.a.xMm, arc.a.yMm)
-                const p2 = toPct(arc.b.xMm, arc.b.yMm)
-                const mx = (p1.leftPct + p2.leftPct) / 2
-                const my = (p1.topPct + p2.topPct) / 2 - 2.2
-                return (
-                  <path
-                    key={arc.key}
-                    d={`M ${p1.leftPct} ${p1.topPct} Q ${mx} ${my} ${p2.leftPct} ${p2.topPct}`}
-                    fill="none"
-                    stroke="#059669"
-                    strokeWidth="0.28"
-                    strokeDasharray="0.9,0.6"
-                  />
-                )
-              })}
-            </svg>
-          )}
-
-          {/* Dashed move vectors & destination badges for unsaved moved devices */}
-          {svgGeom.archMeta && movedEntries.length > 0 && (
-            <svg
-              className="cad-ruler-overlay"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              {movedEntries.map(([devId, [nx, ny]]) => {
-                const dst = toPct(nx, ny)
-                const orig = placedDevices.find((d) => d.device_id === devId)
-                const src = orig ? toPct(orig.location_mm.x_mm, orig.location_mm.y_mm) : null
-                return (
-                  <g key={devId}>
-                    {src && (
-                      <line
-                        x1={src.leftPct}
-                        y1={src.topPct}
-                        x2={dst.leftPct}
-                        y2={dst.topPct}
-                        stroke="#2563eb"
-                        strokeWidth="0.32"
-                        strokeDasharray="1.0,0.7"
-                      />
-                    )}
-                    <circle cx={dst.leftPct} cy={dst.topPct} r="0.8" fill="#2563eb" />
-                  </g>
-                )
-              })}
-            </svg>
-          )}
-
-          {/* Live rubber-band move vector preview */}
-          {svgGeom.archMeta && movePreviewVec && (
-            <svg
-              className="cad-ruler-overlay"
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              {(() => {
-                const p1 = toPct(movePreviewVec.from.xMm, movePreviewVec.from.yMm)
-                const p2 = toPct(movePreviewVec.to.xMm, movePreviewVec.to.yMm)
-                return (
-                  <g>
-                    <line
-                      x1={p1.leftPct}
-                      y1={p1.topPct}
-                      x2={p2.leftPct}
-                      y2={p2.topPct}
-                      stroke="#0c5ca8"
-                      strokeWidth="0.32"
-                      strokeDasharray="0.8,0.5"
-                    />
-                    <circle cx={p1.leftPct} cy={p1.topPct} r="0.55" fill="none" stroke="#0c5ca8" strokeWidth="0.25" />
-                    <circle cx={p2.leftPct} cy={p2.topPct} r="0.7" fill="#0c5ca8" fillOpacity="0.8" />
-                  </g>
-                )
-              })()}
-            </svg>
-          )}
-
-          {/* Live Linear / Grid Array preview */}
+          {/* Live Linear / Grid Array preview pins */}
           {svgGeom.archMeta && activeTool === 'array' && arrayPreviewPoints.length > 0 && (
-            <>
-              <svg
-                className="cad-ruler-overlay"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {arrayStart &&
-                  hoverSnap &&
-                  (() => {
-                    const p1 = toPct(arrayStart.xMm, arrayStart.yMm)
-                    const p2 = toPct(hoverSnap.xMm, hoverSnap.yMm)
-                    return arrayMode === 'grid' ? (
-                      <rect
-                        x={Math.min(p1.leftPct, p2.leftPct)}
-                        y={Math.min(p1.topPct, p2.topPct)}
-                        width={Math.abs(p2.leftPct - p1.leftPct)}
-                        height={Math.abs(p2.topPct - p1.topPct)}
-                        fill="#0c5ca8"
-                        fillOpacity="0.06"
-                        stroke="#0c5ca8"
-                        strokeWidth="0.22"
-                        strokeDasharray="0.9,0.6"
-                      />
-                    ) : (
-                      <line
-                        x1={p1.leftPct}
-                        y1={p1.topPct}
-                        x2={p2.leftPct}
-                        y2={p2.topPct}
-                        stroke="#0c5ca8"
-                        strokeWidth="0.24"
-                        strokeDasharray="0.9,0.6"
-                      />
-                    )
-                  })()}
-              </svg>
-              <div className="cad-overlay-layer" aria-hidden="true">
-                {arrayPreviewPoints.map((pt, idx) => {
-                  const { leftPct, topPct } = toPct(pt.xMm, pt.yMm)
-                  return (
-                    <span
-                      key={idx}
-                      className="cad-ghost-pin is-preview"
-                      style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                    >
-                      {activeGhostCode}
-                    </span>
-                  )
-                })}
-              </div>
-            </>
+            <div className="cad-overlay-layer" aria-hidden="true">
+              {arrayPreviewPoints.map((pt, idx) => {
+                const { leftPct, topPct } = toPct(pt.xMm, pt.yMm)
+                return (
+                  <span
+                    key={idx}
+                    className="cad-ghost-pin is-preview"
+                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                  >
+                    {activeGhostCode}
+                  </span>
+                )
+              })}
+            </div>
           )}
 
-          {/* Pinned dimensions overlay */}
+          {/* Pinned dimensions tags */}
           {svgGeom.archMeta && pinnedDims.length > 0 && (
-            <>
-              <svg
-                className="cad-ruler-overlay"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {pinnedDims.map((pd) => {
-                  const p1 = toPct(pd.a.xMm, pd.a.yMm)
-                  const p2 = toPct(pd.b.xMm, pd.b.yMm)
-                  return (
-                    <g key={pd.id}>
-                      <line
-                        x1={p1.leftPct}
-                        y1={p1.topPct}
-                        x2={p2.leftPct}
-                        y2={p2.topPct}
-                        stroke="#b91c1c"
-                        strokeWidth="0.25"
-                      />
-                      <circle cx={p1.leftPct} cy={p1.topPct} r="0.45" fill="#b91c1c" />
-                      <circle cx={p2.leftPct} cy={p2.topPct} r="0.45" fill="#b91c1c" />
-                    </g>
-                  )
-                })}
-              </svg>
-              <div className="cad-overlay-layer" aria-hidden="true">
-                {pinnedDims.map((pd) => {
-                  const p1 = toPct(pd.a.xMm, pd.a.yMm)
-                  const p2 = toPct(pd.b.xMm, pd.b.yMm)
-                  const dist = measureDistanceMm(pd.a, pd.b)
-                  return (
-                    <span
-                      key={pd.id}
-                      className="cad-dim-tag mono"
-                      style={{
-                        left: `${(p1.leftPct + p2.leftPct) / 2}%`,
-                        top: `${(p1.topPct + p2.topPct) / 2}%`,
-                      }}
-                    >
-                      {dist.m.toFixed(2)} m
-                    </span>
-                  )
-                })}
-              </div>
-            </>
+            <div className="cad-overlay-layer" aria-hidden="true">
+              {pinnedDims.map((pd) => {
+                const p1 = toPct(pd.a.xMm, pd.a.yMm)
+                const p2 = toPct(pd.b.xMm, pd.b.yMm)
+                const dist = measureDistanceMm(pd.a, pd.b)
+                return (
+                  <span
+                    key={pd.id}
+                    className="cad-dim-tag mono"
+                    style={{
+                      left: `${(p1.leftPct + p2.leftPct) / 2}%`,
+                      top: `${(p1.topPct + p2.topPct) / 2}%`,
+                    }}
+                  >
+                    {dist.m.toFixed(2)} m
+                  </span>
+                )
+              })}
+            </div>
           )}
 
-          {/* Live vector 2-point ruler overlay (with rubber-band before 2nd click) */}
+          {/* Live ruler distance tag */}
           {rulerStart &&
+            activeRulerDelta &&
             (() => {
               const p1 = svgGeom.archMeta
                 ? toPct(rulerStart.xMm, rulerStart.yMm)
                 : { leftPct: rulerStart.xPct, topPct: rulerStart.yPct }
               const endPt = rulerEnd ?? liveRulerEnd
-              const p2 = endPt
-                ? svgGeom.archMeta
-                  ? toPct(endPt.xMm, endPt.yMm)
-                  : { leftPct: rulerEnd?.xPct ?? p1.leftPct, topPct: rulerEnd?.yPct ?? p1.topPct }
-                : null
+              if (!endPt) return null
+              const p2 = svgGeom.archMeta
+                ? toPct(endPt.xMm, endPt.yMm)
+                : { leftPct: rulerEnd?.xPct ?? p1.leftPct, topPct: rulerEnd?.yPct ?? p1.topPct }
               return (
-                <>
-                  <svg
-                    className="cad-ruler-overlay"
-                    viewBox="0 0 100 100"
-                    preserveAspectRatio="none"
-                    aria-hidden="true"
+                <div className="cad-overlay-layer" aria-hidden="true">
+                  <span
+                    className="cad-dim-tag is-live mono"
+                    style={{
+                      left: `${(p1.leftPct + p2.leftPct) / 2}%`,
+                      top: `${(p1.topPct + p2.topPct) / 2}%`,
+                    }}
                   >
-                    <circle cx={p1.leftPct} cy={p1.topPct} r="0.65" fill="#dc2626" />
-                    {p2 && (
-                      <>
-                        <line
-                          x1={p1.leftPct}
-                          y1={p1.topPct}
-                          x2={p2.leftPct}
-                          y2={p2.topPct}
-                          stroke="#dc2626"
-                          strokeWidth="0.34"
-                          strokeDasharray="1.1,0.7"
-                        />
-                        <circle cx={p2.leftPct} cy={p2.topPct} r="0.65" fill="#dc2626" />
-                      </>
-                    )}
-                  </svg>
-                  {p2 && activeRulerDelta && (
-                    <div className="cad-overlay-layer" aria-hidden="true">
-                      <span
-                        className="cad-dim-tag is-live mono"
-                        style={{
-                          left: `${(p1.leftPct + p2.leftPct) / 2}%`,
-                          top: `${(p1.topPct + p2.topPct) / 2}%`,
-                        }}
-                      >
-                        {activeRulerDelta.m.toFixed(2)} m
-                      </span>
-                    </div>
-                  )}
-                </>
+                    {activeRulerDelta.m.toFixed(2)} m
+                  </span>
+                </div>
               )
             })()}
 
-          {/* Polyline cable-route measurement overlay */}
-          {svgGeom.archMeta && polyWithHover.length > 0 && (
-            <>
-              <svg
-                className="cad-ruler-overlay"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {polyWithHover.length >= 2 && (
-                  <polyline
-                    points={polyWithHover
-                      .map((p) => {
-                        const q = toPct(p.xMm, p.yMm)
-                        return `${q.leftPct},${q.topPct}`
-                      })
-                      .join(' ')}
-                    fill="none"
-                    stroke="#0284c7"
-                    strokeWidth="0.34"
-                    strokeDasharray={polyClosed ? undefined : '1.0,0.6'}
-                  />
-                )}
-                {polyPoints.map((p, i) => {
-                  const q = toPct(p.xMm, p.yMm)
-                  return <circle key={i} cx={q.leftPct} cy={q.topPct} r="0.55" fill="#0284c7" />
-                })}
-              </svg>
-              {polyMetrics && (
-                <div className="cad-overlay-layer" aria-hidden="true">
-                  {polyMetrics.segments.map((seg, i) => {
-                    if (seg.mm < 150) return null
-                    const q = toPct(seg.midX, seg.midY)
-                    return (
-                      <span
-                        key={i}
-                        className="cad-dim-tag is-poly mono"
-                        style={{ left: `${q.leftPct}%`, top: `${q.topPct}%` }}
-                      >
-                        {seg.m.toFixed(2)}m
-                      </span>
-                    )
-                  })}
-                </div>
-              )}
-            </>
+          {/* Polyline segment tags */}
+          {svgGeom.archMeta && polyWithHover.length > 0 && polyMetrics && (
+            <div className="cad-overlay-layer" aria-hidden="true">
+              {polyMetrics.segments.map((seg, i) => {
+                if (seg.mm < 150) return null
+                const q = toPct(seg.midX, seg.midY)
+                return (
+                  <span
+                    key={i}
+                    className="cad-dim-tag is-poly mono"
+                    style={{ left: `${q.leftPct}%`, top: `${q.topPct}%` }}
+                  >
+                    {seg.m.toFixed(2)}m
+                  </span>
+                )
+              })}
+            </div>
           )}
 
-          {/* Full-viewport crosshair + Revit smart alignment guides + AutoCAD OSNAP glyph */}
+          {/* Live cursor ghost & drafting HUD */}
           {svgGeom.archMeta && isDraftingMode && hoverSnap && (() => {
             const p = toPct(hoverSnap.xMm, hoverSnap.yMm)
-            const snapCol =
-              hoverSnap.kind === 'end' || hoverSnap.kind === 'mid'
-                ? '#d97706'
-                : hoverSnap.kind === 'wall'
-                  ? '#0d9488'
-                  : hoverSnap.kind === 'align'
-                    ? '#0284c7'
-                    : '#0c5ca8'
-            const gx = hoverSnap.guideXMm !== undefined ? toPct(hoverSnap.guideXMm, 0).leftPct : null
-            const gy = hoverSnap.guideYMm !== undefined ? toPct(0, hoverSnap.guideYMm).topPct : null
             const showCursorGhost =
               activeTool === 'place' ||
               (activeTool === 'copy' && copySourceDeviceId) ||
@@ -2379,119 +2612,35 @@ export function SvgSheetViewer({
                     ? `${hoverSnap.xMm}, ${hoverSnap.yMm} · ${Math.round(liveGhostAngle)}° ${liveGhostManual ? 'LOCK' : 'AUTO'}`
                     : `${hoverSnap.xMm}, ${hoverSnap.yMm}`
             return (
-              <>
-                <svg
-                  className="cad-ruler-overlay"
-                  viewBox="0 0 100 100"
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
+              <div className="cad-overlay-layer" aria-hidden="true">
+                {showCursorGhost && (
+                  <>
+                    <span
+                      className={`cad-dir-ring ${liveGhostManual ? 'is-manual' : ''}`}
+                      style={{
+                        left: `${p.leftPct}%`,
+                        top: `${p.topPct}%`,
+                        transform: `translate(-50%, -50%) rotate(${-liveGhostAngle}deg)`,
+                      }}
+                    >
+                      <span className="cad-dir-arrow" />
+                      <span className="cad-dir-wallbar" />
+                    </span>
+                    <span
+                      className="cad-ghost-pin is-cursor"
+                      style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
+                    >
+                      {activeGhostCode}
+                    </span>
+                  </>
+                )}
+                <span
+                  className={`cad-cursor-hud mono ${hoverSnap.kind !== 'none' ? `snap-${hoverSnap.kind}` : ''}`}
+                  style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
                 >
-                  {draftingAids.crosshairEnabled && (
-                    <>
-                      <line
-                        x1={p.leftPct}
-                        y1="0"
-                        x2={p.leftPct}
-                        y2="100"
-                        stroke="#334155"
-                        strokeOpacity="0.22"
-                        strokeWidth="0.1"
-                        strokeDasharray="0.8,0.8"
-                      />
-                      <line
-                        x1="0"
-                        y1={p.topPct}
-                        x2="100"
-                        y2={p.topPct}
-                        stroke="#334155"
-                        strokeOpacity="0.22"
-                        strokeWidth="0.1"
-                        strokeDasharray="0.8,0.8"
-                      />
-                    </>
-                  )}
-                  {gx !== null && (
-                    <line
-                      x1={gx}
-                      y1="0"
-                      x2={gx}
-                      y2="100"
-                      stroke="#0284c7"
-                      strokeOpacity="0.55"
-                      strokeWidth="0.16"
-                      strokeDasharray="1.0,0.6"
-                    />
-                  )}
-                  {gy !== null && (
-                    <line
-                      x1="0"
-                      y1={gy}
-                      x2="100"
-                      y2={gy}
-                      stroke="#0284c7"
-                      strokeOpacity="0.55"
-                      strokeWidth="0.16"
-                      strokeDasharray="1.0,0.6"
-                    />
-                  )}
-                  {hoverSnap.kind === 'end' && (
-                    <rect
-                      x={p.leftPct - 0.65}
-                      y={p.topPct - 0.85}
-                      width="1.3"
-                      height="1.7"
-                      fill="none"
-                      stroke={snapCol}
-                      strokeWidth="0.26"
-                    />
-                  )}
-                  {hoverSnap.kind === 'mid' && (
-                    <polygon
-                      points={`${p.leftPct},${p.topPct - 0.95} ${p.leftPct - 0.75},${p.topPct + 0.75} ${p.leftPct + 0.75},${p.topPct + 0.75}`}
-                      fill="none"
-                      stroke={snapCol}
-                      strokeWidth="0.26"
-                    />
-                  )}
-                  {hoverSnap.kind === 'wall' && (
-                    <polygon
-                      points={`${p.leftPct},${p.topPct - 0.85} ${p.leftPct + 0.65},${p.topPct} ${p.leftPct},${p.topPct + 0.85} ${p.leftPct - 0.65},${p.topPct}`}
-                      fill="none"
-                      stroke={snapCol}
-                      strokeWidth="0.26"
-                    />
-                  )}
-                </svg>
-                <div className="cad-overlay-layer" aria-hidden="true">
-                  {showCursorGhost && (
-                    <>
-                      <span
-                        className={`cad-dir-ring ${liveGhostManual ? 'is-manual' : ''}`}
-                        style={{
-                          left: `${p.leftPct}%`,
-                          top: `${p.topPct}%`,
-                          transform: `translate(-50%, -50%) rotate(${-liveGhostAngle}deg)`,
-                        }}
-                      >
-                        <span className="cad-dir-arrow" />
-                        <span className="cad-dir-wallbar" />
-                      </span>
-                      <span
-                        className="cad-ghost-pin is-cursor"
-                        style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
-                      >
-                        {activeGhostCode}
-                      </span>
-                    </>
-                  )}
-                  <span
-                    className={`cad-cursor-hud mono ${hoverSnap.kind !== 'none' ? `snap-${hoverSnap.kind}` : ''}`}
-                    style={{ left: `${p.leftPct}%`, top: `${p.topPct}%` }}
-                  >
-                    {hoverSnap.label && <strong>{hoverSnap.label}</strong>} {hudDetail}
-                  </span>
-                </div>
-              </>
+                  {hoverSnap.label && <strong>{hoverSnap.label}</strong>} {hudDetail}
+                </span>
+              </div>
             )
           })()}
 
@@ -2514,3 +2663,5 @@ export function SvgSheetViewer({
     </div>
   )
 }
+
+export const SvgSheetViewer = memo(SvgSheetViewerImpl)

@@ -493,6 +493,9 @@ export interface SolvePreviewEnvelope {
   paired_lp_svg?: string
   roof_solar_svg?: string
   board_sld_svgs?: Record<string, string>
+  preview_token?: string
+  available_sheets?: string[]
+  available_board_slds?: string[]
 }
 
 export type PlanSheet =

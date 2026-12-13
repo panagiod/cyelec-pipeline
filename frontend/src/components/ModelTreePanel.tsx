@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type { I18nDict } from '../i18n'
 import {
   formatCircuitDescription,
@@ -143,7 +143,7 @@ const PHASE_DOT_COLOR: Record<string, string> = {
   '3P': '#1b365d',
 }
 
-export function ModelTreePanel({
+function ModelTreePanelImpl({
   dict,
   uiLang = 'en',
   data,
@@ -917,3 +917,5 @@ export function ModelTreePanel({
     </div>
   )
 }
+
+export const ModelTreePanel = memo(ModelTreePanelImpl)
