@@ -246,6 +246,8 @@ def _compute_dxf_scale(
 ) -> float:
     """Compute raw coordinate span, door arc radii & metric text hints to infer mm scale."""
     roles = role_cache if role_cache is not None else _LayerRoleCache(layer_mapping)
+    struct_xs: list[float] = []
+    struct_ys: list[float] = []
     top_xs: list[float] = []
     top_ys: list[float] = []
     all_xs: list[float] = []
@@ -253,8 +255,14 @@ def _compute_dxf_scale(
     raw_arc_radii: list[float] = []
     fallback_arc_radii: list[float] = []
     sample_texts: list[str] = []
+    struct_role_mask = _ROLE_ROOMS | _ROLE_WALLS | _ROLE_DOORS | _ROLE_WINDOWS
     for ent, layer_name, block_hint in resolved_entities:
         t = ent.dxftype()
+        is_struct = block_hint is None and (
+            (roles.mask(layer_name) & struct_role_mask) != 0
+            or layer_name == "0"
+            or _is_unmatched_structural_layer(layer_name.upper())
+        )
         if t == "LINE":
             ex = (float(ent.dxf.start.x), float(ent.dxf.end.x))
             ey = (float(ent.dxf.start.y), float(ent.dxf.end.y))
@@ -263,6 +271,9 @@ def _compute_dxf_scale(
             if block_hint is None:
                 top_xs.extend(ex)
                 top_ys.extend(ey)
+                if is_struct:
+                    struct_xs.extend(ex)
+                    struct_ys.extend(ey)
         elif isinstance(ent, LWPolyline):
             for fx, fy in _lwpolyline_points_wcs(ent, scale=1.0):
                 all_xs.append(fx)
@@ -270,6 +281,9 @@ def _compute_dxf_scale(
                 if block_hint is None:
                     top_xs.append(fx)
                     top_ys.append(fy)
+                    if is_struct:
+                        struct_xs.append(fx)
+                        struct_ys.append(fy)
         elif isinstance(ent, Polyline):
             for v in ent.vertices:
                 fx, fy = float(v.dxf.location.x), float(v.dxf.location.y)
@@ -278,6 +292,9 @@ def _compute_dxf_scale(
                 if block_hint is None:
                     top_xs.append(fx)
                     top_ys.append(fy)
+                    if is_struct:
+                        struct_xs.append(fx)
+                        struct_ys.append(fy)
         elif isinstance(ent, Spline):
             for cp in ent.control_points:
                 fx, fy = float(cp[0]), float(cp[1])
@@ -286,6 +303,9 @@ def _compute_dxf_scale(
                 if block_hint is None:
                     top_xs.append(fx)
                     top_ys.append(fy)
+                    if is_struct:
+                        struct_xs.append(fx)
+                        struct_ys.append(fy)
         elif t == "ARC":
             r = float(ent.dxf.radius)
             hint_up = (block_hint or "").upper()
@@ -300,8 +320,12 @@ def _compute_dxf_scale(
             txt = _extract_text_item(ent, 1.0)
             if txt is not None:
                 sample_texts.append(txt[0])
-    xs = top_xs if len(top_xs) >= 8 else all_xs
-    ys = top_ys if len(top_ys) >= 8 else all_ys
+    if len(struct_xs) >= 8:
+        xs, ys = struct_xs, struct_ys
+    elif len(top_xs) >= 8:
+        xs, ys = top_xs, top_ys
+    else:
+        xs, ys = all_xs, all_ys
     span = _robust_coordinate_span(xs, ys)
     insunits = int(doc.header.get("$INSUNITS", 0))
     return _infer_unit_scale(

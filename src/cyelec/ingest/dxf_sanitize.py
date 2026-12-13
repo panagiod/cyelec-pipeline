@@ -176,7 +176,23 @@ def _scan_dxf_preflight(
         rust_dxf = get_dxf_stream()
         if rust_dxf is not None:
             raw_pf = rust_dxf.preflight_scan_dxf(str(dxf_path), compute_sha256)
-            return _DxfPreflight(**raw_pf)
+            return _DxfPreflight(
+                sha256_hex=raw_pf["sha256_hex"],
+                file_size=raw_pf["file_size"],
+                is_binary=raw_pf["is_binary"],
+                is_ascii=raw_pf["is_ascii"],
+                had_bom=raw_pf["had_bom"],
+                header_codepage=raw_pf["header_codepage"],
+                header_is_utf8_ver=raw_pf["header_is_utf8_ver"],
+                nobom_codepage=raw_pf["nobom_codepage"],
+                nobom_is_utf8_ver=raw_pf["nobom_is_utf8_ver"],
+                is_gbk=raw_pf["is_gbk"],
+                is_valid_utf8=raw_pf["is_valid_utf8"],
+                can_decode_legacy_codepage=raw_pf["can_decode_legacy_codepage"],
+                has_cp1253_greek_run=raw_pf["has_cp1253_greek_run"],
+                has_entities_section=raw_pf["has_entities_section"],
+                raw_proxy_count=raw_pf["raw_proxy_count"],
+            )
 
     hasher = hashlib.sha256() if compute_sha256 else None
     file_size = 0

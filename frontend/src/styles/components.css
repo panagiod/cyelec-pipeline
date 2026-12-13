@@ -1979,26 +1979,6 @@
   background: #38bdf8;
 }
 
-.menu-dropdown {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  z-index: 120;
-  min-width: 304px;
-  max-width: min(352px, 92vw);
-  max-height: 78vh;
-  overflow-y: auto;
-  background: #ffffff;
-  color: var(--slate-900);
-  border: 1px solid #bec7d4;
-  border-radius: 4px;
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18), 0 2px 5px rgba(15, 23, 42, 0.07);
-  padding: 4px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
 .menubar-project-chip {
   display: inline-flex;
   align-items: center;

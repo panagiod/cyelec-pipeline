@@ -40,9 +40,9 @@ class geom:
         ay: float,
         bx: float,
         by: float,
-        poly_xy: list[float],
-        ref_x: float,
-        ref_y: float,
+        arg5: list[float] | float,
+        arg6: float,
+        ref_y: float | None = None,
         face_inward: bool = True,
     ) -> float: ...
     @staticmethod
@@ -77,10 +77,12 @@ class routing:
     ) -> list[tuple[int | None, float, list[int]]]: ...
     @staticmethod
     def compute_ring_kirchhoff(
-        db_xy: tuple[float, float],
-        dev_xys: list[tuple[float, float]],
-        total_l_raw: float,
-        ib_a: float,
+        arg1: Any,
+        arg2: Any,
+        arg3: float,
+        arg4: float,
+        total_l_override: float | None = None,
+        ib_a_override: float | None = None,
     ) -> tuple[float, float, int | None]: ...
     @staticmethod
     def compute_radial_distributed_metrics(
@@ -98,7 +100,7 @@ class balancer:
     @staticmethod
     def solve_exact_3phase_bnb(
         currents_a: list[float],
-        fixed_phases: list[int],
+        fixed_phases: list[int | None],
         base_current_a: float,
     ) -> tuple[list[int], float] | None: ...
 
@@ -135,6 +137,6 @@ class xlsx:
     @staticmethod
     def write_workbook_xlsx(
         path: str,
-        styles_py: list[dict[str, Any]],
-        sheets_py: list[dict[str, Any]],
+        styles_or_spec: list[dict[str, Any]] | dict[str, Any] | str,
+        sheets_py: list[dict[str, Any]] | None = None,
     ) -> None: ...

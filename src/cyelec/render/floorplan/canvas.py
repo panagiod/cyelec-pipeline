@@ -245,41 +245,45 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
         for wz in wet_zones:
             for ring in wz.socket_exclusion_polygons_mm:
                 parts.append(
-                    f'  <polygon points="{poly_points(ring)}" '
+                    f'    <polygon points="{poly_points(ring)}" '
                     'fill="#fbb6ce" fill-opacity="0.26" stroke="#be185d" '
                     'stroke-width="1.1" stroke-dasharray="5,3" style="pointer-events:none;" />'
                 )
             for ring in wz.zone_2_polygons_mm:
                 parts.append(
-                    f'  <polygon points="{poly_points(ring)}" '
+                    f'    <polygon points="{poly_points(ring)}" '
                     'fill="#fed7aa" fill-opacity="0.45" stroke="#c2410c" '
                     'stroke-width="1" style="pointer-events:none;" />'
                 )
             for ring in wz.zone_0_polygons_mm:
                 parts.append(
-                    f'  <polygon points="{poly_points(ring)}" '
+                    f'    <polygon points="{poly_points(ring)}" '
                     'fill="#fecaca" fill-opacity="0.72" stroke="#dc2626" '
                     'stroke-width="1.3" style="pointer-events:none;" />'
                 )
-        _tag_svg_lines(parts, s0, {"data-layer": "wet_zones"})
+        if len(parts) > s0:
+            parts.insert(s0, '  <g data-layer="wet_zones">')
+            parts.append("  </g>")
 
     # 3. Plumbing fixtures & auto-detected architectural furniture outlines
     s0 = len(parts)
     for room in rooms:
         for fixt in room.fixtures:
             parts.append(
-                f'  <polygon points="{poly_points(fixt.polygon_mm)}" '
+                f'    <polygon points="{poly_points(fixt.polygon_mm)}" '
                 'fill="#e0f2fe" fill-opacity="0.6" stroke="#0284c7" '
                 'stroke-width="0.9" style="pointer-events:none;" />'
             )
         for furn in room.furniture:
             if len(furn.polygon_mm) >= 3:
                 parts.append(
-                    f'  <polygon points="{poly_points(furn.polygon_mm)}" '
+                    f'    <polygon points="{poly_points(furn.polygon_mm)}" '
                     'fill="#f1f5f9" fill-opacity="0.5" stroke="#94a3b8" '
                     'stroke-width="0.85" stroke-dasharray="3,2" style="pointer-events:none;" />'
                 )
-    _tag_svg_lines(parts, s0, {"data-layer": "furniture"})
+    if len(parts) > s0:
+        parts.insert(s0, '  <g data-layer="furniture">')
+        parts.append("  </g>")
 
 
 def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
@@ -308,7 +312,9 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
             parts.extend(
                 _render_double_wall(wx1, wy1, wx2, wy2, int_thick_px, "#e2e8f0", "#475569")
             )
-    _tag_svg_lines(parts, s_walls, {"data-layer": "walls"})
+    if len(parts) > s_walls:
+        parts.insert(s_walls, '  <g data-layer="walls">')
+        parts.append("  </g>")
 
     # Architectural double-glazed windows (clean sill break + twin glass panes)
     s_open = len(parts)
@@ -316,16 +322,16 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
         x1, y1 = tx(win.start.x_mm), ty(win.start.y_mm)
         x2, y2 = tx(win.end.x_mm), ty(win.end.y_mm)
         parts.append(
-            f'  <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+            f'    <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
             f'stroke="#ffffff" stroke-width="{ext_thick_px + 0.8:.1f}" '
             'style="pointer-events:none;" />'
         )
         parts.append(
-            f'  <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+            f'    <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
             'stroke="#0284c7" stroke-width="2.6" style="pointer-events:none;" />'
         )
         parts.append(
-            f'  <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+            f'    <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
             'stroke="#e0f2fe" stroke-width="1.0" style="pointer-events:none;" />'
         )
 
@@ -346,20 +352,22 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
         r_px = max(4.0, door.width_mm * scale)
         # Clear wall across door threshold
         parts.append(
-            f'  <line x1="{shx:.1f}" y1="{shy:.1f}" x2="{scx:.1f}" y2="{scy:.1f}" '
+            f'    <line x1="{shx:.1f}" y1="{shy:.1f}" x2="{scx:.1f}" y2="{scy:.1f}" '
             f'stroke="#fafbfc" stroke-width="{int_thick_px + 1.4:.1f}" '
             'style="pointer-events:none;" />'
         )
         # Door leaf
         parts.append(
-            f'  <line x1="{shx:.1f}" y1="{shy:.1f}" x2="{slx:.1f}" y2="{sly:.1f}" '
+            f'    <line x1="{shx:.1f}" y1="{shy:.1f}" x2="{slx:.1f}" y2="{sly:.1f}" '
             'stroke="#475569" stroke-width="1.5" style="pointer-events:none;" />'
         )
         # Quarter-circle swing arc (Y flipped -> ccw in architectural becomes sweep=0 in SVG)
         svg_sweep = 0 if door.swing_dir == "ccw" else 1
         parts.append(
-            f'  <path d="M {scx:.1f} {scy:.1f} A {r_px:.1f} {r_px:.1f} 0 0 {svg_sweep} '
+            f'    <path d="M {scx:.1f} {scy:.1f} A {r_px:.1f} {r_px:.1f} 0 0 {svg_sweep} '
             f'{slx:.1f} {sly:.1f}" fill="none" stroke="#94a3b8" stroke-width="0.9" '
             'stroke-dasharray="3,2" style="pointer-events:none;" />'
         )
-    _tag_svg_lines(parts, s_open, {"data-layer": "openings"})
+    if len(parts) > s_open:
+        parts.insert(s_open, '  <g data-layer="openings">')
+        parts.append("  </g>")

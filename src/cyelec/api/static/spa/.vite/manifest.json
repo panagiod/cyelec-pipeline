@@ -8,7 +8,7 @@
     "name": "vendor-react"
   },
   "index.html": {
-    "file": "app-assets/index-BTxluHao.js",
+    "file": "app-assets/index-BBsAs1yi.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -28,7 +28,7 @@
       "src/components/HowItWorksModal.tsx"
     ],
     "css": [
-      "app-assets/index-CGqKg369.css"
+      "app-assets/index-CuNgnvEa.css"
     ],
     "assets": [
       "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm"
@@ -44,7 +44,7 @@
     ]
   },
   "src/components/BlueprintReviewModal.tsx": {
-    "file": "app-assets/BlueprintReviewModal-COJ__M0Y.js",
+    "file": "app-assets/BlueprintReviewModal-CrMPsh-P.js",
     "name": "BlueprintReviewModal",
     "src": "src/components/BlueprintReviewModal.tsx",
     "isDynamicEntry": true,
@@ -54,7 +54,7 @@
     ]
   },
   "src/components/FullscreenSvgModal.tsx": {
-    "file": "app-assets/FullscreenSvgModal-CehNY13d.js",
+    "file": "app-assets/FullscreenSvgModal-BXksRXvh.js",
     "name": "FullscreenSvgModal",
     "src": "src/components/FullscreenSvgModal.tsx",
     "isDynamicEntry": true,
@@ -73,7 +73,7 @@
     ]
   },
   "src/components/KnowledgeDrawerPanel.tsx": {
-    "file": "app-assets/KnowledgeDrawerPanel-Cr_ARuHt.js",
+    "file": "app-assets/KnowledgeDrawerPanel-DP80lQiu.js",
     "name": "KnowledgeDrawerPanel",
     "src": "src/components/KnowledgeDrawerPanel.tsx",
     "isDynamicEntry": true,
@@ -83,7 +83,7 @@
     ]
   },
   "src/components/SettingsPages.tsx": {
-    "file": "app-assets/SettingsPages-4oEgyZfe.js",
+    "file": "app-assets/SettingsPages-ck_AoosJ.js",
     "name": "SettingsPages",
     "src": "src/components/SettingsPages.tsx",
     "isDynamicEntry": true,
@@ -93,7 +93,7 @@
     ]
   },
   "src/components/WorkspacePanel.tsx": {
-    "file": "app-assets/WorkspacePanel-BePWKElL.js",
+    "file": "app-assets/WorkspacePanel-MjopBlnq.js",
     "name": "WorkspacePanel",
     "src": "src/components/WorkspacePanel.tsx",
     "isDynamicEntry": true,

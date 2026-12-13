@@ -84,19 +84,43 @@ impl PyPointHashGrid2D {
 }
 
 #[pyfunction]
-#[pyo3(signature = (ax, ay, bx, by, poly_xy, ref_x, ref_y, face_inward = true))]
+#[pyo3(signature = (ax, ay, bx, by, arg5, arg6, ref_y = None, face_inward = true))]
 #[allow(clippy::too_many_arguments)]
 fn orient_edge_inward(
     ax: f64,
     ay: f64,
     bx: f64,
     by: f64,
-    poly_xy: Vec<f64>,
-    ref_x: f64,
-    ref_y: f64,
+    arg5: &Bound<'_, PyAny>,
+    arg6: f64,
+    ref_y: Option<f64>,
     face_inward: bool,
-) -> f64 {
-    cyelec_geom::orient_edge_inward(ax, ay, bx, by, &poly_xy, ref_x, ref_y, face_inward)
+) -> PyResult<f64> {
+    if let Some(ry) = ref_y {
+        let poly_xy: Vec<f64> = arg5.extract()?;
+        Ok(cyelec_geom::orient_edge_inward(
+            ax,
+            ay,
+            bx,
+            by,
+            &poly_xy,
+            arg6,
+            ry,
+            face_inward,
+        ))
+    } else {
+        let rx: f64 = arg5.extract()?;
+        Ok(cyelec_geom::orient_edge_inward(
+            ax,
+            ay,
+            bx,
+            by,
+            &[],
+            rx,
+            arg6,
+            face_inward,
+        ))
+    }
 }
 
 #[pyfunction]
@@ -168,13 +192,42 @@ fn route_batch(
 }
 
 #[pyfunction]
+#[pyo3(signature = (arg1, arg2, arg3, arg4, total_l_override = None, ib_a_override = None))]
 fn compute_ring_kirchhoff(
-    db_xy: (f64, f64),
-    dev_xys: Vec<(f64, f64)>,
-    total_l_raw: f64,
-    ib_a: f64,
-) -> (f64, f64, Option<usize>) {
-    cyelec_routing::compute_ring_kirchhoff(db_xy, &dev_xys, total_l_raw, ib_a)
+    arg1: &Bound<'_, PyAny>,
+    arg2: &Bound<'_, PyAny>,
+    arg3: f64,
+    arg4: f64,
+    total_l_override: Option<f64>,
+    ib_a_override: Option<f64>,
+) -> PyResult<(f64, f64, Option<usize>)> {
+    if let Some(total_l_raw) = total_l_override {
+        let db_xy = (arg3, arg4);
+        let ib_a = ib_a_override.unwrap_or(32.0);
+        let mut dev_xys: Vec<(f64, f64)> = Vec::new();
+        for item in arg2.try_iter()? {
+            let entry = item?;
+            if let Ok((x, y)) = entry.extract::<(f64, f64)>() {
+                dev_xys.push((x, y));
+            } else {
+                let x: f64 = entry.get_item(1)?.extract()?;
+                let y: f64 = entry.get_item(2)?.extract()?;
+                dev_xys.push((x, y));
+            }
+        }
+        Ok(cyelec_routing::compute_ring_kirchhoff(
+            db_xy,
+            &dev_xys,
+            total_l_raw,
+            ib_a,
+        ))
+    } else {
+        let db_xy: (f64, f64) = arg1.extract()?;
+        let dev_xys: Vec<(f64, f64)> = arg2.extract()?;
+        Ok(cyelec_routing::compute_ring_kirchhoff(
+            db_xy, &dev_xys, arg3, arg4,
+        ))
+    }
 }
 
 #[pyfunction]
@@ -208,11 +261,15 @@ fn compute_radial_distributed_metrics(
 fn solve_exact_3phase_bnb(
     py: Python<'_>,
     currents_a: Vec<f64>,
-    fixed_phases: Vec<i8>,
+    fixed_phases: Vec<Option<i8>>,
     base_current_a: f64,
 ) -> Option<(Vec<usize>, f64)> {
+    let fixed: Vec<i8> = fixed_phases
+        .into_iter()
+        .map(|v| v.unwrap_or(-1))
+        .collect();
     py.allow_threads(|| {
-        cyelec_routing::solve_exact_3phase_bnb(&currents_a, &fixed_phases, base_current_a)
+        cyelec_routing::solve_exact_3phase_bnb(&currents_a, &fixed, base_current_a)
     })
 }
 
@@ -246,6 +303,8 @@ fn preflight_scan_dxf<'py>(
     d.set_item("has_cp1253_greek_run", pf.has_cp1253_greek_run)?;
     d.set_item("has_entities_section", pf.has_entities_section)?;
     d.set_item("raw_proxy_count", pf.raw_proxy_count)?;
+    d.set_item("proxy_count", pf.raw_proxy_count)?;
+    d.set_item("proxy_entity_count", pf.raw_proxy_count)?;
     Ok(d)
 }
 
@@ -354,65 +413,122 @@ fn parse_cell_val(obj: &Bound<'_, PyAny>) -> PyResult<cyelec_xlsx::CellValue> {
     Ok(cyelec_xlsx::CellValue::Str(obj.str()?.to_string()))
 }
 
+fn parse_a1_freeze_panes(cell_ref: &str) -> (u32, u16) {
+    let mut col: u16 = 0;
+    let mut row: u32 = 0;
+    for ch in cell_ref.trim().chars() {
+        if ch.is_ascii_alphabetic() {
+            let v = (ch.to_ascii_uppercase() as u16) - (b'A' as u16) + 1;
+            col = col.saturating_mul(26).saturating_add(v);
+        } else if ch.is_ascii_digit() {
+            let d = (ch as u32) - (b'0' as u32);
+            row = row.saturating_mul(10).saturating_add(d);
+        }
+    }
+    (row.saturating_sub(1), col.saturating_sub(1))
+}
+
 #[pyfunction]
+#[pyo3(signature = (path, styles_or_spec, sheets_py = None))]
 fn write_workbook_xlsx(
     py: Python<'_>,
     path: String,
-    styles_py: &Bound<'_, PyList>,
-    sheets_py: &Bound<'_, PyList>,
+    styles_or_spec: &Bound<'_, PyAny>,
+    sheets_py: Option<&Bound<'_, PyList>>,
 ) -> PyResult<()> {
-    let mut styles: Vec<cyelec_xlsx::StyleSpec> = Vec::with_capacity(styles_py.len());
-    for item in styles_py.iter() {
-        let d = item
-            .downcast::<PyDict>()
-            .map_err(|_| PyValueError::new_err("each style entry must be a dict"))?;
-        let get_opt_str = |k: &str| -> PyResult<Option<String>> {
-            match d.get_item(k)? {
-                Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
-                _ => Ok(None),
-            }
+    let (styles_list_opt, sheets_list): (Option<Bound<'_, PyList>>, Bound<'_, PyList>) =
+        if let Some(sheets_arg) = sheets_py {
+            let styles_list = styles_or_spec
+                .downcast::<PyList>()
+                .map_err(|_| PyValueError::new_err("styles_py must be a list"))?
+                .clone();
+            (Some(styles_list), sheets_arg.clone())
+        } else {
+            let spec_obj: Bound<'_, PyAny> = if styles_or_spec.is_instance_of::<PyString>() {
+                let s: String = styles_or_spec.extract()?;
+                py.import("json")?.call_method1("loads", (s,))?
+            } else {
+                styles_or_spec.clone()
+            };
+            let spec_dict = spec_obj
+                .downcast::<PyDict>()
+                .map_err(|_| PyValueError::new_err("workbook spec must be a dict or JSON string"))?;
+            let styles_opt = match spec_dict.get_item("styles")? {
+                Some(v) if !v.is_none() => Some(
+                    v.downcast::<PyList>()
+                        .map_err(|_| PyValueError::new_err("spec['styles'] must be a list"))?
+                        .clone(),
+                ),
+                _ => None,
+            };
+            let sheets_any = spec_dict
+                .get_item("sheets")?
+                .ok_or_else(|| PyValueError::new_err("workbook spec missing 'sheets'"))?;
+            let sheets_l = sheets_any
+                .downcast::<PyList>()
+                .map_err(|_| PyValueError::new_err("spec['sheets'] must be a list"))?
+                .clone();
+            (styles_opt, sheets_l)
         };
-        let get_opt_u32 = |k: &str| -> PyResult<Option<u32>> {
-            match d.get_item(k)? {
-                Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
-                _ => Ok(None),
-            }
-        };
-        let get_opt_f64 = |k: &str| -> PyResult<Option<f64>> {
-            match d.get_item(k)? {
-                Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
-                _ => Ok(None),
-            }
-        };
-        let get_bool = |k: &str| -> PyResult<bool> {
-            match d.get_item(k)? {
-                Some(v) if !v.is_none() => v.extract(),
-                _ => Ok(false),
-            }
-        };
-        styles.push(cyelec_xlsx::StyleSpec {
-            font_name: get_opt_str("font_name")?,
-            font_size: get_opt_f64("font_size")?,
-            bold: get_bool("bold")?,
-            font_color: get_opt_u32("font_color")?,
-            fill_color: get_opt_u32("fill_color")?,
-            border_thin_color: get_opt_u32("border_thin_color")?,
-            align_h: get_opt_str("align_h")?,
-            align_v: get_opt_str("align_v")?,
-            wrap_text: get_bool("wrap_text")?,
-            num_format: get_opt_str("num_format")?,
-        });
+
+    let mut styles: Vec<cyelec_xlsx::StyleSpec> = Vec::new();
+    if let Some(styles_py) = styles_list_opt {
+        styles.reserve(styles_py.len());
+        for item in styles_py.iter() {
+            let d = item
+                .downcast::<PyDict>()
+                .map_err(|_| PyValueError::new_err("each style entry must be a dict"))?;
+            let get_opt_str = |k: &str| -> PyResult<Option<String>> {
+                match d.get_item(k)? {
+                    Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
+                    _ => Ok(None),
+                }
+            };
+            let get_opt_u32 = |k: &str| -> PyResult<Option<u32>> {
+                match d.get_item(k)? {
+                    Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
+                    _ => Ok(None),
+                }
+            };
+            let get_opt_f64 = |k: &str| -> PyResult<Option<f64>> {
+                match d.get_item(k)? {
+                    Some(v) if !v.is_none() => Ok(Some(v.extract()?)),
+                    _ => Ok(None),
+                }
+            };
+            let get_bool = |k: &str| -> PyResult<bool> {
+                match d.get_item(k)? {
+                    Some(v) if !v.is_none() => v.extract(),
+                    _ => Ok(false),
+                }
+            };
+            styles.push(cyelec_xlsx::StyleSpec {
+                font_name: get_opt_str("font_name")?,
+                font_size: get_opt_f64("font_size")?,
+                bold: get_bool("bold")?,
+                font_color: get_opt_u32("font_color")?,
+                fill_color: get_opt_u32("fill_color")?,
+                border_thin_color: get_opt_u32("border_thin_color")?,
+                align_h: get_opt_str("align_h")?,
+                align_v: get_opt_str("align_v")?,
+                wrap_text: get_bool("wrap_text")?,
+                num_format: get_opt_str("num_format")?,
+            });
+        }
     }
 
-    let mut sheets: Vec<cyelec_xlsx::SheetSpec> = Vec::with_capacity(sheets_py.len());
-    for item in sheets_py.iter() {
+    let mut sheets: Vec<cyelec_xlsx::SheetSpec> = Vec::with_capacity(sheets_list.len());
+    for item in sheets_list.iter() {
         let d = item
             .downcast::<PyDict>()
             .map_err(|_| PyValueError::new_err("each sheet entry must be a dict"))?;
-        let title: String = d
-            .get_item("title")?
-            .ok_or_else(|| PyValueError::new_err("sheet missing title"))?
-            .extract()?;
+        let title: String = match d.get_item("title")? {
+            Some(v) if !v.is_none() => v.extract()?,
+            _ => d
+                .get_item("name")?
+                .ok_or_else(|| PyValueError::new_err("sheet missing title/name"))?
+                .extract()?,
+        };
         let show_gridlines: bool = d
             .get_item("show_gridlines")?
             .map(|v| v.extract())
@@ -443,16 +559,25 @@ fn write_workbook_xlsx(
             .map(|v| v.extract())
             .transpose()?
             .unwrap_or(0);
-        let freeze_row: u32 = d
-            .get_item("freeze_row")?
-            .map(|v| v.extract())
-            .transpose()?
-            .unwrap_or(0);
-        let freeze_col: u16 = d
-            .get_item("freeze_col")?
-            .map(|v| v.extract())
-            .transpose()?
-            .unwrap_or(0);
+        let (mut freeze_row, mut freeze_col): (u32, u16) = (0, 0);
+        if let Some(fp_any) = d.get_item("freeze_panes")? {
+            if !fp_any.is_none() {
+                let fp_str: String = fp_any.extract()?;
+                let (fr, fc) = parse_a1_freeze_panes(&fp_str);
+                freeze_row = fr;
+                freeze_col = fc;
+            }
+        }
+        if let Some(v) = d.get_item("freeze_row")? {
+            if !v.is_none() {
+                freeze_row = v.extract()?;
+            }
+        }
+        if let Some(v) = d.get_item("freeze_col")? {
+            if !v.is_none() {
+                freeze_col = v.extract()?;
+            }
+        }
         let col_widths: Vec<(u16, f64)> = d
             .get_item("col_widths")?
             .map(|v| v.extract())
@@ -481,6 +606,16 @@ fn write_workbook_xlsx(
                 let val = parse_cell_val(&entry.get_item(2)?)?;
                 let style_idx: Option<usize> = entry.get_item(3)?.extract()?;
                 cells.push((row, col, val, style_idx));
+            }
+        } else if let Some(rows_any) = d.get_item("rows")? {
+            let rows_list = rows_any
+                .downcast::<PyList>()
+                .map_err(|_| PyValueError::new_err("sheet rows must be a list"))?;
+            for (r_idx, row_item) in rows_list.iter().enumerate() {
+                for (c_idx, val_item) in row_item.try_iter()?.enumerate() {
+                    let val = parse_cell_val(&val_item?)?;
+                    cells.push((r_idx as u32, c_idx as u16, val, None));
+                }
             }
         }
 
