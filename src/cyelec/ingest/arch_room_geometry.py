@@ -540,6 +540,19 @@ def strip_interior_pergola_rafters(
     """
     if len(lines) < min_rafters:
         return lines
+    from cyelec.rust_accel import get_geom
+
+    rust_geom = get_geom()
+    if rust_geom is not None:
+        raw_lines = [(p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm) for p0, p1 in lines]
+        dropped = set(
+            rust_geom.strip_interior_pergola_rafters(
+                raw_lines, min_rafters, min_spacing_mm, max_spacing_mm
+            )
+        )
+        if not dropped:
+            return lines
+        return [seg for idx, seg in enumerate(lines) if idx not in dropped]
 
     by_bucket: dict[int, list[tuple[int, float, float, float]]] = defaultdict(list)
     for idx, (p0, p1) in enumerate(lines):

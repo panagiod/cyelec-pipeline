@@ -170,6 +170,14 @@ def _scan_dxf_preflight(
     compute_sha256: bool = True,
 ) -> _DxfPreflight:
     """Compute SHA-256, size, encoding/codepage, ENTITIES, and proxy metadata in one pass."""
+    if chunk_size == _PREFLIGHT_CHUNK_BYTES:
+        from cyelec.rust_accel import get_dxf_stream
+
+        rust_dxf = get_dxf_stream()
+        if rust_dxf is not None:
+            raw_pf = rust_dxf.preflight_scan_dxf(str(dxf_path), compute_sha256)
+            return _DxfPreflight(**raw_pf)
+
     hasher = hashlib.sha256() if compute_sha256 else None
     file_size = 0
     is_ascii = True
@@ -694,6 +702,12 @@ def _sanitize_dxf_to_path(
     """Stream-sanitize `src_path` directly into `dst_path`; return True if modified."""
     if preflight.file_size > _STREAM_BYPASS_SIZE_BYTES or preflight.is_binary:
         return False
+    if not preflight.is_gbk:
+        from cyelec.rust_accel import get_dxf_stream
+
+        rust_dxf = get_dxf_stream()
+        if rust_dxf is not None:
+            return bool(rust_dxf.sanitize_dxf_file(str(src_path), str(dst_path)))
     with dst_path.open("w", encoding="utf-8", newline="\n") as out_fh:
         has_input, modified = _stream_sanitize_lines(src_path, preflight, out_fh)
     return has_input and modified
@@ -994,6 +1008,23 @@ def extract_clean_dxf_from_entities_section(
     )
     doc = new_dxf("R2018")
     msp = doc.modelspace()
+    if not preflight.is_gbk and not preflight.is_binary:
+        from cyelec.rust_accel import get_dxf_stream
+
+        rust_dxf = get_dxf_stream()
+        if rust_dxf is not None:
+            ins_val, streamed_ents = rust_dxf.stream_extract_entities(str(dxf_path))
+            if ins_val is not None:
+                doc.header["$INSUNITS"] = int(ins_val)
+            poly_rust = _PolylineStreamState()
+            for etype, pairs in streamed_ents:
+                _flush_streamed_entity(msp, etype, pairs, poly_rust)
+            if poly_rust.active and not poly_rust.paperspace and len(poly_rust.pts) >= 2:
+                msp.add_lwpolyline(
+                    poly_rust.pts, close=poly_rust.closed, dxfattribs={"layer": poly_rust.layer}
+                )
+            return doc
+
     state = _DecodeState()
     line_iter = _iter_decoded_dxf_lines(dxf_path, preflight, state)
 

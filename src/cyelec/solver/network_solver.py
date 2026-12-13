@@ -138,6 +138,53 @@ def compute_radial_distributed_metrics(
             worst_case_node_id=only_id,
         )
 
+    from cyelec.rust_accel import get_routing
+
+    rust_rt = get_routing()
+    if rust_rt is not None:
+        raw_weights = [
+            float(d.luminaire_wattage_w)
+            if (d.luminaire_wattage_w is not None and d.luminaire_wattage_w > 0.0)
+            else 1.0
+            for d in load_devs
+        ]
+        dev_xys = [(d.location_mm.x_mm, d.location_mm.y_mm) for d in load_devs]
+        dev_drop_m = [
+            0.25
+            if d.device_type
+            in (
+                DeviceType.LUMINAIRE,
+                DeviceType.PENDANT_LIGHT,
+                DeviceType.SMOKE_DETECTOR,
+                DeviceType.HEAT_DETECTOR,
+                DeviceType.WIFI_AP,
+            )
+            else max(0.3, ceiling_height_m - d.mounting_height_mm / 1000.0)
+            for d in load_devs
+        ]
+        segs = [
+            (s.start_mm.x_mm, s.start_mm.y_mm, s.end_mm.x_mm, s.end_mm.y_mm)
+            for s in route.segments
+        ]
+        db_riser_m = max(0.5, ceiling_height_m - 1.6)
+        elec_path_m, vd_factor, worst_idx = rust_rt.compute_radial_distributed_metrics(
+            segs,
+            (db_loc.x_mm, db_loc.y_mm),
+            dev_xys,
+            raw_weights,
+            dev_drop_m,
+            total_m,
+            spec.design_current_ib_a,
+            db_riser_m,
+        )
+        return DistributedCircuitMetrics(
+            circuit_id=spec.circuit_id,
+            total_material_length_m=total_m,
+            electrical_path_length_m=float(elec_path_m),
+            distributed_vd_factor=float(vd_factor),
+            worst_case_node_id=(load_devs[worst_idx].device_id if worst_idx is not None else None),
+        )
+
     # Build undirected weighted graph from actual routed conduit segments
     g: nx.Graph = nx.Graph()
     all_on_10mm_grid = True
@@ -278,6 +325,25 @@ def compute_ring_kirchhoff_metrics(
             electrical_path_length_m=round(total_l / 4.0, 2),
             distributed_vd_factor=1.0,
             worst_case_node_id=None,
+        )
+
+    from cyelec.rust_accel import get_routing
+
+    rust_rt = get_routing()
+    if rust_rt is not None:
+        dev_xys = [(d.location_mm.x_mm, d.location_mm.y_mm) for d in load_devs]
+        elec_zs_len, vd_factor, worst_idx = rust_rt.compute_ring_kirchhoff(
+            (db_loc.x_mm, db_loc.y_mm),
+            dev_xys,
+            total_l,
+            spec.design_current_ib_a,
+        )
+        return DistributedCircuitMetrics(
+            circuit_id=spec.circuit_id,
+            total_material_length_m=total_l,
+            electrical_path_length_m=float(elec_zs_len),
+            distributed_vd_factor=float(vd_factor),
+            worst_case_node_id=(load_devs[worst_idx].device_id if worst_idx is not None else None),
         )
 
     # Order sockets sequentially around the ring via greedy nearest-neighbor from DB

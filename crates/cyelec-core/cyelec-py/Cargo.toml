@@ -1,0 +1,18 @@
+[package]
+name = "cyelec-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PyO3 native Python extension module (cyelec_core) for cyelec-pipeline"
+
+[lib]
+name = "cyelec_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cyelec-dxf = { path = "../cyelec-dxf" }
+cyelec-geom = { path = "../cyelec-geom" }
+cyelec-pdf = { path = "../cyelec-pdf" }
+cyelec-routing = { path = "../cyelec-routing" }
+cyelec-xlsx = { path = "../cyelec-xlsx" }
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py312"] }

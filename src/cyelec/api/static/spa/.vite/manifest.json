@@ -8,7 +8,7 @@
     "name": "vendor-react"
   },
   "index.html": {
-    "file": "app-assets/index-DQblg9V8.js",
+    "file": "app-assets/index-BTxluHao.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -17,6 +17,7 @@
       "_vendor-dompurify-Ju2d-MJq.js"
     ],
     "dynamicImports": [
+      "src/wasm/cyelec_wasm/cyelec_wasm.js",
       "src/components/KnowledgeDrawerPanel.tsx",
       "src/components/SettingsPages.tsx",
       "src/components/WorkspacePanel.tsx",
@@ -28,6 +29,9 @@
     ],
     "css": [
       "app-assets/index-CGqKg369.css"
+    ],
+    "assets": [
+      "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm"
     ]
   },
   "src/components/AuthModal.tsx": {
@@ -40,7 +44,7 @@
     ]
   },
   "src/components/BlueprintReviewModal.tsx": {
-    "file": "app-assets/BlueprintReviewModal-BH0xjqV7.js",
+    "file": "app-assets/BlueprintReviewModal-COJ__M0Y.js",
     "name": "BlueprintReviewModal",
     "src": "src/components/BlueprintReviewModal.tsx",
     "isDynamicEntry": true,
@@ -50,7 +54,7 @@
     ]
   },
   "src/components/FullscreenSvgModal.tsx": {
-    "file": "app-assets/FullscreenSvgModal-zFSmf5Mh.js",
+    "file": "app-assets/FullscreenSvgModal-CehNY13d.js",
     "name": "FullscreenSvgModal",
     "src": "src/components/FullscreenSvgModal.tsx",
     "isDynamicEntry": true,
@@ -69,7 +73,7 @@
     ]
   },
   "src/components/KnowledgeDrawerPanel.tsx": {
-    "file": "app-assets/KnowledgeDrawerPanel-BhaT2-La.js",
+    "file": "app-assets/KnowledgeDrawerPanel-Cr_ARuHt.js",
     "name": "KnowledgeDrawerPanel",
     "src": "src/components/KnowledgeDrawerPanel.tsx",
     "isDynamicEntry": true,
@@ -79,7 +83,7 @@
     ]
   },
   "src/components/SettingsPages.tsx": {
-    "file": "app-assets/SettingsPages-D8umVhc1.js",
+    "file": "app-assets/SettingsPages-4oEgyZfe.js",
     "name": "SettingsPages",
     "src": "src/components/SettingsPages.tsx",
     "isDynamicEntry": true,
@@ -89,7 +93,7 @@
     ]
   },
   "src/components/WorkspacePanel.tsx": {
-    "file": "app-assets/WorkspacePanel-BRULdWYo.js",
+    "file": "app-assets/WorkspacePanel-BePWKElL.js",
     "name": "WorkspacePanel",
     "src": "src/components/WorkspacePanel.tsx",
     "isDynamicEntry": true,
@@ -103,5 +107,18 @@
     "name": "el",
     "src": "src/i18n/el.json",
     "isDynamicEntry": true
+  },
+  "src/wasm/cyelec_wasm/cyelec_wasm.js": {
+    "file": "app-assets/cyelec_wasm-CXufMCDw.js",
+    "name": "cyelec_wasm",
+    "src": "src/wasm/cyelec_wasm/cyelec_wasm.js",
+    "isDynamicEntry": true,
+    "assets": [
+      "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm"
+    ]
+  },
+  "src/wasm/cyelec_wasm/cyelec_wasm_bg.wasm": {
+    "file": "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm",
+    "src": "src/wasm/cyelec_wasm/cyelec_wasm_bg.wasm"
   }
 }

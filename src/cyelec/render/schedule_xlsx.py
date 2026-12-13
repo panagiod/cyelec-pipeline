@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+from typing import Any
 
-from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.worksheet import Worksheet
 
 from cyelec.models.electrical import ElectricalDesignResult, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice, SpatialLayoutResult
+from cyelec.render._fast_xlsx import create_workbook
 from cyelec.solver.eac_compliance import suggested_eac_tariff
 from cyelec.standards_loader import load_standards
 
@@ -103,7 +103,7 @@ SCHEDULE_HEADERS: list[str] = [
 ]
 
 
-def _autosize_columns(ws: Worksheet, min_width: int = 9, max_width: int = 44) -> None:
+def _autosize_columns(ws: Any, min_width: int = 9, max_width: int = 44) -> None:
     for col_idx in range(1, ws.max_column + 1):
         letter = get_column_letter(col_idx)
         best = min_width
@@ -118,7 +118,7 @@ def _autosize_columns(ws: Worksheet, min_width: int = 9, max_width: int = 44) ->
         ws.column_dimensions[letter].width = best
 
 
-def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
+def _write_load_schedule_sheet(wb: Any, result: ElectricalDesignResult) -> None:
     """Populate Sheet 1: Load Schedule with live Excel BS 7671 compliance formulas."""
     ws = wb.active
     if ws is None:
@@ -366,7 +366,7 @@ def _write_load_schedule_sheet(wb: Workbook, result: ElectricalDesignResult) -> 
     _autosize_columns(ws)
 
 
-def _write_eac_flags_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
+def _write_eac_flags_sheet(wb: Any, result: ElectricalDesignResult) -> None:
     """Populate Sheet 2: Cyprus EAC Compliance, Sub-Mains & ETEK Review Flags Register."""
     ws2 = wb.create_sheet(title="EAC & Review Flags")
     ws2.views.sheetView[0].showGridLines = True
@@ -522,7 +522,7 @@ def _write_eac_flags_sheet(wb: Workbook, result: ElectricalDesignResult) -> None
     _autosize_columns(ws2, max_width=70)
 
 
-def _write_boq_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
+def _write_boq_sheet(wb: Any, result: ElectricalDesignResult) -> None:
     """Populate Sheet 3: Bill of Quantities (Priced EUR or Unpriced Tender Mode)."""
     if result.boq is not None and result.boq.items:
         boq = result.boq
@@ -620,7 +620,7 @@ def _write_boq_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
         _autosize_columns(ws3, max_width=52)
 
 
-def _write_eac_application_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
+def _write_eac_application_sheet(wb: Any, result: ElectricalDesignResult) -> None:
     """Populate Sheet 4: Cyprus EAC Plan Approval & Supply Application Schedule."""
     ws4 = wb.create_sheet(title="EAC Application")
     ws4.views.sheetView[0].showGridLines = True
@@ -744,7 +744,7 @@ def _write_eac_application_sheet(wb: Workbook, result: ElectricalDesignResult) -
     _autosize_columns(ws4, max_width=48)
 
 
-def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> None:
+def _write_hmy58_test_sheet(wb: Any, result: ElectricalDesignResult) -> None:
     """Populate Sheet 5: Cyprus HMY 58 (18-1) BS 7671 Initial Verification Test Schedule."""
     ws5 = wb.create_sheet(title="HMY 58 Test Schedule")
     earth_str = f"{result.earthing_system.value} ({result.ze_or_ra_ohm:.2f} Ω)"
@@ -812,7 +812,7 @@ def _write_hmy58_test_sheet(wb: Workbook, result: ElectricalDesignResult) -> Non
 
 
 def _write_luminaire_switching_sheet(
-    wb: Workbook,
+    wb: Any,
     result: ElectricalDesignResult,
     spatial: SpatialLayoutResult | None,
 ) -> None:
@@ -989,7 +989,7 @@ def export_load_schedule_xlsx(
 ) -> Path:
     """Export 6-sheet formula-backed Excel workbook (Load, EAC, BOQ, Form, HMY 58, Lighting)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    wb = Workbook()
+    wb = create_workbook()
     _write_load_schedule_sheet(wb, result)
     _write_eac_flags_sheet(wb, result)
     _write_boq_sheet(wb, result)

@@ -119,6 +119,8 @@ module = [
     "ifcopenshell.*",
     "weasyprint.*",
     "google.*",
+    "cyelec_core",
+    "cyelec_core.*",
 ]
 ignore_missing_imports = true
 

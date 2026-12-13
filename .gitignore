@@ -25,6 +25,11 @@ htmlcov/
 out/
 *.dxf.bak
 
+# Rust (Cargo / PyO3 / WASM build outputs)
+crates/**/target/
+target/
+*.so
+
 # OS / IDE
 .DS_Store
 .vscode/

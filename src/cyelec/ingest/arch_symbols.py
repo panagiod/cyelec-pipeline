@@ -653,6 +653,14 @@ def _extract_axis_rectangles(
     """Recover orthogonal axis-aligned fixture/furniture rectangles from raw line segments."""
     if math.isnan(tol_mm) or tol_mm < 0.0:
         return []
+    from cyelec.rust_accel import get_geom
+
+    rust_geom = get_geom()
+    if rust_geom is not None:
+        return [
+            _Rect2D(lo_x, lo_y, hi_x, hi_y)
+            for lo_x, lo_y, hi_x, hi_y in rust_geom.extract_axis_rectangles(segs, tol_mm)
+        ]
 
     horz: list[tuple[float, float, float]] = []  # (y, x0, x1)
     vert: list[tuple[float, float, float]] = []  # (x, y0, y1)

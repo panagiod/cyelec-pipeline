@@ -1,0 +1,8 @@
+[package]
+name = "cyelec-geom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust 2D computational geometry kernels for cyelec-pipeline (PyO3 + WASM)"
+
+[dependencies]

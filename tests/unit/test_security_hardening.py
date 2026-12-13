@@ -45,8 +45,13 @@ def test_security_headers_on_html_api_and_error_responses(
     assert "strict-transport-security" in r_html.headers
     csp = r_html.headers["content-security-policy"]
     assert "frame-ancestors 'none'" in csp
-    assert "script-src 'self';" in csp
-    assert "script-src 'self' 'unsafe-inline'" not in csp
+    assert "script-src 'self' 'wasm-unsafe-eval';" in csp
+    assert " 'unsafe-eval'" not in csp
+    script_src = next(
+        (part.strip() for part in csp.split(";") if part.strip().startswith("script-src ")),
+        "",
+    )
+    assert "'unsafe-inline'" not in script_src
 
     # JSON API health response uses strict default-src 'none' CSP
     r_api = client.get("/health", headers={"X-Forwarded-Proto": "https"})

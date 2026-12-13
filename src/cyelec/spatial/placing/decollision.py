@@ -223,21 +223,40 @@ def _bbox_dist_sq(
     return dx * dx + dy * dy
 
 
+_DT_TO_TAG: dict[DeviceType, int] = {dt: i + 1 for i, dt in enumerate(DeviceType)}
+_PAIR_SEPS_BY_TAG: dict[int, list[tuple[int, float, float]]] = {}
+for (_dt_a, _dt_b), _sep_mm in _PAIR_MIN_SEP.items():
+    _PAIR_SEPS_BY_TAG.setdefault(_DT_TO_TAG[_dt_a], []).append(
+        (_DT_TO_TAG[_dt_b], _sep_mm, _sep_mm * _sep_mm)
+    )
+_MAX_WALL_PAIR_SEP_MM = max((*_PAIR_MIN_SEP.values(), _DEFAULT_WALL_SEP_MM))
+
+
 class _PointHashGrid2D[T]:
     """500 mm 2D uniform spatial hash grid with non-finite overflow & exact fallback."""
 
-    __slots__ = ("_all", "_cell_mm", "_cells", "_overflow")
+    __slots__ = ("_all", "_cell_mm", "_cells", "_overflow", "_rust")
 
     def __init__(self, cell_mm: float = _HASH_CELL_MM) -> None:
+        from cyelec.rust_accel import get_geom
+
         self._cell_mm = cell_mm
+        rust_geom = get_geom()
+        self._rust = rust_geom.PointHashGrid2D(cell_mm) if rust_geom is not None else None
         self._cells: dict[tuple[int, int], list[tuple[float, float, T]]] = {}
         self._overflow: list[tuple[float, float, T]] = []
         self._all: list[tuple[float, float, T]] = []
 
     def __bool__(self) -> bool:
+        if self._rust is not None:
+            return bool(self._rust)
         return bool(self._all)
 
     def insert(self, x: float, y: float, payload: T) -> None:
+        if self._rust is not None:
+            tag = _DT_TO_TAG[payload] if isinstance(payload, DeviceType) else 0
+            self._rust.insert(x, y, tag)
+            return
         item = (x, y, payload)
         self._all.append(item)
         if math.isfinite(x) and math.isfinite(y):
@@ -252,6 +271,8 @@ class _PointHashGrid2D[T]:
 
     def has_within_fixed(self, x: float, y: float, sep: float, sep_sq: float) -> bool:
         """Return True iff any inserted point satisfies ``math.hypot(x - ax, y - ay) < sep``."""
+        if self._rust is not None:
+            return bool(self._rust.has_within_fixed(x, y, sep, sep_sq))
         if not self._all:
             return False
         if not (math.isfinite(x) and math.isfinite(y)):
@@ -271,6 +292,8 @@ class _PointHashGrid2D[T]:
 
     def all_ge_fixed(self, x: float, y: float, sep: float, sep_sq: float) -> bool:
         """Return True iff every inserted point satisfies ``math.hypot(x - ax, y - ay) >= sep``."""
+        if self._rust is not None:
+            return bool(self._rust.all_ge_fixed(x, y, sep, sep_sq))
         if not self._all:
             return True
         if not (math.isfinite(x) and math.isfinite(y)):
@@ -293,6 +316,10 @@ class _PointHashGrid2D[T]:
 
     def min_dist_exact(self, x: float, y: float) -> float:
         """Exact ``min(math.hypot(x - ax, y - ay))`` with full-list fallback beyond ``cell_mm``."""
+        if self._rust is not None:
+            if not self._rust:
+                return 9999.0
+            return float(self._rust.min_dist_exact(x, y))
         if not self._all:
             return 9999.0
         if self._overflow or not (math.isfinite(x) and math.isfinite(y)):
@@ -324,6 +351,19 @@ def _wall_grid_violates(
     """Return True if ``(x, y, dt)`` violates pairwise wall minimum separation in ``grid``."""
     if not grid:
         return False
+    if grid._rust is not None:
+        tag = _DT_TO_TAG[dt]
+        return bool(
+            grid._rust.has_within_tagged(
+                x,
+                y,
+                tag,
+                _DEFAULT_WALL_SEP_MM,
+                _DEFAULT_WALL_SEP_SQ,
+                _MAX_WALL_PAIR_SEP_MM,
+                _PAIR_SEPS_BY_TAG.get(tag, []),
+            )
+        )
     if not (math.isfinite(x) and math.isfinite(y)):
         return any(
             math.hypot(x - ax, y - ay) < _PAIR_MIN_SEP.get((dt, at), _DEFAULT_WALL_SEP_MM)

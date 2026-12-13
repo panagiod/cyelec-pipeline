@@ -619,7 +619,10 @@ function SvgSheetViewerImpl({
     const idx = new TsFloorSpatialIndex(wallSegments, roomPolygons)
     idx.setDevices(allDevicePoints)
     spatialIndexRef.current = idx
+    const ac = new AbortController()
+    idx.upgradeToWasmAsync(ac.signal)
     return () => {
+      ac.abort()
       idx.free()
       if (spatialIndexRef.current === idx) {
         spatialIndexRef.current = null

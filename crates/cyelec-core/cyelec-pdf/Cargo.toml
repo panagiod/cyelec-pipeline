@@ -1,0 +1,12 @@
+[package]
+name = "cyelec-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "High-speed pure-Rust SVG-to-PDF renderer (svg2pdf + usvg) with searchable Greek text and ISO 216/5457 dimensions"
+
+[dependencies]
+fontdb = "0.23"
+pdf-writer = "0.12"
+svg2pdf = "0.13"
+usvg = "0.45"

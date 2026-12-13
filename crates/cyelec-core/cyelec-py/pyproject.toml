@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "cyelec-core"
+version = "0.1.0"
+requires-python = ">=3.12"
+description = "Native Rust acceleration kernels for cyelec-pipeline (PyO3)"
+license = { text = "MIT" }
+
+[tool.maturin]
+module-name = "cyelec_core"
+features = ["pyo3/extension-module"]
+manifest-path = "Cargo.toml"

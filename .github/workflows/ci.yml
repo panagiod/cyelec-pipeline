@@ -41,6 +41,43 @@ jobs:
           npm test
           npm run build
 
+  rust-core:
+    name: Rust Core (Cargo Test + Clippy + PyO3 Wheel + WASM32)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install DejaVu fonts for cyelec-pdf tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+
+      - name: Set up Rust toolchain (stable + wasm32)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          rustc --version
+          cargo --version
+
+      - name: Cargo test & clippy across core Rust workspace
+        working-directory: crates/cyelec-core
+        run: |
+          cargo test --workspace --exclude cyelec-py --exclude cyelec-wasm
+          cargo clippy --workspace --exclude cyelec-py --exclude cyelec-wasm -- -D warnings
+          cargo build -p cyelec-wasm --target wasm32-unknown-unknown --release
+
+      - name: Set up Python 3.12 & build PyO3 cyelec_core wheel
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Build wheel & run Rust-vs-Python differential tests
+        run: |
+          pip install --upgrade pip maturin
+          pip install -e ".[api,dev,render]"
+          maturin build --release -m crates/cyelec-core/cyelec-py/Cargo.toml -o /tmp/wheels
+          pip install --force-reinstall --no-deps /tmp/wheels/cyelec_core-*.whl
+          pytest tests/unit/test_rust_differential.py tests/regression/test_golden_regression.py -v
+
   quality-unit-golden:
     name: Quality, Coverage (>=85%) & Golden Exact-Match
     runs-on: ubuntu-latest

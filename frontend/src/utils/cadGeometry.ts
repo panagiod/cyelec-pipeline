@@ -222,6 +222,33 @@ export interface SpatialIndexBackend {
 
 const DEFAULT_CELL_SIZE_MM = 1000
 
+type CyelecWasmModule = typeof import('../wasm/cyelec_wasm/cyelec_wasm')
+let cyelecWasmPromise: Promise<CyelecWasmModule | null> | null = null
+
+/**
+ * Lazily instantiate the same-origin `cyelec-wasm` Rust `FloorSpatialIndex` module
+ * (served from `/app-assets/*.wasm` with `application/wasm` MIME). Returns `null`
+ * cleanly in environments without WebAssembly fetch support (e.g. jsdom unit tests).
+ */
+export function loadCyelecWasm(): Promise<CyelecWasmModule | null> {
+  if (typeof WebAssembly === 'undefined' || typeof window === 'undefined') {
+    return Promise.resolve(null)
+  }
+  if (!cyelecWasmPromise) {
+    cyelecWasmPromise = import('../wasm/cyelec_wasm/cyelec_wasm')
+      .then(async (mod) => {
+        const wasmUrl = new URL('../wasm/cyelec_wasm/cyelec_wasm_bg.wasm', import.meta.url)
+        if (wasmUrl.protocol !== 'http:' && wasmUrl.protocol !== 'https:') {
+          return null
+        }
+        await mod.default({ module_or_path: wasmUrl })
+        return mod
+      })
+      .catch(() => null)
+  }
+  return cyelecWasmPromise
+}
+
 /**
  * 2D uniform spatial hash grid for O(1) average-case OSNAP (END/MID/WALL),
  * device alignment, and room-polygon smart-wall orientation queries.
@@ -235,6 +262,7 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
   private readonly roomBounds: Array<{ minX: number; minY: number; maxX: number; maxY: number }>
   private devicePoints: PointMm[] = []
   private wasmHandle: WasmSpatialIndexLike | null = null
+  private disposed = false
   private readonly wasmOut = new Float64Array(6)
 
   constructor(
@@ -283,7 +311,55 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
     })
   }
 
+  /** Asynchronously attach a Rust WASM `FloorSpatialIndex` handle when ready, guarding disposal. */
+  upgradeToWasmAsync(signal?: AbortSignal): void {
+    if (this.disposed || this.wasmHandle || signal?.aborted) return
+    void loadCyelecWasm().then((mod) => {
+      if (!mod || this.disposed || signal?.aborted) return
+      const walls = new Float64Array(this.segments.length * 4)
+      for (let i = 0; i < this.segments.length; i += 1) {
+        const s = this.segments[i]
+        walls[i * 4] = s.x1
+        walls[i * 4 + 1] = s.y1
+        walls[i * 4 + 2] = s.x2
+        walls[i * 4 + 3] = s.y2
+      }
+      let totalVerts = 0
+      for (let i = 0; i < this.roomPolys.length; i += 1) {
+        totalVerts += this.roomPolys[i].points.length
+      }
+      const roomXy = new Float64Array(totalVerts * 2)
+      const roomOffsets = new Uint32Array(this.roomPolys.length + 1)
+      let vCursor = 0
+      for (let i = 0; i < this.roomPolys.length; i += 1) {
+        roomOffsets[i] = vCursor
+        const pts = this.roomPolys[i].points
+        for (let j = 0; j < pts.length; j += 1) {
+          roomXy[vCursor * 2] = pts[j].xMm
+          roomXy[vCursor * 2 + 1] = pts[j].yMm
+          vCursor += 1
+        }
+      }
+      roomOffsets[this.roomPolys.length] = vCursor
+
+      const handle = new mod.FloorSpatialIndex(walls, roomXy, roomOffsets, this.cellSize)
+      if (this.disposed || signal?.aborted) {
+        handle.free()
+        return
+      }
+      this.attachWasm(handle)
+    })
+  }
+
   attachWasm(handle: WasmSpatialIndexLike): void {
+    if (this.disposed) {
+      try {
+        handle.free()
+      } catch {
+        // Ignore already freed handle
+      }
+      return
+    }
     if (this.wasmHandle && this.wasmHandle !== handle) {
       try {
         this.wasmHandle.free()
@@ -313,6 +389,7 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
   }
 
   free(): void {
+    this.disposed = true
     if (this.wasmHandle) {
       try {
         this.wasmHandle.free()

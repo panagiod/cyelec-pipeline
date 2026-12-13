@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
-from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.worksheet import Worksheet
 
 from cyelec.models.electrical import BoqItem, ElectricalDesignResult
+from cyelec.render._fast_xlsx import create_workbook
 from cyelec.render.schedule_xlsx import _safe_xlsx_text
 
 _NAVY_FILL = PatternFill(start_color="1B365D", end_color="1B365D", fill_type="solid")
@@ -112,7 +112,7 @@ def _map_item_section(item: BoqItem) -> str:
     return "04"
 
 
-def _autosize(ws: Worksheet) -> None:
+def _autosize(ws: Any) -> None:
     widths = {1: 12, 2: 52, 3: 48, 4: 9, 5: 12, 6: 16, 7: 18}
     for col_idx, w in widths.items():
         if col_idx <= ws.max_column:
@@ -120,7 +120,7 @@ def _autosize(ws: Worksheet) -> None:
 
 
 def _populate_boq_sheet(
-    ws: Worksheet,
+    ws: Any,
     result: ElectricalDesignResult,
     grouped: dict[str, list[BoqItem]],
     *,
@@ -309,7 +309,7 @@ def export_tender_boq_10section_xlsx(
 ) -> Path:
     """Export 3-sheet formula-driven 10-Section Cyprus Tender BOQ (Summary + Priced + Blank)."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    wb = Workbook()
+    wb = create_workbook()
 
     ws_sum = wb.active
     if ws_sum is None:

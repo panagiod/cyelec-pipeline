@@ -16,6 +16,7 @@ from cyelec.models.electrical import (
     ReviewFlag,
     ReviewSeverity,
 )
+from cyelec.rust_accel import get_balancer
 
 _PHASES: tuple[Literal["L1", "L2", "L3"], ...] = ("L1", "L2", "L3")
 _PHASE_ENUMS: tuple[PhaseAssignment, ...] = (
@@ -24,6 +25,7 @@ _PHASE_ENUMS: tuple[PhaseAssignment, ...] = (
     PhaseAssignment.L3,
 )
 _EXACT_BNB_MAX_CIRCUITS = 14
+_EXACT_BNB_MAX_CIRCUITS_RUST = 16
 _PERMS_3: tuple[tuple[int, int, int], ...] = (
     (0, 1, 2),
     (0, 2, 1),
@@ -581,13 +583,23 @@ def balance_three_phase_loads(
     # minimizing total-ordered (spread, sum((i+1)*(p+1)), p) in sub-millisecond to low-ms time.
     # For larger boards (n > 14), keep the deterministic LPT+2-swap fast path when imbalance is
     # already <= 1.0% or spread <= 0.25 A, otherwise run sparse CSC HiGHS MILP with spread cut.
-    if n <= _EXACT_BNB_MAX_CIRCUITS:
+    rust_bal = get_balancer()
+    bnb_limit = _EXACT_BNB_MAX_CIRCUITS_RUST if rust_bal is not None else _EXACT_BNB_MAX_CIRCUITS
+    if n <= bnb_limit:
         weights = [c.design_current_ib_a for c in single_phase]
         fixed_phases = [
             _PHASE_ENUMS.index(c.fixed_phase) if c.fixed_phase in _PHASE_ENUMS else -1
             for c in single_phase
         ]
-        chosen_phases, _ = _solve_exact_bnb(weights, fixed_phases, lpt_phases)
+        rust_res = (
+            rust_bal.solve_exact_3phase_bnb(weights, fixed_phases, base_current_a)
+            if rust_bal is not None
+            else None
+        )
+        if rust_res is not None:
+            chosen_phases = [int(p) for p in rust_res[0]]
+        else:
+            chosen_phases, _ = _solve_exact_bnb(weights, fixed_phases, lpt_phases)
         solver_status = "optimal"
     elif lpt_spread <= 0.25 or lpt_imbalance_pct <= 1.0:
         chosen_phases = lpt_phases

@@ -1,0 +1,10 @@
+[package]
+name = "cyelec-xlsx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "High-speed native Rust Excel (.xlsx) workbook writer powered by rust_xlsxwriter"
+
+[dependencies]
+rust_xlsxwriter = "0.105"
+zip = { version = "9", default-features = false, features = ["deflate"] }

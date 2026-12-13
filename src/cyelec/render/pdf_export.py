@@ -278,6 +278,35 @@ def export_svg_sheet_to_pdf(
       margins (20 mm left filing margin, 10 mm top/right/bottom) and fit cleanly
       inside the usable printable area.
     """
+    from cyelec.rust_accel import get_pdf
+
+    rust_pdf = get_pdf()
+    if rust_pdf is not None:
+        try:
+            raw_svg = svg_path.read_text(encoding="utf-8")
+            embedded_mm = _extract_svg_paper_mm(raw_svg)
+            if embedded_mm is not None:
+                pw_mm, ph_mm = embedded_mm
+                ml, mt, mr, mb = 0.0, 0.0, 0.0, 0.0
+            else:
+                pw_mm, ph_mm = _parse_page_size_mm(page_size)
+                ml = ISO_MARGIN_LEFT_MM
+                mt = ISO_MARGIN_TOP_MM
+                mr = ISO_MARGIN_RIGHT_MM
+                mb = ISO_MARGIN_BOTTOM_MM
+            pdf_bytes: bytes = rust_pdf.svg_to_pdf_bytes(
+                raw_svg, pw_mm, ph_mm, ml, mt, mr, mb, add_text_halos
+            )
+            pdf_path.parent.mkdir(parents=True, exist_ok=True)
+            pdf_path.write_bytes(pdf_bytes)
+            return pdf_path, None
+        except Exception as exc:
+            _logger.warning(
+                "Rust svg2pdf failed for '%s' (%s); falling back to WeasyPrint.",
+                pdf_path.name,
+                exc,
+            )
+
     if not is_weasyprint_available():
         return None, ReviewFlag(
             code="PDF_EXPORT_SKIPPED",
@@ -347,6 +376,37 @@ def export_svg_pages_to_pdf(
     """Render multiple vector SVG sheets into a multi-page ISO 5457 PDF (1 sheet per page)."""
     if not svg_pages:
         return None, None
+
+    from cyelec.rust_accel import get_pdf
+
+    rust_pdf = get_pdf()
+    if rust_pdf is not None:
+        try:
+            pw_mm, ph_mm = _parse_page_size_mm(page_size)
+            page_specs = [
+                (
+                    svg,
+                    pw_mm,
+                    ph_mm,
+                    ISO_MARGIN_LEFT_MM,
+                    ISO_MARGIN_TOP_MM,
+                    ISO_MARGIN_RIGHT_MM,
+                    ISO_MARGIN_BOTTOM_MM,
+                    True,
+                )
+                for svg in svg_pages
+            ]
+            pdf_bytes: bytes = rust_pdf.svg_pages_to_pdf_bytes(page_specs)
+            pdf_path.parent.mkdir(parents=True, exist_ok=True)
+            pdf_path.write_bytes(pdf_bytes)
+            return pdf_path, None
+        except Exception as exc:
+            _logger.warning(
+                "Rust multi-page svg2pdf failed for '%s' (%s); falling back to WeasyPrint.",
+                pdf_path.name,
+                exc,
+            )
+
     if not is_weasyprint_available():
         return None, ReviewFlag(
             code="PDF_EXPORT_SKIPPED",
@@ -491,8 +551,25 @@ def export_svg_sheets_to_pdf_batch(
     ``pdf_export_workers() >= 2``; otherwise jobs run sequentially in-process (exact legacy path).
     Any pool failure transparently falls back to sequential rendering for the remaining jobs.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from cyelec.rust_accel import get_pdf
+
     exporter = sheet_exporter or export_svg_sheet_to_pdf
     workers = min(pdf_export_workers(), len(jobs))
+    if (
+        workers >= 2
+        and exporter is _ORIG_EXPORT_SVG_SHEET_TO_PDF
+        and _hooks_untouched()
+        and get_pdf() is not None
+    ):
+        with ThreadPoolExecutor(max_workers=workers) as tpool:
+            tfuts = [
+                tpool.submit(exporter, s, p, page_size=pg, add_text_halos=add_text_halos)
+                for s, p, pg in jobs
+            ]
+            return [fut.result()[0] for fut in tfuts]
+
     parallel = (
         workers >= 2
         and exporter is _PARALLEL_SAFE_HOOKS.get("export_svg_sheet_to_pdf")
@@ -523,4 +600,5 @@ def export_svg_sheets_to_pdf_batch(
     return results
 
 
+_ORIG_EXPORT_SVG_SHEET_TO_PDF = export_svg_sheet_to_pdf
 _snapshot_parallel_hooks()

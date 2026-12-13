@@ -34,7 +34,26 @@ RUN apt-get update \
     && cp programs/dwg2dxf /usr/local/bin/dwg2dxf \
     && rm -rf /tmp/dwg
 
-# Stage 3: Slim non-root EU Cloud Run runtime (DejaVu fonts + WeasyPrint + Tesseract EN+EL + IFC + dwg2dxf)
+# Stage 2b: Build native Rust cyelec_core PyO3 wheel (zero Rust/Cargo in final runtime image)
+FROM python:3.12-slim AS rust-builder
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --profile minimal --default-toolchain stable \
+    && pip install --no-cache-dir maturin
+
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /build
+COPY crates/cyelec-core ./crates/cyelec-core
+RUN maturin build --release -m crates/cyelec-core/cyelec-py/Cargo.toml -o /wheels
+
+# Stage 3: Slim non-root EU Cloud Run runtime (DejaVu fonts + Rust cyelec_core + WeasyPrint + Tesseract + IFC + dwg2dxf)
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
@@ -58,6 +77,8 @@ RUN apt-get update \
 
 # Standalone isolated dwg2dxf CLI binary (libm/libc only, invoked via subprocess shell=False)
 COPY --from=dwg-builder /usr/local/bin/dwg2dxf /usr/local/bin/dwg2dxf
+# Native Rust cyelec_core wheel (MIT/Apache-2.0 only, zero AGPL)
+COPY --from=rust-builder /wheels /tmp/wheels
 
 # Create stateless non-root user
 RUN groupadd --gid 10001 cyelec \
@@ -71,9 +92,10 @@ COPY src ./src
 # Copy fresh React+Vite SPA build from Node builder stage (zero Node/npm in runtime container)
 COPY --from=frontend-builder /build/src/cyelec/api/static/spa ./src/cyelec/api/static/spa
 
-# Install FastAPI + GCP Firestore/GCS + LGPLv3 IFC BIM + BSD WeasyPrint PDF (zero AGPLv3)
+# Install FastAPI + Rust cyelec_core + GCP Firestore/GCS + LGPLv3 IFC BIM + BSD WeasyPrint PDF (zero AGPLv3)
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir ".[api,gcp,bim,render]" \
+    && pip install --no-cache-dir /tmp/wheels/cyelec_core-*.whl ".[api,gcp,bim,render]" \
+    && rm -rf /tmp/wheels \
     && python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
     && chown -R cyelec:cyelec /app
 
