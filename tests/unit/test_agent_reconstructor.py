@@ -854,3 +854,51 @@ def test_fixture_box_swap_recovery_and_same_page_scale_propagation(tmp_path: Pat
     tub = next(fx for fx in bath.fixtures if fx.fixture_type == "bathtub")
     tub_w = max(p.x_mm for p in tub.polygon_mm) - min(p.x_mm for p in tub.polygon_mm)
     assert 1200.0 <= tub_w <= 2250.0
+
+
+def test_defensive_vlm_schema_normalization_and_noisy_calibration_guard() -> None:
+    """Empty unlabelled room labels, mm dimension integers, and noisy calibration spread work."""
+    from cyelec.ingest.agent.snap_axes import CroppedPlanContext
+
+    unlabelled = SemanticRoomSpec(
+        id="",
+        raw_label="",
+        room_type=RoomType.STORAGE,
+        poly=[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0), (100.0, 200.0)],
+    )
+    assert unlabelled.id == "R"
+    assert unlabelled.raw_label == "Storage"
+
+    mm_cal = DimCalibrationSpec(label="", meters=3700.0, x1=100.0, y1=100.0, x2=500.0, y2=100.0)
+    assert mm_cal.label == "DIM"
+    assert mm_cal.meters == pytest.approx(3.7, rel=1e-4)
+
+    door_m = SemanticDoorSpec(room_id="", x=100.0, y=100.0, width_mm=0.9)
+    assert door_m.room_id == "R1"
+    assert door_m.width_mm == pytest.approx(900.0)
+
+    # Noisy contradictory calibrations (spread > 50%) must fall back to exact 1:50 PDF scale
+    img = Image.new("RGB", (800, 1000), "white")
+    ctx = CroppedPlanContext(
+        image=img,
+        crop_norm=(400.0, 200.0, 700.0, 900.0),
+        crop_w_px=800,
+        crop_h_px=1000,
+        page_w_pt=2384.0,
+        page_h_pt=1684.0,
+        axes_v=[],
+        axes_h=[],
+    )
+    noisy_floor = SemanticFloorSpec(
+        floor="1F",
+        explicit_scale_denom=50,
+        calibrations=[
+            DimCalibrationSpec(label="bad1", meters=39.0, x1=100.0, y1=100.0, x2=500.0, y2=100.0),
+            DimCalibrationSpec(label="bad2", meters=4.0, x1=100.0, y1=200.0, x2=500.0, y2=200.0),
+        ],
+        rooms=[unlabelled],
+    )
+    mm_x, _, residual = calibrate_floor_scale(noisy_floor, ctx)
+    expected_pdf_mm_x = (2384.0 * 0.30 * (25.4 / 72.0) * 50.0) / 1000.0
+    assert mm_x == pytest.approx(expected_pdf_mm_x, rel=0.01)
+    assert residual >= 15.0

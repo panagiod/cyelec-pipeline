@@ -96,19 +96,31 @@ def calibrate_floor_scale(
         dx_px = abs(cal.x2 - cal.x1) / 1000.0 * ctx.crop_w_px
         dy_px = abs(cal.y2 - cal.y1) / 1000.0 * ctx.crop_h_px
         dist_px = math.hypot(dx_px, dy_px)
-        if dist_px < 10.0:
+        if dist_px < 25.0:
             continue
         mm_per_px = (cal.meters * 1000.0) / dist_px
-        estimates_x.append(mm_per_px * ctx.crop_w_px / 1000.0)
+        est = mm_per_px * ctx.crop_w_px / 1000.0
+        if 0.5 <= est <= 250.0:
+            estimates_x.append(est)
 
     if estimates_x:
+        if pdf_mm_x is not None:
+            inliers = [e for e in estimates_x if 0.55 * pdf_mm_x <= e <= 1.85 * pdf_mm_x]
+            if inliers:
+                med_in = float(np.median(inliers))
+                residual = abs(pdf_mm_x - med_in) / max(pdf_mm_x, 1.0) * 100.0
+                if residual <= 15.0:
+                    return pdf_mm_x, pdf_mm_x * aspect, round(residual, 2)
         med_x = float(np.median(estimates_x))
-        if pdf_mm_x is not None and abs(pdf_mm_x - med_x) / max(med_x, 1.0) <= 0.12:
-            residual = abs(pdf_mm_x - med_x) / max(pdf_mm_x, 1.0) * 100.0
-            return pdf_mm_x, pdf_mm_x * aspect, round(residual, 2)
         spread = (
             float(np.std(estimates_x)) / max(med_x, 1.0) * 100.0 if len(estimates_x) > 1 else 0.0
         )
+        # Never let noisy contradictory calibration lines (>20% spread) override exact PDF scale.
+        if pdf_mm_x is not None and spread > 20.0:
+            return pdf_mm_x, pdf_mm_x * aspect, round(min(spread, 99.0), 2)
+        if pdf_mm_x is not None and abs(pdf_mm_x - med_x) / max(med_x, 1.0) <= 0.12:
+            residual = abs(pdf_mm_x - med_x) / max(pdf_mm_x, 1.0) * 100.0
+            return pdf_mm_x, pdf_mm_x * aspect, round(residual, 2)
         return med_x, med_x * aspect, round(spread, 2)
 
     if pdf_mm_x is not None:
@@ -132,7 +144,9 @@ def _infer_page_scale_denoms(
         crop_w_paper_mm = ctx.page_w_pt * (ctx.crop_norm[2] - ctx.crop_norm[0]) / 1000.0 * pt_to_mm
         if crop_w_paper_mm < 5.0:
             continue
-        mm_x, _, _ = calibrate_floor_scale(fspec, ctx)
+        mm_x, _, residual = calibrate_floor_scale(fspec, ctx)
+        if residual > 25.0 and fspec.explicit_scale_denom is None:
+            continue
         emp_denom = (mm_x * 1000.0) / crop_w_paper_mm
         if 10.0 <= emp_denom <= 600.0:
             per_page.setdefault(fspec.page_index, []).append(emp_denom)
