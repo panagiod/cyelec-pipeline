@@ -323,16 +323,16 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
 
         # 5. E-104 Site (Stage 2) + E-201, E-202, E-204, E-301 (Stage 3) & white header CSS check
         page.click("#tabSite")
-        time.sleep(0.15)
+        page.wait_for_selector("#siteSvg svg", timeout=15000)
         page.click("#stageBtn_3")
-        for tab_name in (
-            "SLD (E-201)",
-            "Riser & DB (E-202)",
-            "Boards (E-204)",
-            "Details (E-301)",
+        for tab_name, svg_sel in (
+            ("SLD (E-201)", "#sldSvg svg"),
+            ("Riser & DB (E-202)", "#riserSvg svg"),
+            ("Boards (E-204)", "#boardsSvg svg"),
+            ("Details (E-301)", "#detailsSvg svg"),
         ):
             page.click(f"button.tab:has-text('{tab_name}')")
-            time.sleep(0.15)
+            page.wait_for_selector(svg_sel, timeout=15000)
         e301_fills = page.evaluate("""() => {
             const wt = document.querySelector('#detailsSvg .cy-e301 .wtitle');
             const th = document.querySelector('#detailsSvg .cy-e301 .th');

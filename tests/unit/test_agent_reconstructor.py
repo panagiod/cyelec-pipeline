@@ -746,3 +746,111 @@ def test_concurrent_pdfium_merges_are_thread_safe(tmp_path: Path) -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         sizes = list(pool.map(_merge, range(12)))
     assert all(sz > 200 for sz in sizes)
+
+
+def test_fixture_box_swap_recovery_and_same_page_scale_propagation(tmp_path: Path) -> None:
+    """Swapped/overflowing fixture boxes clip in-room; uncalibrated siblings inherit page scale."""
+    from cyelec.ingest.agent.schemas import SemanticBuildingSpec
+    from cyelec.ingest.agent.snap_axes import CroppedPlanContext
+
+    img = Image.new("RGB", (800, 1000), "white")
+    # Two crops from the same A1 PDF sheet (page_w_pt=2384, page_h_pt=1684 -> 841x594 mm)
+    ctx_gf = CroppedPlanContext(
+        image=img,
+        crop_norm=(50.0, 200.0, 350.0, 900.0),
+        crop_w_px=800,
+        crop_h_px=1000,
+        page_w_pt=2384.0,
+        page_h_pt=1684.0,
+        axes_v=[],
+        axes_h=[],
+    )
+    ctx_1f = CroppedPlanContext(
+        image=img,
+        crop_norm=(400.0, 200.0, 700.0, 900.0),
+        crop_w_px=800,
+        crop_h_px=1000,
+        page_w_pt=2384.0,
+        page_h_pt=1684.0,
+        axes_v=[],
+        axes_h=[],
+    )
+    spec = SemanticBuildingSpec(
+        project_name="ScaleAndFixtureGuard",
+        floors=[
+            SemanticFloorSpec(
+                floor="GF",
+                page_index=0,
+                crop_norm=ctx_gf.crop_norm,
+                explicit_scale_denom=100,  # unverified 2x guess with zero calibrations
+                calibrations=[],
+                rooms=[
+                    SemanticRoomSpec(
+                        id="GF1",
+                        raw_label="KITCHEN",
+                        room_type=RoomType.KITCHEN,
+                        poly=[(100.0, 100.0), (900.0, 100.0), (900.0, 500.0), (100.0, 500.0)],
+                    ),
+                ],
+                fixtures=[
+                    # Duplicate kitchen sink, one overflowing y1=920 outside room y=[100..500]
+                    SemanticFixtureSpec(
+                        room_id="GF1", fixture_type="sink", box=(600.0, 120.0, 740.0, 200.0)
+                    ),
+                    SemanticFixtureSpec(
+                        room_id="GF1", fixture_type="sink", box=(605.0, 125.0, 735.0, 920.0)
+                    ),
+                ],
+            ),
+            SemanticFloorSpec(
+                floor="1F",
+                page_index=0,
+                crop_norm=ctx_1f.crop_norm,
+                explicit_scale_denom=50,
+                calibrations=[
+                    # 30% of 841 mm paper = 252.3 mm * 50 = 12.615 m across 0..1000 grid
+                    DimCalibrationSpec(
+                        label="10092", meters=10.09, x1=100.0, y1=80.0, x2=900.0, y2=80.0
+                    ),
+                ],
+                rooms=[
+                    SemanticRoomSpec(
+                        id="F1_BATH",
+                        raw_label="BATHROOM",
+                        room_type=RoomType.BATHROOM,
+                        poly=[(550.0, 400.0), (900.0, 400.0), (900.0, 520.0), (550.0, 520.0)],
+                    ),
+                ],
+                fixtures=[
+                    # Trailing (x1, y1) swapped: (690, 460, 505, 870) -> (690..870, 460..505)
+                    SemanticFixtureSpec(
+                        room_id="F1_BATH", fixture_type="bathtub", box=(690.0, 460.0, 505.0, 870.0)
+                    ),
+                    # Overflowing y1=890 outside bathroom y=[400..520]
+                    SemanticFixtureSpec(
+                        room_id="F1_BATH", fixture_type="wc", box=(800.0, 415.0, 855.0, 890.0)
+                    ),
+                ],
+            ),
+        ],
+    )
+    model, diags = reconstruct_building_model(spec, {"GF": ctx_gf, "1F": ctx_1f}, snap_mode="none")
+    # GF must inherit 1:50 sibling scale (~12.6 mm/grid), NOT 1:100 (~25.2 mm/grid)
+    assert diags["GF"].mm_per_grid_x == pytest.approx(diags["1F"].mm_per_grid_x, rel=0.05)
+
+    # Duplicate kitchen sink deduplicated to 1 clean in-room sink
+    kitchen = next(r for r in model.rooms if r.raw_label == "KITCHEN")
+    assert len(kitchen.fixtures) == 1
+
+    # Every fixture polygon MUST lie strictly within its parent room polygon
+    for rm in model.rooms:
+        rpoly = Polygon([(p.x_mm, p.y_mm) for p in rm.polygon_mm]).buffer(1.0)
+        for fx in rm.fixtures:
+            fpoly = Polygon([(p.x_mm, p.y_mm) for p in fx.polygon_mm])
+            assert rpoly.contains(fpoly), f"{fx.fixture_type} escaped {rm.raw_label}"
+
+    # Swapped bathtub recovered cleanly inside bathroom (~2.2 m wide)
+    bath = next(r for r in model.rooms if r.raw_label == "BATHROOM")
+    tub = next(fx for fx in bath.fixtures if fx.fixture_type == "bathtub")
+    tub_w = max(p.x_mm for p in tub.polygon_mm) - min(p.x_mm for p in tub.polygon_mm)
+    assert 1200.0 <= tub_w <= 2250.0

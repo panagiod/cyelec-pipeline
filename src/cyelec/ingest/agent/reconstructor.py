@@ -54,19 +54,40 @@ class FloorReconstructionDiagnostics:
     origin_min_y_mm: float
 
 
+_STANDARD_SCALE_DENOMS: tuple[float, ...] = (
+    20.0,
+    25.0,
+    50.0,
+    75.0,
+    100.0,
+    125.0,
+    150.0,
+    200.0,
+    250.0,
+    500.0,
+)
+
+
 def calibrate_floor_scale(
     floor_spec: SemanticFloorSpec,
     ctx: CroppedPlanContext,
+    *,
+    override_scale_denom: float | None = None,
 ) -> tuple[float, float, float]:
     """Compute ``(mm_per_grid_x, mm_per_grid_y, residual_pct)`` from printed dims or PDF scale."""
     aspect = ctx.crop_h_px / max(ctx.crop_w_px, 1.0)
+    eff_denom: float | None = (
+        override_scale_denom
+        if override_scale_denom is not None
+        else (float(floor_spec.explicit_scale_denom) if floor_spec.explicit_scale_denom else None)
+    )
     pdf_mm_x: float | None = None
-    if floor_spec.explicit_scale_denom and ctx.page_w_pt and ctx.page_h_pt:
+    if eff_denom and ctx.page_w_pt and ctx.page_h_pt:
         crop_w_pt = ctx.page_w_pt * (ctx.crop_norm[2] - ctx.crop_norm[0]) / 1000.0
         crop_h_pt = ctx.page_h_pt * (ctx.crop_norm[3] - ctx.crop_norm[1]) / 1000.0
         pt_to_mm = 25.4 / 72.0
-        pdf_mm_x = (crop_w_pt * pt_to_mm * floor_spec.explicit_scale_denom) / 1000.0
-        pdf_mm_y = (crop_h_pt * pt_to_mm * floor_spec.explicit_scale_denom) / 1000.0
+        pdf_mm_x = (crop_w_pt * pt_to_mm * eff_denom) / 1000.0
+        pdf_mm_y = (crop_h_pt * pt_to_mm * eff_denom) / 1000.0
         if not floor_spec.calibrations:
             return pdf_mm_x, pdf_mm_y, 0.0
 
@@ -93,6 +114,34 @@ def calibrate_floor_scale(
     if pdf_mm_x is not None:
         return pdf_mm_x, pdf_mm_x * aspect, 0.0
     return 15.0, 15.0 * aspect, 99.0
+
+
+def _infer_page_scale_denoms(
+    spec: SemanticBuildingSpec,
+    floor_contexts: dict[str, CroppedPlanContext],
+) -> dict[int, float]:
+    """Infer verified per-page PDF scale denominators from calibrated sibling floors."""
+    per_page: dict[int, list[float]] = {}
+    pt_to_mm = 25.4 / 72.0
+    for fspec in spec.floors:
+        if not fspec.calibrations:
+            continue
+        ctx = floor_contexts.get(fspec.floor)
+        if ctx is None or not ctx.page_w_pt:
+            continue
+        crop_w_paper_mm = ctx.page_w_pt * (ctx.crop_norm[2] - ctx.crop_norm[0]) / 1000.0 * pt_to_mm
+        if crop_w_paper_mm < 5.0:
+            continue
+        mm_x, _, _ = calibrate_floor_scale(fspec, ctx)
+        emp_denom = (mm_x * 1000.0) / crop_w_paper_mm
+        if 10.0 <= emp_denom <= 600.0:
+            per_page.setdefault(fspec.page_index, []).append(emp_denom)
+    resolved: dict[int, float] = {}
+    for pg, vals in per_page.items():
+        med = float(np.median(vals))
+        nearest = min(_STANDARD_SCALE_DENOMS, key=lambda d: abs(d - med))
+        resolved[pg] = nearest if abs(nearest - med) / max(med, 1.0) <= 0.12 else round(med, 2)
+    return resolved
 
 
 def _snap_edge_to_axis(
@@ -314,10 +363,14 @@ def reconstruct_building_model(
 
     x_offset_mm = 0.0
     counters = {"room": 1, "wall": 1, "door": 1, "win": 1, "fix": 1, "furn": 1}
+    page_scale_denoms = _infer_page_scale_denoms(spec, floor_contexts)
 
     for f_idx, fspec in enumerate(spec.floors):
         ctx = floor_contexts[fspec.floor]
-        mm_x, mm_y, scale_res = calibrate_floor_scale(fspec, ctx)
+        sibling_denom = page_scale_denoms.get(fspec.page_index) if not fspec.calibrations else None
+        mm_x, mm_y, scale_res = calibrate_floor_scale(
+            fspec, ctx, override_scale_denom=sibling_denom
+        )
         raw_polys = [
             snap_polygon_to_axes(rm.poly, ctx.axes_v, ctx.axes_h)
             if snap_mode == "neuro_symbolic"
@@ -352,7 +405,9 @@ def reconstruct_building_model(
         if not floor_rooms:
             continue
 
-        _attach_fixtures_and_furniture(fspec, floor_rooms, id_map, _grid_to_cad, counters)
+        _attach_fixtures_and_furniture(
+            fspec, floor_rooms, room_polys, id_map, _grid_to_cad, counters
+        )
         f_walls, f_lines = _deduplicate_floor_walls(floor_rooms, room_polys, counters["wall"])
         counters["wall"] += len(f_walls)
         all_walls.extend(f_walls)
@@ -485,26 +540,130 @@ def _build_floor_rooms(
     return floor_rooms, room_polys, id_map
 
 
+_FIXTURE_MAX_SPAN_MM: dict[str, tuple[float, float]] = {
+    "bathtub": (2200.0, 2200.0),
+    "shower_tray": (1600.0, 1600.0),
+    "basin": (1100.0, 1100.0),
+    "wc": (1000.0, 1000.0),
+    "sink": (1400.0, 1400.0),
+}
+
+
+def _box_rect_poly(
+    a: float,
+    b: float,
+    c: float,
+    d: float,
+    grid_to_cad: Callable[[float, float], Point2D],
+) -> Polygon:
+    p0 = grid_to_cad(a, d)
+    p1 = grid_to_cad(c, b)
+    minx, maxx = min(p0.x_mm, p1.x_mm), max(p0.x_mm, p1.x_mm)
+    miny, maxy = min(p0.y_mm, p1.y_mm), max(p0.y_mm, p1.y_mm)
+    return Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])
+
+
+def _resolve_box_in_room(
+    raw_box: tuple[float, float, float, float],
+    room_poly: Polygon,
+    grid_to_cad: Callable[[float, float], Point2D],
+    *,
+    max_w_mm: float | None = None,
+    max_h_mm: float | None = None,
+    min_dim_mm: float = 200.0,
+) -> tuple[float, float, float, float] | None:
+    """Resolve a 0..1000 VLM box inside ``room_poly``, fixing swapped coords and overflow."""
+    a, b, c, d = raw_box
+    candidates = [
+        _box_rect_poly(a, b, c, d, grid_to_cad),  # canonical (x0, y0, x1, y1)
+        _box_rect_poly(a, b, d, c, grid_to_cad),  # swapped trailing (x0, y0, y1, x1)
+        _box_rect_poly(b, a, d, c, grid_to_cad),  # Gemini box_2d (ymin, xmin, ymax, xmax)
+    ]
+
+    best_poly = candidates[0]
+    best_score = -1.0
+    for idx, cand in enumerate(candidates):
+        if cand.area < 1.0:
+            continue
+        inter_area = cand.intersection(room_poly).area
+        inside_ratio = inter_area / cand.area
+        # Prefer canonical ordering whenever it lies cleanly inside the room.
+        if idx == 0 and inside_ratio >= 0.75:
+            best_poly = cand
+            best_score = inside_ratio
+            break
+        score = inside_ratio - (0.02 * idx)
+        if score > best_score:
+            best_score = score
+            best_poly = cand
+
+    if best_score <= 0.05:
+        return None
+    clipped = best_poly.intersection(room_poly)
+    if clipped.is_empty or clipped.area < 25_000.0:
+        return None
+    minx, miny, maxx, maxy = clipped.bounds
+
+    # If one stray coordinate caused a box to span most of the room, anchor to (a, b) and cap.
+    anchor = grid_to_cad(a, b)
+    if max_w_mm is not None and (maxx - minx) > max_w_mm:
+        if abs(anchor.x_mm - minx) <= abs(maxx - anchor.x_mm):
+            maxx = minx + max_w_mm
+        else:
+            minx = maxx - max_w_mm
+    if max_h_mm is not None and (maxy - miny) > max_h_mm:
+        if abs(anchor.y_mm - maxy) <= abs(anchor.y_mm - miny):
+            miny = maxy - max_h_mm
+        else:
+            maxy = miny + max_h_mm
+
+    rminx, rminy, rmaxx, rmaxy = room_poly.bounds
+    if maxx - minx < min_dim_mm:
+        maxx = min(rmaxx, minx + 500.0)
+        minx = max(rminx, maxx - 500.0)
+    if maxy - miny < min_dim_mm:
+        maxy = min(rmaxy, miny + 500.0)
+        miny = max(rminy, maxy - 500.0)
+    if maxx - minx < 150.0 or maxy - miny < 150.0:
+        return None
+    return (round(minx, 1), round(miny, 1), round(maxx, 1), round(maxy, 1))
+
+
 def _attach_fixtures_and_furniture(
     fspec: SemanticFloorSpec,
     floor_rooms: list[Room],
+    room_polys: list[Polygon],
     id_map: dict[str, str],
     grid_to_cad: Callable[[float, float], Point2D],
     counters: dict[str, int],
 ) -> None:
     room_by_id = {r.id: r for r in floor_rooms}
+    poly_by_id = {r.id: poly for r, poly in zip(floor_rooms, room_polys, strict=True)}
+    placed_fixtures: dict[tuple[str, str], list[Polygon]] = {}
+
     for fx in fspec.fixtures:
         rid = id_map.get(fx.room_id)
         if not rid or rid not in room_by_id:
             continue
-        p0 = grid_to_cad(fx.box[0], fx.box[3])
-        p1 = grid_to_cad(fx.box[2], fx.box[1])
-        minx, maxx = min(p0.x_mm, p1.x_mm), max(p0.x_mm, p1.x_mm)
-        miny, maxy = min(p0.y_mm, p1.y_mm), max(p0.y_mm, p1.y_mm)
-        if maxx - minx < 200.0:
-            maxx = minx + 600.0
-        if maxy - miny < 200.0:
-            maxy = miny + 600.0
+        max_w, max_h = _FIXTURE_MAX_SPAN_MM.get(fx.fixture_type, (1600.0, 1600.0))
+        resolved = _resolve_box_in_room(
+            fx.box,
+            poly_by_id[rid],
+            grid_to_cad,
+            max_w_mm=max_w,
+            max_h_mm=max_h,
+        )
+        if resolved is None:
+            continue
+        minx, miny, maxx, maxy = resolved
+        fpoly = Polygon([(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy)])
+        key = (rid, fx.fixture_type)
+        existing = placed_fixtures.setdefault(key, [])
+        if any(
+            fpoly.intersection(prev).area > 0.4 * min(fpoly.area, prev.area) for prev in existing
+        ):
+            continue
+        existing.append(fpoly)
         room_by_id[rid].fixtures.append(
             PlumbingFixture(
                 id=f"FIX-{counters['fix']}",
@@ -524,12 +683,10 @@ def _attach_fixtures_and_furniture(
         rid = id_map.get(fn.room_id)
         if not rid or rid not in room_by_id:
             continue
-        p0 = grid_to_cad(fn.box[0], fn.box[3])
-        p1 = grid_to_cad(fn.box[2], fn.box[1])
-        minx, maxx = min(p0.x_mm, p1.x_mm), max(p0.x_mm, p1.x_mm)
-        miny, maxy = min(p0.y_mm, p1.y_mm), max(p0.y_mm, p1.y_mm)
-        if maxx - minx < 200.0 or maxy - miny < 200.0:
+        resolved = _resolve_box_in_room(fn.box, poly_by_id[rid], grid_to_cad)
+        if resolved is None:
             continue
+        minx, miny, maxx, maxy = resolved
         room_by_id[rid].furniture.append(
             FurnitureItem(
                 id=f"FURN-{counters['furn']}",
