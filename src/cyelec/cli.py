@@ -286,8 +286,15 @@ def solve_dxf(
         Path | None,
         typer.Option("--layer-mapping", help="Optional JSON file with custom DxfLayerMapping."),
     ] = None,
+    agent: Annotated[
+        bool,
+        typer.Option(
+            "--agent/--no-agent",
+            help="Use Hybrid Neuro-Symbolic AI Plan-to-CAD reconstruction before solving.",
+        ),
+    ] = False,
 ) -> None:
-    """Run end-to-end Phase 2 pipeline from a DXF/IFC plan to layout DXF, Excel, and reports."""
+    """Run end-to-end Phase 2 pipeline from a DXF/IFC/PDF/image plan to layout DXF and reports."""
     from cyelec.pipeline import export_phase2_deliverables, run_phase2_pipeline
 
     overrides = DesignOverrides(
@@ -302,6 +309,7 @@ def solve_dxf(
         overrides=overrides,
         building_type=building_type,
         layer_mapping=mapping,
+        ingest_mode="agent" if agent else "deterministic",
     )
     outputs = export_phase2_deliverables(p2, out_dir)
     res = p2.design
@@ -409,6 +417,13 @@ def solve_eac(
             help="Leave BOQ unit rates blank with live auto-calc formulas for contractor tenders.",
         ),
     ] = False,
+    agent: Annotated[
+        bool,
+        typer.Option(
+            "--agent/--no-agent",
+            help="Use Hybrid Neuro-Symbolic AI Plan-to-CAD reconstruction before solving.",
+        ),
+    ] = False,
 ) -> None:
     """Run full Phase 0-3 pipeline and generate complete Cyprus EAC plan-approval pack."""
     from cyelec.pipeline import export_phase3_deliverables, run_phase2_pipeline
@@ -434,6 +449,7 @@ def solve_eac(
         overrides=overrides,
         building_type=building_type,
         layer_mapping=mapping,
+        ingest_mode="agent" if agent else "deterministic",
     )
     outputs = export_phase3_deliverables(
         p2,

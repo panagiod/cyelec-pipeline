@@ -1,4 +1,5 @@
 import type {
+  AgentIngestResult,
   AutoDetectedBlueprintResponse,
   BenchmarkId,
   DxfLayerInfo,
@@ -27,6 +28,8 @@ export interface SavedBlueprintReviewSnapshot {
   crossCheckNotes?: string[]
 }
 
+export type AgentReviewViewMode = 'original' | 'overlay' | 'clean_cad'
+
 export type InputStage =
   | { kind: 'benchmark'; template: BenchmarkId }
   | { kind: 'inspecting_pdf'; file: File }
@@ -46,6 +49,19 @@ export type InputStage =
     }
   | { kind: 'pdf_scanned_auto_detecting'; file: File; preflight: PdfPreflightResult }
   | ({ kind: 'pdf_scanned_review' } & SavedBlueprintReviewSnapshot)
+  | {
+      kind: 'agent_reconstructing'
+      file: File
+      stepMessage: string
+      progressPct: number
+    }
+  | {
+      kind: 'agent_review'
+      file: File
+      result: AgentIngestResult
+      activeFloor: string
+      viewMode: AgentReviewViewMode
+    }
   | {
       kind: 'traced_cad_ready'
       files: File[]
@@ -69,6 +85,7 @@ export type PrimaryActionKind =
   | 'solve_cad'
   | 'solve_vector_pdf'
   | 'solve_building'
+  | 'solve_agent_building'
   | 'extract_multipage_vector_pdf'
   | 'open_blueprint_review'
   | 'solve_confirmed_blueprint'
@@ -82,6 +99,8 @@ export interface PrimaryActionSpec {
     | 'generatePlansBtn'
     | 'inspectingPdfBtn'
     | 'autoDetectingPdfBtn'
+    | 'agentReconstructingBtn'
+    | 'approveAgentPlanBtn'
     | 'extractFloorsSolveBtn'
     | 'openBlueprintReviewBtn'
     | 'solveBlueprintBtn'
@@ -123,6 +142,15 @@ export function resolvePrimaryAction(
       return { action: 'busy_wait', disabled: true, labelKey: 'inspectingPdfBtn' }
     case 'pdf_scanned_auto_detecting':
       return { action: 'busy_wait', disabled: true, labelKey: 'autoDetectingPdfBtn' }
+    case 'agent_reconstructing':
+      return { action: 'busy_wait', disabled: true, labelKey: 'agentReconstructingBtn' }
+    case 'agent_review':
+      return {
+        action: 'solve_agent_building',
+        disabled: false,
+        labelKey: hasSolvedCurrentUpload ? 'runSolveBtn' : 'approveAgentPlanBtn',
+        roomCount: stage.result.building.rooms?.length ?? 0,
+      }
     case 'cad_ready':
     case 'traced_cad_ready':
       return {

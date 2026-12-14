@@ -8,7 +8,7 @@
     "name": "vendor-react"
   },
   "index.html": {
-    "file": "app-assets/index-BBsAs1yi.js",
+    "file": "app-assets/index-Dj-5gIXK.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -23,6 +23,7 @@
       "src/components/WorkspacePanel.tsx",
       "src/i18n/el.json",
       "src/components/FullscreenSvgModal.tsx",
+      "src/components/AgentOverlayReviewModal.tsx",
       "src/components/AuthModal.tsx",
       "src/components/BlueprintReviewModal.tsx",
       "src/components/HowItWorksModal.tsx"
@@ -32,6 +33,16 @@
     ],
     "assets": [
       "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm"
+    ]
+  },
+  "src/components/AgentOverlayReviewModal.tsx": {
+    "file": "app-assets/AgentOverlayReviewModal-CaUaM8aX.js",
+    "name": "AgentOverlayReviewModal",
+    "src": "src/components/AgentOverlayReviewModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js",
+      "index.html"
     ]
   },
   "src/components/AuthModal.tsx": {
@@ -44,7 +55,7 @@
     ]
   },
   "src/components/BlueprintReviewModal.tsx": {
-    "file": "app-assets/BlueprintReviewModal-CrMPsh-P.js",
+    "file": "app-assets/BlueprintReviewModal-BkTH6-r_.js",
     "name": "BlueprintReviewModal",
     "src": "src/components/BlueprintReviewModal.tsx",
     "isDynamicEntry": true,
@@ -54,7 +65,7 @@
     ]
   },
   "src/components/FullscreenSvgModal.tsx": {
-    "file": "app-assets/FullscreenSvgModal-BXksRXvh.js",
+    "file": "app-assets/FullscreenSvgModal-BJkT_wz2.js",
     "name": "FullscreenSvgModal",
     "src": "src/components/FullscreenSvgModal.tsx",
     "isDynamicEntry": true,
@@ -73,7 +84,7 @@
     ]
   },
   "src/components/KnowledgeDrawerPanel.tsx": {
-    "file": "app-assets/KnowledgeDrawerPanel-DP80lQiu.js",
+    "file": "app-assets/KnowledgeDrawerPanel-BU14bPyn.js",
     "name": "KnowledgeDrawerPanel",
     "src": "src/components/KnowledgeDrawerPanel.tsx",
     "isDynamicEntry": true,
@@ -83,7 +94,7 @@
     ]
   },
   "src/components/SettingsPages.tsx": {
-    "file": "app-assets/SettingsPages-ck_AoosJ.js",
+    "file": "app-assets/SettingsPages-FdK8w831.js",
     "name": "SettingsPages",
     "src": "src/components/SettingsPages.tsx",
     "isDynamicEntry": true,
@@ -93,7 +104,7 @@
     ]
   },
   "src/components/WorkspacePanel.tsx": {
-    "file": "app-assets/WorkspacePanel-MjopBlnq.js",
+    "file": "app-assets/WorkspacePanel-BUpu1lH-.js",
     "name": "WorkspacePanel",
     "src": "src/components/WorkspacePanel.tsx",
     "isDynamicEntry": true,
@@ -103,7 +114,7 @@
     ]
   },
   "src/i18n/el.json": {
-    "file": "app-assets/el-Ba6Wzuzx.js",
+    "file": "app-assets/el-WVTOed9K.js",
     "name": "el",
     "src": "src/i18n/el.json",
     "isDynamicEntry": true

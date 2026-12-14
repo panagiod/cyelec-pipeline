@@ -49,6 +49,8 @@ def render_etek_workbench_html(
     stripe_configured: bool = False,
     email_configured: bool = False,
     mail_provider: str = "console",
+    agent_ingest_available: bool = False,
+    agent_ingest_mode: str = "off",
     ui_lang: UiLang = "en",
 ) -> str:
     """Return the versioned React + TypeScript ETEK Workbench SPA shell (EN at / or EL at /el)."""
@@ -82,6 +84,8 @@ def render_etek_workbench_html(
         "stripeConfigured": stripe_configured,
         "emailConfigured": email_configured,
         "mailProvider": mail_provider,
+        "agentIngestAvailable": agent_ingest_available,
+        "agentIngestMode": agent_ingest_mode,
         "guideTabHtml": guide_tab_html,
     }
 

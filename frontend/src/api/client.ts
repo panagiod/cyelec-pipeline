@@ -1,4 +1,8 @@
 import type {
+  AgentCriticPatchOp,
+  AgentIngestResult,
+  AgentProgressEvent,
+  AgentSemanticBuildingSpec,
   AuthSession,
   AuthUser,
   AutoDetectedBlueprintResponse,
@@ -920,4 +924,126 @@ export async function knowledgeReferencesApi(
     session,
     signal,
   )
+}
+
+export async function agentReconstructApi(
+  file: File,
+  session: AuthSession,
+  opts?: { pageIndices?: number[]; projectName?: string; buildingType?: string },
+  signal?: AbortSignal,
+): Promise<AgentIngestResult> {
+  const fd = new FormData()
+  fd.append('file', file)
+  if (opts?.pageIndices && opts.pageIndices.length > 0) {
+    fd.append('page_indices_json', JSON.stringify(opts.pageIndices))
+  }
+  if (opts?.projectName) fd.append('project_name', opts.projectName)
+  if (opts?.buildingType) fd.append('building_type', opts.buildingType)
+  const { data } = await requestJson<AgentIngestResult>('/v1/ingest/agent/reconstruct', {
+    method: 'POST',
+    headers: buildAuthHeaders(session, false),
+    body: fd,
+    signal,
+  })
+  return data
+}
+
+export async function agentReconstructStreamApi(
+  file: File,
+  session: AuthSession,
+  onProgress: (ev: AgentProgressEvent) => void,
+  opts?: { pageIndices?: number[]; projectName?: string; buildingType?: string },
+  signal?: AbortSignal,
+): Promise<AgentIngestResult> {
+  const fd = new FormData()
+  fd.append('file', file)
+  if (opts?.pageIndices && opts.pageIndices.length > 0) {
+    fd.append('page_indices_json', JSON.stringify(opts.pageIndices))
+  }
+  if (opts?.projectName) fd.append('project_name', opts.projectName)
+  if (opts?.buildingType) fd.append('building_type', opts.buildingType)
+
+  const resp = await fetch('/v1/ingest/agent/reconstruct/stream', {
+    method: 'POST',
+    headers: buildAuthHeaders(session, false),
+    body: fd,
+    signal,
+  })
+  if (!resp.ok) {
+    throw new ApiError(resp.status, await parseErrorDetail(resp))
+  }
+  if (!resp.body) {
+    return agentReconstructApi(file, session, opts, signal)
+  }
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finalResult: AgentIngestResult | null = null
+
+  const processFrame = (rawFrame: string) => {
+    const lines = rawFrame.split('\n')
+    let evName = 'message'
+    const dataLines: string[] = []
+    for (const line of lines) {
+      if (line.startsWith('event:')) evName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+    }
+    const payload = dataLines.join('\n')
+    if (!payload) return
+    if (evName === 'progress') {
+      try {
+        onProgress(JSON.parse(payload) as AgentProgressEvent)
+      } catch {
+        // Ignore malformed advisory progress frame
+      }
+    } else if (evName === 'complete') {
+      finalResult = JSON.parse(payload) as AgentIngestResult
+    } else if (evName === 'error') {
+      let detail = 'AI plan reconstruction failed.'
+      try {
+        const parsed = JSON.parse(payload) as { detail?: string }
+        if (parsed.detail) detail = parsed.detail
+      } catch {
+        detail = payload
+      }
+      throw new ApiError(422, detail)
+    }
+  }
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const frames = buffer.split('\n\n')
+    buffer = frames.pop() ?? ''
+    for (const frame of frames) {
+      if (frame.trim()) processFrame(frame)
+    }
+  }
+  if (buffer.trim()) processFrame(buffer)
+  if (!finalResult) {
+    throw new ApiError(500, 'AI plan reconstruction stream ended without a final result.')
+  }
+  return finalResult
+}
+
+export async function agentPatchApi(
+  file: File,
+  semanticSpec: AgentSemanticBuildingSpec,
+  patches: AgentCriticPatchOp[],
+  session: AuthSession,
+  signal?: AbortSignal,
+): Promise<AgentIngestResult> {
+  const fd = new FormData()
+  fd.append('file', file)
+  fd.append('semantic_spec_json', JSON.stringify(semanticSpec))
+  fd.append('patches_json', JSON.stringify(patches))
+  const { data } = await requestJson<AgentIngestResult>('/v1/ingest/agent/patch', {
+    method: 'POST',
+    headers: buildAuthHeaders(session, false),
+    body: fd,
+    signal,
+  })
+  return data
 }

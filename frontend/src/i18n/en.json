@@ -210,5 +210,10 @@
   "qaViewHeatmap": "View 2D Lux Heatmap",
   "qaMeasureRuler": "Measure 3.0m Clearance",
   "qaViewDeliverables": "What's in the Export ZIP?",
-  "advOverridesHdr": "Advanced BS 7671 Overrides (Ze/Ra, Ambient, Cg)"
+  "advOverridesHdr": "Advanced BS 7671 Overrides (Ze/Ra, Ambient, Cg)",
+  "agentReconstructingBtn": "AI Reconstructing Plan…",
+  "approveAgentPlanBtn": "Approve & Generate Electrical Plans",
+  "aiReconstructBtn": "AI Reconstruct Plan (Beta)",
+  "aiReconstructReviewBtn": "Inspect 3-Way Overlay Diff",
+  "downloadCleanDxfBtn": "Download Clean Arch DXF"
 }

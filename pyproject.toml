@@ -49,6 +49,9 @@ gcp = [
     "google-cloud-firestore>=2.19",
     "google-cloud-storage>=2.18",
 ]
+agent = [
+    "google-genai>=1.15,<2.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",

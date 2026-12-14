@@ -72,6 +72,8 @@ export interface CyElecBootstrapConfig {
   stripeConfigured?: boolean
   emailConfigured?: boolean
   mailProvider?: string
+  agentIngestAvailable?: boolean
+  agentIngestMode?: 'off' | 'opt_in' | 'auto' | 'force'
   guideTabHtml: string
 }
 
@@ -793,6 +795,112 @@ export interface AuthSession {
   apiKey: string
   tenantId: string
   user: AuthUser | null
+}
+
+export interface AgentProgressEvent {
+  stage: string
+  message: string
+  progress_pct: number
+  floor?: string
+  round?: number
+}
+
+export interface FloorOverlayArtifact {
+  floor: string
+  page_index: number
+  original_data_url: string
+  overlay_data_url: string
+  clean_cad_data_url: string
+  room_count: number
+  area_m2: number
+  wall_alignment_pct: number
+  scale_residual_pct: number
+  low_confidence_rooms: string[]
+  critic_defects: string[]
+}
+
+export interface AgentTokenUsageRecord {
+  stage: string
+  model: string
+  input_tokens: number
+  output_tokens: number
+  est_usd: number
+}
+
+export interface AgentIngestProvenance {
+  provider: string
+  models_used: string[]
+  escalated: boolean
+  critic_rounds_run: number
+  mean_wall_alignment_pct: number
+  total_input_tokens: number
+  total_output_tokens: number
+  est_cost_usd: number
+  elapsed_ms: number
+  usage: AgentTokenUsageRecord[]
+  rejected_views: string[]
+}
+
+export interface AgentSemanticRoomSpec {
+  id: string
+  raw_label: string
+  room_type: RoomType
+  poly: Array<[number, number]>
+  is_open_plan_zone?: boolean
+  is_outdoor?: boolean
+  confidence: 'high' | 'medium' | 'low'
+}
+
+export interface AgentSemanticFloorSpec {
+  floor: string
+  page_index: number
+  crop_norm: [number, number, number, number]
+  rooms: AgentSemanticRoomSpec[]
+  [key: string]: unknown
+}
+
+export interface AgentSemanticBuildingSpec {
+  project_name: string
+  building_type: string
+  floors: AgentSemanticFloorSpec[]
+}
+
+export interface AgentCriticPatchOp {
+  op:
+    | 'update_room_poly'
+    | 'add_room'
+    | 'delete_room'
+    | 'reclassify_room'
+    | 'add_fixture'
+    | 'add_door'
+    | 'add_window'
+    | 'scale_multiplier'
+  floor: string
+  room_id?: string
+  room_type?: RoomType
+  raw_label?: string
+  poly?: Array<[number, number]>
+  factor?: number
+}
+
+export interface AgentIngestResult {
+  building: Record<string, unknown> & {
+    project_name?: string
+    total_floor_area_m2?: number
+    rooms?: Array<{ id: string; raw_label: string; normalized_type: RoomType; floor: string; area_m2: number }>
+  }
+  semantic_spec: AgentSemanticBuildingSpec
+  flags: Array<{
+    code: string
+    severity: string
+    category: string
+    message: string
+  }>
+  overlays: FloorOverlayArtifact[]
+  recreated_dxf_text: string
+  recreated_dxf_filename: string
+  needs_review: boolean
+  provenance: AgentIngestProvenance
 }
 
 declare global {

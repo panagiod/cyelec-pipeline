@@ -11,6 +11,12 @@ from pathlib import Path
 from typing import Literal
 
 from cyelec import __version__
+from cyelec.ingest.agent import (
+    PlanVisionProvider,
+    is_agent_ingest_available,
+    load_agent_config_from_env,
+    reconstruct_plan_agentic,
+)
 from cyelec.ingest.dwg_bridge import convert_dwg_to_dxf
 from cyelec.ingest.dxf_ingest import ingest_dxf
 from cyelec.ingest.ifc_ingest import ingest_ifc
@@ -1549,6 +1555,26 @@ def _s0_cache_key_for_path(
     return cache_key, file_sha
 
 
+def _ingest_with_agent(
+    source: Path,
+    *,
+    building_type: BuildingType | None,
+    project_name: str | None,
+    agent_provider: PlanVisionProvider | None,
+) -> tuple[BuildingModel, list[ReviewFlag]]:
+    cfg = load_agent_config_from_env()
+    if agent_provider is not None and cfg.mode == "off":
+        cfg = cfg.model_copy(update={"mode": "opt_in"})
+    res = reconstruct_plan_agentic(
+        source,
+        project_name=project_name,
+        building_type=building_type,
+        config=cfg,
+        provider=agent_provider,
+    )
+    return res.building, res.flags
+
+
 def _ingest_source_s0(
     source: Path | BuildingModel,
     *,
@@ -1559,10 +1585,21 @@ def _ingest_source_s0(
     tier2_fallback: RoomClassifierFallback | None,
     layer_mapping: DxfLayerMapping | None,
     use_cache: bool,
+    ingest_mode: Literal["deterministic", "auto", "agent"] = "deterministic",
+    agent_provider: PlanVisionProvider | None = None,
 ) -> tuple[BuildingModel, list[ReviewFlag]]:
     if not isinstance(source, Path):
         return source, []
     suffix = source.suffix.lower()
+    if ingest_mode == "agent" or (
+        ingest_mode == "auto" and suffix in (".png", ".jpg", ".jpeg", ".webp")
+    ):
+        return _ingest_with_agent(
+            source,
+            building_type=building_type,
+            project_name=project_name,
+            agent_provider=agent_provider,
+        )
     if suffix not in (".dxf", ".dwg", ".ifc", ".pdf"):
         raise ValueError(
             f"Unsupported architectural input format: '{suffix}' "
@@ -1586,17 +1623,43 @@ def _ingest_source_s0(
             flags = [f.model_copy() for f in cached.flags]
             return bldg, flags
 
-    building, ingest_flags = _ingest_source_raw(
-        source,
-        suffix,
-        standards=standards,
-        building_type=building_type,
-        project_name=project_name,
-        tier2_fallback=tier2_fallback,
-        layer_mapping=layer_mapping,
-        use_dwg_cache=use_cache,
-        dwg_sha256=file_sha,
-    )
+    try:
+        building, ingest_flags = _ingest_source_raw(
+            source,
+            suffix,
+            standards=standards,
+            building_type=building_type,
+            project_name=project_name,
+            tier2_fallback=tier2_fallback,
+            layer_mapping=layer_mapping,
+            use_dwg_cache=use_cache,
+            dwg_sha256=file_sha,
+        )
+    except ValueError:
+        if (
+            ingest_mode == "auto"
+            and suffix != ".ifc"
+            and (agent_provider is not None or is_agent_ingest_available())
+        ):
+            return _ingest_with_agent(
+                source,
+                building_type=building_type,
+                project_name=project_name,
+                agent_provider=agent_provider,
+            )
+        raise
+    if (
+        ingest_mode == "auto"
+        and not building.rooms
+        and suffix != ".ifc"
+        and (agent_provider is not None or is_agent_ingest_available())
+    ):
+        return _ingest_with_agent(
+            source,
+            building_type=building_type,
+            project_name=project_name,
+            agent_provider=agent_provider,
+        )
     if cache_key is not None:
         S0_FILE_CACHE.put(
             cache_key,
@@ -2150,19 +2213,23 @@ def _run_phase2_uncached(
     tier2_fallback: RoomClassifierFallback | None,
     layer_mapping: DxfLayerMapping | None,
     extra_flags: list[ReviewFlag] | None,
+    ingest_mode: Literal["deterministic", "auto", "agent"] = "deterministic",
+    agent_provider: PlanVisionProvider | None = None,
 ) -> Phase2DesignResult:
     """Direct uncached Phase 2 execution (zero cache reads or writes)."""
     spatial_flags: list[ReviewFlag] = list(extra_flags) if extra_flags else []
     if isinstance(source, Path):
-        building, ingest_flags = _ingest_source_raw(
+        building, ingest_flags = _ingest_source_s0(
             source,
-            source.suffix.lower(),
             standards=standards,
+            standards_dir=standards_dir,
             building_type=building_type,
             project_name=project_name,
             tier2_fallback=tier2_fallback,
             layer_mapping=layer_mapping,
-            use_dwg_cache=False,
+            use_cache=False,
+            ingest_mode=ingest_mode,
+            agent_provider=agent_provider,
         )
         spatial_flags.extend(ingest_flags)
     else:
@@ -2347,6 +2414,8 @@ def run_phase2_pipeline(
     layer_mapping: DxfLayerMapping | None = None,
     extra_flags: list[ReviewFlag] | None = None,
     use_cache: bool = True,
+    ingest_mode: Literal["deterministic", "auto", "agent"] = "deterministic",
+    agent_provider: PlanVisionProvider | None = None,
 ) -> Phase2DesignResult:
     """Execute Phase 2 pipeline with optional incremental S0-S6 SHA-256 session caching."""
     standards = load_standards(standards_dir)
@@ -2368,9 +2437,11 @@ def run_phase2_pipeline(
             tier2_fallback=tier2_fallback,
             layer_mapping=layer_mapping,
             extra_flags=extra_flags,
+            ingest_mode=ingest_mode,
+            agent_provider=agent_provider,
         )
 
-    # S0: Architectural ingestion (DXF / DWG / IFC / vector PDF) or direct BuildingModel
+    # S0: Architectural ingestion (DXF / DWG / IFC / vector PDF / optional Agentic Plan-to-CAD)
     caller_building, ingest_flags = _ingest_source_s0(
         source,
         standards=standards,
@@ -2380,6 +2451,8 @@ def run_phase2_pipeline(
         tier2_fallback=tier2_fallback,
         layer_mapping=layer_mapping,
         use_cache=True,
+        ingest_mode=ingest_mode,
+        agent_provider=agent_provider,
     )
     prefix_flags: list[ReviewFlag] = [*(extra_flags or ()), *ingest_flags]
 

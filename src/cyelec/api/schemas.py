@@ -37,6 +37,8 @@ class HealthResponse(BaseModel):
     auth_required: bool = False
     invite_code_required: bool = False
     store_backend: str = "sqlite"
+    agent_ingest_available: bool = False
+    agent_ingest_mode: str = "off"
 
 
 class SolveBuildingRequest(BaseModel):

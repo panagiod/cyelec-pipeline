@@ -20,6 +20,7 @@ from cyelec.api.ui import STATIC_ASSETS_DIR, render_etek_workbench_html
 from cyelec.api.ui_i18n import render_user_guide_el_html
 from cyelec.api.workers import is_auth_required_env, is_ifc_available, safe_base_url
 from cyelec.assets import get_asset_bytes, get_asset_media_type
+from cyelec.ingest.agent.vlm_provider import get_agent_ingest_mode, is_agent_ingest_available
 from cyelec.ingest.dwg_bridge import is_dwg_converter_available
 from cyelec.ingest.ocr_blueprint import is_ocr_available
 from cyelec.render.pdf_export import is_weasyprint_available
@@ -41,8 +42,15 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
     """Register Workbench SPA, hashed static assets, User Guide, /health & /v1/standards."""
     router = APIRouter()
 
+    def _agent_status() -> tuple[bool, str]:
+        mode = get_agent_ingest_mode()
+        if ctx.agent_provider is not None:
+            return True, (mode if mode != "off" else "opt_in")
+        return is_agent_ingest_available(), mode
+
     def _render_workbench(request: Request, ui_lang: Literal["en", "el"]) -> HTMLResponse:
         invite_req = bool(os.environ.get("CYELEC_PILOT_INVITE_CODE", "").strip())
+        agent_avail, agent_mode = _agent_status()
         return HTMLResponse(
             content=render_etek_workbench_html(
                 base_url=safe_base_url(request),
@@ -55,6 +63,8 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
                 stripe_configured=is_stripe_configured(),
                 email_configured=is_email_configured(),
                 mail_provider=get_mail_provider_name(),
+                agent_ingest_available=agent_avail,
+                agent_ingest_mode=agent_mode,
                 ui_lang=ui_lang,
             )
         )
@@ -142,6 +152,7 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
     @router.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         std = load_standards()
+        agent_avail, agent_mode = _agent_status()
         return HealthResponse(
             status="ok",
             pipeline_version=__version__,
@@ -158,6 +169,8 @@ def build_ui_assets_router(ctx: AppContext) -> APIRouter:
             auth_required=is_auth_required_env(),
             invite_code_required=bool(os.environ.get("CYELEC_PILOT_INVITE_CODE", "").strip()),
             store_backend=ctx.store_backend,
+            agent_ingest_available=agent_avail,
+            agent_ingest_mode=agent_mode,
         )
 
     @router.get("/v1/standards")

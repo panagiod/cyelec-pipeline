@@ -214,4 +214,80 @@ describe('Input Pipeline State Machine', () => {
     // Falls back cleanly to 4-corner rect when polygon_px is omitted
     expect(payload?.floors[1].rooms[0].polygon_mm).toHaveLength(4)
   })
+
+  it('locks primary CTA during AI reconstruction and unlocks Approve & Generate in agent_review', () => {
+    const file = new File(['%PDF'], 'messy_villa.pdf', { type: 'application/pdf' })
+    const reconstructing: InputStage = {
+      kind: 'agent_reconstructing',
+      file,
+      stepMessage: 'Extracting walls and fixtures…',
+      progressPct: 45,
+    }
+    expect(resolvePrimaryAction(reconstructing, false)).toEqual({
+      action: 'busy_wait',
+      disabled: true,
+      labelKey: 'agentReconstructingBtn',
+    })
+
+    const reviewStage: InputStage = {
+      kind: 'agent_review',
+      file,
+      activeFloor: 'GF',
+      viewMode: 'overlay',
+      result: {
+        building: {
+          project_name: 'Messy Villa',
+          total_floor_area_m2: 142.5,
+          rooms: [
+            { id: 'R1', raw_label: 'LIVING', normalized_type: 'living_room', floor: 'GF', area_m2: 40 },
+            { id: 'R2', raw_label: 'BATH', normalized_type: 'bathroom', floor: 'GF', area_m2: 8 },
+          ],
+        },
+        semantic_spec: {
+          project_name: 'Messy Villa',
+          building_type: 'independent_house',
+          floors: [
+            {
+              floor: 'GF',
+              page_index: 0,
+              crop_norm: [0, 0, 1000, 1000],
+              rooms: [],
+            },
+          ],
+        },
+        flags: [],
+        overlays: [],
+        recreated_dxf_text: '',
+        recreated_dxf_filename: 'messy_villa_arch_clean.dxf',
+        needs_review: false,
+        provenance: {
+          provider: 'vertex_ai:europe-west1',
+          models_used: ['gemini-2.5-flash'],
+          escalated: false,
+          critic_rounds_run: 1,
+          mean_wall_alignment_pct: 91.4,
+          total_input_tokens: 5000,
+          total_output_tokens: 800,
+          est_cost_usd: 0.0035,
+          elapsed_ms: 4200,
+          usage: [],
+          rejected_views: [],
+        },
+      },
+    }
+
+    expect(resolvePrimaryAction(reviewStage, false, false)).toEqual({
+      action: 'solve_agent_building',
+      disabled: false,
+      labelKey: 'approveAgentPlanBtn',
+      roomCount: 2,
+    })
+    expect(resolvePrimaryAction(reviewStage, false, true)).toEqual({
+      action: 'solve_agent_building',
+      disabled: false,
+      labelKey: 'runSolveBtn',
+      roomCount: 2,
+    })
+  })
 })
+

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from cyelec.api.routes.agent_ingest import build_agent_ingest_router
 from cyelec.api.routes.auth_team import build_auth_team_router
 from cyelec.api.routes.billing import build_billing_router
 from cyelec.api.routes.knowledge import build_knowledge_router
@@ -13,6 +14,7 @@ from cyelec.api.routes.uploads import build_uploads_router
 from cyelec.api.routes.workspace import build_workspace_router
 
 __all__ = [
+    "build_agent_ingest_router",
     "build_auth_team_router",
     "build_billing_router",
     "build_knowledge_router",

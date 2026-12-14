@@ -157,4 +157,37 @@ variable "pilot_invite_code" {
   sensitive   = true
 }
 
+variable "enable_agent_ingest" {
+  description = "Enable keyless EU Vertex AI IAM (roles/aiplatform.user in var.region) for Hybrid Neuro-Symbolic architectural plan reconstruction (€0 idle)."
+  type        = bool
+  default     = true
+}
 
+variable "agent_ingest_mode" {
+  description = "Runtime CYELEC_AGENT_INGEST mode when enable_agent_ingest=true ('off', 'opt_in', 'auto', or 'force')."
+  type        = string
+  default     = "auto"
+
+  validation {
+    condition     = contains(["off", "opt_in", "auto", "force"], var.agent_ingest_mode)
+    error_message = "agent_ingest_mode must be one of: off, opt_in, auto, force."
+  }
+}
+
+variable "agent_model" {
+  description = "Primary EU Vertex AI Gemini model for Stage 1-3 plan reconstruction."
+  type        = string
+  default     = "gemini-2.5-flash"
+}
+
+variable "agent_escalation_model" {
+  description = "Escalation EU Vertex AI Gemini model used once if wall ink alignment < 85%."
+  type        = string
+  default     = "gemini-3.8-flash"
+}
+
+variable "agent_daily_cap_usd" {
+  description = "Hard daily UTC spend cap (USD) circuit breaker for agentic plan reconstruction."
+  type        = number
+  default     = 5.0
+}

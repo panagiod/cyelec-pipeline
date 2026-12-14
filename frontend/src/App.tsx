@@ -1,6 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ApiError,
+  agentPatchApi,
+  agentReconstructStreamApi,
   authMeApi,
   buildOverridesPayload,
   combineFilesToPdfApi,
@@ -59,6 +61,7 @@ import { createCursorEmitter } from './utils/cursorEmitter'
 import { mergeLazySheetIntoEnvelope, resolveActiveSheetId } from './utils/lazySheets'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
 import type {
+  AgentCriticPatchOp,
   AlignMode,
   AnchorTarget,
   ArrayMode,
@@ -94,6 +97,11 @@ const loadFullscreenSvgModal = () =>
   })
 let preloadedFullscreenSvgModal: typeof FullscreenSvgModalType | null = null
 
+const AgentOverlayReviewModal = lazy(() =>
+  import('./components/AgentOverlayReviewModal').then((m) => ({
+    default: m.AgentOverlayReviewModal,
+  })),
+)
 const AuthModal = lazy(() =>
   import('./components/AuthModal').then((m) => ({ default: m.AuthModal })),
 )
@@ -343,6 +351,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [isSolving, setIsSolving] = useState<boolean>(false)
   const [isDownloading, setIsDownloading] = useState<boolean>(false)
   const [blueprintModalOpen, setBlueprintModalOpen] = useState<boolean>(false)
+  const [agentModalOpen, setAgentModalOpen] = useState<boolean>(false)
+  const [isAgentPatching, setIsAgentPatching] = useState<boolean>(false)
   const [blueprintCrossCheck, setBlueprintCrossCheck] =
     useState<BlueprintCrossCheckSnapshot | null>(null)
   const [initialResetToken, setInitialResetToken] = useState<string>(() => {
@@ -1290,6 +1300,106 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }, [stage, session, isEl, loadExportedFloorsAndSolve])
 
+  const handleRunAgentReconstruct = useCallback(async () => {
+    const targetFile: File | null =
+      stage.kind === 'cad_ready' || stage.kind === 'traced_cad_ready'
+        ? (stage.files[0] ?? null)
+        : stage.kind === 'pdf_vector_single' ||
+            stage.kind === 'pdf_vector_multipage' ||
+            stage.kind === 'pdf_scanned_review' ||
+            stage.kind === 'pdf_error' ||
+            stage.kind === 'agent_review'
+          ? stage.file
+          : null
+    if (!targetFile) return
+
+    uploadAbortRef.current?.abort()
+    const ac = new AbortController()
+    uploadAbortRef.current = ac
+    const seq = ++uploadSeqRef.current
+
+    const initMsg = isEl
+      ? 'Προετοιμασία κάτοψης για ανακατασκευή AI…'
+      : 'Preparing architectural plan for AI reconstruction…'
+    setStage({
+      kind: 'agent_reconstructing',
+      file: targetFile,
+      stepMessage: initMsg,
+      progressPct: 5,
+    })
+    setStatus({ msg: initMsg, tone: '' })
+
+    try {
+      const selectedPages =
+        stage.kind === 'pdf_vector_multipage'
+          ? stage.picks.filter((p) => p.selected).map((p) => Math.max(0, p.pageNo - 1))
+          : undefined
+      const res = await agentReconstructStreamApi(
+        targetFile,
+        session,
+        (ev) => {
+          if (ac.signal.aborted || seq !== uploadSeqRef.current) return
+          setStage((prev) =>
+            prev.kind === 'agent_reconstructing'
+              ? { ...prev, stepMessage: ev.message, progressPct: ev.progress_pct }
+              : prev,
+          )
+        },
+        { pageIndices: selectedPages },
+        ac.signal,
+      )
+      if (ac.signal.aborted || seq !== uploadSeqRef.current) return
+      const firstFloor = res.overlays[0]?.floor ?? res.semantic_spec.floors[0]?.floor ?? 'GF'
+      setStage({
+        kind: 'agent_review',
+        file: targetFile,
+        result: res,
+        activeFloor: firstFloor,
+        viewMode: 'overlay',
+      })
+      setAgentModalOpen(true)
+      setStatus({
+        msg: isEl
+          ? `Ανακατασκευή AI έτοιμη (${res.building.rooms?.length ?? 0} χώροι · ευθυγράμμιση ${res.provenance.mean_wall_alignment_pct.toFixed(1)}%).`
+          : `AI reconstruction ready (${res.building.rooms?.length ?? 0} rooms · ${res.provenance.mean_wall_alignment_pct.toFixed(1)}% wall alignment).`,
+        tone: 'ok',
+      })
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      if (seq !== uploadSeqRef.current) return
+      const message = err instanceof Error ? err.message : String(err)
+      setStage({ kind: 'pdf_error', file: targetFile, message, retryable: true })
+      setStatus({ msg: message, tone: 'err' })
+    }
+  }, [isEl, session, stage])
+
+  const handleApplyAgentPatch = useCallback(
+    async (patches: AgentCriticPatchOp[]) => {
+      if (stage.kind !== 'agent_review') return
+      setIsAgentPatching(true)
+      try {
+        const updated = await agentPatchApi(
+          stage.file,
+          stage.result.semantic_spec,
+          patches,
+          session,
+        )
+        setStage((prev) =>
+          prev.kind === 'agent_review' ? { ...prev, result: updated } : prev,
+        )
+      } finally {
+        setIsAgentPatching(false)
+      }
+    },
+    [session, stage],
+  )
+
+  const handleDownloadCleanDxf = useCallback(() => {
+    if (stage.kind !== 'agent_review' || !stage.result.recreated_dxf_text) return
+    const blob = new Blob([stage.result.recreated_dxf_text], { type: 'application/dxf;charset=utf-8' })
+    triggerFileDownload(blob, stage.result.recreated_dxf_filename || 'reconstructed_arch.dxf')
+  }, [stage])
+
   const primaryAction = resolvePrimaryAction(stage, isSolving, hasSolvedUpload)
 
   const runCurrentTargetWithOverrides = useCallback(
@@ -1305,6 +1415,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           form,
           nextCad,
           { navigateToDrawingsOnSuccess: openDrawings },
+        )
+      } else if (stage.kind === 'agent_review') {
+        setAgentModalOpen(false)
+        await runSolveForTarget(
+          { kind: 'building', building: stage.result.building },
+          form,
+          nextCad,
+          { navigateToDrawingsOnSuccess: true, resetFloorToPrimary: true },
         )
       } else if (stage.kind === 'cad_ready' || stage.kind === 'traced_cad_ready') {
         await runSolveForTarget(
@@ -1343,6 +1461,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       case 'solve_cad':
       case 'solve_vector_pdf':
       case 'solve_building':
+      case 'solve_agent_building':
         await runCurrentTargetWithOverrides()
         return
       case 'extract_multipage_vector_pdf':
@@ -1366,6 +1485,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     if (
       stage.kind === 'inspecting_pdf' ||
       stage.kind === 'pdf_scanned_auto_detecting' ||
+      stage.kind === 'agent_reconstructing' ||
       stage.kind === 'pdf_scanned_review' ||
       stage.kind === 'pdf_vector_multipage' ||
       stage.kind === 'pdf_error'
@@ -1382,19 +1502,21 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           ? { kind: 'benchmark', template: benchmark }
           : stage.kind === 'saved_revision'
             ? { kind: 'building', building: stage.building }
-            : stage.kind === 'pdf_vector_single'
-              ? {
-                  kind: 'cad',
-                  files: [stage.file],
-                  floorRows: [{ filename: stage.file.name, floor: 'GF', submainM: 10 }],
-                  layerChoices: {},
-                }
-              : {
-                  kind: 'cad',
-                  files: stage.files,
-                  floorRows: stage.floorRows,
-                  layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
-                }
+            : stage.kind === 'agent_review'
+              ? { kind: 'building', building: stage.result.building }
+              : stage.kind === 'pdf_vector_single'
+                ? {
+                    kind: 'cad',
+                    files: [stage.file],
+                    floorRows: [{ filename: stage.file.name, floor: 'GF', submainM: 10 }],
+                    layerChoices: {},
+                  }
+                : {
+                    kind: 'cad',
+                    files: stage.files,
+                    floorRows: stage.floorRows,
+                    layerChoices: stage.kind === 'cad_ready' ? stage.layerChoices : {},
+                  }
       const blob = await downloadBundleApi(target, payload, session)
       triggerFileDownload(blob, buildExportZipName(result?.result.design.building.project_name))
       setStatus({
@@ -2206,6 +2328,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     !result ||
     stage.kind === 'inspecting_pdf' ||
     stage.kind === 'pdf_scanned_auto_detecting' ||
+    stage.kind === 'agent_reconstructing' ||
     stage.kind === 'pdf_vector_multipage' ||
     stage.kind === 'pdf_scanned_review' ||
     stage.kind === 'pdf_error'
@@ -2762,6 +2885,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             setBlueprintModalOpen(true)
           }}
           onExtractVectorFloors={() => void handleExtractVectorFloors()}
+          onRunAgentReconstruct={() => void handleRunAgentReconstruct()}
+          onOpenAgentReview={() => setAgentModalOpen(true)}
+          onDownloadCleanDxf={handleDownloadCleanDxf}
           onCopyArchitectEmail={() => void handleCopyArchitectEmail()}
           onSelectDemo={handleSelectDemo}
           onTriggerFilePicker={handleTriggerFilePicker}
@@ -3007,6 +3133,30 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               })
             }
             onExportAndSolve={handleExportBlueprint}
+          />
+        </Suspense>
+      )}
+
+      {stage.kind === 'agent_review' && agentModalOpen && (
+        <Suspense fallback={null}>
+          <AgentOverlayReviewModal
+            open={agentModalOpen}
+            uiLang={config.uiLang}
+            result={stage.result}
+            activeFloor={stage.activeFloor}
+            viewMode={stage.viewMode}
+            isPatching={isAgentPatching}
+            isSolving={isSolving}
+            onSelectFloor={(floor) =>
+              setStage((prev) => (prev.kind === 'agent_review' ? { ...prev, activeFloor: floor } : prev))
+            }
+            onSelectViewMode={(viewMode) =>
+              setStage((prev) => (prev.kind === 'agent_review' ? { ...prev, viewMode } : prev))
+            }
+            onApplyPatch={handleApplyAgentPatch}
+            onDownloadCleanDxf={handleDownloadCleanDxf}
+            onApproveAndSolve={() => void runCurrentTargetWithOverrides()}
+            onClose={() => setAgentModalOpen(false)}
           />
         </Suspense>
       )}

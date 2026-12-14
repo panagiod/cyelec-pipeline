@@ -11,6 +11,7 @@ from cyelec import __version__
 from cyelec.api.context import AppContext
 from cyelec.api.middleware import register_security_middleware
 from cyelec.api.routes import (
+    build_agent_ingest_router,
     build_auth_team_router,
     build_billing_router,
     build_knowledge_router,
@@ -55,6 +56,7 @@ from cyelec.api.staged_uploads import (
     build_staged_upload_store_from_env,
 )
 from cyelec.api.workers import env_flag, is_ifc_available, sanitize_client_error
+from cyelec.ingest.agent.vlm_provider import PlanVisionProvider
 from cyelec.saas.auth import verify_google_id_token
 from cyelec.saas.firestore_store import (
     FirestoreWorkspaceStore,
@@ -122,6 +124,7 @@ def create_app(
     *,
     store: WorkspaceStoreProtocol | None = None,
     upload_store: StagedUploadStoreProtocol | None = None,
+    agent_provider: PlanVisionProvider | None = None,
 ) -> FastAPI:
     """Create the Multi-Tenant EU B2B SaaS FastAPI application with strict tenant isolation."""
     active_store, store_backend = _resolve_store(db_path, store)
@@ -148,6 +151,7 @@ def create_app(
         store_backend=store_backend,
         disable_openapi=disable_openapi,
         upload_store=active_upload_store,
+        agent_provider=agent_provider,
     )
     # Registered BEFORE security middleware (Starlette LIFO -> security=OUTER, gzip=INNER)
     # so the pure-ASGI security layer wraps gzip output without bypassing minimum_size=1024 or
@@ -160,6 +164,7 @@ def create_app(
     api.include_router(build_preview_router(ctx))
     api.include_router(build_knowledge_router(ctx))
     api.include_router(build_pdf_tools_router(ctx))
+    api.include_router(build_agent_ingest_router(ctx))
     api.include_router(build_workspace_router(ctx))
     api.include_router(build_auth_team_router(ctx))
     api.include_router(build_billing_router(ctx))

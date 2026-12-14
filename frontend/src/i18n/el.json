@@ -210,5 +210,10 @@
   "qaViewHeatmap": "Προβολή Χάρτη Φωτισμού 2D (Lux)",
   "qaMeasureRuler": "Μέτρηση Απόστασης 3.0 m Λουτρού",
   "qaViewDeliverables": "Τι Περιέχει το Πακέτο ZIP;",
-  "advOverridesHdr": "Προχωρημένες Ρυθμίσεις BS 7671 (Ze/Ra, Θερμ., Cg)"
+  "advOverridesHdr": "Προχωρημένες Ρυθμίσεις BS 7671 (Ze/Ra, Θερμ., Cg)",
+  "agentReconstructingBtn": "Ανακατασκευή Κάτοψης AI…",
+  "approveAgentPlanBtn": "Έγκριση & Δημιουργία Ηλεκτρολογικών Σχεδίων",
+  "aiReconstructBtn": "Ανακατασκευή Κάτοψης με AI (Beta)",
+  "aiReconstructReviewBtn": "Έλεγχος Επικάλυψης 3-Τρόπων",
+  "downloadCleanDxfBtn": "Λήψη Καθαρού Αρχιτεκτονικού DXF"
 }

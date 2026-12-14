@@ -94,9 +94,9 @@ COPY src ./src
 # Copy fresh React+Vite SPA build from Node builder stage (zero Node/npm in runtime container)
 COPY --from=frontend-builder /build/src/cyelec/api/static/spa ./src/cyelec/api/static/spa
 
-# Install FastAPI + Rust cyelec_core + GCP Firestore/GCS + LGPLv3 IFC BIM + BSD WeasyPrint PDF (zero AGPLv3)
+# Install FastAPI + Rust cyelec_core + GCP Firestore/GCS + IFC BIM + WeasyPrint PDF + Apache-2.0 google-genai (zero AGPLv3)
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir /tmp/wheels/cyelec_core-*.whl ".[api,gcp,bim,render]" \
+    && pip install --no-cache-dir /tmp/wheels/cyelec_core-*.whl ".[api,gcp,bim,render,agent]" \
     && rm -rf /tmp/wheels \
     && python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
     && chown -R cyelec:cyelec /app

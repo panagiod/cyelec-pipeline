@@ -117,6 +117,21 @@ resource "google_service_account_iam_member" "runtime_token_creator" {
   member             = "serviceAccount:${google_service_account.runtime.email}"
 }
 
+# Keyless EU Vertex AI access (europe-west1) for Hybrid Neuro-Symbolic Plan-to-CAD reconstruction
+resource "google_project_service" "vertex_ai" {
+  count              = var.enable_agent_ingest ? 1 : 0
+  project            = var.project_id
+  service            = "aiplatform.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_iam_member" "vertex_ai_user" {
+  count   = var.enable_agent_ingest ? 1 : 0
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.runtime.email}"
+}
+
 # Prod-only Secret Manager access for CYELEC_ADMIN_KEY (populated by bootstrap_wif.sh)
 data "google_secret_manager_secret" "prod_admin_key" {
   count     = local.is_prod ? 1 : 0
@@ -229,6 +244,26 @@ resource "google_cloud_run_v2_service" "api" {
         name  = "CYELEC_ENFORCE_QUOTAS"
         value = local.is_prod ? "1" : "0"
       }
+      env {
+        name  = "CYELEC_AGENT_INGEST"
+        value = var.enable_agent_ingest ? var.agent_ingest_mode : "off"
+      }
+      env {
+        name  = "CYELEC_VERTEX_LOCATION"
+        value = var.region
+      }
+      env {
+        name  = "CYELEC_AGENT_MODEL"
+        value = var.agent_model
+      }
+      env {
+        name  = "CYELEC_AGENT_ESCALATION_MODEL"
+        value = var.agent_escalation_model
+      }
+      env {
+        name  = "CYELEC_AGENT_DAILY_CAP_USD"
+        value = tostring(var.agent_daily_cap_usd)
+      }
 
       dynamic "env" {
         for_each = local.optional_plain_envs
@@ -291,6 +326,8 @@ resource "google_cloud_run_v2_service" "api" {
     google_project_iam_member.firestore_user,
     google_storage_bucket_iam_member.blobs_admin,
     google_service_account_iam_member.runtime_token_creator,
+    google_project_service.vertex_ai,
+    google_project_iam_member.vertex_ai_user,
     google_secret_manager_secret_iam_member.prod_admin_key_accessor,
     google_secret_manager_secret_iam_member.optional_secret_accessor,
   ]

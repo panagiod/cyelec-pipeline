@@ -205,6 +205,9 @@ interface ResultsWorkspaceProps {
   onVectorPickChange: (pageNo: number, patch: Partial<VectorPagePick>) => void
   onOpenBlueprintReview: () => void
   onExtractVectorFloors: () => void
+  onRunAgentReconstruct?: () => void
+  onOpenAgentReview?: () => void
+  onDownloadCleanDxf?: () => void
   onCopyArchitectEmail: () => void
   onSelectDemo: (id: BenchmarkId) => void
   onTriggerFilePicker: () => void
@@ -407,6 +410,9 @@ export function ResultsWorkspace({
   onVectorPickChange,
   onOpenBlueprintReview,
   onExtractVectorFloors,
+  onRunAgentReconstruct,
+  onOpenAgentReview,
+  onDownloadCleanDxf,
   onCopyArchitectEmail,
   onSelectDemo,
   onTriggerFilePicker,
@@ -1205,6 +1211,9 @@ export function ResultsWorkspace({
               onVectorPickChange={onVectorPickChange}
               onOpenBlueprintReview={onOpenBlueprintReview}
               onExtractVectorFloors={onExtractVectorFloors}
+              onRunAgentReconstruct={onRunAgentReconstruct}
+              onOpenAgentReview={onOpenAgentReview}
+              onDownloadCleanDxf={onDownloadCleanDxf}
               onCopyArchitectEmail={onCopyArchitectEmail}
               onOpenFloorplan={() => onActiveTabChange('drawings')}
               onNavigate={onActiveTabChange}

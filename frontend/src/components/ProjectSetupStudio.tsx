@@ -35,6 +35,9 @@ interface ProjectSetupStudioProps {
   onVectorPickChange: (pageNo: number, patch: Partial<VectorPagePick>) => void
   onOpenBlueprintReview: () => void
   onExtractVectorFloors: () => void
+  onRunAgentReconstruct?: () => void
+  onOpenAgentReview?: () => void
+  onDownloadCleanDxf?: () => void
   onCopyArchitectEmail: () => void
   onOpenFloorplan: () => void
   onNavigate: (tab: WorkbenchTabId) => void
@@ -144,6 +147,9 @@ export function ProjectSetupStudio({
   onVectorPickChange,
   onOpenBlueprintReview,
   onExtractVectorFloors,
+  onRunAgentReconstruct,
+  onOpenAgentReview,
+  onDownloadCleanDxf,
   onCopyArchitectEmail,
   onOpenFloorplan,
   onNavigate,
@@ -184,23 +190,34 @@ export function ProjectSetupStudio({
   const design = data?.result.design
   const uploadSolved = hasUploadedFile && hasSolvedUpload && Boolean(design)
   const isBusyStage =
-    isSolving || stage.kind === 'inspecting_pdf' || stage.kind === 'pdf_scanned_auto_detecting'
+    isSolving ||
+    stage.kind === 'inspecting_pdf' ||
+    stage.kind === 'pdf_scanned_auto_detecting' ||
+    stage.kind === 'agent_reconstructing'
 
   // Active guided path for uploaded plans (NO competing default demo cards!)
   if (hasUploadedFile) {
     const step2Done = uploadSolved
     const step2Title =
-      stage.kind === 'pdf_vector_multipage'
+      stage.kind === 'agent_reconstructing'
         ? isEl
-          ? 'Επιλογή Ορόφων & Δημιουργία'
-          : 'Pick Floor Pages & Generate'
-        : stage.kind === 'pdf_scanned_review'
+          ? 'Ανακατασκευή Κάτοψης AI…'
+          : 'AI Plan-to-CAD Reconstruction…'
+        : stage.kind === 'agent_review'
           ? isEl
-            ? 'Έλεγχος OCR & Δημιουργία'
-            : 'Review Rooms & Generate'
-          : isEl
-            ? 'Ρυθμίσεις & Δημιουργία'
-            : 'Review Options & Generate'
+            ? 'Έλεγχος Επικάλυψης AI & Δημιουργία'
+            : 'Verify AI Overlay & Generate'
+          : stage.kind === 'pdf_vector_multipage'
+            ? isEl
+              ? 'Επιλογή Ορόφων & Δημιουργία'
+              : 'Pick Floor Pages & Generate'
+            : stage.kind === 'pdf_scanned_review'
+              ? isEl
+                ? 'Έλεγχος OCR & Δημιουργία'
+                : 'Review Rooms & Generate'
+              : isEl
+                ? 'Ρυθμίσεις & Δημιουργία'
+                : 'Review Options & Generate'
 
     return (
       <div className="setup-studio" id="projectSetupStudio" data-mode="uploaded">
@@ -315,6 +332,87 @@ export function ProjectSetupStudio({
             </div>
           )}
 
+          {stage.kind === 'agent_reconstructing' && (
+            <div id="cadPreflightAlert" className="alert-card alert-info">
+              <strong>
+                ✨ {dict.agentReconstructingBtn} ({stage.progressPct}%)
+              </strong>
+              <span>{stage.stepMessage}</span>
+              <div
+                style={{
+                  width: '100%',
+                  height: '7px',
+                  borderRadius: '999px',
+                  background: '#dbeafe',
+                  overflow: 'hidden',
+                  marginTop: '6px',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${Math.max(5, Math.min(100, stage.progressPct))}%`,
+                    height: '100%',
+                    background: '#2563eb',
+                    transition: 'width 0.25s ease',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {stage.kind === 'agent_review' && (
+            <div
+              id="cadPreflightAlert"
+              className={`alert-card ${stage.result.needs_review ? 'alert-warn' : 'alert-ok'}`}
+            >
+              <strong>
+                ✨{' '}
+                {isEl
+                  ? `Ανακατασκευή AI Ολοκληρώθηκε (${stage.result.overlays.length} όροφ. · ${stage.result.building.rooms?.length ?? 0} χώροι · ${(stage.result.building.total_floor_area_m2 ?? 0).toFixed(1)} m²)`
+                  : `AI Plan-to-CAD Ready (${stage.result.overlays.length} floor(s) · ${stage.result.building.rooms?.length ?? 0} rooms · ${(stage.result.building.total_floor_area_m2 ?? 0).toFixed(1)} m²)`}
+              </strong>
+              <span>
+                {isEl
+                  ? `Μέση ευθυγράμμιση τοίχων: ${stage.result.provenance.mean_wall_alignment_pct.toFixed(1)}% · Ελέγξτε την επικάλυψη 50% ή εγκρίνετε απευθείας για ηλεκτρολογικά σχέδια.`
+                  : `Mean wall ink alignment: ${stage.result.provenance.mean_wall_alignment_pct.toFixed(1)}% · Inspect the 3-way visual diff or approve straight into BS 7671 electrical plans.`}
+              </span>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                {onOpenAgentReview && (
+                  <button
+                    id="btnOpenAgentOverlayReview"
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onOpenAgentReview}
+                  >
+                    🔍 {dict.aiReconstructReviewBtn}
+                  </button>
+                )}
+                {onDownloadCleanDxf && stage.result.recreated_dxf_text && (
+                  <button
+                    id="btnDownloadAgentCleanDxf"
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onDownloadCleanDxf}
+                  >
+                    ⬇ {dict.downloadCleanDxfBtn}
+                  </button>
+                )}
+                {onPrimaryAction && (
+                  <button
+                    id="btnGenerateUploadedPlan"
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ width: 'auto' }}
+                    disabled={primaryDisabled || isBusyStage}
+                    onClick={onPrimaryAction}
+                  >
+                    ⚡ {dict.approveAgentPlanBtn} →
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {stage.kind === 'pdf_vector_single' && (
             <div id="cadPreflightAlert" className="alert-card alert-ok">
               <strong>
@@ -415,6 +513,18 @@ export function ProjectSetupStudio({
                 >
                   {dict.pdfOpenReviewBtn}
                 </button>
+                {config.agentIngestAvailable && onRunAgentReconstruct && (
+                  <button
+                    id="btnAiReconstructPlan"
+                    type="button"
+                    className="btn btn-accent btn-sm"
+                    style={{ width: 'auto' }}
+                    disabled={isBusyStage}
+                    onClick={onRunAgentReconstruct}
+                  >
+                    ✨ {dict.aiReconstructBtn}
+                  </button>
+                )}
                 {countTracedRooms(stage.floors) > 0 && onPrimaryAction && (
                   <button
                     id="btnGenerateUploadedPlan"
@@ -623,6 +733,7 @@ export function ProjectSetupStudio({
           {!uploadSolved &&
             stage.kind !== 'pdf_vector_multipage' &&
             stage.kind !== 'pdf_scanned_review' &&
+            stage.kind !== 'agent_review' &&
             !(stage.kind === 'pdf_error' && stage.retryable === false) && (
               <div className="upload-generate-bar">
                 <div className="upload-generate-copy">
@@ -641,20 +752,36 @@ export function ProjectSetupStudio({
                       : 'Generates E-100..E-104 electrical layouts, 2D Lux Heatmap, E-201 SLD, E-204 DIN boards, and Cyprus EUR BOQ.'}
                   </span>
                 </div>
-                {onPrimaryAction && (
-                  <button
-                    id="btnGenerateUploadedPlan"
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ width: 'auto', padding: '10px 20px', fontSize: '13.5px' }}
-                    disabled={primaryDisabled || isBusyStage}
-                    onClick={onPrimaryAction}
-                  >
-                    {isBusyStage
-                      ? dict.solvingBtn
-                      : `⚡ ${primaryButtonText || dict.generatePlansBtn} →`}
-                  </button>
-                )}
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {config.agentIngestAvailable &&
+                    onRunAgentReconstruct &&
+                    stage.kind !== 'saved_revision' &&
+                    stage.kind !== 'agent_reconstructing' && (
+                      <button
+                        id="btnAiReconstructPlan"
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={isBusyStage}
+                        onClick={onRunAgentReconstruct}
+                      >
+                        ✨ {dict.aiReconstructBtn}
+                      </button>
+                    )}
+                  {onPrimaryAction && (
+                    <button
+                      id="btnGenerateUploadedPlan"
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ width: 'auto', padding: '10px 20px', fontSize: '13.5px' }}
+                      disabled={primaryDisabled || isBusyStage}
+                      onClick={onPrimaryAction}
+                    >
+                      {isBusyStage
+                        ? dict.solvingBtn
+                        : `⚡ ${primaryButtonText || dict.generatePlansBtn} →`}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

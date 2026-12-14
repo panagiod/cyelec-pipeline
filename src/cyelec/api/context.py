@@ -16,6 +16,7 @@ from cyelec.api.staged_uploads import (
     build_staged_upload_store_from_env,
 )
 from cyelec.api.workers import validate_safe_id
+from cyelec.ingest.agent.vlm_provider import PlanVisionProvider
 from cyelec.models.electrical import DesignOverrides, ReportLanguage
 from cyelec.saas.store import WorkspaceStoreProtocol
 
@@ -38,6 +39,8 @@ class AppContext:
     auth_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
     # Bounded tenant-scoped disk cache backing ``?sheets=active`` lazy sheet fetches (P2-R1).
     sheet_cache: SheetCache = field(default_factory=SheetCache)
+    # Optional custom VLM provider override for agentic architectural plan reconstruction.
+    agent_provider: PlanVisionProvider | None = None
 
     def effective_tenant(self, request: Request, header_tenant: str) -> str:
         """Resolve authenticated tenant ID or validate fallback X-Tenant-ID header."""
