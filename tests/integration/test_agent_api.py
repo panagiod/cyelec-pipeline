@@ -264,3 +264,75 @@ def test_agent_daily_budget_exceeded_returns_429(tmp_path: Path) -> None:
         files={"file": ("plan.png", _sample_plan_png_bytes(), "image/png")},
     )
     assert r.status_code == 429
+
+
+def test_agent_hourly_rate_limit_auth_lock_and_monthly_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    png_bytes = _sample_plan_png_bytes()
+
+    # 1. Per-caller hourly limit (CYELEC_AGENT_MAX_RPH=2) blocks 3rd AI call with 429 + Retry-After,
+    #    while zero-cost /v1/ingest/agent/patch still succeeds.
+    monkeypatch.setenv("CYELEC_AGENT_MAX_RPH", "2")
+    app = create_app(db_path=tmp_path / "rph.db", agent_provider=_ApiStubProvider())
+    client = TestClient(app)
+
+    r1 = client.post(
+        "/v1/ingest/agent/reconstruct",
+        files={"file": ("p1.png", png_bytes, "image/png")},
+        headers={"X-Tenant-ID": "firm_rph"},
+    )
+    assert r1.status_code == 200
+    r2 = client.post(
+        "/v1/ingest/agent/reconstruct",
+        files={"file": ("p2.png", png_bytes, "image/png")},
+        headers={"X-Tenant-ID": "firm_rph"},
+    )
+    assert r2.status_code == 200
+    r3 = client.post(
+        "/v1/ingest/agent/reconstruct",
+        files={"file": ("p3.png", png_bytes, "image/png")},
+        headers={"X-Tenant-ID": "firm_rph"},
+    )
+    assert r3.status_code == 429
+    assert "Retry-After" in r3.headers
+
+    # Deterministic zero-cost patch route is NOT blocked by CYELEC_AGENT_MAX_RPH
+    patch_ok = client.post(
+        "/v1/ingest/agent/patch",
+        files={"file": ("p1.png", png_bytes, "image/png")},
+        data={
+            "semantic_spec_json": json.dumps(r1.json()["semantic_spec"]),
+            "patches_json": "[]",
+        },
+        headers={"X-Tenant-ID": "firm_rph"},
+    )
+    assert patch_ok.status_code == 200
+
+    # 2. Optional CYELEC_AGENT_REQUIRE_AUTH=1 blocks unauthenticated AI calls with 401
+    monkeypatch.delenv("CYELEC_AGENT_MAX_RPH", raising=False)
+    monkeypatch.setenv("CYELEC_AGENT_REQUIRE_AUTH", "1")
+    unauth = client.post(
+        "/v1/ingest/agent/reconstruct",
+        files={"file": ("p4.png", png_bytes, "image/png")},
+    )
+    assert unauth.status_code == 401
+    monkeypatch.delenv("CYELEC_AGENT_REQUIRE_AUTH", raising=False)
+
+    # 3. Exhausted monthly tenant solve quota blocks paid AI calls with 429
+    monkeypatch.setenv("CYELEC_ENFORCE_QUOTAS", "1")
+    from cyelec.saas.store import WorkspaceStore
+
+    store = WorkspaceStore(db_path=tmp_path / "quota.db")
+    store.get_or_create_tenant("firm_capped")
+    store.update_tenant_billing("firm_capped", monthly_quota_override=1)
+    store.increment_monthly_solve_count("firm_capped")
+    app_q = create_app(store=store, agent_provider=_ApiStubProvider())
+    client_q = TestClient(app_q)
+    blocked = client_q.post(
+        "/v1/ingest/agent/reconstruct",
+        files={"file": ("p5.png", png_bytes, "image/png")},
+        headers={"X-Tenant-ID": "firm_capped"},
+    )
+    assert blocked.status_code == 429
+    assert "Monthly solve quota exceeded" in blocked.json()["detail"]

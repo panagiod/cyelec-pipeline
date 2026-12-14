@@ -262,7 +262,11 @@ resource "google_cloud_run_v2_service" "api" {
       }
       env {
         name  = "CYELEC_AGENT_DAILY_CAP_USD"
-        value = tostring(var.agent_daily_cap_usd)
+        value = tostring(local.is_prod ? var.agent_daily_cap_usd : var.agent_staging_daily_cap_usd)
+      }
+      env {
+        name  = "CYELEC_AGENT_MAX_RPH"
+        value = tostring(local.is_prod ? var.agent_max_rph_prod : var.agent_max_rph_staging)
       }
 
       dynamic "env" {

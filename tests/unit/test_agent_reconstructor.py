@@ -902,3 +902,61 @@ def test_defensive_vlm_schema_normalization_and_noisy_calibration_guard() -> Non
     expected_pdf_mm_x = (2384.0 * 0.30 * (25.4 / 72.0) * 50.0) / 1000.0
     assert mm_x == pytest.approx(expected_pdf_mm_x, rel=0.01)
     assert residual >= 15.0
+
+
+def test_firestore_daily_budget_tracker_persists_across_instances() -> None:
+    """Spend recorded by Cloud Run instance A must block cold-started instance B via Firestore."""
+    backing_docs: dict[str, dict[str, object]] = {}
+
+    class _FakeSnap:
+        def __init__(self, data: dict[str, object] | None) -> None:
+            self.exists = data is not None
+            self._data = dict(data) if data is not None else {}
+
+        def to_dict(self) -> dict[str, object]:
+            return dict(self._data)
+
+    class _FakeDocRef:
+        def __init__(self, key: str) -> None:
+            self._key = key
+
+        def get(self) -> _FakeSnap:
+            return _FakeSnap(backing_docs.get(self._key))
+
+        def set(self, data: dict[str, object], merge: bool = False) -> None:
+            cur = backing_docs.setdefault(self._key, {}) if merge else {}
+            for k, v in data.items():
+                inc_val = getattr(v, "value", None)
+                if inc_val is not None:
+                    prev = cur.get(k, 0.0)
+                    cur[k] = float(prev if isinstance(prev, (int, float)) else 0.0) + float(inc_val)
+                elif isinstance(v, (int, float)) and k in ("spent_usd", "calls"):
+                    prev = cur.get(k, 0.0)
+                    cur[k] = float(prev if isinstance(prev, (int, float)) else 0.0) + float(v)
+                else:
+                    cur[k] = v
+            backing_docs[self._key] = cur
+
+    class _FakeColl:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        def document(self, doc_id: str) -> _FakeDocRef:
+            return _FakeDocRef(f"{self._name}/{doc_id}")
+
+    class _FakeFirestore:
+        def collection(self, name: str) -> _FakeColl:
+            return _FakeColl(name)
+
+    fake_db = _FakeFirestore()
+    instance_a = DailyBudgetTracker(firestore_client=fake_db)
+    instance_a.record_spend(0.35)
+    instance_a.record_spend(0.20)
+    assert instance_a.today_spend_usd() == pytest.approx(0.55, rel=1e-4)
+
+    # Cold-started instance B starts with 0.0 in RAM, reads 0.55 from Firestore, and blocks at $0.50
+    instance_b = DailyBudgetTracker(firestore_client=fake_db)
+    assert instance_b.today_spend_usd() == pytest.approx(0.55, rel=1e-4)
+    with pytest.raises(DailyBudgetExceededError):
+        instance_b.check_budget(0.50)
+    instance_b.check_budget(1.50)

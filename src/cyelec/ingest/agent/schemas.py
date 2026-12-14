@@ -36,7 +36,7 @@ class AgentIngestConfig(BaseModel):
     max_floors: int = Field(default=6, ge=1, le=12)
     max_critic_rounds: int = Field(default=2, ge=0, le=3)
     timeout_s: float = Field(default=45.0, gt=1.0, le=180.0)
-    daily_cap_usd: float = Field(default=5.0, ge=0.0, le=1000.0)
+    daily_cap_usd: float = Field(default=1.5, ge=0.0, le=1000.0)
     snap_mode: Literal["none", "neuro_symbolic"] = "neuro_symbolic"
 
 

@@ -35,6 +35,8 @@ class AppContext:
         default_factory=build_staged_upload_store_from_env
     )
     rate_buckets: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
+    # Dedicated sliding 1-hour buckets for paid AI reconstruction endpoints (CYELEC_AGENT_MAX_RPH).
+    agent_rate_buckets: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
     # Bounded 60s TTL cache mapping SHA-256(api_key) -> (tenant_id, expires_monotonic)
     auth_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
     # Bounded tenant-scoped disk cache backing ``?sheets=active`` lazy sheet fetches (P2-R1).

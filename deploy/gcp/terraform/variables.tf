@@ -193,7 +193,25 @@ variable "agent_escalation_model" {
 }
 
 variable "agent_daily_cap_usd" {
-  description = "Hard daily UTC spend cap (USD) circuit breaker for agentic plan reconstruction."
+  description = "Hard Firestore-persisted daily UTC spend cap (USD) for Production agentic plan reconstruction."
   type        = number
-  default     = 5.0
+  default     = 1.5
+}
+
+variable "agent_staging_daily_cap_usd" {
+  description = "Hard Firestore-persisted daily UTC spend cap (USD) for public Staging agentic plan reconstruction."
+  type        = number
+  default     = 0.5
+}
+
+variable "agent_max_rph_prod" {
+  description = "Maximum AI plan reconstructions per hour per authenticated tenant on Production."
+  type        = number
+  default     = 15
+}
+
+variable "agent_max_rph_staging" {
+  description = "Maximum AI plan reconstructions per hour per IP on public Staging."
+  type        = number
+  default     = 5
 }

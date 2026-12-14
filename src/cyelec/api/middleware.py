@@ -7,6 +7,7 @@ import logging
 import os
 import time
 import uuid
+from collections import deque
 
 import anyio
 from fastapi import FastAPI, Request
@@ -41,6 +42,14 @@ def _is_privileged_tenant_mutation(method: str, path: str) -> bool:
         or (method == "DELETE" and path == "/v1/tenants/me")
         or (path.startswith("/v1/team/members") and method in ("POST", "PATCH", "DELETE"))
         or (method == "POST" and path in ("/v1/billing/checkout", "/v1/billing/portal"))
+    )
+
+
+def _is_agent_ai_route(method: str, path: str) -> bool:
+    """Return True only for paid VLM reconstruction endpoints (excludes zero-cost /patch)."""
+    return method == "POST" and path in (
+        "/v1/ingest/agent/reconstruct",
+        "/v1/ingest/agent/reconstruct/stream",
     )
 
 
@@ -148,6 +157,18 @@ def _check_access_control(
             401, "Invalid or missing X-API-Key or Bearer token.", req_id, is_https=is_https
         )
 
+    if (
+        _is_agent_ai_route(request.method, path)
+        and env_flag("CYELEC_AGENT_REQUIRE_AUTH")
+        and not (global_ok or principal is not None or admin_ok)
+    ):
+        return _error_response(
+            401,
+            "AI Plan Reconstruction requires an authenticated X-API-Key or Bearer token.",
+            req_id,
+            is_https=is_https,
+        )
+
     if principal is not None and principal.auth_method == "jwt":
         if (
             principal.role == Role.VIEWER
@@ -187,6 +208,43 @@ def _check_access_control(
     return None
 
 
+def _trusted_client_bucket_key(request: Request, auth_tenant: str | None) -> str:
+    xff_parts = [
+        part.strip()
+        for part in request.headers.get("X-Forwarded-For", "").split(",")
+        if part.strip()
+    ]
+    # Cloud Run / Google Front End appends the real client IP on the right
+    trusted_ip = (
+        xff_parts[-1] if xff_parts else (request.client.host if request.client else "unknown")
+    )
+    return auth_tenant or trusted_ip
+
+
+def _check_sliding_bucket(
+    buckets: dict[str, deque[float]],
+    bucket_key: str,
+    limit: int,
+    window_s: float,
+) -> int | None:
+    """Record a hit if under ``limit`` in ``window_s``; return Retry-After seconds if exceeded."""
+    now_mono = time.monotonic()
+    if len(buckets) >= _MAX_RATE_BUCKETS and bucket_key not in buckets:
+        stale = [k for k, dq in buckets.items() if not dq or (now_mono - dq[-1]) > window_s]
+        for k in stale:
+            del buckets[k]
+        if len(buckets) >= _MAX_RATE_BUCKETS:
+            oldest_key = min(buckets, key=lambda k: buckets[k][-1])
+            del buckets[oldest_key]
+    q = buckets[bucket_key]
+    while q and (now_mono - q[0]) > window_s:
+        q.popleft()
+    if len(q) >= limit:
+        return max(1, int(window_s - (now_mono - q[0])))
+    q.append(now_mono)
+    return None
+
+
 def _check_rate_limit(
     ctx: AppContext,
     request: Request,
@@ -202,29 +260,9 @@ def _check_rate_limit(
     if rpm_limit <= 0 or not _is_rate_limited_route(request.method, path):
         return None
 
-    xff_parts = [
-        part.strip()
-        for part in request.headers.get("X-Forwarded-For", "").split(",")
-        if part.strip()
-    ]
-    # Cloud Run / Google Front End appends the real client IP on the right
-    trusted_ip = (
-        xff_parts[-1] if xff_parts else (request.client.host if request.client else "unknown")
-    )
-    bucket_key = auth_tenant or trusted_ip
-    now_mono = time.monotonic()
-    buckets = ctx.rate_buckets
-    if len(buckets) >= _MAX_RATE_BUCKETS and bucket_key not in buckets:
-        stale = [k for k, dq in buckets.items() if not dq or (now_mono - dq[-1]) > 60]
-        for k in stale:
-            del buckets[k]
-        if len(buckets) >= _MAX_RATE_BUCKETS:
-            oldest_key = min(buckets, key=lambda k: buckets[k][-1])
-            del buckets[oldest_key]
-    q = buckets[bucket_key]
-    while q and (now_mono - q[0]) > 60.0:
-        q.popleft()
-    if len(q) >= rpm_limit:
+    bucket_key = _trusted_client_bucket_key(request, auth_tenant)
+    retry_after = _check_sliding_bucket(ctx.rate_buckets, bucket_key, rpm_limit, 60.0)
+    if retry_after is not None:
         return _error_response(
             429,
             f"Rate limit exceeded ({rpm_limit} requests/min). Retry shortly.",
@@ -232,7 +270,34 @@ def _check_rate_limit(
             is_https=is_https,
             extra={"Retry-After": "60"},
         )
-    q.append(now_mono)
+    return None
+
+
+def _check_agent_hourly_rate_limit(
+    ctx: AppContext,
+    request: Request,
+    path: str,
+    auth_tenant: str | None,
+    req_id: str,
+    *,
+    is_https: bool,
+) -> JSONResponse | None:
+    """Enforce tight per-caller hourly cap (CYELEC_AGENT_MAX_RPH) on paid AI routes."""
+    rph_raw = os.environ.get("CYELEC_AGENT_MAX_RPH", "0").strip()
+    rph_limit = int(rph_raw) if rph_raw.isdigit() else 0
+    if rph_limit <= 0 or not _is_agent_ai_route(request.method, path):
+        return None
+
+    bucket_key = _trusted_client_bucket_key(request, auth_tenant)
+    retry_after = _check_sliding_bucket(ctx.agent_rate_buckets, bucket_key, rph_limit, 3600.0)
+    if retry_after is not None:
+        return _error_response(
+            429,
+            f"AI reconstruction hourly limit exceeded ({rph_limit} runs/hour). Retry later.",
+            req_id,
+            is_https=is_https,
+            extra={"Retry-After": str(retry_after)},
+        )
     return None
 
 
@@ -246,9 +311,9 @@ async def _check_solve_quota(
     is_https: bool,
 ) -> tuple[bool, str | None, dict[str, str], JSONResponse | None]:
     """Check per-tenant monthly solve quota before dispatch; returns headers & optional 429."""
-    is_solve_route = request.method == "POST" and (
-        path.startswith("/v1/solve/") or "/revisions" in path
-    )
+    is_solve_route = (
+        request.method == "POST" and (path.startswith("/v1/solve/") or "/revisions" in path)
+    ) or _is_agent_ai_route(request.method, path)
     if not is_solve_route:
         return False, None, {}, None
 
@@ -315,9 +380,13 @@ class SecurityObservabilityMiddleware:
         path = request.url.path
 
         principal, auth_tenant, supplied_key = await _resolve_principal(ctx, request)
-        early = _check_access_control(
-            request, path, principal, supplied_key, req_id, is_https=is_https
-        ) or _check_rate_limit(ctx, request, path, auth_tenant, req_id, is_https=is_https)
+        early = (
+            _check_access_control(request, path, principal, supplied_key, req_id, is_https=is_https)
+            or _check_rate_limit(ctx, request, path, auth_tenant, req_id, is_https=is_https)
+            or _check_agent_hourly_rate_limit(
+                ctx, request, path, auth_tenant, req_id, is_https=is_https
+            )
+        )
         if early is not None:
             await early(scope, receive, send)
             return

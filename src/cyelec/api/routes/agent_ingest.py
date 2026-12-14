@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated
 
+import anyio
 from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
@@ -20,6 +21,7 @@ from cyelec.api.context import AppContext
 from cyelec.api.staged_uploads import resolve_uploaded_cad_payload
 from cyelec.api.workers import run_cad_sync, sanitize_client_error
 from cyelec.ingest.agent import (
+    DEFAULT_BUDGET_TRACKER,
     AgentIngestResult,
     AgentIngestUnavailableError,
     CriticPatchOp,
@@ -64,7 +66,7 @@ def _parse_page_indices(raw: str | None) -> list[int] | None:
     return list(parsed)
 
 
-def _check_agent_ready(ctx: AppContext) -> None:
+async def _check_agent_ready(ctx: AppContext) -> None:
     if ctx.agent_provider is not None:
         return
     if not is_agent_ingest_available():
@@ -75,6 +77,11 @@ def _check_agent_ready(ctx: AppContext) -> None:
                 "(enable CYELEC_AGENT_INGEST and configure EU Vertex AI or GEMINI_API_KEY)."
             ),
         )
+    cfg = load_agent_config_from_env()
+    try:
+        await anyio.to_thread.run_sync(DEFAULT_BUDGET_TRACKER.check_budget, cfg.daily_cap_usd)
+    except DailyBudgetExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
 
 
 def _reconstruct_bytes_sync(
@@ -145,7 +152,7 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
         building_type: Annotated[BuildingType | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> AgentIngestResult:
-        _check_agent_ready(ctx)
+        await _check_agent_ready(ctx)
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         data, filename, suffix = await resolve_uploaded_cad_payload(
@@ -197,7 +204,7 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
         building_type: Annotated[BuildingType | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> StreamingResponse:
-        _check_agent_ready(ctx)
+        await _check_agent_ready(ctx)
         tid = ctx.effective_tenant(request, x_tenant_id)
         t0 = time.perf_counter()
         data, filename, suffix = await resolve_uploaded_cad_payload(

@@ -73,12 +73,26 @@ def estimate_call_cost_usd(model: str, input_tokens: int, output_tokens: int) ->
 
 
 class DailyBudgetTracker:
-    """Thread-safe UTC daily spend accumulator for hard cost protection."""
+    """Thread-safe UTC daily spend accumulator with optional atomic Firestore persistence.
 
-    def __init__(self) -> None:
+    When running on GCP Cloud Run (``CYELEC_STORE_BACKEND=firestore`` + ``CYELEC_GCP_PROJECT``),
+    every spend check and increment syncs with ``system_limits/agent_daily_spend_{YYYY-MM-DD}``
+    using atomic ``firestore.Increment`` so the daily USD cap holds across scale-to-zero cold
+    starts and concurrent container instances. Local/offline runs stay pure in-memory.
+    """
+
+    def __init__(
+        self,
+        *,
+        firestore_client: Any | None = None,
+        enable_firestore_env: bool = True,
+    ) -> None:
         self._lock = threading.Lock()
         self._day_key = self._utc_day()
         self._spent_usd = 0.0
+        self._firestore_client: Any = firestore_client
+        self._enable_firestore_env = enable_firestore_env
+        self._firestore_init_attempted = firestore_client is not None
 
     @staticmethod
     def _utc_day() -> str:
@@ -90,27 +104,122 @@ class DailyBudgetTracker:
             self._day_key = today
             self._spent_usd = 0.0
 
+    def _get_firestore_db(self) -> Any | None:
+        if self._firestore_client is not None:
+            return self._firestore_client
+        if self._firestore_init_attempted or not self._enable_firestore_env:
+            return None
+        backend = os.environ.get("CYELEC_STORE_BACKEND", "").strip().lower()
+        project = (
+            os.environ.get("CYELEC_GCP_PROJECT", "").strip()
+            or os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+        )
+        if backend != "firestore" or not project:
+            return None
+        self._firestore_init_attempted = True
+        database = os.environ.get("CYELEC_FIRESTORE_DATABASE", "(default)").strip() or "(default)"
+        try:
+            from google.cloud import firestore
+
+            self._firestore_client = firestore.Client(project=project, database=database)
+        except Exception as exc:
+            logger.warning(
+                "Unable to initialize Firestore daily budget tracker (%s); "
+                "falling back to in-memory spend tracking.",
+                exc,
+            )
+            return None
+        return self._firestore_client
+
+    def _read_remote_spend_usd(self, day_key: str) -> float | None:
+        db = self._get_firestore_db()
+        if db is None:
+            return None
+        try:
+            doc = db.collection("system_limits").document(f"agent_daily_spend_{day_key}").get()
+            if not getattr(doc, "exists", False):
+                return 0.0
+            data = doc.to_dict() or {}
+            raw = data.get("spent_usd", 0.0)
+            return max(0.0, float(raw))
+        except Exception as exc:
+            logger.warning("Firestore daily budget read failed (%s); using local counter.", exc)
+            return None
+
+    def _increment_remote_spend_usd(self, day_key: str, delta_usd: float) -> None:
+        db = self._get_firestore_db()
+        if db is None or delta_usd <= 0.0:
+            return
+        try:
+            try:
+                from google.cloud import firestore
+
+                inc_usd: Any = firestore.Increment(delta_usd)
+                inc_calls: Any = firestore.Increment(1)
+                ts_val: Any = firestore.SERVER_TIMESTAMP
+            except ImportError:
+                inc_usd = delta_usd
+                inc_calls = 1
+                ts_val = datetime.now(tz=UTC).isoformat()
+            doc_ref = db.collection("system_limits").document(f"agent_daily_spend_{day_key}")
+            doc_ref.set(
+                {
+                    "day": day_key,
+                    "spent_usd": inc_usd,
+                    "calls": inc_calls,
+                    "updated_at": ts_val,
+                },
+                merge=True,
+            )
+        except Exception as exc:
+            logger.warning("Firestore daily budget write failed (%s); local counter updated.", exc)
+
     def today_spend_usd(self) -> float:
         with self._lock:
             self._roll_if_needed()
-            return round(self._spent_usd, 6)
+            day_key = self._day_key
+            local_val = self._spent_usd
+        remote = self._read_remote_spend_usd(day_key)
+        if remote is not None and remote > local_val:
+            with self._lock:
+                if self._day_key == day_key:
+                    self._spent_usd = max(self._spent_usd, remote)
+                    local_val = self._spent_usd
+        return round(local_val, 6)
 
     def check_budget(self, cap_usd: float) -> None:
         if cap_usd <= 0.0:
             return
         with self._lock:
             self._roll_if_needed()
-            if self._spent_usd >= cap_usd:
+            day_key = self._day_key
+            local_val = self._spent_usd
+            if local_val >= cap_usd:
                 raise DailyBudgetExceededError(
                     f"Agentic plan ingest daily budget cap reached "
-                    f"(${self._spent_usd:.4f} / ${cap_usd:.2f} UTC {self._day_key})."
+                    f"(${local_val:.4f} / ${cap_usd:.2f} UTC {day_key})."
+                )
+        remote = self._read_remote_spend_usd(day_key)
+        if remote is not None:
+            with self._lock:
+                if self._day_key == day_key:
+                    self._spent_usd = max(self._spent_usd, remote)
+                    local_val = self._spent_usd
+            if local_val >= cap_usd:
+                raise DailyBudgetExceededError(
+                    f"Agentic plan ingest daily budget cap reached "
+                    f"(${local_val:.4f} / ${cap_usd:.2f} UTC {day_key})."
                 )
 
     def record_spend(self, usd: float) -> float:
+        delta = max(0.0, float(usd))
         with self._lock:
             self._roll_if_needed()
-            self._spent_usd += max(0.0, float(usd))
-            return round(self._spent_usd, 6)
+            day_key = self._day_key
+            self._spent_usd += delta
+            new_total = round(self._spent_usd, 6)
+        self._increment_remote_spend_usd(day_key, delta)
+        return new_total
 
     def reset(self) -> None:
         with self._lock:
@@ -180,7 +289,7 @@ def load_agent_config_from_env() -> AgentIngestConfig:
         max_floors=max(1, min(12, _env_int("CYELEC_AGENT_MAX_FLOORS", 6))),
         max_critic_rounds=max(0, min(3, _env_int("CYELEC_AGENT_MAX_CRITIC_ROUNDS", 2))),
         timeout_s=max(5.0, min(180.0, _env_float("CYELEC_AGENT_TIMEOUT_S", 45.0))),
-        daily_cap_usd=max(0.0, _env_float("CYELEC_AGENT_DAILY_CAP_USD", 5.0)),
+        daily_cap_usd=max(0.0, _env_float("CYELEC_AGENT_DAILY_CAP_USD", 1.5)),
     )
 
 
