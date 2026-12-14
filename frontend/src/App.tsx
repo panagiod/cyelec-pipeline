@@ -1823,9 +1823,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     cad.moveDevice(selection.deviceId, [xMm, yMm])
     setActiveTool('select')
     setStatus({
-      msg: isEl
-        ? `Μετακινήθηκε το ${selection.deviceId} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για επαναδρομολόγηση.`
-        : `Moved ${selection.deviceId} to (${xMm}, ${yMm} mm) — click Apply & Re-Solve to re-route conduits.`,
+      msg: autoSyncEnabled
+        ? isEl
+          ? `Μετακινήθηκε το ${selection.deviceId} στη θέση (${xMm}, ${yMm} mm).`
+          : `Moved ${selection.deviceId} to (${xMm}, ${yMm} mm).`
+        : isEl
+          ? `Μετακινήθηκε το ${selection.deviceId} στη θέση (${xMm}, ${yMm} mm) — πατήστε «${dict.applyOverrides}» για επαναδρομολόγηση.`
+          : `Moved ${selection.deviceId} to (${xMm}, ${yMm} mm) — click Apply & Re-Solve to re-route conduits.`,
       tone: 'ok',
     })
   }

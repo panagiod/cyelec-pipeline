@@ -636,7 +636,7 @@ function SvgSheetViewerImpl({
     spatialIndexRef.current?.setDevices(allDevicePoints)
   }, [allDevicePoints])
 
-  // 0 ms optimistic local SVG transform on pending device rotate/move (never mutates data-wall-angle or data-rot-manual)
+  // 0 ms optimistic local SVG transform on active drag / pending device rotate/move (never mutates data-wall-angle or data-rot-manual)
   useLayoutEffect(() => {
     const restored = optimisticElsRef.current
     const origMap = origDevTransformsRef.current
@@ -659,18 +659,24 @@ function SvgSheetViewerImpl({
       ...Object.keys(movedDevicesMm),
       ...Object.keys(deviceRotationOverridesDeg),
     ])
+    if (dragMoveDev) {
+      pendingIds.add(dragMoveDev.deviceId)
+    }
     if (pendingIds.size === 0) return
 
     for (const devId of pendingIds) {
       if (deletedSet.has(devId)) continue
       const dev = placedById.get(devId)
       if (!dev) continue
+      const liveDrag = dragMoveDev && dragMoveDev.deviceId === devId ? dragMoveDev.currentMm : null
       const moved = movedDevicesMm[devId]
+      const targetX = liveDrag ? liveDrag.xMm : moved ? moved[0] : null
+      const targetY = liveDrag ? liveDrag.yMm : moved ? moved[1] : null
       const rotOvr = deviceRotationOverridesDeg[devId]
       const origX = dev.location_mm.x_mm
       const origY = dev.location_mm.y_mm
-      const dxSvg = moved ? (moved[0] - origX) * scale : 0
-      const dySvg = moved ? -(moved[1] - origY) * scale : 0
+      const dxSvg = targetX !== null ? (targetX - origX) * scale : 0
+      const dySvg = targetY !== null ? -(targetY - origY) * scale : 0
       const origAng = dev.wall_angle_deg ?? 0
       const deltaDeg = rotOvr !== undefined ? ((rotOvr - origAng + 540) % 360) - 180 : 0
       if (Math.abs(dxSvg) < 0.05 && Math.abs(dySvg) < 0.05 && Math.abs(deltaDeg) < 0.1) continue
@@ -699,6 +705,7 @@ function SvgSheetViewerImpl({
   }, [
     deletedSet,
     deviceRotationOverridesDeg,
+    dragMoveDev,
     isFloorplan,
     movedDevicesMm,
     placedById,
@@ -1282,6 +1289,7 @@ function SvgSheetViewerImpl({
       if (devId) {
         const origin = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
         if (origin) {
+          e.preventDefault()
           didDragRef.current = false
           dragMoveRef.current = {
             deviceId: devId,
@@ -1473,7 +1481,16 @@ function SvgSheetViewerImpl({
     selection,
   ])
 
-  const movedEntries = useMemo(() => Object.entries(movedDevicesMm), [movedDevicesMm])
+  const movedEntries = useMemo(
+    () =>
+      Object.entries(movedDevicesMm).filter(([devId, [nx, ny]]) => {
+        if (deletedSet.has(devId)) return false
+        const orig = placedById.get(devId)
+        if (!orig) return false
+        return Math.hypot(orig.location_mm.x_mm - nx, orig.location_mm.y_mm - ny) >= 2
+      }),
+    [deletedSet, movedDevicesMm, placedById],
+  )
   const reassignedEntries = useMemo(
     () => Object.entries(deviceCircuitOverrides),
     [deviceCircuitOverrides],
@@ -1709,10 +1726,28 @@ function SvgSheetViewerImpl({
     )
   }, [copySourceDeviceId, pendingCustomDevices, placedDevices])
 
+  const movingDeviceMeta = useMemo(() => {
+    if (activeTool !== 'move' || selection.kind !== 'device') return null
+    const devId = selection.deviceId
+    const placed = placedById.get(devId)
+    const custom = customById.get(devId)
+    const deviceType = placed?.device_type ?? custom?.device_type ?? null
+    const ovr = deviceRotationOverridesDeg[devId]
+    const angleDeg =
+      (((ovr ?? custom?.wall_angle_deg ?? placed?.wall_angle_deg ?? 0) % 360) + 360) % 360
+    const isManual =
+      ovr !== undefined ||
+      custom?.wall_angle_deg !== undefined ||
+      Boolean(placed?.rotation_is_manual)
+    return { devId, deviceType, angleDeg, isManual }
+  }, [activeTool, customById, deviceRotationOverridesDeg, placedById, selection])
+
   const activeGhostCode =
     activeTool === 'copy'
       ? (copySourceType ? SYMBOL_SHORT_CODE[copySourceType] : null) ?? 'CO'
-      : SYMBOL_SHORT_CODE[placeDeviceType] ?? '+'
+      : activeTool === 'move'
+        ? (movingDeviceMeta?.deviceType ? SYMBOL_SHORT_CODE[movingDeviceMeta.deviceType] : null) ?? '⇄'
+        : SYMBOL_SHORT_CODE[placeDeviceType] ?? '+'
 
   const movePreviewVec = useMemo(() => {
     if (dragMoveDev) {
@@ -1959,20 +1994,22 @@ function SvgSheetViewerImpl({
         }}
       >
         {modeBanner && (
-          <div className="cad-mode-banner" id="cadModeBanner">
-            <span>{modeBanner}</span>
-            {onCancelMode && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onCancelMode()
-                }}
-              >
-                Esc
-              </button>
-            )}
+          <div className="cad-mode-banner-anchor">
+            <div className="cad-mode-banner" id="cadModeBanner">
+              <span>{modeBanner}</span>
+              {onCancelMode && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onCancelMode()
+                  }}
+                >
+                  Esc
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -2069,6 +2106,8 @@ function SvgSheetViewerImpl({
             return (
               <svg
                 className={`cad-ruler-overlay ${gridPattern ? 'cad-grid-overlay' : ''}`}
+                width="100%"
+                height="100%"
                 viewBox="0 0 100 100"
                 preserveAspectRatio="none"
                 aria-hidden="true"
@@ -2162,20 +2201,28 @@ function SvgSheetViewerImpl({
                     const dst = toPct(nx, ny)
                     const orig = placedById.get(devId)
                     const src = orig ? toPct(orig.location_mm.x_mm, orig.location_mm.y_mm) : null
+                    if (!src) return null
                     return (
                       <g key={`mv_${devId}`}>
-                        {src && (
-                          <line
-                            x1={src.leftPct}
-                            y1={src.topPct}
-                            x2={dst.leftPct}
-                            y2={dst.topPct}
-                            stroke="#2563eb"
-                            strokeWidth="0.32"
-                            strokeDasharray="1.0,0.7"
-                          />
-                        )}
-                        <circle cx={dst.leftPct} cy={dst.topPct} r="0.8" fill="#2563eb" />
+                        <line
+                          x1={src.leftPct}
+                          y1={src.topPct}
+                          x2={dst.leftPct}
+                          y2={dst.topPct}
+                          stroke="#2563eb"
+                          strokeOpacity="0.65"
+                          strokeWidth="0.24"
+                          strokeDasharray="0.9,0.6"
+                        />
+                        <circle
+                          cx={src.leftPct}
+                          cy={src.topPct}
+                          r="0.38"
+                          fill="none"
+                          stroke="#2563eb"
+                          strokeOpacity="0.7"
+                          strokeWidth="0.2"
+                        />
                       </g>
                     )
                   })}
@@ -2193,11 +2240,13 @@ function SvgSheetViewerImpl({
                           x2={p2.leftPct}
                           y2={p2.topPct}
                           stroke="#0c5ca8"
-                          strokeWidth="0.32"
+                          strokeWidth="0.26"
                           strokeDasharray="0.8,0.5"
                         />
-                        <circle cx={p1.leftPct} cy={p1.topPct} r="0.55" fill="none" stroke="#0c5ca8" strokeWidth="0.25" />
-                        <circle cx={p2.leftPct} cy={p2.topPct} r="0.7" fill="#0c5ca8" fillOpacity="0.8" />
+                        <circle cx={p1.leftPct} cy={p1.topPct} r="0.42" fill="none" stroke="#0c5ca8" strokeWidth="0.22" />
+                        {!dragMoveDev && (
+                          <circle cx={p2.leftPct} cy={p2.topPct} r="0.45" fill="none" stroke="#0c5ca8" strokeWidth="0.22" />
+                        )}
                       </g>
                     )
                   })()}
@@ -2425,6 +2474,9 @@ function SvgSheetViewerImpl({
             if (selection.kind === 'device' && activeTool !== 'erase') {
               targetIds.add(selection.deviceId)
             }
+            if (dragMoveDev) {
+              targetIds.add(dragMoveDev.deviceId)
+            }
             for (const devId of Object.keys(deviceRotationOverridesDeg)) {
               const pDev = placedById.get(devId)
               if (pDev && Math.abs(((pDev.wall_angle_deg ?? 0) - deviceRotationOverridesDeg[devId] + 540) % 360 - 180) > 0.5) {
@@ -2435,7 +2487,10 @@ function SvgSheetViewerImpl({
             const rings: Array<{ id: string; leftPct: number; topPct: number; ang: number; isManual: boolean; isSel: boolean }> = []
             for (const devId of targetIds) {
               if (deletedSet.has(devId)) continue
-              const pt = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
+              const pt =
+                dragMoveDev && dragMoveDev.deviceId === devId
+                  ? dragMoveDev.currentMm
+                  : getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
               if (!pt) continue
               const placed = placedById.get(devId)
               const custom = customById.get(devId)
@@ -2594,12 +2649,19 @@ function SvgSheetViewerImpl({
           {/* Live cursor ghost & drafting HUD */}
           {svgGeom.archMeta && isDraftingMode && hoverSnap && (() => {
             const p = toPct(hoverSnap.xMm, hoverSnap.yMm)
+            const isClickMoveHover =
+              activeTool === 'move' && Boolean(movePreviewVec) && !dragMoveDev
             const showCursorGhost =
               activeTool === 'place' ||
               (activeTool === 'copy' && copySourceDeviceId) ||
-              (activeTool === 'array' && !arrayStart)
-            const liveGhostAngle = placeAngleDeg ?? hoverAutoAngleDeg
-            const liveGhostManual = placeAngleDeg !== null
+              (activeTool === 'array' && !arrayStart) ||
+              isClickMoveHover
+            const liveGhostAngle = isClickMoveHover
+              ? (movingDeviceMeta?.angleDeg ?? 0)
+              : (placeAngleDeg ?? hoverAutoAngleDeg)
+            const liveGhostManual = isClickMoveHover
+              ? Boolean(movingDeviceMeta?.isManual)
+              : placeAngleDeg !== null
             const hudDetail =
               movePreviewVec
                 ? (() => {

@@ -847,6 +847,57 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         )
         page.screenshot(path=str(shot_dir / "09_v2_layers_symbol_place.png"), full_page=False)
 
+        # 4b. Move device while zoomed: 1:1 overlay alignment, no jump, no leftover blue dot
+        page.click("button[data-zoom='in']")
+        stage_before_move = page.evaluate(
+            "() => document.querySelector('#floorplanSvg .svg-canvas-stage')"
+            "?.getBoundingClientRect().toJSON()"
+        )
+        page.click("button:has-text('Move on Floorplan')")
+        page.wait_for_selector("#cadModeBanner", timeout=10000)
+        stage_during_move = page.evaluate(
+            "() => document.querySelector('#floorplanSvg .svg-canvas-stage')"
+            "?.getBoundingClientRect().toJSON()"
+        )
+        assert abs(stage_during_move["y"] - stage_before_move["y"]) < 2.0, (
+            f"Move mode shifted floorplan vertically: {stage_before_move} vs {stage_during_move}"
+        )
+        fp_box_mv = page.locator("#floorplanSvg").bounding_box()
+        assert fp_box_mv is not None
+        mv_tx = fp_box_mv["x"] + fp_box_mv["width"] * 0.48
+        mv_ty = fp_box_mv["y"] + fp_box_mv["height"] * 0.48
+        page.mouse.move(mv_tx, mv_ty)
+        page.wait_for_selector("#floorplanSvg svg.cad-ruler-overlay", timeout=10000)
+        ov_align = page.evaluate(
+            """() => {
+                const stEl = document.querySelector('#floorplanSvg .svg-canvas-stage');
+                const ovEl = document.querySelector('#floorplanSvg svg.cad-ruler-overlay');
+                const st = stEl?.getBoundingClientRect();
+                const ov = ovEl?.getBoundingClientRect();
+                return {
+                    stW: st?.width ?? 0, stH: st?.height ?? 0,
+                    ovW: ov?.width ?? 0, ovH: ov?.height ?? 0,
+                };
+            }"""
+        )
+        assert abs(ov_align["ovW"] - ov_align["stW"]) < 2.0
+        assert abs(ov_align["ovH"] - ov_align["stH"]) < 2.0, (
+            f"CAD overlay SVG height mismatched floorplan stage height: {ov_align}"
+        )
+        prev_st_mv = page.locator("#statusLine").text_content() or ""
+        page.mouse.click(mv_tx, mv_ty)
+        page.wait_for_function(
+            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
+            "return t !== prev && t.includes('Solved cleanly'); }",
+            arg=prev_st_mv,
+            timeout=45000,
+        )
+        leftover_circles = page.locator("#floorplanSvg svg.cad-ruler-overlay circle").count()
+        assert leftover_circles == 0, (
+            f"Expected 0 leftover move circles after auto-sync, got {leftover_circles}"
+        )
+        page.click("button[data-zoom='fit']")
+
         # 5. Interactive Ruler tool + Split Floorplan & SLD view
         page.click("#cadToolMeasure")
         svg_box = page.locator("#floorplanSvg svg").bounding_box()

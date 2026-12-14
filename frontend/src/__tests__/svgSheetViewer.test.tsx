@@ -199,5 +199,96 @@ describe('SvgSheetViewer Plan Focus, Scroll-to-Zoom & Drag-Pan', () => {
       }
     }
   })
+
+  it('translates the dragged SVG device live under the cursor, sizes the overlay 100%x100%, and leaves no blue circle after move is applied', () => {
+    const svgWithDev =
+      '<svg xmlns="http://www.w3.org/2000/svg" class="cy-plan" ' +
+      'viewBox="0 0 1260 891" width="1260" height="891" ' +
+      'data-minx="0.00" data-maxy="8000.00" data-scale="0.060000" ' +
+      'data-pad-left="200.00" data-pad-top="150.00" ' +
+      'data-plan-x0="166.00" data-plan-y0="116.00" ' +
+      'data-plan-w="668.00" data-plan-h="548.00">' +
+      '<rect class="room-poly" data-room-id="R1" x="200" y="150" width="600" height="480" fill="#fff" />' +
+      '<circle data-device-id="DEV-L1" cx="500" cy="390" r="6" fill="#fff" stroke="#92400e" />' +
+      '</svg>'
+    const initialDev = {
+      device_id: 'DEV-L1',
+      device_type: 'luminaire',
+      label: 'L1',
+      ip_rating: 'IP20',
+      room_id: 'R1',
+      floor: 'GF',
+      location_mm: { x_mm: 5000, y_mm: 4000 },
+      mounting_height_mm: 2900,
+      wall_angle_deg: 0,
+    }
+    const onMoveDeviceTo = vi.fn()
+    const origRaf = window.requestAnimationFrame
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    }) as typeof window.requestAnimationFrame
+
+    try {
+      const { rerender } = render(
+        <SvgSheetViewer
+          id="moveFixPlan"
+          title="E-100"
+          svgMarkup={svgWithDev}
+          isFloorplan
+          activeTool="move"
+          selection={{ kind: 'device', deviceId: 'DEV-L1' }}
+          placedDevices={[initialDev]}
+          onMoveDeviceTo={onMoveDeviceTo}
+          onOpenFullscreen={vi.fn()}
+        />,
+      )
+
+      const vp = document.getElementById('moveFixPlan') as HTMLElement
+      const svgEl = vp.querySelector('.svg-markup-host > svg') as SVGSVGElement
+      vi.spyOn(svgEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 668, 548))
+      const devEl = svgEl.querySelector('[data-device-id="DEV-L1"]') as Element
+
+      // Press and drag DEV-L1 right by +60px (+1000mm) and up by -60px (+1000mm)
+      fireEvent.mouseDown(devEl, { button: 0, clientX: 334, clientY: 274 })
+      fireEvent.mouseMove(vp, { clientX: 394, clientY: 214 })
+
+      // 1. Actual SVG symbol translates live during drag
+      expect(devEl.getAttribute('transform')).toContain('translate(60.0 -60.0)')
+
+      // 2. Vector overlay SVG explicitly declares 100%x100% and never draws solid filled blue blobs
+      const ovSvg = vp.querySelector('svg.cad-ruler-overlay') as SVGSVGElement | null
+      expect(ovSvg).not.toBeNull()
+      expect(ovSvg?.getAttribute('width')).toBe('100%')
+      expect(ovSvg?.getAttribute('height')).toBe('100%')
+      const filledCircles = Array.from(ovSvg?.querySelectorAll('circle') ?? []).filter(
+        (c) => c.getAttribute('fill') && c.getAttribute('fill') !== 'none',
+      )
+      expect(filledCircles).toHaveLength(0)
+
+      fireEvent.mouseUp(vp, { button: 0, clientX: 394, clientY: 214 })
+      expect(onMoveDeviceTo).toHaveBeenCalledWith('DEV-L1', 6000, 5000)
+
+      // 3. Once Auto-Sync updates placedDevices to the new coordinate, NO leftover move overlay remains
+      rerender(
+        <SvgSheetViewer
+          id="moveFixPlan"
+          title="E-100"
+          svgMarkup={svgWithDev}
+          isFloorplan
+          activeTool="select"
+          selection={{ kind: 'device', deviceId: 'DEV-L1' }}
+          movedDevicesMm={{ 'DEV-L1': [6000, 5000] }}
+          placedDevices={[{ ...initialDev, location_mm: { x_mm: 6000, y_mm: 5000 } }]}
+          onMoveDeviceTo={onMoveDeviceTo}
+          onOpenFullscreen={vi.fn()}
+        />,
+      )
+      expect(vp.querySelector('svg.cad-ruler-overlay')).toBeNull()
+    } finally {
+      window.requestAnimationFrame = origRaf
+    }
+  })
 })
+
 
