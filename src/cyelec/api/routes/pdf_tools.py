@@ -110,55 +110,58 @@ def _combine_files_to_pdf_bytes_sync(blobs: list[tuple[str, bytes]]) -> bytes:
     import pypdfium2 as pdfium
     from PIL import Image, ImageOps
 
-    dest = pdfium.PdfDocument.new()
-    page_count = 0
-    max_pages = 20
-    try:
-        for sfx, raw in blobs:
-            if page_count >= max_pages:
-                break
-            if sfx == ".pdf":
-                src = pdfium.PdfDocument(raw)
-                try:
-                    n = len(src)
-                    if n == 0:
-                        continue
-                    take = min(n, max_pages - page_count)
-                    dest.import_pages(src, pages=list(range(take)))
-                    page_count += take
-                finally:
-                    src.close()
-            else:
-                max_raster_pixels = 25_000_000
-                Image.MAX_IMAGE_PIXELS = max_raster_pixels
-                with Image.open(io.BytesIO(raw)) as im:
-                    if im.width * im.height > max_raster_pixels:
-                        raise ValueError(
-                            f"Uploaded image resolution ({im.width}x{im.height} px) exceeds "
-                            f"the {max_raster_pixels:,} pixel safety limit."
-                        )
-                    rgb = ImageOps.exif_transpose(im).convert("RGB")
+    from cyelec.ingest.pdf_pdfium_extract import PDFIUM_LOCK
+
+    with PDFIUM_LOCK:
+        dest = pdfium.PdfDocument.new()
+        page_count = 0
+        max_pages = 20
+        try:
+            for sfx, raw in blobs:
+                if page_count >= max_pages:
+                    break
+                if sfx == ".pdf":
+                    src = pdfium.PdfDocument(raw)
                     try:
-                        # Cap extreme photo dimensions cleanly for fast OCR & low RAM
-                        if max(rgb.size) > 3600:
-                            rgb.thumbnail((3600, 3600))
-                        pdf_buf = io.BytesIO()
-                        rgb.save(pdf_buf, format="PDF", resolution=150.0)
+                        n = len(src)
+                        if n == 0:
+                            continue
+                        take = min(n, max_pages - page_count)
+                        dest.import_pages(src, pages=list(range(take)))
+                        page_count += take
                     finally:
-                        rgb.close()
-                src = pdfium.PdfDocument(pdf_buf.getvalue())
-                try:
-                    dest.import_pages(src)
-                    page_count += len(src)
-                finally:
-                    src.close()
-        if page_count == 0:
-            raise ValueError("Uploaded files contained zero readable pages.")
-        out = io.BytesIO()
-        dest.save(out)
-        return out.getvalue()
-    finally:
-        dest.close()
+                        src.close()
+                else:
+                    max_raster_pixels = 25_000_000
+                    Image.MAX_IMAGE_PIXELS = max_raster_pixels
+                    with Image.open(io.BytesIO(raw)) as im:
+                        if im.width * im.height > max_raster_pixels:
+                            raise ValueError(
+                                f"Uploaded image resolution ({im.width}x{im.height} px) exceeds "
+                                f"the {max_raster_pixels:,} pixel safety limit."
+                            )
+                        rgb = ImageOps.exif_transpose(im).convert("RGB")
+                        try:
+                            # Cap extreme photo dimensions cleanly for fast OCR & low RAM
+                            if max(rgb.size) > 3600:
+                                rgb.thumbnail((3600, 3600))
+                            pdf_buf = io.BytesIO()
+                            rgb.save(pdf_buf, format="PDF", resolution=150.0)
+                        finally:
+                            rgb.close()
+                    src = pdfium.PdfDocument(pdf_buf.getvalue())
+                    try:
+                        dest.import_pages(src)
+                        page_count += len(src)
+                    finally:
+                        src.close()
+            if page_count == 0:
+                raise ValueError("Uploaded files contained zero readable pages.")
+            out = io.BytesIO()
+            dest.save(out)
+            return out.getvalue()
+        finally:
+            dest.close()
 
 
 def build_pdf_tools_router(ctx: AppContext) -> APIRouter:

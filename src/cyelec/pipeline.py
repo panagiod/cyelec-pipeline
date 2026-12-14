@@ -2652,17 +2652,20 @@ def _export_eac_pack_pdf(
                 )
                 rendered_cover, _ = export_html_to_pdf(cover_html, cover_pdf)
                 if rendered_cover is not None and rendered_cover.is_file():
-                    merged = pdfium.PdfDocument(str(rendered_cover))
-                    try:
-                        for sheet_pdf in (e100_pdf, e201_pdf):
-                            src_doc = pdfium.PdfDocument(str(sheet_pdf))
-                            try:
-                                merged.import_pages(src_doc)
-                            finally:
-                                src_doc.close()
-                        merged.save(str(out_pdf))
-                    finally:
-                        merged.close()
+                    from cyelec.ingest.pdf_pdfium_extract import PDFIUM_LOCK
+
+                    with PDFIUM_LOCK:
+                        merged = pdfium.PdfDocument(str(rendered_cover))
+                        try:
+                            for sheet_pdf in (e100_pdf, e201_pdf):
+                                src_doc = pdfium.PdfDocument(str(sheet_pdf))
+                                try:
+                                    merged.import_pages(src_doc)
+                                finally:
+                                    src_doc.close()
+                            merged.save(str(out_pdf))
+                        finally:
+                            merged.close()
                     return out_pdf
             finally:
                 cover_html.unlink(missing_ok=True)

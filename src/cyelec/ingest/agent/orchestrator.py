@@ -107,11 +107,14 @@ def _prepare_source_path(
 
 
 def _select_pdf_pages(pdf_path: Path, page_indices: list[int] | None, max_pages: int) -> list[int]:
-    doc = pdfium.PdfDocument(pdf_path)
-    try:
-        total = len(doc)
-    finally:
-        doc.close()
+    from cyelec.ingest.pdf_pdfium_extract import PDFIUM_LOCK
+
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(pdf_path)
+        try:
+            total = len(doc)
+        finally:
+            doc.close()
     if total == 0:
         raise ValueError(f"PDF '{pdf_path.name}' contains zero pages.")
     if page_indices:

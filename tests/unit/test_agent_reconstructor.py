@@ -628,3 +628,23 @@ def test_multifloor_pdf_and_dxf_orchestrator_paths(tmp_path: Path) -> None:
     )
     assert len(res_dxf.building.rooms) == 3
 
+
+def test_concurrent_pdfium_merges_are_thread_safe(tmp_path: Path) -> None:
+    """4 concurrent worker threads merging PDFs via PDFIUM_LOCK never hit import_pages races."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from cyelec.api.routes.pdf_tools import _combine_files_to_pdf_bytes_sync
+
+    png_path = _make_synthetic_floorplan_png(tmp_path / "p.png", size=(400, 300))
+    pdf_a = _make_synthetic_pdf_from_png(png_path, tmp_path / "a.pdf").read_bytes()
+    pdf_b = _make_synthetic_pdf_from_png(png_path, tmp_path / "b.pdf").read_bytes()
+
+    def _merge(_idx: int) -> int:
+        merged = _combine_files_to_pdf_bytes_sync([(".pdf", pdf_a), (".pdf", pdf_b)])
+        return len(merged)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        sizes = list(pool.map(_merge, range(12)))
+    assert all(sz > 200 for sz in sizes)
+
+

@@ -15,11 +15,16 @@ import base64
 import ctypes
 import io
 import math
+import threading
 from dataclasses import dataclass
 from typing import Any
 
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
+
+# libpdfium (C++ PDFium) uses process-global state and is NOT thread-safe across concurrent
+# worker threads (e.g. concurrent FPDF_ImportPages / render calls in FastAPI/Cloud Run).
+PDFIUM_LOCK = threading.RLock()
 
 _Matrix2D = tuple[float, float, float, float, float, float]
 _IDENTITY_MATRIX: _Matrix2D = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)

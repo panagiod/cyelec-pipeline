@@ -22,6 +22,7 @@ from PIL import Image, ImageDraw, ImageOps
 from scipy import ndimage
 
 from cyelec.ingest.pdf_pdfium_extract import (
+    PDFIUM_LOCK,
     extract_pdfium_page_segments_and_images,
     extract_pdfium_words,
 )
@@ -122,17 +123,20 @@ def _clamp_crop_norm(
 
 def render_pdf_overview(pdf_path: Path, page_index: int = 0, max_dim: int = 1400) -> Image.Image:
     """Render one full PDF page to RGB PIL image for Stage 1 sheet triage."""
-    doc = pdfium.PdfDocument(pdf_path)
-    try:
-        if page_index < 0 or page_index >= len(doc):
-            raise ValueError(f"PDF page_index {page_index} out of range (pages={len(doc)}).")
-        pg = doc[page_index]
-        pw, ph = pg.get_size()
-        scale = min(max_dim / max(float(pw), float(ph), 1.0), 2.5)
-        rendered: Image.Image = pg.render(scale=scale).to_pil().convert("RGB")
-        return rendered
-    finally:
-        doc.close()
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(pdf_path)
+        try:
+            if page_index < 0 or page_index >= len(doc):
+                raise ValueError(
+                    f"PDF page_index {page_index} out of range (pages={len(doc)})."
+                )
+            pg = doc[page_index]
+            pw, ph = pg.get_size()
+            scale = min(max_dim / max(float(pw), float(ph), 1.0), 2.5)
+            rendered: Image.Image = pg.render(scale=scale).to_pil().convert("RGB")
+            return rendered
+        finally:
+            doc.close()
 
 
 def render_pdf_crop_context(
@@ -143,18 +147,21 @@ def render_pdf_crop_context(
 ) -> CroppedPlanContext:
     """Render a cropped PDF floorplan viewport and extract fused vector + raster wall snap axes."""
     cn = _clamp_crop_norm(crop_norm)
-    doc = pdfium.PdfDocument(pdf_path)
-    try:
-        if page_index < 0 or page_index >= len(doc):
-            raise ValueError(f"PDF page_index {page_index} out of range (pages={len(doc)}).")
-        pg = doc[page_index]
-        page_w_pt, page_h_pt = float(pg.get_size()[0]), float(pg.get_size()[1])
-        scale = min(2600.0 / max(page_w_pt, page_h_pt, 1.0), 3.0)
-        full_img = pg.render(scale=scale).to_pil().convert("RGB")
-        vec_v, vec_h = _extract_pdf_page_vector_axes(pg, page_w_pt, page_h_pt, cn)
-        raw_words = _extract_pdf_crop_texts(pg, page_w_pt, page_h_pt, cn)
-    finally:
-        doc.close()
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(pdf_path)
+        try:
+            if page_index < 0 or page_index >= len(doc):
+                raise ValueError(
+                    f"PDF page_index {page_index} out of range (pages={len(doc)})."
+                )
+            pg = doc[page_index]
+            page_w_pt, page_h_pt = float(pg.get_size()[0]), float(pg.get_size()[1])
+            scale = min(2600.0 / max(page_w_pt, page_h_pt, 1.0), 3.0)
+            full_img = pg.render(scale=scale).to_pil().convert("RGB")
+            vec_v, vec_h = _extract_pdf_page_vector_axes(pg, page_w_pt, page_h_pt, cn)
+            raw_words = _extract_pdf_crop_texts(pg, page_w_pt, page_h_pt, cn)
+        finally:
+            doc.close()
 
     fw, fh = full_img.size
     crop = full_img.crop(
