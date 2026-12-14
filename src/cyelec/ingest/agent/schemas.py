@@ -20,10 +20,10 @@ class AgentIngestConfig(BaseModel):
 
     mode: AgentIngestMode = "off"
     vertex_project: str = ""
-    vertex_location: str = "europe-west1"
-    triage_model: str = "gemini-2.5-flash"
-    extract_model: str = "gemini-2.5-flash"
-    critic_model: str = "gemini-2.5-flash"
+    vertex_location: str = "eu"
+    triage_model: str = "gemini-3.5-flash-lite"
+    extract_model: str = "gemini-3.5-flash-lite"
+    critic_model: str = "gemini-3.5-flash-lite"
     escalation_model: str = "gemini-3.8-flash"
     escalation_align_threshold_pct: float = Field(default=85.0, ge=0.0, le=100.0)
     max_floors: int = Field(default=6, ge=1, le=12)

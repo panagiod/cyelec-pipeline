@@ -2,8 +2,9 @@
 
 Uses Google's Apache-2.0 ``google-genai`` SDK lazily inside ``VertexGeminiProvider`` so all
 offline unit/integration tests and default deterministic deployments run without installing
-or calling any external AI SDK. Production uses keyless GCP Workload Identity IAM in EU
-``europe-west1``; local dev may optionally fall back to ``GEMINI_API_KEY``.
+or calling any external AI SDK. Production uses keyless GCP Workload Identity IAM on Vertex AI
+EU multi-region (``eu``, ``https://aiplatform.eu.rep.googleapis.com``); local dev may optionally
+fall back to ``GEMINI_API_KEY``.
 """
 
 from __future__ import annotations
@@ -35,10 +36,12 @@ _SchemaT = TypeVar("_SchemaT", bound=BaseModel)
 
 # Verified Vertex AI per-1M token list rates (USD, input / output).
 _MODEL_PRICING_PER_1M_USD: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.5-flash": (1.50, 9.00),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-3.1-flash-lite": (0.25, 1.50),
-    "gemini-3.8-flash": (0.75, 3.75),
     "gemini-4-hydrogen": (1.50, 7.50),
 }
 _DEFAULT_PRICING = (0.75, 3.75)
@@ -152,7 +155,10 @@ def _env_int(name: str, default: int) -> int:
 
 def load_agent_config_from_env() -> AgentIngestConfig:
     """Build an ``AgentIngestConfig`` from standard CyElec environment variables."""
-    model = os.environ.get("CYELEC_AGENT_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    model = (
+        os.environ.get("CYELEC_AGENT_MODEL", "gemini-3.5-flash-lite").strip()
+        or "gemini-3.5-flash-lite"
+    )
     esc_model = (
         os.environ.get("CYELEC_AGENT_ESCALATION_MODEL", "gemini-3.8-flash").strip()
         or "gemini-3.8-flash"
@@ -161,7 +167,7 @@ def load_agent_config_from_env() -> AgentIngestConfig:
         os.environ.get("CYELEC_GCP_PROJECT", "").strip()
         or os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
     )
-    location = os.environ.get("CYELEC_VERTEX_LOCATION", "europe-west1").strip() or "europe-west1"
+    location = os.environ.get("CYELEC_VERTEX_LOCATION", "eu").strip() or "eu"
     return AgentIngestConfig(
         mode=get_agent_ingest_mode(),
         vertex_project=project,
@@ -250,8 +256,50 @@ def _format_untrusted_hints(text_hints: list[str]) -> str:
     return f"<untrusted_drawing_text>{joined}</untrusted_drawing_text>"
 
 
+_STRIPPED_SCHEMA_KEYS: frozenset[str] = frozenset(
+    {"additionalProperties", "$schema", "title", "default", "minLength", "maxLength"}
+)
+
+
+def _sanitize_schema_node(node: Any) -> Any:
+    """Convert Pydantic v2 JSON Schema 2020-12 into lean OpenAPI 3.0 for Vertex AI Gemini."""
+    if isinstance(node, list):
+        return [_sanitize_schema_node(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out: dict[str, Any] = {}
+    for key, val in node.items():
+        if key in _STRIPPED_SCHEMA_KEYS:
+            continue
+        if key == "prefixItems" and isinstance(val, list) and val:
+            out["items"] = _sanitize_schema_node(val[0])
+            out["minItems"] = len(val)
+            out["maxItems"] = len(val)
+            continue
+        if key == "exclusiveMinimum":
+            out["minimum"] = round(float(val) + 0.01, 4) if isinstance(val, (int, float)) else val
+            continue
+        if key == "exclusiveMaximum":
+            out["maximum"] = round(float(val) - 0.01, 4) if isinstance(val, (int, float)) else val
+            continue
+        if key == "maxItems" and isinstance(val, int) and val > 8:
+            # Keep fixed-tuple bounds (2/4) while avoiding huge guided-decoding state graphs.
+            continue
+        out[key] = _sanitize_schema_node(val)
+    return out
+
+
+def build_gemini_response_schema(schema_cls: type[BaseModel]) -> dict[str, Any]:
+    """Return a Vertex AI / google-genai OpenAPI 3.0 compatible response schema dict."""
+    raw = schema_cls.model_json_schema()
+    sanitized = _sanitize_schema_node(raw)
+    if not isinstance(sanitized, dict):
+        raise TypeError(f"Expected dict JSON schema for {schema_cls.__name__}.")
+    return sanitized
+
+
 class VertexGeminiProvider:
-    """EU Vertex AI (europe-west1) Gemini provider via Apache-2.0 ``google-genai`` SDK."""
+    """EU Vertex AI (``eu`` multi-region) Gemini provider via Apache-2.0 ``google-genai`` SDK."""
 
     def __init__(
         self,
@@ -319,12 +367,15 @@ class VertexGeminiProvider:
             for im in images
         ]
         parts.append(prompt)
-        cfg = types.GenerateContentConfig(
-            system_instruction=_SYSTEM_SECURITY_PREAMBLE,
-            temperature=0.0,
-            response_mime_type="application/json",
-            response_schema=schema_cls,
-        )
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": _SYSTEM_SECURITY_PREAMBLE,
+            "seed": 42,
+            "response_mime_type": "application/json",
+            "response_schema": build_gemini_response_schema(schema_cls),
+        }
+        if model.startswith("gemini-2."):
+            cfg_kwargs["temperature"] = 0.0
+        cfg = types.GenerateContentConfig(**cfg_kwargs)
         response = client.models.generate_content(
             model=model,
             contents=parts,
@@ -347,6 +398,8 @@ class VertexGeminiProvider:
         parsed = getattr(response, "parsed", None)
         if isinstance(parsed, schema_cls):
             return parsed
+        if isinstance(parsed, dict):
+            return schema_cls.model_validate(parsed)
         raw_text = str(getattr(response, "text", "") or "").strip()
         if not raw_text:
             raise ValueError(f"Empty structured response from VLM stage '{stage}'.")

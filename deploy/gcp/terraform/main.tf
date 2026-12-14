@@ -250,7 +250,7 @@ resource "google_cloud_run_v2_service" "api" {
       }
       env {
         name  = "CYELEC_VERTEX_LOCATION"
-        value = var.region
+        value = var.agent_vertex_location
       }
       env {
         name  = "CYELEC_AGENT_MODEL"

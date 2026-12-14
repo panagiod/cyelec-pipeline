@@ -287,9 +287,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.mouse.wheel(0, -120)
         page.mouse.wheel(0, -120)
         page.mouse.wheel(0, -120)
-        wheel_zoom = int(
-            (page.locator("#zoomLbl_floorplanSvg").text_content() or "0%").rstrip("%")
-        )
+        wheel_zoom = int((page.locator("#zoomLbl_floorplanSvg").text_content() or "0%").rstrip("%"))
         assert wheel_zoom >= 190, f"Expected wheel zoom >= 190%, got {wheel_zoom}%"
         sl_after_zoom = page.evaluate("document.getElementById('floorplanSvg').scrollLeft")
         assert sl_after_zoom > 20, f"Expected cursor-anchored scrollLeft > 20, got {sl_after_zoom}"
@@ -594,10 +592,12 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         page.click("#stageBtn_3")
         assert "Type 1+2" in page.locator("#stage5EngSummary").inner_text()
         page.click("button.tab:has-text('Μονογραμμικό')")
+        page.wait_for_selector("#sldSvg svg", timeout=15000)
         sld_html = page.locator("#sldSvg").inner_html() or ""
         assert "SPD ΤΥΠΟΥ 1+2" in sld_html
         assert "Q-L1/L2/L3" in sld_html and "F-L1/L2/L3" in sld_html
         page.click("button.tab:has-text('Σχέδια Πινάκων')")
+        page.wait_for_selector("#boardsSvg svg", timeout=15000)
         boards_html = page.locator("#boardsSvg").inner_html() or ""
         assert "Q-L1" in boards_html and "Q-L2" in boards_html and "Q-L3" in boards_html
         assert "F-L1" in boards_html and "F-L2" in boards_html and "F-L3" in boards_html
@@ -803,8 +803,9 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
         ang_before = (
-            page.locator("#floorplanSvg svg [data-device-id^='CUST_EMERGE']")
-            .first.get_attribute("data-wall-angle")
+            page.locator("#floorplanSvg svg [data-device-id^='CUST_EMERGE']").first.get_attribute(
+                "data-wall-angle"
+            )
             or "0.0"
         )
         # Rotate 90° CW from Device Inspector and verify automatic SVG re-render

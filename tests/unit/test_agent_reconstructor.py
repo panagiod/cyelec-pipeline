@@ -28,6 +28,7 @@ from cyelec.ingest.agent import (
     SheetTriageResult,
     TokenUsageRecord,
     apply_critic_patches,
+    build_gemini_response_schema,
     draw_ruler_grid,
     estimate_call_cost_usd,
     get_agent_ingest_mode,
@@ -519,16 +520,23 @@ def test_vertex_gemini_provider_with_mocked_sdk(monkeypatch: pytest.MonkeyPatch)
         def generate_content(
             self, *, model: str, contents: list[object], config: _FakeGenConfig
         ) -> object:
-            calls.append({"model": model, "n_parts": len(contents)})
-            schema_cls = config.kwargs["response_schema"]
+            calls.append(
+                {"model": model, "n_parts": len(contents), "seed": config.kwargs.get("seed")}
+            )
+            schema_obj = config.kwargs["response_schema"]
+            assert isinstance(schema_obj, dict)
+            props = schema_obj.get("properties", {})
+            assert isinstance(props, dict)
             usage = pytypes.SimpleNamespace(prompt_token_count=1200, candidates_token_count=180)
-            if schema_cls is SheetTriageResult:
-                parsed: object = SheetTriageResult(
-                    is_architectural_floorplan=True,
-                    floor_viewports=[FloorViewportHint(floor="GF", page_index=0)],
+            if "floor_viewports" in props:
+                expected: SheetTriageResult | SemanticFloorSpec | CriticAuditResult = (
+                    SheetTriageResult(
+                        is_architectural_floorplan=True,
+                        floor_viewports=[FloorViewportHint(floor="GF", page_index=0)],
+                    )
                 )
-            elif schema_cls is SemanticFloorSpec:
-                parsed = SemanticFloorSpec(
+            elif "rooms" in props:
+                expected = SemanticFloorSpec(
                     floor="GF",
                     rooms=[
                         SemanticRoomSpec(
@@ -540,8 +548,12 @@ def test_vertex_gemini_provider_with_mocked_sdk(monkeypatch: pytest.MonkeyPatch)
                     ],
                 )
             else:
-                parsed = CriticAuditResult(alignment_pass=True)
-            return pytypes.SimpleNamespace(parsed=parsed, usage_metadata=usage, text="")
+                expected = CriticAuditResult(alignment_pass=True)
+            return pytypes.SimpleNamespace(
+                parsed=None,
+                usage_metadata=usage,
+                text=expected.model_dump_json(),
+            )
 
     class _FakeClient:
         def __init__(self, **kwargs: object) -> None:
@@ -569,11 +581,11 @@ def test_vertex_gemini_provider_with_mocked_sdk(monkeypatch: pytest.MonkeyPatch)
     cfg = AgentIngestConfig(
         mode="force",
         vertex_project="cyelec-eu-test",
-        vertex_location="europe-west1",
+        vertex_location="eu",
         daily_cap_usd=5.0,
     )
     prov = VertexGeminiProvider(cfg, budget_tracker=tracker)
-    assert prov.provider_name == "vertex_ai:europe-west1"
+    assert prov.provider_name == "vertex_ai:eu"
 
     img = Image.new("RGB", (200, 200), "white")
     triage = prov.triage_sheet(img, page_index=0, filename="plan.pdf", text_hints=["LIVING"])
@@ -588,6 +600,94 @@ def test_vertex_gemini_provider_with_mocked_sdk(monkeypatch: pytest.MonkeyPatch)
     assert len(usage) == 3
     assert tracker.today_spend_usd() > 0.0
     assert len(calls) == 3
+    assert all(c["seed"] == 42 for c in calls)
+
+
+def test_build_gemini_response_schema_is_openapi3_and_sdk_valid() -> None:
+    import json
+    import types as pytypes
+
+    forbidden = {
+        "prefixItems",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "additionalProperties",
+        "$schema",
+        "title",
+        "default",
+        "minLength",
+        "maxLength",
+    }
+
+    def _walk_keys(obj: object) -> set[str]:
+        found: set[str] = set()
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                found.add(str(k))
+                found.update(_walk_keys(v))
+        elif isinstance(obj, list):
+            for item in obj:
+                found.update(_walk_keys(item))
+        return found
+
+    for cls in (SheetTriageResult, SemanticFloorSpec, CriticAuditResult):
+        schema = build_gemini_response_schema(cls)
+        keys = _walk_keys(schema)
+        assert keys.isdisjoint(forbidden), (
+            f"{cls.__name__} leaked forbidden keys: {keys & forbidden}"
+        )
+        raw = json.dumps(schema)
+        assert '"minItems": 4' in raw or '"minItems": 2' in raw
+
+    try:
+        from google.genai import _transformers
+    except ImportError:
+        return
+    fake_api = pytypes.SimpleNamespace(vertexai=True)
+    for cls in (SheetTriageResult, SemanticFloorSpec, CriticAuditResult):
+        sdk_schema = _transformers.t_schema(fake_api, build_gemini_response_schema(cls))
+        dumped = sdk_schema.model_dump(by_alias=True, exclude_none=True, mode="json")
+        assert dumped["type"] == "OBJECT"
+
+
+def test_stage3_escalation_failure_falls_back_to_primary_critic(tmp_path: Path) -> None:
+    png_path = _make_synthetic_floorplan_png(tmp_path / "fallback.png")
+
+    class _FailingEscalationStub(_StubVisionProvider):
+        def critique_overlay(
+            self,
+            original_grid_img: Image.Image,
+            overlay_grid_img: Image.Image,
+            *,
+            floor_spec: SemanticFloorSpec,
+            wall_alignment_pct: float,
+            scale_residual_pct: float,
+            model_override: str | None = None,
+        ) -> CriticAuditResult:
+            if model_override is not None:
+                raise RuntimeError(f"Simulated 404 for {model_override}")
+            return super().critique_overlay(
+                original_grid_img,
+                overlay_grid_img,
+                floor_spec=floor_spec,
+                wall_alignment_pct=wall_alignment_pct,
+                scale_residual_pct=scale_residual_pct,
+                model_override=None,
+            )
+
+    cfg = AgentIngestConfig(
+        mode="force",
+        escalation_model="gemini-3.8-flash",
+        escalation_align_threshold_pct=99.9,
+        max_critic_rounds=1,
+    )
+    res = reconstruct_plan_agentic(
+        png_path,
+        config=cfg,
+        provider=_FailingEscalationStub(trigger_patch=False, low_align_first=True),
+    )
+    assert res.provenance.escalated is False
+    assert len(res.building.rooms) == 3
 
 
 def test_multifloor_pdf_and_dxf_orchestrator_paths(tmp_path: Path) -> None:
@@ -646,5 +746,3 @@ def test_concurrent_pdfium_merges_are_thread_safe(tmp_path: Path) -> None:
     with ThreadPoolExecutor(max_workers=4) as pool:
         sizes = list(pool.map(_merge, range(12)))
     assert all(sz > 200 for sz in sizes)
-
-

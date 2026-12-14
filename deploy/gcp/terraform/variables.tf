@@ -174,10 +174,16 @@ variable "agent_ingest_mode" {
   }
 }
 
+variable "agent_vertex_location" {
+  description = "EU Vertex AI endpoint location for Gemini 3.5+ / 3.8 models ('eu' multi-region provides GDPR EU data residency and ML processing)."
+  type        = string
+  default     = "eu"
+}
+
 variable "agent_model" {
   description = "Primary EU Vertex AI Gemini model for Stage 1-3 plan reconstruction."
   type        = string
-  default     = "gemini-2.5-flash"
+  default     = "gemini-3.5-flash-lite"
 }
 
 variable "agent_escalation_model" {

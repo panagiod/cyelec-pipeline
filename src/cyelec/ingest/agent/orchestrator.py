@@ -51,6 +51,7 @@ from cyelec.ingest.agent.snap_axes import (
 )
 from cyelec.ingest.agent.vlm_provider import (
     AgentIngestUnavailableError,
+    DailyBudgetExceededError,
     PlanVisionProvider,
     VertexGeminiProvider,
     load_agent_config_from_env,
@@ -439,14 +440,37 @@ def reconstruct_plan_agentic(
                 ov_grid = render_verification_overlay_pil(
                     model, diag, fspec.floor, floor_ctx, with_grid=True
                 )
-                audit = active_provider.critique_overlay(
-                    orig_grid,
-                    ov_grid,
-                    floor_spec=fspec,
-                    wall_alignment_pct=diag.wall_ink_alignment_pct,
-                    scale_residual_pct=diag.scale_residual_pct,
-                    model_override=model_override,
-                )
+                try:
+                    audit = active_provider.critique_overlay(
+                        orig_grid,
+                        ov_grid,
+                        floor_spec=fspec,
+                        wall_alignment_pct=diag.wall_ink_alignment_pct,
+                        scale_residual_pct=diag.scale_residual_pct,
+                        model_override=model_override,
+                    )
+                except DailyBudgetExceededError:
+                    raise
+                except Exception as exc:
+                    if model_override is None:
+                        raise
+                    logger.warning(
+                        "Stage 3 escalation model '%s' failed for floor '%s' (%s); "
+                        "falling back to primary critic model '%s'.",
+                        model_override,
+                        fspec.floor,
+                        exc,
+                        cfg.critic_model,
+                    )
+                    escalated = False
+                    audit = active_provider.critique_overlay(
+                        orig_grid,
+                        ov_grid,
+                        floor_spec=fspec,
+                        wall_alignment_pct=diag.wall_ink_alignment_pct,
+                        scale_residual_pct=diag.scale_residual_pct,
+                        model_override=None,
+                    )
                 defects_by_floor[fspec.floor] = list(audit.visual_defects)
                 if not audit.alignment_pass:
                     all_passed = False
