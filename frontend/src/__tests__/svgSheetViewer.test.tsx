@@ -130,4 +130,74 @@ describe('SvgSheetViewer Plan Focus, Scroll-to-Zoom & Drag-Pan', () => {
     // targetY = 2 + 0.50 * 1200 = 602; cursorY = 350 -> scrollTop = 252
     expect(vp.scrollTop).toBe(252)
   })
+
+  it('renders zoomed floorplans as native vectors without CSS transform scale() or will-change bitmap upscaling', () => {
+    const origClientW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+    const origClientH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).id === 'crispZoomPlan' ? 1004 : 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get() {
+        return (this as HTMLElement).id === 'crispZoomPlan' ? 704 : 0
+      },
+    })
+
+    try {
+      render(
+        <SvgSheetViewer
+          id="crispZoomPlan"
+          title="E-100"
+          svgMarkup={SAMPLE_FLOORPLAN_SVG}
+          isFloorplan
+          onOpenFullscreen={vi.fn()}
+        />,
+      )
+
+      const vp = document.getElementById('crispZoomPlan') as HTMLElement
+      const stage = vp.querySelector('.svg-canvas-stage') as HTMLElement
+      const innerStage = vp.querySelector('.svg-gpu-stage') as HTMLElement
+      expect(stage).not.toBeNull()
+      expect(innerStage).not.toBeNull()
+      expect(stage.classList.contains('has-fixed-size')).toBe(true)
+
+      const baseW = Number.parseFloat(stage.style.width)
+      const baseH = Number.parseFloat(stage.style.height)
+      expect(baseW).toBeGreaterThan(120)
+      expect(baseH).toBeGreaterThan(120)
+
+      // Zoom in to 300% (+25% eight times from 100%)
+      const zoomInBtn = document.querySelector('button[data-zoom="in"]') as HTMLButtonElement
+      for (let i = 0; i < 8; i += 1) {
+        fireEvent.click(zoomInBtn)
+      }
+      expect(document.getElementById('zoomLbl_crispZoomPlan')?.textContent).toBe('300%')
+
+      // Outer stage grows to 3x native pixel dimensions
+      expect(Number.parseFloat(stage.style.width)).toBeCloseTo(baseW * 3, 0)
+      expect(Number.parseFloat(stage.style.height)).toBeCloseTo(baseH * 3, 0)
+
+      // Inner stage fills 100% natively — NEVER CSS transform: scale() or will-change: transform
+      expect(innerStage.style.width).toBe('100%')
+      expect(innerStage.style.height).toBe('100%')
+      expect(innerStage.style.transform).toBe('')
+      expect(innerStage.style.willChange).toBe('')
+    } finally {
+      if (origClientW) {
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientW)
+      } else {
+        delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth
+      }
+      if (origClientH) {
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientH)
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+      }
+    }
+  })
 })
+

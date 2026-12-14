@@ -1536,13 +1536,13 @@ function SvgSheetViewerImpl({
           position: 'relative' as const,
           margin: fitToViewport ? undefined : '0 auto',
         },
+        // Size the SVG natively to the zoomed pixel dimensions instead of CSS
+        // transform: scale() / will-change: transform, which rasterizes SVGs
+        // into a 1x GPU bitmap texture and blurs CAD lines/text when zoomed in.
         innerStageStyle: {
-          width: `${baseW}px`,
-          height: `${baseH}px`,
+          width: '100%',
+          height: '100%',
           position: 'relative' as const,
-          transformOrigin: '0 0',
-          transform: factor === 1 ? 'translate3d(0,0,0)' : `translate3d(0,0,0) scale(${factor})`,
-          willChange: factor === 1 ? undefined : ('transform' as const),
         },
       }
     }

@@ -316,20 +316,28 @@ export function BlueprintReviewModal({
     applyZoomAnchor(wrap, canvas, anchor)
   }, [zoom, canvasW, canvasH])
 
-  // Layer 1 (Static Background): draw blueprint raster ONLY when image or zoom changes (P2-F14)
+  // Layer 1 (Static Background): draw blueprint raster at HiDPI resolution when image or zoom changes (P2-F14)
   useEffect(() => {
     const bgCv = bgCanvasRef.current
     const img = imgRef.current
     if (!open || !bgCv || !img || canvasW === 0 || canvasH === 0) return
-    if (bgCv.width !== canvasW) bgCv.width = canvasW
-    if (bgCv.height !== canvasH) bgCv.height = canvasH
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+    const maxScale = Math.min(8192 / Math.max(canvasW, 1), 8192 / Math.max(canvasH, 1))
+    const dpr = Math.max(1, Math.min(rawDpr, 2, maxScale))
+    const bufW = Math.round(canvasW * dpr)
+    const bufH = Math.round(canvasH * dpr)
+    if (bgCv.width !== bufW) bgCv.width = bufW
+    if (bgCv.height !== bufH) bgCv.height = bufH
     const ctx = bgCv.getContext('2d')
     if (!ctx) return
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
     ctx.clearRect(0, 0, canvasW, canvasH)
     ctx.drawImage(img, 0, 0, canvasW, canvasH)
   }, [open, imgDims, canvasW, canvasH])
 
-  // Layer 2 (Interactive Vector Overlay): rAF-coalesced redraw of rooms, calibration, doors & drag box
+  // Layer 2 (Interactive Vector Overlay): rAF-coalesced HiDPI redraw of rooms, calibration, doors & drag box
   useEffect(() => {
     const cv = canvasRef.current
     if (!open || !cv || canvasW === 0 || canvasH === 0) return
@@ -338,10 +346,16 @@ export function BlueprintReviewModal({
       overlayRafRef.current = null
       const cw = canvasW
       const ch = canvasH
-      if (cv.width !== cw) cv.width = cw
-      if (cv.height !== ch) cv.height = ch
+      const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+      const maxScale = Math.min(8192 / Math.max(cw, 1), 8192 / Math.max(ch, 1))
+      const dpr = Math.max(1, Math.min(rawDpr, 2, maxScale))
+      const bufW = Math.round(cw * dpr)
+      const bufH = Math.round(ch * dpr)
+      if (cv.width !== bufW) cv.width = bufW
+      if (cv.height !== bufH) cv.height = bufH
       const ctx = cv.getContext('2d')
       if (!ctx) return
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
       const refW = activeFloor.imageWidthPx || imgDims.w
       const refH = activeFloor.imageHeightPx || imgDims.h
@@ -870,17 +884,23 @@ export function BlueprintReviewModal({
               <canvas
                 ref={bgCanvasRef}
                 aria-hidden="true"
-                width={canvasW}
-                height={canvasH}
-                style={{ display: 'block', pointerEvents: 'none' }}
+                style={{
+                  display: 'block',
+                  width: `${canvasW}px`,
+                  height: `${canvasH}px`,
+                  pointerEvents: 'none',
+                }}
               />
               <canvas
                 ref={canvasRef}
                 id="tracerCanvas"
-                width={canvasW}
-                height={canvasH}
                 data-loaded={canvasW > 0 ? '1' : '0'}
-                style={{ position: 'absolute', inset: 0 }}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: `${canvasW}px`,
+                  height: `${canvasH}px`,
+                }}
                 onMouseDown={handleCanvasDown}
                 onMouseMove={handleCanvasMove}
                 onMouseUp={handleCanvasUp}

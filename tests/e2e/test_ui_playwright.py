@@ -289,6 +289,27 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.mouse.wheel(0, -120)
         wheel_zoom = int((page.locator("#zoomLbl_floorplanSvg").text_content() or "0%").rstrip("%"))
         assert wheel_zoom >= 190, f"Expected wheel zoom >= 190%, got {wheel_zoom}%"
+        zoom_gpu_state = page.evaluate(
+            """() => {
+                const inner = document.querySelector('#floorplanSvg .svg-gpu-stage');
+                const stage = document.querySelector('#floorplanSvg .svg-canvas-stage');
+                const svg = document.querySelector('#floorplanSvg svg');
+                const cs = inner ? window.getComputedStyle(inner) : null;
+                return {
+                    transform: cs ? cs.transform : null,
+                    willChange: cs ? cs.willChange : null,
+                    stageW: stage ? stage.getBoundingClientRect().width : 0,
+                    svgW: svg ? svg.getBoundingClientRect().width : 0,
+                };
+            }"""
+        )
+        assert zoom_gpu_state["transform"] == "none", (
+            f"Zoomed floorplan must render natively without CSS transform scaling: {zoom_gpu_state}"
+        )
+        assert zoom_gpu_state["willChange"] == "auto", (
+            f"Zoomed floorplan must not force will-change rasterization: {zoom_gpu_state}"
+        )
+        assert abs(zoom_gpu_state["stageW"] - zoom_gpu_state["svgW"]) < 2.0
         sl_after_zoom = page.evaluate("document.getElementById('floorplanSvg').scrollLeft")
         assert sl_after_zoom > 20, f"Expected cursor-anchored scrollLeft > 20, got {sl_after_zoom}"
         # Effortless left-drag pans smoothly when zoomed in
