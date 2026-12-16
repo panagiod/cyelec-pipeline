@@ -183,12 +183,14 @@ def _pack_din_slots(
     min_rows: int = 2,
     default_rail_label: str = "MAIN / 3P",
     default_rail_phase: _SlotPhase = "3P",
+    strict_mpr: bool = False,
 ) -> tuple[list[DinRailRow], int, int, int, float]:
-    """Pack physical DIN/MCCB device slots onto rails preserving >=20% spare capacity."""
+    """Pack DIN/MCCB device slots onto rails preserving >=min_spare_ratio spare capacity."""
     used_total = sum(sl.width_m for _, sl in raw_slots)
     req_capacity = math.ceil(used_total / max(1.0 - min_spare_ratio, 0.5))
-    mpr = modules_per_row
-    if mpr == 18 and req_capacity > 72:
+    max_slot_w = max((sl.width_m for _, sl in raw_slots), default=1)
+    mpr = max(modules_per_row, max_slot_w) if strict_mpr else modules_per_row
+    if not strict_mpr and mpr == 18 and req_capacity > 72:
         mpr = 24
     num_rows = max(min_rows, math.ceil(req_capacity / float(mpr)))
 
@@ -228,6 +230,12 @@ def _pack_din_slots(
     if cur_items:
         _flush_row()
 
+    spare_pct_lbl = round(min_spare_ratio * 100.0)
+    spare_item_txt = (
+        "SPARE RAIL (20%+ Expansion)"
+        if abs(min_spare_ratio - 0.20) < 1e-6
+        else f"SPARE RAIL ({spare_pct_lbl}%+ Expansion)"
+    )
     while len(rows) < num_rows:
         rno = len(rows) + 1
         rows.append(
@@ -237,7 +245,7 @@ def _pack_din_slots(
                 rail_phase="N/A",
                 modules_used=0,
                 modules_capacity=mpr,
-                items=["SPARE RAIL (20%+ Expansion)"],
+                items=[spare_item_txt],
                 slots=[
                     BoardModuleSlot(
                         slot_start_m=1,
@@ -267,6 +275,7 @@ def _build_per_phase_groups(
     is_three_phase_board: bool,
     extra_legend: dict[str, tuple[str, str, str]],
     aux_slots: list[tuple[str, BoardModuleSlot]] | None = None,
+    circuit_order: list[str] | None = None,
 ) -> list[tuple[str, _SlotPhase, list[tuple[str, BoardModuleSlot]]]]:
     """Organize a board into authentic Cyprus per-phase rails: MAIN/3P, L1, L2, L3 (+ KNX)."""
     from cyelec.solver.eac_compliance import iec_din_incomer_rating_a
@@ -274,11 +283,13 @@ def _build_per_phase_groups(
     sw_a = iec_din_incomer_rating_a(phase_switch_in_a)
     tp_circs = [c for c in board_circuits if c.spec.is_three_phase]
     sp_circs = [c for c in board_circuits if not c.spec.is_three_phase]
+    order_idx = {cid: idx for idx, cid in enumerate(circuit_order)} if circuit_order else {}
 
-    def _way_sort_key(c: SolvedCircuit) -> tuple[int, str]:
+    def _way_sort_key(c: SolvedCircuit) -> tuple[int, int, str]:
         ref = c.board_way_ref
         digits = "".join(ch for ch in ref if ch.isdigit())
-        return (int(digits) if digits else 999, c.spec.circuit_id)
+        explicit_pos = order_idx.get(c.spec.circuit_id, 100_000)
+        return (explicit_pos, int(digits) if digits else 999, c.spec.circuit_id)
 
     main_slots = list(header_slots) + [
         _circuit_slot(c, protection_mode=protection_mode)
@@ -400,6 +411,7 @@ def _pack_per_phase_din_slots(
     modules_per_row: int = 18,
     min_spare_ratio: float = 0.20,
     min_rows: int = 2,
+    strict_mpr: bool = False,
 ) -> tuple[list[DinRailRow], int, int, int, float]:
     """Pack logical per-phase groups so L1, L2, L3 each start cleanly on their own DIN rail."""
     used_total = sum(sl.width_m for _, _, g_slots in groups for _, sl in g_slots)
@@ -407,8 +419,12 @@ def _pack_per_phase_din_slots(
         (sum(sl.width_m for _, sl in g_slots) for _, _, g_slots in groups),
         default=12,
     )
-    mpr = modules_per_row
-    if mpr < 24 and max_group_m > 16:
+    max_slot_w = max(
+        (sl.width_m for _, _, g_slots in groups for _, sl in g_slots),
+        default=1,
+    )
+    mpr = max(modules_per_row, max_slot_w) if strict_mpr else modules_per_row
+    if not strict_mpr and mpr < 24 and max_group_m > 16:
         mpr = 24
 
     def _layout_at_width(width_mpr: int) -> list[DinRailRow]:
@@ -473,13 +489,23 @@ def _pack_per_phase_din_slots(
         return out_rows
 
     rows = _layout_at_width(mpr)
-    # If spare ratio is below 20%, first widen 18M -> 24M so every phase rail gains spare ways
-    if mpr == 18 and (len(rows) * mpr - used_total) / max(len(rows) * mpr, 1) < min_spare_ratio:
+    # If spare ratio is below target, first widen 18M -> 24M unless width was explicitly pinned
+    if (
+        not strict_mpr
+        and mpr == 18
+        and (len(rows) * mpr - used_total) / max(len(rows) * mpr, 1) < min_spare_ratio
+    ):
         mpr = 24
         rows = _layout_at_width(mpr)
 
     req_capacity = math.ceil(used_total / max(1.0 - min_spare_ratio, 0.5))
     target_rows = max(min_rows, len(rows), math.ceil(req_capacity / float(mpr)))
+    spare_pct_lbl = round(min_spare_ratio * 100.0)
+    spare_item_txt = (
+        "SPARE RAIL (20%+ Expansion)"
+        if abs(min_spare_ratio - 0.20) < 1e-6
+        else f"SPARE RAIL ({spare_pct_lbl}%+ Expansion)"
+    )
     while len(rows) < target_rows:
         rno = len(rows) + 1
         rows.append(
@@ -489,7 +515,7 @@ def _pack_per_phase_din_slots(
                 rail_phase="N/A",
                 modules_used=0,
                 modules_capacity=mpr,
-                items=["SPARE RAIL (20%+ Expansion)"],
+                items=[spare_item_txt],
                 slots=[
                     BoardModuleSlot(
                         slot_start_m=1,

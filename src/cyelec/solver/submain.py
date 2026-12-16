@@ -6,6 +6,7 @@ import math
 
 from cyelec.models.building import SubBoardSpec
 from cyelec.models.electrical import (
+    BoardOverride,
     BreakerCurve,
     CircuitCategory,
     CircuitSpec,
@@ -16,7 +17,7 @@ from cyelec.models.electrical import (
     SolvedSubMain,
 )
 from cyelec.solver.bs7671 import format_cable_spec_label, tabulated_current
-from cyelec.standards_loader import CableEntry, InsulationType, StandardsBundle
+from cyelec.standards_loader import CableEntry, DeviceStandards, InsulationType, StandardsBundle
 
 _SUBMAIN_STANDARD_RATINGS_A: tuple[int, ...] = (
     16,
@@ -43,6 +44,20 @@ def _select_submain_rating_a(ib_a: float, *, min_rating_a: int = 32) -> int:
         if rating >= target - 1e-9:
             return rating
     return _SUBMAIN_STANDARD_RATINGS_A[-1]
+
+
+def _lookup_submain_zs_max(
+    devices_std: DeviceStandards,
+    curve: BreakerCurve,
+    rating_a: int,
+    u0: float,
+) -> float:
+    """Lookup BS 7671 Zs_max with safe IEC 60947-2 MCCB fallback for custom ratings."""
+    try:
+        return devices_std.get_device(curve, rating_a).zs_max_ohm
+    except KeyError:
+        mag_mult = 5.0 if curve == BreakerCurve.B else 10.0
+        return round((0.95 * u0) / max(mag_mult * float(rating_a), 1.0), 3)
 
 
 def _submain_cpc_mm2(phase_mm2: float, entry: CableEntry) -> float:
@@ -74,6 +89,7 @@ def solve_submain(
     ze_or_ra_ohm: float | None = None,
     target_submain_vd_pct: float = 1.0,
     origin_ipf_ka: float = 10.0,
+    board_override: BoardOverride | None = None,
 ) -> SolvedSubMain:
     """Size and verify a BS 7671 sub-main feeder (Cu/Al, Methods A–F, parallel runs)."""
     cables_std = standards.cables
@@ -112,9 +128,28 @@ def solve_submain(
     )
     ib_a = round(max(1.0, ib_a), 2)
 
+    flags: list[ReviewFlag] = []
+
     # Preserve discrimination above 32 A socket rings (min 40 A for residential sub-boards)
     min_submain_in = 40 if any((s.min_breaker_in_a or 0) >= 32 for s in board_specs) else 32
-    breaker_in_a = _select_submain_rating_a(ib_a, min_rating_a=min_submain_in)
+    if board_override is not None and board_override.submain_breaker_in_a is not None:
+        breaker_in_a = board_override.submain_breaker_in_a
+        if breaker_in_a < ib_a - 1e-9:
+            flags.append(
+                ReviewFlag(
+                    code="SUBMAIN_BREAKER_UNDERSIZED",
+                    severity=ReviewSeverity.WARNING,
+                    category="bs7671",
+                    regulation_ref="BS 7671 Reg 433.1.1",
+                    message=(
+                        f"Engineer-overridden sub-main breaker for {sub_board.board_id} "
+                        f"({breaker_in_a} A) is below diversified design current Ib={ib_a:.1f} A."
+                    ),
+                )
+            )
+    else:
+        breaker_in_a = _select_submain_rating_a(ib_a, min_rating_a=min_submain_in)
+
     use_mccb = breaker_in_a > max(devices_std.standard_ratings_a)
     curve = (
         BreakerCurve.MCCB
@@ -122,9 +157,8 @@ def solve_submain(
         else (BreakerCurve.C if sub_board.is_three_phase else BreakerCurve.B)
     )
 
-    flags: list[ReviewFlag] = []
     if use_mccb:
-        zs_max_ohm = devices_std.get_device(BreakerCurve.MCCB, breaker_in_a).zs_max_ohm
+        zs_max_ohm = _lookup_submain_zs_max(devices_std, BreakerCurve.MCCB, breaker_in_a, u0)
         flags.append(
             ReviewFlag(
                 code="SUBMAIN_MCCB_SELECTIVITY_VERIFY",
@@ -139,7 +173,7 @@ def solve_submain(
             )
         )
     else:
-        zs_max_ohm = devices_std.get_device(curve, breaker_in_a).zs_max_ohm
+        zs_max_ohm = _lookup_submain_zs_max(devices_std, curve, breaker_in_a, u0)
 
     # TT earthing: mandatory Type S time-delayed selective RCD upstream (Reg 536.4.1.4)
     rcd_selective_type_s = earthing_system == EarthingSystem.TT
@@ -188,11 +222,26 @@ def solve_submain(
         else cables_std.constants.temp_resistance_multiplier_70c
     )
 
-    min_size = 16.0 if material == "aluminium" else 6.0
-    candidates = [c for c in cables_std.sorted_cables(material) if c.size_mm2 >= min_size - 1e-9]
-    run_options = (
-        [sub_board.parallel_runs] if sub_board.parallel_runs is not None else [1, 2, 3, 4]
+    all_cables = cables_std.sorted_cables(material)
+    explicit_cable = (
+        board_override.submain_cable_mm2
+        if (board_override is not None and board_override.submain_cable_mm2 is not None)
+        else None
     )
+    if explicit_cable is not None:
+        exact = [c for c in all_cables if abs(c.size_mm2 - explicit_cable) < 1e-6]
+        if exact:
+            candidates = exact
+        else:
+            ge_cands = [c for c in all_cables if c.size_mm2 >= explicit_cable - 1e-9]
+            candidates = [ge_cands[0]] if ge_cands else [all_cables[-1]]
+        run_options = [sub_board.parallel_runs or 1]
+    else:
+        min_size = 16.0 if material == "aluminium" else 6.0
+        candidates = [c for c in all_cables if c.size_mm2 >= min_size - 1e-9]
+        run_options = (
+            [sub_board.parallel_runs] if sub_board.parallel_runs is not None else [1, 2, 3, 4]
+        )
 
     chosen: CableEntry | None = None
     best_eval: tuple[int, float, float, float, bool, float, float, float, float, bool] | None = None
@@ -244,6 +293,21 @@ def solve_submain(
         raise RuntimeError(f"No sub-main cable candidate evaluated for '{sub_board.board_id}'.")
     parallel_runs, cg, it_a, iz_a, thermal_ok, vd_v, vd_pct, r1_r2, zs_ohm, ef_ok = best_eval
     cpc_mm2 = _submain_cpc_mm2(chosen.size_mm2, chosen)
+
+    if explicit_cable is not None and vd_pct > target_submain_vd_pct + 1e-9:
+        flags.append(
+            ReviewFlag(
+                code="SUBMAIN_VD_OVERRIDE_EXCEEDED",
+                severity=ReviewSeverity.WARNING,
+                category="bs7671",
+                regulation_ref="BS 7671 Appendix 4 Table 4Ab",
+                message=(
+                    f"Engineer-overridden sub-main cable for {sub_board.board_id} "
+                    f"({chosen.size_mm2:g} mm²) gives ΔV={vd_pct:.2f}% "
+                    f"(above {target_submain_vd_pct:.1f}% sub-main target)."
+                ),
+            )
+        )
 
     # IEC 60909 complex (R + jX) attenuated downstream prospective short-circuit current Ipf
     from cyelec.solver.fault_selectivity import split_source_impedance_rx

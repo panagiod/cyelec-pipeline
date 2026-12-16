@@ -183,7 +183,13 @@ export function buildScopedCadCss({
       )
     } else {
       rules.push(
-        `#${id} [data-circuit-id="${cid}"] { stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
+        `#${id} .e204-slot[data-circuit-id="${cid}"] > rect:first-of-type { stroke: #1d4ed8 !important; stroke-width: 2.6 !important; }`,
+      )
+      rules.push(
+        `#${id} .e204-legend-row[data-circuit-id="${cid}"] > rect:first-of-type { fill: #dbeafe !important; stroke: #1d4ed8 !important; stroke-width: 1.4 !important; }`,
+      )
+      rules.push(
+        `#${id} [data-circuit-id="${cid}"]:not(.e204-slot):not(.e204-legend-row) { stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
       )
       rules.push(
         `#${id} rect[data-circuit-id="${cid}"] { stroke: #1d4ed8 !important; stroke-width: 2.4 !important; }`,
@@ -191,9 +197,18 @@ export function buildScopedCadCss({
     }
   } else if (selection.kind === 'board') {
     const bid = escapeCssAttrValue(selection.boardId)
-    rules.push(
-      `#${id} [data-board-id="${bid}"] { stroke: #dc2626 !important; stroke-width: 2.8 !important; }`,
-    )
+    if (isFloorplan) {
+      rules.push(
+        `#${id} [data-board-id="${bid}"] { stroke: #dc2626 !important; stroke-width: 2.8 !important; }`,
+      )
+    } else {
+      rules.push(
+        `#${id} .e204-board-card[data-board-id="${bid}"] > rect:first-of-type { stroke: #0284c7 !important; stroke-width: 3.2 !important; }`,
+      )
+      rules.push(
+        `#${id} g[data-board-id="${bid}"]:not(.e204-board-card):not(.e204-slot):not(.e204-legend-row) > rect:first-of-type { stroke: #0284c7 !important; stroke-width: 2.8 !important; }`,
+      )
+    }
   }
 
   return rules.join('\n')

@@ -533,7 +533,12 @@ def _render_sld_busbar_and_submains(
             ),
         ]
     )
-    is_rccb_mcb = result.residential_brief.final_circuit_protection == "rccb_mcb"
+    is_rccb_mcb = result.residential_brief.final_circuit_protection == "rccb_mcb" or any(
+        sl.kind == "phase_rccb"
+        for brd in result.din_rail_boards
+        for row in brd.rows
+        for sl in row.slots
+    )
     if eac.supply_phases == 3 or is_rccb_mcb:
         if eac.supply_phases == 3:
             ph_pill_txt = (
@@ -599,6 +604,7 @@ def _render_sld_busbar_and_submains(
                         f'  <line x1="{scx}" y1="{bus_y + 12}" x2="{scx}" y2="{sub_y - 26}" '
                         'stroke="#1b365d" stroke-width="2.4" />'
                     ),
+                    f'  <g data-board-id="{_esc(sm.board_id)}" style="cursor:pointer;">',
                     (
                         f'  <rect x="{scx - box_w // 2}" y="{sub_y - 26}" width="{box_w}" '
                         f'height="44" rx="4" fill="{sm_bg}" '
@@ -620,6 +626,7 @@ def _render_sld_busbar_and_submains(
                         f"Cumul L/P: {sm.cumulative_lighting_vd_pct:.2f}%/"
                         f"{sm.cumulative_power_vd_pct:.2f}%</text>"
                     ),
+                    "  </g>",
                     (
                         f'  <line x1="{scx}" y1="{sub_y + 18}" x2="{scx}" y2="{sub_y + 34}" '
                         'stroke="#1b365d" stroke-width="2.2" />'

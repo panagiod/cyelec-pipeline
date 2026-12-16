@@ -12,6 +12,7 @@ from cyelec.solver.engineering.enclosures import (
     _DinBoardContext,
     _finalize_board,
     _meter_tails_spec,
+    _resolve_board_spd,
 )
 
 
@@ -21,11 +22,17 @@ def _build_eac_meter_bank_board(
 ) -> DinRailBoardLayout:
     """Build Cyprus EAC Central Multi-Meter Bank & Busbar Chamber (M-COM + M-101..M-10N)."""
     design = ctx.design
+    board_id = design.building.db_anchor.id
+    ov = ctx.board_overrides.get(board_id)
     sm_by_board = {sm.board_id: sm for sm in design.sub_mains}
     slots: list[tuple[str, BoardModuleSlot]] = []
     extra: dict[str, tuple[str, str, str]] = {}
 
-    bus_a = bank.incoming_busbar_rating_a
+    bus_a = (
+        ov.main_isolator_a
+        if (ov is not None and ov.main_isolator_a is not None)
+        else bank.incoming_busbar_rating_a
+    )
     slots.append(
         (
             f"EAC SERVICE BUSBAR CHAMBER {bus_a}A 4P",
@@ -162,7 +169,7 @@ def _build_eac_meter_bank_board(
         f"[Direct EAC Metering — Zero Flats Behind Landlord MDB]"
     )
     return _finalize_board(
-        board_id=design.building.db_anchor.id,
+        board_id=board_id,
         floor="GF / EAC METER ROOM",
         board_role="meter_bank",
         parent_board_id=None,
@@ -184,26 +191,34 @@ def _build_eac_meter_bank_board(
         per_phase_circuits=[],
         protection_mode=ctx.brief.final_circuit_protection,
         is_three_phase_board=True,
+        board_override=ov,
     )
 
 
 def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
     """Build standard Main Distribution Board (MDB) feeding floor sub-mains."""
     design = ctx.design
+    board_id = design.building.db_anchor.id
+    ov = ctx.board_overrides.get(board_id)
     is_3p = ctx.is_3p
     brief = ctx.brief
     ipf_origin = ctx.ipf_origin
     min_icu = ctx.min_icu
     is_commercial = ctx.is_commercial
     supply_in = ctx.supply_in
-    main_in = ctx.main_in
-    spd_txt = ctx.spd_txt
-    spd_lbl = ctx.spd_lbl
+    main_in = (
+        ov.main_isolator_a
+        if (ov is not None and ov.main_isolator_a is not None)
+        else ctx.main_in
+    )
+    include_spd, spd_txt, spd_lbl = _resolve_board_spd(
+        ov, default_present=True, default_t12=ctx.spd_t12_default
+    )
     incomer_ph = ctx.incomer_ph
     poles_lbl = ctx.poles_lbl
     w_main = ctx.w_main
 
-    is_pb = supply_in > 100
+    is_pb = supply_in > 100 or main_in > 125
     mdb_slots: list[tuple[str, BoardModuleSlot]] = []
     mdb_extra: dict[str, tuple[str, str, str]] = {}
     inc_w = 8 if is_pb else w_main
@@ -269,25 +284,26 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
             "Internal Busbar",
             "Upstream Time-Delayed Selective RCD (TT Earthing)",
         )
-    mdb_slots.append(
-        (
-            spd_txt,
-            BoardModuleSlot(
-                slot_start_m=1,
-                width_m=w_main,
-                kind="spd",
-                code="SPD",
-                label=spd_lbl,
-                phase=incomer_ph,
-                power_loss_w=_device_power_loss_w("spd", None, is_3p),
-            ),
+    if include_spd:
+        mdb_slots.append(
+            (
+                spd_txt,
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=w_main,
+                    kind="spd",
+                    code="SPD",
+                    label=spd_lbl,
+                    phase=incomer_ph,
+                    power_loss_w=_device_power_loss_w("spd", None, is_3p),
+                ),
+            )
         )
-    )
-    mdb_extra["SPD"] = (
-        spd_txt,
-        "16mm² Cu PE (<0.5m)",
-        "Transient Overvoltage Surge Protection (Reg 443)",
-    )
+        mdb_extra["SPD"] = (
+            spd_txt,
+            "16mm² Cu PE (<0.5m)",
+            "Transient Overvoltage Surge Protection (Reg 443)",
+        )
     if design.building.pv_capacity_kva > 0:
         mdb_slots.append(
             (
@@ -332,8 +348,12 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
             f"{sm.cable_mm2:g}/{sm.cpc_mm2:g} mm² Cu ({sm.length_m:g}m)",
             f"Sub-Main Feeder to Secondary Board {sm.board_id} ({sm.floor})",
         )
-    mdb_direct = [c for c in design.circuits if c.spec.board_id == design.building.db_anchor.id]
-    prot_mode = brief.final_circuit_protection
+    mdb_direct = [c for c in design.circuits if c.spec.board_id == board_id]
+    prot_mode = (
+        ov.protection_mode
+        if (ov is not None and ov.protection_mode is not None)
+        else brief.final_circuit_protection
+    )
     final_prot_lbl = (
         "Per-Phase 30mA RCCBs + 1P MCBs" if prot_mode == "rccb_mcb" else "Final 30mA RCBOs"
     )
@@ -346,7 +366,7 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
         f"{'Time+Current Selective' if sel_pass else 'VERIFY DISCRIMINATION'}"
     )
     return _finalize_board(
-        board_id=design.building.db_anchor.id,
+        board_id=board_id,
         floor="GF / MAIN",
         board_role="main",
         parent_board_id=None,
@@ -364,6 +384,7 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
         per_phase_circuits=mdb_direct,
         protection_mode=prot_mode,
         is_three_phase_board=is_3p,
+        board_override=ov,
     )
 
 
@@ -374,8 +395,6 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
     ipf_origin = ctx.ipf_origin
     is_commercial = ctx.is_commercial
     main_in = ctx.main_in
-    spd_txt = ctx.spd_txt
-    spd_lbl = ctx.spd_lbl
     layouts: list[DinRailBoardLayout] = []
     meter_bank = design.eac_compliance.eac_meter_bank
 
@@ -385,7 +404,6 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
         layouts.append(_build_standard_mdb_board(ctx))
 
     # 2. Each Floor / Communal / Independent Flat Secondary Distribution Board
-    prot_mode = brief.final_circuit_protection
     sm_by_board = {sm.board_id: sm for sm in design.sub_mains}
     knx_floor = (
         "GF"
@@ -393,8 +411,19 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
         else design.building.sub_boards[0].floor
     )
     for sb in design.building.sub_boards:
+        sb_ov = ctx.board_overrides.get(sb.board_id)
+        prot_mode = (
+            sb_ov.protection_mode
+            if (sb_ov is not None and sb_ov.protection_mode is not None)
+            else brief.final_circuit_protection
+        )
         sub_m = sm_by_board.get(sb.board_id)
-        sb_in = sub_m.breaker_in_a if sub_m else 63
+        default_sb_in = sub_m.breaker_in_a if sub_m else 63
+        sb_in = (
+            sb_ov.main_isolator_a
+            if (sb_ov is not None and sb_ov.main_isolator_a is not None)
+            else default_sb_in
+        )
         sb_poles = "4P" if sb.is_three_phase else "2P"
         sb_w = 4 if sb.is_three_phase else 2
         sb_slots: list[tuple[str, BoardModuleSlot]] = [
@@ -440,26 +469,37 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 ),
             )
         }
-        # Independently metered boards require their own local Type 2 SPD (Reg 443)
-        if sb.independent_eac_meter and meter_bank is not None:
+        # Independently metered boards require their own local Type 2 SPD (Reg 443),
+        # or engineer may explicitly add/remove a local SPD via BoardOverride.spd_mode.
+        default_sb_spd = bool(sb.independent_eac_meter and meter_bank is not None)
+        sb_inc_spd, sb_spd_txt, sb_spd_lbl = _resolve_board_spd(
+            sb_ov,
+            default_present=default_sb_spd,
+            default_t12=ctx.spd_t12_default,
+        )
+        if sb_inc_spd:
             sb_slots.append(
                 (
-                    spd_txt,
+                    sb_spd_txt,
                     BoardModuleSlot(
                         slot_start_m=1,
                         width_m=sb_w,
                         kind="spd",
                         code="SPD",
-                        label=spd_lbl,
+                        label=sb_spd_lbl,
                         phase="3P" if sb.is_three_phase else "L1",
                         power_loss_w=_device_power_loss_w("spd", None, sb.is_three_phase),
                     ),
                 )
             )
             sb_extra["SPD"] = (
-                spd_txt,
+                sb_spd_txt,
                 "16mm² Cu PE (<0.5m)",
-                f"Local Transient Surge Protection on {sb.eac_meter_id} Service (Reg 443)",
+                (
+                    f"Local Transient Surge Protection on {sb.eac_meter_id} Service (Reg 443)"
+                    if (sb.independent_eac_meter and sb.eac_meter_id)
+                    else f"Local Transient Surge Protection on {sb.board_id} (Reg 443)"
+                ),
             )
         # Apartment block communal PV ties strictly to DB-COM (M-COM), never to a mixed MDB
         if (
@@ -604,6 +644,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 protection_mode=prot_mode,
                 is_three_phase_board=sb.is_three_phase,
                 eac_meter_id=sb.eac_meter_id,
+                board_override=sb_ov,
             )
         )
     return layouts

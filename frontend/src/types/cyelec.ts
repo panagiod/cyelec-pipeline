@@ -391,18 +391,76 @@ export interface BoqItem {
   total_eur: number
 }
 
+export interface DinRailRowSummary {
+  row_no: number
+  rail_label?: string
+  rail_phase?: string
+  modules_used: number
+  modules_capacity: number
+  slots?: Array<{
+    slot_start_m: number
+    width_m: number
+    kind: string
+    code: string
+    label: string
+    phase: string
+    circuit_id?: string | null
+    rating_a?: number | null
+  }>
+}
+
 export interface DinRailBoardSummary {
   board_id: string
+  display_name?: string | null
   floor: string
   board_role?: string
   parent_board_id?: string | null
   eac_meter_id?: string | null
+  standard_ref?: string
+  ip_rating?: string
+  busbar_rating_a?: number
+  incoming_supply_spec?: string
+  enclosure_dims_mm?: string
+  power_dissipation_w?: number
+  max_enclosure_dissipation_w?: number
+  phase_loads_a?: Record<string, number>
+  incoming_ipf_ka?: number
+  min_device_icu_ka?: number
+  selectivity_note?: string
   total_modules_used: number
+  spare_modules?: number
   total_modules_capacity: number
   spare_pct: number
   enclosure_spec?: string
+  rows?: DinRailRowSummary[]
   selectivity_pass: boolean
   thermal_pass: boolean
+}
+
+export interface SolvedSubMainSummary {
+  board_id: string
+  parent_board_id: string
+  floor: string
+  design_current_ib_a: number
+  is_three_phase: boolean
+  breaker_in_a: number
+  breaker_curve: string
+  device_label: string
+  cable_mm2: number
+  cpc_mm2: number
+  conductor_material: ConductorMaterial
+  insulation_type: InsulationType
+  parallel_runs: number
+  cable_spec_label?: string
+  length_m: number
+  installation_method: InstallationMethod
+  voltage_drop_pct: number
+  cumulative_lighting_vd_pct?: number
+  cumulative_power_vd_pct?: number
+  thermal_pass: boolean
+  earth_fault_pass: boolean
+  overall_pass: boolean
+  flags?: ReviewFlag[]
 }
 
 export interface RoomLumenCheckModel {
@@ -435,7 +493,17 @@ export interface SolvePreviewEnvelope {
         building_type: string
         total_floor_area_m2: number
         db_anchor?: { id: string; location_mm: { x_mm: number; y_mm: number } }
-        sub_boards?: Array<{ board_id: string; floor: string; parent_board_id: string }>
+        sub_boards?: Array<{
+          board_id: string
+          floor: string
+          parent_board_id: string
+          location_mm?: { x_mm: number; y_mm: number }
+          submain_length_m?: number
+          is_three_phase?: boolean
+          installation_method?: InstallationMethod
+          conductor_material?: ConductorMaterial
+          insulation_type?: InsulationType | null
+        }>
         rooms: BuildingRoom[]
       }
       provenance: {
@@ -443,6 +511,8 @@ export interface SolvePreviewEnvelope {
       }
       eac_compliance: {
         recommended_supply_tier: string
+        recommended_main_breaker_a?: number
+        supply_phases?: 1 | 3
         supply_tier_utilization_pct?: number
         total_diversified_kva: number
         total_connected_kva: number
@@ -453,6 +523,7 @@ export interface SolvePreviewEnvelope {
         phase_currents_a: { L1: number; L2: number; L3: number }
       } | null
       circuits: CircuitResult[]
+      sub_mains?: SolvedSubMainSummary[]
       review_flags: ReviewFlag[]
       boq?: {
         items: BoqItem[]
@@ -532,6 +603,33 @@ export interface CircuitOverrideDraft {
   harmonic_3rd_pct?: number
 }
 
+export type BoardIpRating = 'IP40' | 'IP41' | 'IP55' | 'IP65'
+export type BoardMountingMode = 'flush' | 'surface' | 'floor_standing'
+export type BoardSpdMode = 'auto' | 'type_1_2' | 'type_2' | 'none'
+
+export interface BoardOverrideDraft {
+  display_name?: string
+  floor?: string
+  parent_board_id?: string
+  modules_per_row?: 12 | 18 | 24
+  min_rows?: number
+  ip_rating?: BoardIpRating
+  mounting?: BoardMountingMode
+  min_spare_pct?: number
+  protection_mode?: 'rcbo' | 'rccb_mcb'
+  main_isolator_a?: number
+  spd_mode?: BoardSpdMode
+  is_three_phase?: boolean
+  submain_length_m?: number
+  installation_method?: InstallationMethod
+  conductor_material?: ConductorMaterial
+  insulation_type?: InsulationType
+  submain_breaker_in_a?: number
+  submain_cable_mm2?: number
+  circuit_order?: string[]
+  location_mm?: [number, number]
+}
+
 export interface CustomSubBoardDraft {
   board_id: string
   floor: string
@@ -579,6 +677,7 @@ export interface CustomDeviceDraft {
 
 export interface CadOverridesState {
   circuitOverrides: Record<string, CircuitOverrideDraft>
+  boardOverrides: Record<string, BoardOverrideDraft>
   customSubBoards: CustomSubBoardDraft[]
   deletedSubBoardIds: string[]
   customCircuits: CustomCircuitDraft[]

@@ -457,6 +457,7 @@ class DinRailBoardLayout(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     board_id: str
+    display_name: str | None = None
     floor: str
     board_role: Literal[
         "main",
@@ -540,6 +541,42 @@ class CustomSubBoardSpec(BaseModel):
     ambient_temp_c: int = Field(default=40, ge=10, le=70)
     independent_eac_meter: bool = False
     eac_meter_id: str | None = Field(default=None, max_length=32)
+
+
+class BoardOverride(BaseModel):
+    """Engineer overrides for any Main or Secondary Distribution Board (IEC 61439 / BS 7671)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Identity & Hierarchy
+    display_name: str | None = Field(default=None, min_length=1, max_length=48)
+    floor: str | None = Field(default=None, min_length=1, max_length=16)
+    parent_board_id: str | None = Field(default=None, min_length=1, max_length=32)
+
+    # Physical Enclosure & DIN-Rail Layout (IEC 61439)
+    modules_per_row: Literal[12, 18, 24] | None = None
+    min_rows: int | None = Field(default=None, ge=1, le=8)
+    ip_rating: Literal["IP40", "IP41", "IP55", "IP65"] | None = None
+    mounting: Literal["flush", "surface", "floor_standing"] | None = None
+    min_spare_pct: float | None = Field(default=None, ge=0.0, le=50.0)
+
+    # Per-Board Protection & Incomer Switchgear
+    protection_mode: Literal["rcbo", "rccb_mcb"] | None = None
+    main_isolator_a: int | None = Field(default=None, ge=32, le=630)
+    spd_mode: Literal["auto", "type_1_2", "type_2", "none"] | None = None
+
+    # Sub-Main Feeder Overrides (secondary/sub-boards)
+    is_three_phase: bool | None = None
+    submain_length_m: float | None = Field(default=None, gt=0.0, le=300.0)
+    installation_method: Literal["A", "B", "C", "D", "E", "F"] | None = None
+    conductor_material: Literal["copper", "aluminium"] | None = None
+    insulation_type: Literal["pvc_70c", "xlpe_90c", "fp_cwz"] | None = None
+    submain_breaker_in_a: int | None = Field(default=None, ge=16, le=630)
+    submain_cable_mm2: float | None = Field(default=None, gt=0.0, le=400.0)
+
+    # Interactive DIN-Rail Circuit Ordering & Floorplan Location
+    circuit_order: list[str] = Field(default_factory=list)
+    location_mm: Point2D | None = None
 
 
 class CustomCircuitSpec(BaseModel):
@@ -635,6 +672,7 @@ class DesignOverrides(BaseModel):
     min_main_breaker_a: int | None = Field(default=None, ge=30, le=400)
     custom_sub_boards: list[CustomSubBoardSpec] = Field(default_factory=list)
     deleted_sub_board_ids: list[str] = Field(default_factory=list)
+    board_overrides: dict[str, BoardOverride] = Field(default_factory=dict)
     custom_circuits: list[CustomCircuitSpec] = Field(default_factory=list)
     deleted_circuit_ids: list[str] = Field(default_factory=list)
     circuit_overrides: dict[str, CircuitOverride] = Field(default_factory=dict)

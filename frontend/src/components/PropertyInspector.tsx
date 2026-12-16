@@ -17,11 +17,13 @@ import {
 import {
   ALL_ROOM_TYPES,
   type AuthSession,
+  type BoardOverrideDraft,
   type CadLayerManagerState,
   type CadOverridesState,
   type CadSelection,
   type CircuitOverrideDraft,
   type ConductorMaterial,
+  type CustomCircuitDraft,
   type InstallationMethod,
   type InsulationType,
   type KnowledgeRoomResponse,
@@ -29,6 +31,7 @@ import {
   type RoomType,
   type SolvePreviewEnvelope,
 } from '../types/cyelec'
+import { BoardInspectorPanel } from './BoardInspectorPanel'
 
 interface PropertyInspectorProps {
   dict: I18nDict
@@ -48,6 +51,13 @@ interface PropertyInspectorProps {
   onSetRoomType: (roomId: string, roomType: RoomType | null) => void
   onSetRoomCeiling: (roomId: string, ceilingMm: number | null) => void
   onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
+  onPatchBoard?: (boardId: string, patch: Partial<BoardOverrideDraft>) => void
+  onResetBoard?: (boardId: string) => void
+  onReorderBoardCircuits?: (boardId: string, circuitOrder: string[]) => void
+  onDeleteSubBoard?: (boardId: string) => void
+  onAddCustomCircuit?: (circuit: CustomCircuitDraft) => void
+  onRelocateBoard?: (boardId: string) => void
+  onOpenBoardSld?: (boardId: string) => void
   onDeleteCircuit?: (circuitId: string) => void
   onReassignDeviceCircuit: (deviceId: string, circuitId: string | null) => void
   onSetDeviceLayer?: (deviceId: string, layerId: string | null) => void
@@ -96,6 +106,13 @@ function PropertyInspectorImpl({
   onSetRoomType,
   onSetRoomCeiling,
   onPatchCircuit,
+  onPatchBoard,
+  onResetBoard,
+  onReorderBoardCircuits,
+  onDeleteSubBoard,
+  onAddCustomCircuit,
+  onRelocateBoard,
+  onOpenBoardSld,
   onDeleteCircuit,
   onReassignDeviceCircuit,
   onSetDeviceLayer,
@@ -1296,86 +1313,24 @@ function PropertyInspectorImpl({
     )
   }
 
-  // 4. BOARD INSPECTOR
+  // 4. EDITABLE BOARD INSPECTOR
   if (selection.kind === 'board') {
-    const board = design.din_rail_boards?.find((b) => b.board_id === selection.boardId)
-    const boardCircuits = design.circuits.filter(
-      (c) => (c.spec.board_id ?? design.building.db_anchor?.id ?? 'DB1') === selection.boardId,
-    )
     return (
-      <div className="inspector-body" id="propertyInspector" data-inspector-kind="board">
-        <div className="insp-top-row">
-          <div>
-            <div className="insp-kicker">
-              {isEl ? 'ΠΙΝΑΚΑΣ ΔΙΑΝΟΜΗΣ' : 'DISTRIBUTION BOARD'} ·{' '}
-              {formatFloorName(board?.floor ?? 'GF', isEl)}
-            </div>
-            <h3 className="insp-title">{selection.boardId}</h3>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-xs"
-            onClick={() => onSelect({ kind: 'none' })}
-          >
-            ✕
-          </button>
-        </div>
-        {board && (
-          <div className="insp-card">
-            <div className="insp-kv-grid">
-              <div className="insp-kv">
-                <span>{isEl ? 'Θέσεις DIN' : 'DIN Modules'}</span>
-                <strong className="mono">
-                  {board.total_modules_used}/{board.total_modules_capacity}M
-                </strong>
-              </div>
-              <div className="insp-kv">
-                <span>{isEl ? 'Εφεδρεία' : 'Spare'}</span>
-                <strong className="mono">{board.spare_pct.toFixed(0)}%</strong>
-              </div>
-              <div className="insp-kv">
-                <span>{isEl ? 'Θερμικός Έλεγχος' : 'Thermal'}</span>
-                <span className={`badge ${board.thermal_pass ? 'b-pass' : 'b-fail'}`}>
-                  {board.thermal_pass ? (isEl ? 'ΕΓΚΡΙΤΟ' : 'PASS') : isEl ? 'ΕΛΕΓΧΟΣ' : 'CHECK'}
-                </span>
-              </div>
-              <div className="insp-kv">
-                <span>{isEl ? 'Επιλεκτικότητα' : 'Selectivity'}</span>
-                <span className={`badge ${board.selectivity_pass ? 'b-pass' : 'b-warn'}`}>
-                  {board.selectivity_pass ? (isEl ? 'ΕΓΚΡΙΤΟ' : 'PASS') : isEl ? 'ΕΛΕΓΧΟΣ' : 'CHECK'}
-                </span>
-              </div>
-            </div>
-            {board.enclosure_spec && (
-              <div className="insp-muted" style={{ marginTop: '6px' }}>
-                {board.enclosure_spec}
-              </div>
-            )}
-          </div>
-        )}
-        <div className="insp-card">
-          <div className="insp-card-hdr">
-            <span>
-              {isEl ? 'Κυκλώματα Πίνακα' : 'Outgoing Circuits'} ({boardCircuits.length})
-            </span>
-          </div>
-          <div className="insp-device-list">
-            {boardCircuits.map((c) => (
-              <button
-                key={c.spec.circuit_id}
-                type="button"
-                className="insp-list-btn"
-                onClick={() => onSelect({ kind: 'circuit', circuitId: c.spec.circuit_id })}
-              >
-                <span>
-                  <strong>{c.spec.circuit_id}</strong> {formatCircuitDescription(c.spec.description, isEl)}
-                </span>
-                <span className="mono">{c.breaker_in_a}A</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      <BoardInspectorPanel
+        boardId={selection.boardId}
+        isEl={isEl}
+        design={design}
+        overrides={overrides}
+        onSelect={onSelect}
+        onPatchBoard={onPatchBoard}
+        onResetBoard={onResetBoard}
+        onReorderBoardCircuits={onReorderBoardCircuits}
+        onDeleteSubBoard={onDeleteSubBoard}
+        onAddCustomCircuit={onAddCustomCircuit}
+        onDeleteCircuit={onDeleteCircuit}
+        onRelocateBoard={onRelocateBoard}
+        onOpenBoardSld={onOpenBoardSld}
+      />
     )
   }
 
@@ -1455,6 +1410,7 @@ function PropertyInspectorImpl({
           <div className="insp-device-list">
             {design.din_rail_boards.map((b) => {
               const pct = Math.min(100, Math.round((b.total_modules_used / Math.max(b.total_modules_capacity, 1)) * 100))
+              const customLabel = overrides.boardOverrides?.[b.board_id]?.display_name ?? b.display_name
               return (
                 <button
                   key={b.board_id}
@@ -1463,7 +1419,10 @@ function PropertyInspectorImpl({
                   onClick={() => onSelect({ kind: 'board', boardId: b.board_id })}
                 >
                   <div className="insp-board-top">
-                    <strong>{b.board_id}</strong>
+                    <strong>
+                      {b.board_id}
+                      {customLabel ? ` · ${customLabel}` : ''}
+                    </strong>
                     <span className="mono">
                       {b.total_modules_used}/{b.total_modules_capacity}M ({b.spare_pct.toFixed(0)}%{' '}
                       {isEl ? 'εφεδρ.' : 'spare'})

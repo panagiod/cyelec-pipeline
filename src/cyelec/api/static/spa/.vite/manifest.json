@@ -8,7 +8,7 @@
     "name": "vendor-react"
   },
   "index.html": {
-    "file": "app-assets/index-B6i_kOPF.js",
+    "file": "app-assets/index-CWGpGl0p.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -29,14 +29,14 @@
       "src/components/HowItWorksModal.tsx"
     ],
     "css": [
-      "app-assets/index-CdNEAAX5.css"
+      "app-assets/index-Cr2SvsdU.css"
     ],
     "assets": [
       "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm"
     ]
   },
   "src/components/AgentOverlayReviewModal.tsx": {
-    "file": "app-assets/AgentOverlayReviewModal-BV1X-mf1.js",
+    "file": "app-assets/AgentOverlayReviewModal-SMGEyUdm.js",
     "name": "AgentOverlayReviewModal",
     "src": "src/components/AgentOverlayReviewModal.tsx",
     "isDynamicEntry": true,
@@ -55,7 +55,7 @@
     ]
   },
   "src/components/BlueprintReviewModal.tsx": {
-    "file": "app-assets/BlueprintReviewModal-3xEWK_z7.js",
+    "file": "app-assets/BlueprintReviewModal-BXyQ6vZA.js",
     "name": "BlueprintReviewModal",
     "src": "src/components/BlueprintReviewModal.tsx",
     "isDynamicEntry": true,
@@ -65,7 +65,7 @@
     ]
   },
   "src/components/FullscreenSvgModal.tsx": {
-    "file": "app-assets/FullscreenSvgModal-fwlPTUuX.js",
+    "file": "app-assets/FullscreenSvgModal-CndKip9J.js",
     "name": "FullscreenSvgModal",
     "src": "src/components/FullscreenSvgModal.tsx",
     "isDynamicEntry": true,
@@ -84,7 +84,7 @@
     ]
   },
   "src/components/KnowledgeDrawerPanel.tsx": {
-    "file": "app-assets/KnowledgeDrawerPanel-ePicMl02.js",
+    "file": "app-assets/KnowledgeDrawerPanel-Bjzxwlgu.js",
     "name": "KnowledgeDrawerPanel",
     "src": "src/components/KnowledgeDrawerPanel.tsx",
     "isDynamicEntry": true,
@@ -94,7 +94,7 @@
     ]
   },
   "src/components/SettingsPages.tsx": {
-    "file": "app-assets/SettingsPages-BclwVp3H.js",
+    "file": "app-assets/SettingsPages-Cgf8I7Lu.js",
     "name": "SettingsPages",
     "src": "src/components/SettingsPages.tsx",
     "isDynamicEntry": true,
@@ -104,7 +104,7 @@
     ]
   },
   "src/components/WorkspacePanel.tsx": {
-    "file": "app-assets/WorkspacePanel-BXCebsc4.js",
+    "file": "app-assets/WorkspacePanel-BO101YJt.js",
     "name": "WorkspacePanel",
     "src": "src/components/WorkspacePanel.tsx",
     "isDynamicEntry": true,

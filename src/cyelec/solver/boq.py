@@ -249,6 +249,56 @@ def _add_boq_cables_and_containment(
         )
 
 
+def _resolve_main_board_boq_meta(
+    design: ElectricalDesignResult,
+) -> tuple[str, str, str, int, bool, bool]:
+    """Derive main board IP, EN/EL mounting, incomer rating, and SPD flags from DIN layouts."""
+    eac = design.eac_compliance
+    main_board = next(
+        (b for b in design.din_rail_boards if b.board_id == design.building.db_anchor.id),
+        None,
+    )
+    main_ip_short = (
+        main_board.ip_rating.split("/")[0].strip()
+        if (main_board is not None and main_board.ip_rating)
+        else "IP40"
+    )
+    if main_board is not None and "Surface-Mounted" in main_board.enclosure_spec:
+        mount_en, mount_el = "surface-mounted", "επίτοιχος"
+    elif main_board is not None and "Floor-Standing" in main_board.enclosure_spec:
+        mount_en, mount_el = "floor-standing", "επιδαπέδιος"
+    else:
+        mount_en, mount_el = "flush-mounted", "εντοιχισμένος"
+    q0_slot = (
+        next(
+            (sl for r in main_board.rows for sl in r.slots if sl.kind == "incomer"),
+            None,
+        )
+        if main_board is not None
+        else None
+    )
+    incomer_a = (
+        q0_slot.rating_a
+        if (q0_slot is not None and q0_slot.rating_a is not None)
+        else iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
+    )
+    main_spd_slot = (
+        next(
+            (sl for r in main_board.rows for sl in r.slots if sl.kind == "spd"),
+            None,
+        )
+        if main_board is not None
+        else None
+    )
+    has_main_spd = True if main_board is None else (main_spd_slot is not None)
+    needs_lps_spd = (
+        "1+2" in main_spd_slot.label
+        if main_spd_slot is not None
+        else is_spd_type12_required(design)
+    )
+    return main_ip_short, mount_en, mount_el, incomer_a, has_main_spd, needs_lps_spd
+
+
 def _add_boq_boards_and_switchgear(
     _add: _AddBoqItem,
     design: ElectricalDesignResult,
@@ -258,13 +308,15 @@ def _add_boq_boards_and_switchgear(
     eac = design.eac_compliance
     sw = rates.switchgear_eur
     is_3p_supply = eac.supply_phases == 3
-    incomer_a = iec_din_incomer_rating_a(eac.recommended_main_breaker_a)
+    main_ip_short, mount_en, mount_el, incomer_a, has_main_spd, needs_lps_spd = (
+        _resolve_main_board_boq_meta(design)
+    )
     _add(
         "Switchgear",
         f"Main Distribution Board ({design.building.db_anchor.id}) — "
-        f"{'3-Phase' if is_3p_supply else '1-Phase'} flush-mounted IP40 enclosure",
+        f"{'3-Phase' if is_3p_supply else '1-Phase'} {mount_en} {main_ip_short} enclosure",
         f"Κύριος Πίνακας Διανομής ({design.building.db_anchor.id}) — "
-        f"{'Τριφασικός' if is_3p_supply else 'Μονοφασικός'} εντοιχισμένος IP40",
+        f"{'Τριφασικός' if is_3p_supply else 'Μονοφασικός'} {mount_el} {main_ip_short}",
         "no.",
         1,
         sw["main_board_3p"] if is_3p_supply else sw["main_board_1p"],
@@ -290,8 +342,7 @@ def _add_boq_boards_and_switchgear(
         1,
         sw["main_isolator_4p"] if is_3p_supply else sw["main_isolator_2p"],
     )
-    needs_lps_spd = is_spd_type12_required(design)
-    if needs_lps_spd:
+    if has_main_spd and needs_lps_spd:
         _add(
             "Switchgear",
             f"Combined Surge Protection Device (SPD Type 1+2, 12.5 kA 10/350µs, "
@@ -302,7 +353,7 @@ def _add_boq_boards_and_switchgear(
             1,
             round((sw["spd_type2_3p"] if is_3p_supply else sw["spd_type2_1p"]) * 2.2, 2),
         )
-    else:
+    elif has_main_spd:
         _add(
             "Switchgear",
             f"Surge Protection Device (SPD Type 2, {'3P+N' if is_3p_supply else '1P+N'}) "

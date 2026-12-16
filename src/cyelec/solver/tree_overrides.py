@@ -6,6 +6,7 @@ import math
 
 from cyelec.models.building import BuildingModel, Point2D, SubBoardSpec
 from cyelec.models.electrical import (
+    BoardOverride,
     CircuitSpec,
     DesignOverrides,
     PhaseAssignment,
@@ -15,13 +16,70 @@ from cyelec.models.electrical import (
 from cyelec.models.spatial import PlacedDevice
 
 
+def _would_create_board_cycle(
+    board_id: str,
+    candidate_parent: str,
+    parent_map: dict[str, str | None],
+) -> bool:
+    """Return True if assigning candidate_parent -> board_id creates a parent cycle."""
+    if candidate_parent == board_id:
+        return True
+    cur: str | None = candidate_parent
+    visited: set[str] = {board_id}
+    while cur is not None:
+        if cur in visited:
+            return True
+        visited.add(cur)
+        cur = parent_map.get(cur)
+    return False
+
+
+def apply_single_sub_board_override(
+    sb: SubBoardSpec,
+    ov: BoardOverride | None,
+    *,
+    valid_parent_ids: set[str] | None = None,
+    parent_map: dict[str, str | None] | None = None,
+) -> SubBoardSpec:
+    """Apply BoardOverride structural/feeder fields onto a single SubBoardSpec."""
+    if ov is None:
+        return sb
+    updates: dict[str, object] = {}
+    if ov.floor is not None and ov.floor.strip() and ov.floor.strip() != sb.floor:
+        updates["floor"] = ov.floor.strip()
+    if ov.parent_board_id is not None:
+        cand = ov.parent_board_id.strip()
+        if (
+            cand
+            and cand != sb.parent_board_id
+            and (valid_parent_ids is None or cand in valid_parent_ids)
+            and not _would_create_board_cycle(sb.board_id, cand, parent_map or {})
+        ):
+            updates["parent_board_id"] = cand
+    if ov.location_mm is not None and ov.location_mm != sb.location_mm:
+        updates["location_mm"] = ov.location_mm
+    if ov.submain_length_m is not None and ov.submain_length_m != sb.submain_length_m:
+        updates["submain_length_m"] = ov.submain_length_m
+    if ov.is_three_phase is not None and ov.is_three_phase != sb.is_three_phase:
+        updates["is_three_phase"] = ov.is_three_phase
+    if ov.installation_method is not None and ov.installation_method != sb.installation_method:
+        updates["installation_method"] = ov.installation_method
+    if ov.conductor_material is not None and ov.conductor_material != sb.conductor_material:
+        updates["conductor_material"] = ov.conductor_material
+    if ov.insulation_type is not None and ov.insulation_type != sb.insulation_type:
+        updates["insulation_type"] = ov.insulation_type
+    return sb.model_copy(update=updates) if updates else sb
+
+
 def apply_sub_board_overrides(
     building: BuildingModel,
     overrides: DesignOverrides | None,
 ) -> tuple[BuildingModel, list[ReviewFlag]]:
-    """Apply engineer-added and engineer-deleted sub-boards onto the building hierarchy."""
+    """Apply engineer-added, deleted, and modified boards onto the building hierarchy."""
     if overrides is None or (
-        not overrides.custom_sub_boards and not overrides.deleted_sub_board_ids
+        not overrides.custom_sub_boards
+        and not overrides.deleted_sub_board_ids
+        and not overrides.board_overrides
     ):
         return building, []
 
@@ -72,6 +130,42 @@ def apply_sub_board_overrides(
         existing_ids.add(bid)
         added_ids.append(bid)
 
+    db_anchor = building.db_anchor
+    overridden_ids: list[str] = []
+    if overrides.board_overrides:
+        main_ov = overrides.board_overrides.get(db_anchor.id)
+        if main_ov is not None:
+            overridden_ids.append(db_anchor.id)
+            if main_ov.location_mm is not None and main_ov.location_mm != db_anchor.location_mm:
+                db_anchor = db_anchor.model_copy(update={"location_mm": main_ov.location_mm})
+
+        parent_map: dict[str, str | None] = {db_anchor.id: None}
+        for sb in kept:
+            parent_map[sb.board_id] = sb.parent_board_id
+
+        updated_kept: list[SubBoardSpec] = []
+        for sb in kept:
+            sb_ov = overrides.board_overrides.get(sb.board_id)
+            if sb_ov is not None:
+                new_sb = apply_single_sub_board_override(
+                    sb,
+                    sb_ov,
+                    valid_parent_ids=existing_ids,
+                    parent_map=parent_map,
+                )
+                parent_map[new_sb.board_id] = new_sb.parent_board_id
+                updated_kept.append(new_sb)
+                overridden_ids.append(sb.board_id)
+            else:
+                updated_kept.append(sb)
+        kept = updated_kept
+
+        # Also note overrides targeting auto-generated secondary boards (e.g. DB-POOL, SDB-LP)
+        known_structural = {db_anchor.id, *(sb.board_id for sb in kept)}
+        for bid in overrides.board_overrides:
+            if bid not in known_structural and bid not in overridden_ids:
+                overridden_ids.append(bid)
+
     if removed_ids:
         flags.append(
             ReviewFlag(
@@ -98,10 +192,30 @@ def apply_sub_board_overrides(
                 requires_etek_signoff=False,
             )
         )
+    if overridden_ids:
+        flags.append(
+            ReviewFlag(
+                code="BOARD_OVERRIDDEN_BY_ENGINEER",
+                severity=ReviewSeverity.INFO,
+                category="geometry",
+                message=(
+                    f"Engineer customized {len(overridden_ids)} distribution board(s): "
+                    f"{', '.join(overridden_ids[:8])}{'…' if len(overridden_ids) > 8 else ''}."
+                ),
+                requires_etek_signoff=False,
+            )
+        )
 
-    if not removed_ids and not added_ids:
+    b_updates: dict[str, object] = {}
+    if kept != building.sub_boards:
+        b_updates["sub_boards"] = kept
+    if db_anchor != building.db_anchor:
+        b_updates["db_anchor"] = db_anchor
+
+    if not b_updates and not flags:
         return building, []
-    return building.model_copy(update={"sub_boards": kept}), flags
+    updated_building = building.model_copy(update=b_updates) if b_updates else building
+    return updated_building, flags
 
 
 def apply_circuit_tree_overrides(

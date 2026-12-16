@@ -314,6 +314,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [draftingAids, setDraftingAids] = useState<DraftingAids>(DEFAULT_DRAFTING_AIDS)
   const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
   const [relocateMode, setRelocateMode] = useState<boolean>(false)
+  const [relocateSubBoardId, setRelocateSubBoardId] = useState<string | null>(null)
   const [layerState, dispatchLayer] = useReducer(
     cadLayersReducer,
     undefined,
@@ -1737,6 +1738,22 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleRelocateAnchor = (anchor: AnchorTarget, xMm: number, yMm: number) => {
+    if (relocateSubBoardId) {
+      const targetBoardId = relocateSubBoardId
+      cad.patchBoard(targetBoardId, { location_mm: [xMm, yMm] })
+      const prevBoardOv = cad.overrides.boardOverrides?.[targetBoardId] ?? {}
+      const nextCad: CadOverridesState = {
+        ...cad.overrides,
+        boardOverrides: {
+          ...(cad.overrides.boardOverrides ?? {}),
+          [targetBoardId]: { ...prevBoardOv, location_mm: [xMm, yMm] },
+        },
+      }
+      setRelocateSubBoardId(null)
+      setRelocateMode(false)
+      void runCurrentTargetWithOverrides(nextCad)
+      return
+    }
     cad.setAnchor(anchor, [xMm, yMm])
     const nextCad: CadOverridesState = {
       ...cad.overrides,
@@ -1746,6 +1763,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleStartRelocate = (anchor: AnchorTarget) => {
+    setRelocateSubBoardId(null)
     setAnchorTarget(anchor)
     setRelocateMode(true)
     setActiveTool('select')
@@ -1754,6 +1772,31 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       msg: isEl
         ? `Κάντε κλικ στην κάτοψη για μετακίνηση: ${formatAnchorShort(anchor, true)} (Esc για ακύρωση).`
         : `Click anywhere on the Floorplan to relocate ${anchor.toUpperCase()} anchor (Esc to cancel).`,
+      tone: '',
+    })
+  }
+
+  const handleStartRelocateBoard = (boardId: string) => {
+    const mainDbId = result?.result.design.building.db_anchor?.id ?? 'DB1'
+    if (boardId === mainDbId) {
+      handleStartRelocate('db')
+      return
+    }
+    setRelocateSubBoardId(boardId)
+    setAnchorTarget('db')
+    setRelocateMode(true)
+    setActiveTool('select')
+    setActiveTab('drawings')
+    const sbFloor =
+      cad.overrides.boardOverrides?.[boardId]?.floor ??
+      result?.result.design.building.sub_boards?.find((s) => s.board_id === boardId)?.floor
+    if (sbFloor && result?.floors?.includes(sbFloor) && activeFloor !== 'ALL') {
+      setActiveFloor(sbFloor)
+    }
+    setStatus({
+      msg: isEl
+        ? `Κάντε κλικ στην κάτοψη για μετακίνηση υποπίνακα ${boardId} (Esc για ακύρωση).`
+        : `Click anywhere on the Floorplan to relocate sub-board ${boardId} (Esc to cancel).`,
       tone: '',
     })
   }
@@ -2390,6 +2433,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleCancelCadMode = () => {
     setRelocateMode(false)
+    setRelocateSubBoardId(null)
     setCopySourceDeviceId(null)
     setSelectedDeviceIds([])
     setActiveTool('select')
@@ -3125,6 +3169,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               onSetRoomType={cad.setRoomType}
               onSetRoomCeiling={cad.setRoomCeiling}
               onPatchCircuit={cad.patchCircuit}
+              onPatchBoard={cad.patchBoard}
+              onResetBoard={cad.resetBoard}
+              onReorderBoardCircuits={cad.reorderBoardCircuits}
+              onDeleteSubBoard={cad.deleteSubBoard}
+              onAddCustomCircuit={cad.addCustomCircuit}
+              onRelocateBoard={handleStartRelocateBoard}
+              onOpenBoardSld={() => setActiveTab('sld')}
               onDeleteCircuit={cad.deleteCircuit}
               onReassignDeviceCircuit={cad.reassignDeviceCircuit}
               onSetDeviceLayer={cad.setDeviceLayer}

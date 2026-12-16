@@ -988,6 +988,65 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             f"Expected Lux heatmap visible after re-check, got {hm_disp_on}"
         )
 
+        # 5c. Interactive Distribution Board Studio (E-204) & Editable Board Inspector
+        page.click("#stageBtn_3")
+        page.click("#tabBtn_boards")
+        page.wait_for_selector("#boardsManageBar [data-board-chip]", timeout=15000)
+        page.wait_for_selector("#boardsSvg svg .e204-board-card[data-board-id]", timeout=15000)
+        # Click directly on a board card inside the E-204 SVG to open the Board Inspector
+        page.locator("#boardsSvg svg .e204-board-card[data-board-id]").first.click(
+            position={"x": 20, "y": 20}
+        )
+        page.wait_for_selector(
+            "#propertyInspector[data-inspector-kind='board']",
+            timeout=10000,
+        )
+        # Modify identity, enclosure IP rating, protection topology & isolator rating (Auto-Sync)
+        page.fill("#inspBoardDisplayName", "Villa Main Panel")
+        page.select_option("#inspBoardIp", "IP55")
+        page.select_option("#inspBoardProtMode", "rccb_mcb")
+        page.select_option("#inspBoardIsolator", "100")
+        page.wait_for_function(
+            """() => {
+                const svg = document.querySelector('#boardsSvg svg');
+                const txt = svg ? (svg.textContent || '') : '';
+                return (
+                    txt.includes('Villa Main Panel') &&
+                    txt.includes('IP55') &&
+                    txt.includes('F-L1')
+                );
+            }""",
+            timeout=45000,
+        )
+        # Reorder a circuit way on the DIN rail and verify Auto-Sync completes cleanly
+        prev_ord_st = page.locator("#statusLine").text_content() or ""
+        page.locator("#propertyInspector [data-move-down]").first.click()
+        page.wait_for_function(
+            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
+            "return t !== prev && t.includes('Solved cleanly'); }",
+            arg=prev_ord_st,
+            timeout=45000,
+        )
+        # Create a new custom sub-board right from the E-204 Boards Studio bar
+        page.click("#btnBoardsTabAddSubBoard")
+        page.wait_for_selector("#boardsAddSubBoardForm", timeout=5000)
+        page.fill("#boardsNewSubId", "DB-GARAGE")
+        page.fill("#boardsNewSubFloor", "GF")
+        page.fill("#boardsNewSubLen", "18")
+        page.click("#btnBoardsConfirmAddSubBoard")
+        page.wait_for_function(
+            """() => {
+                const svg = document.querySelector('#boardsSvg svg');
+                const txt = svg ? (svg.textContent || '') : '';
+                const chip = document.querySelector(
+                    '#boardsManageBar [data-board-chip="DB-GARAGE"]'
+                );
+                return txt.includes('DB-GARAGE') && Boolean(chip);
+            }""",
+            timeout=45000,
+        )
+        page.screenshot(path=str(shot_dir / "15_e204_boards_editor.png"), full_page=False)
+
         # 6. Live Knowledge DB Search Drawer
         page.click("#railBtn_kb")
         page.wait_for_selector("#knowledgeDrawerPanel", timeout=10000)

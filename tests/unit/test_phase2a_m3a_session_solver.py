@@ -624,7 +624,7 @@ def test_multifloor_identical_bytes_cache_restores_distinct_live_source_files(
 
 def test_all_design_overrides_and_eac_metadata_fields_classified() -> None:
     ov_fields = set(DesignOverrides.model_fields.keys())
-    assert len(ov_fields) == 44
+    assert len(ov_fields) == 45
     assert ov_fields == ALL_KNOWN_OVERRIDE_FIELDS
 
     buckets = [
@@ -638,6 +638,7 @@ def test_all_design_overrides_and_eac_metadata_fields_classified() -> None:
     ]
     assert sum(len(b) for b in buckets) == len(ov_fields)
     assert "cad_layers" in S6_OVERRIDE_FIELDS
+    assert "board_overrides" in S3_OVERRIDE_FIELDS
 
     meta_fields = set(EacProjectMetadata.model_fields.keys())
     assert len(meta_fields) == 22

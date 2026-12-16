@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useReducer } from 'react'
 import type {
   AnchorTarget,
+  BoardOverrideDraft,
   CadOverridesState,
   CircuitOverrideDraft,
   CustomCircuitDraft,
@@ -11,6 +12,7 @@ import type {
 
 export const EMPTY_CAD_OVERRIDES: CadOverridesState = {
   circuitOverrides: {},
+  boardOverrides: {},
   customSubBoards: [],
   deletedSubBoardIds: [],
   customCircuits: [],
@@ -43,6 +45,9 @@ export const INITIAL_CAD_HISTORY: CadOverridesHistory = {
 
 export type CadOverrideAction =
   | { type: 'PATCH_CIRCUIT'; circuitId: string; patch: Partial<CircuitOverrideDraft> }
+  | { type: 'PATCH_BOARD'; boardId: string; patch: Partial<BoardOverrideDraft> }
+  | { type: 'RESET_BOARD'; boardId: string }
+  | { type: 'REORDER_BOARD_CIRCUITS'; boardId: string; circuitOrder: string[] }
   | { type: 'ADD_CUSTOM_SUB_BOARD'; subBoard: CustomSubBoardDraft }
   | { type: 'DELETE_SUB_BOARD'; boardId: string }
   | { type: 'ADD_CUSTOM_CIRCUIT'; circuit: CustomCircuitDraft }
@@ -163,6 +168,87 @@ function cleanCircuitDraft(draft: CircuitOverrideDraft): CircuitOverrideDraft | 
   return Object.keys(out).length > 0 ? out : null
 }
 
+function cleanBoardDraft(draft: BoardOverrideDraft): BoardOverrideDraft | null {
+  const out: BoardOverrideDraft = {}
+  if (draft.display_name?.trim()) out.display_name = draft.display_name.trim().slice(0, 48)
+  if (draft.floor?.trim()) out.floor = draft.floor.trim().slice(0, 16)
+  if (draft.parent_board_id?.trim()) out.parent_board_id = draft.parent_board_id.trim().slice(0, 32)
+  if (
+    draft.modules_per_row === 12 ||
+    draft.modules_per_row === 18 ||
+    draft.modules_per_row === 24
+  ) {
+    out.modules_per_row = draft.modules_per_row
+  }
+  if (draft.min_rows !== undefined && Number.isFinite(draft.min_rows)) {
+    const r = Math.round(draft.min_rows)
+    if (r >= 1 && r <= 8) out.min_rows = r
+  }
+  if (draft.ip_rating) out.ip_rating = draft.ip_rating
+  if (draft.mounting) out.mounting = draft.mounting
+  if (
+    draft.min_spare_pct !== undefined &&
+    Number.isFinite(draft.min_spare_pct) &&
+    draft.min_spare_pct >= 0 &&
+    draft.min_spare_pct <= 50
+  ) {
+    out.min_spare_pct = Math.round(draft.min_spare_pct * 10) / 10
+  }
+  if (draft.protection_mode) out.protection_mode = draft.protection_mode
+  if (
+    draft.main_isolator_a !== undefined &&
+    Number.isFinite(draft.main_isolator_a) &&
+    draft.main_isolator_a >= 32 &&
+    draft.main_isolator_a <= 630
+  ) {
+    out.main_isolator_a = Math.round(draft.main_isolator_a)
+  }
+  if (draft.spd_mode) out.spd_mode = draft.spd_mode
+  if (draft.is_three_phase !== undefined) out.is_three_phase = draft.is_three_phase
+  if (
+    draft.submain_length_m !== undefined &&
+    Number.isFinite(draft.submain_length_m) &&
+    draft.submain_length_m > 0 &&
+    draft.submain_length_m <= 300
+  ) {
+    out.submain_length_m = Math.round(draft.submain_length_m * 10) / 10
+  }
+  if (draft.installation_method) out.installation_method = draft.installation_method
+  if (draft.conductor_material) out.conductor_material = draft.conductor_material
+  if (draft.insulation_type) out.insulation_type = draft.insulation_type
+  if (
+    draft.submain_breaker_in_a !== undefined &&
+    Number.isFinite(draft.submain_breaker_in_a) &&
+    draft.submain_breaker_in_a >= 16 &&
+    draft.submain_breaker_in_a <= 630
+  ) {
+    out.submain_breaker_in_a = Math.round(draft.submain_breaker_in_a)
+  }
+  if (
+    draft.submain_cable_mm2 !== undefined &&
+    Number.isFinite(draft.submain_cable_mm2) &&
+    draft.submain_cable_mm2 > 0 &&
+    draft.submain_cable_mm2 <= 400
+  ) {
+    out.submain_cable_mm2 = draft.submain_cable_mm2
+  }
+  if (draft.circuit_order && draft.circuit_order.length > 0) {
+    const cleanOrder = draft.circuit_order.map((c) => c.trim()).filter(Boolean)
+    if (cleanOrder.length > 0) out.circuit_order = cleanOrder
+  }
+  if (
+    draft.location_mm &&
+    Number.isFinite(draft.location_mm[0]) &&
+    Number.isFinite(draft.location_mm[1])
+  ) {
+    out.location_mm = [
+      Math.round(draft.location_mm[0] * 10) / 10,
+      Math.round(draft.location_mm[1] * 10) / 10,
+    ]
+  }
+  return Object.keys(out).length > 0 ? out : null
+}
+
 function shallowEqualRecord(
   a: Record<string, unknown> | undefined,
   b: Record<string, unknown> | undefined,
@@ -173,7 +259,14 @@ function shallowEqualRecord(
   const kb = Object.keys(b)
   if (ka.length !== kb.length) return false
   for (const k of ka) {
-    if (a[k] !== b[k]) return false
+    const va = a[k]
+    const vb = b[k]
+    if (va === vb) continue
+    if (Array.isArray(va) && Array.isArray(vb)) {
+      if (va.length !== vb.length || va.some((x, idx) => x !== vb[idx])) return false
+      continue
+    }
+    return false
   }
   return true
 }
@@ -231,6 +324,64 @@ export function cadOverridesReducer(
       else delete nextMap[action.circuitId]
       return pushHistory(state, { ...cur, circuitOverrides: nextMap })
     }
+    case 'PATCH_BOARD': {
+      const bid = action.boardId.trim()
+      if (!bid) return state
+      const prevEntry = cur.boardOverrides[bid]
+      const merged: BoardOverrideDraft = {
+        ...(prevEntry ?? {}),
+        ...action.patch,
+      }
+      const cleaned = cleanBoardDraft(merged)
+      if (!cleaned && prevEntry === undefined) return state
+      if (
+        cleaned &&
+        prevEntry &&
+        shallowEqualRecord(
+          cleaned as unknown as Record<string, unknown>,
+          prevEntry as unknown as Record<string, unknown>,
+        )
+      ) {
+        return state
+      }
+      const nextMap = { ...cur.boardOverrides }
+      if (cleaned) nextMap[bid] = cleaned
+      else delete nextMap[bid]
+      return pushHistory(state, { ...cur, boardOverrides: nextMap })
+    }
+    case 'RESET_BOARD': {
+      const bid = action.boardId.trim()
+      if (!bid || !(bid in cur.boardOverrides)) return state
+      const nextMap = { ...cur.boardOverrides }
+      delete nextMap[bid]
+      return pushHistory(state, { ...cur, boardOverrides: nextMap })
+    }
+    case 'REORDER_BOARD_CIRCUITS': {
+      const bid = action.boardId.trim()
+      if (!bid) return state
+      const cleanOrder = action.circuitOrder.map((c) => c.trim()).filter(Boolean)
+      const prevEntry = cur.boardOverrides[bid]
+      const merged: BoardOverrideDraft = {
+        ...(prevEntry ?? {}),
+        circuit_order: cleanOrder.length > 0 ? cleanOrder : undefined,
+      }
+      const cleaned = cleanBoardDraft(merged)
+      if (!cleaned && prevEntry === undefined) return state
+      if (
+        cleaned &&
+        prevEntry &&
+        shallowEqualRecord(
+          cleaned as unknown as Record<string, unknown>,
+          prevEntry as unknown as Record<string, unknown>,
+        )
+      ) {
+        return state
+      }
+      const nextMap = { ...cur.boardOverrides }
+      if (cleaned) nextMap[bid] = cleaned
+      else delete nextMap[bid]
+      return pushHistory(state, { ...cur, boardOverrides: nextMap })
+    }
     case 'ADD_CUSTOM_SUB_BOARD': {
       const bid = action.subBoard.board_id.trim()
       if (!bid || cur.customSubBoards.some((b) => b.board_id === bid)) return state
@@ -241,10 +392,13 @@ export function cadOverridesReducer(
       })
     }
     case 'DELETE_SUB_BOARD': {
+      const nextBoardOv = { ...cur.boardOverrides }
+      delete nextBoardOv[action.boardId]
       const isCustom = cur.customSubBoards.some((b) => b.board_id === action.boardId)
       if (isCustom) {
         return pushHistory(state, {
           ...cur,
+          boardOverrides: nextBoardOv,
           customSubBoards: cur.customSubBoards.filter((b) => b.board_id !== action.boardId),
           customCircuits: cur.customCircuits.filter((c) => c.board_id !== action.boardId),
         })
@@ -252,6 +406,7 @@ export function cadOverridesReducer(
       if (cur.deletedSubBoardIds.includes(action.boardId)) return state
       return pushHistory(state, {
         ...cur,
+        boardOverrides: nextBoardOv,
         deletedSubBoardIds: [...cur.deletedSubBoardIds, action.boardId],
       })
     }
@@ -670,8 +825,13 @@ export function countPendingOverrides(ov: CadOverridesState): number {
   for (const entry of Object.values(ov.circuitOverrides)) {
     circuitEdits += Object.keys(entry).length
   }
+  let boardEdits = 0
+  for (const entry of Object.values(ov.boardOverrides ?? {})) {
+    boardEdits += Object.keys(entry).length
+  }
   return (
     circuitEdits +
+    boardEdits +
     ov.customSubBoards.length +
     ov.deletedSubBoardIds.length +
     ov.customCircuits.length +
@@ -709,6 +869,20 @@ export function useCadOverrides() {
   const patchCircuit = useCallback(
     (circuitId: string, patch: Partial<CircuitOverrideDraft>) =>
       dispatch({ type: 'PATCH_CIRCUIT', circuitId, patch }),
+    [],
+  )
+  const patchBoard = useCallback(
+    (boardId: string, patch: Partial<BoardOverrideDraft>) =>
+      dispatch({ type: 'PATCH_BOARD', boardId, patch }),
+    [],
+  )
+  const resetBoard = useCallback(
+    (boardId: string) => dispatch({ type: 'RESET_BOARD', boardId }),
+    [],
+  )
+  const reorderBoardCircuits = useCallback(
+    (boardId: string, circuitOrder: string[]) =>
+      dispatch({ type: 'REORDER_BOARD_CIRCUITS', boardId, circuitOrder }),
     [],
   )
   const addCustomSubBoard = useCallback(
@@ -841,6 +1015,9 @@ export function useCadOverrides() {
       canRedo,
       pendingCount,
       patchCircuit,
+      patchBoard,
+      resetBoard,
+      reorderBoardCircuits,
       addCustomSubBoard,
       deleteSubBoard,
       addCustomCircuit,
@@ -873,6 +1050,9 @@ export function useCadOverrides() {
       canRedo,
       pendingCount,
       patchCircuit,
+      patchBoard,
+      resetBoard,
+      reorderBoardCircuits,
       addCustomSubBoard,
       deleteSubBoard,
       addCustomCircuit,

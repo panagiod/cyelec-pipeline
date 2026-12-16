@@ -179,8 +179,13 @@ def _compute_board_card_layout(
     )
     av1 = (svg_w - 30) - text_width_px(r1, 11.0, bold=True) - 16.0 - 30.0
     av2 = (svg_w - 30) - text_width_px(r2, 8.5) - 16.0 - 30.0
+    title_prefix = (
+        f"{brd.board_id} — {brd.display_name} ({brd.floor})"
+        if brd.display_name
+        else f"{brd.board_id} ({brd.floor})"
+    )
     h1, h1_fs = _wrapped(
-        f"{brd.board_id} ({brd.floor}) — {role_lbl} | {brd.standard_ref}",
+        f"{title_prefix} — {role_lbl} | {brd.standard_ref}",
         av1,
         11.0,
         bold=True,
@@ -405,6 +410,11 @@ def _render_board_elevation_svg(
             sw = max(6.0, sl.width_m * px_per_m - 1.6)
             s_fill, s_stroke = _SLOT_STYLE.get(sl.kind, ("#ffffff", "#334155"))
             dash = ' stroke-dasharray="3,2"' if sl.kind == "spare" else ""
+            if sl.kind != "spare":
+                cid_attr = f' data-circuit-id="{esc(sl.circuit_id)}"' if sl.circuit_id else ""
+                parts.append(
+                    f'  <g class="e204-slot" data-board-id="{esc(brd.board_id)}"{cid_attr}>'
+                )
             parts.append(
                 f'  <rect x="{sx:.1f}" y="{ry:.1f}" width="{sw:.1f}" height="48" rx="2" '
                 f'fill="{s_fill}" stroke="{s_stroke}" stroke-width="1.1"{dash} />'
@@ -442,6 +452,8 @@ def _render_board_elevation_svg(
                     f'  <text x="{cx_m:.1f}" y="{ry + 41.5:.1f}" text-anchor="middle" '
                     f'class="mlbl" style="font-size:{b_fs}px;">{esc(b_txt)}</text>'
                 )
+            if sl.kind != "spare":
+                parts.append("  </g>")
         ry += 62.0
 
     gy = cy0 + cab_h - 13.0
@@ -481,8 +493,10 @@ def _render_board_elevation_svg(
 
 def _render_board_door_directory_svg(
     parts: list[str],
+    brd: DinRailBoardLayout,
     cd: _CardLayout,
     *,
+    circuit_ids: set[str],
     y_card: float,
     right_x: float,
     right_w: float,
@@ -514,6 +528,15 @@ def _render_board_door_directory_svg(
         )
     row_y = th_y + 18.0
     for idx_l, (cells, rh) in enumerate(cd.rows_cells):
+        lr = brd.door_legend[idx_l] if idx_l < len(brd.door_legend) else None
+        cid_attr = (
+            f' data-circuit-id="{esc(lr.circuit_id)}"'
+            if (lr is not None and lr.circuit_id in circuit_ids)
+            else ""
+        )
+        parts.append(
+            f'  <g class="e204-legend-row" data-board-id="{esc(brd.board_id)}"{cid_attr}>'
+        )
         bg = "#f8fafc" if idx_l % 2 == 1 else "#ffffff"
         parts.append(
             f'  <rect x="{tx0:.1f}" y="{row_y:.1f}" width="{right_w:.1f}" height="{rh:.1f}" '
@@ -525,6 +548,7 @@ def _render_board_door_directory_svg(
                     f'  <text x="{tx0 + ox:.1f}" y="{row_y + 11.4 + li * 9.0:.1f}" '
                     f'class="td" style="font-size:{c_fs}px;">{esc(c_ln)}</text>'
                 )
+        parts.append("  </g>")
         row_y += rh
 
 
@@ -614,6 +638,11 @@ def render_board_designs_svg(
         "    .cy-e204 .warn { font-size: 8px; font-weight: 700; fill: #b91c1c; }",
         "    .cy-e204 .mcode { font-size: 6.8px; font-weight: 700; fill: #0f172a; }",
         "    .cy-e204 .mlbl { font-size: 6.1px; fill: #475569; }",
+        "    .cy-e204 .e204-board-card { cursor: pointer; }",
+        "    .cy-e204 .e204-slot { cursor: pointer; }",
+        "    .cy-e204 .e204-slot:hover > rect:first-of-type { stroke: #0284c7; stroke-width: 2; }",
+        "    .cy-e204 .e204-legend-row { cursor: pointer; }",
+        "    .cy-e204 .e204-legend-row:hover > rect:first-of-type { fill: #e0f2fe; }",
         "  </style>",
         f'  <rect x="0" y="0" width="{svg_w}" height="{svg_h}" fill="#ffffff" />',
         (
@@ -656,8 +685,10 @@ def render_board_designs_svg(
         'stroke="#cbd5e1" stroke-width="1.4" />'
     )
 
+    circuit_ids = {c.spec.circuit_id for c in design.circuits}
     y_card = y_first
     for brd, cd in zip(boards, cards, strict=True):
+        parts.append(f'  <g class="e204-board-card" data-board-id="{esc(brd.board_id)}">')
         parts.append(
             f'  <rect x="18" y="{y_card:.1f}" width="{svg_w - 36}" height="{cd.h:.1f}" rx="5" '
             'fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" />'
@@ -688,8 +719,16 @@ def render_board_designs_svg(
             parts, brd, cd, y_card=y_card, left_x=left_x, left_w=left_w, lang=lang
         )
         _render_board_door_directory_svg(
-            parts, cd, y_card=y_card, right_x=right_x, right_w=right_w, lang=lang
+            parts,
+            brd,
+            cd,
+            circuit_ids=circuit_ids,
+            y_card=y_card,
+            right_x=right_x,
+            right_w=right_w,
+            lang=lang,
         )
+        parts.append("  </g>")
         y_card += cd.h + 18.0
 
     parts.append("</svg>")
@@ -745,8 +784,13 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
     blocks: list[tuple[list[str], list[str], list[list[str]], float, float]] = []
     for brd in boards:
         role_lbl = _ROLE_META.get(brd.board_role, ("BOARD", "#1b365d"))[0]
+        dxf_b_title = (
+            f"{brd.board_id} — {brd.display_name} ({brd.floor})"
+            if brd.display_name
+            else f"{brd.board_id} ({brd.floor})"
+        )
         l1 = wrap_text_chars(
-            f"{brd.board_id} ({brd.floor}) [{role_lbl}] | {brd.standard_ref} | "
+            f"{dxf_b_title} [{role_lbl}] | {brd.standard_ref} | "
             f"{brd.enclosure_dims_mm} | {brd.ip_rating} | {brd.busbar_rating_a}A Cu",
             int((w_tot - 18.0) / (2.3 * 0.62)),
         )

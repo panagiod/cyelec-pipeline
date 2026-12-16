@@ -6,6 +6,7 @@ from typing import Literal
 
 from cyelec.models.electrical import (
     BoardModuleSlot,
+    BoardOverride,
     CircuitCategory,
     DinRailBoardLayout,
     ElectricalDesignResult,
@@ -21,6 +22,7 @@ from cyelec.solver.engineering.enclosures import (
     _DinBoardContext,
     _finalize_board,
     _meter_tails_spec,
+    _resolve_board_spd,
     is_spd_type12_required,
 )
 from cyelec.solver.engineering.multifloor_boards import _build_multifloor_din_boards
@@ -29,15 +31,22 @@ from cyelec.solver.engineering.multifloor_boards import _build_multifloor_din_bo
 def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     """Build single-board DB1 / <=100A commercial MDB1 layout."""
     design = ctx.design
+    board_id = design.building.db_anchor.id
+    ov = ctx.board_overrides.get(board_id)
     is_3p = ctx.is_3p
     brief = ctx.brief
     ipf_origin = ctx.ipf_origin
     min_icu = ctx.min_icu
     is_commercial = ctx.is_commercial
     supply_in = ctx.supply_in
-    main_in = ctx.main_in
-    spd_txt = ctx.spd_txt
-    spd_lbl = ctx.spd_lbl
+    main_in = (
+        ov.main_isolator_a
+        if (ov is not None and ov.main_isolator_a is not None)
+        else ctx.main_in
+    )
+    include_spd, spd_txt, spd_lbl = _resolve_board_spd(
+        ov, default_present=True, default_t12=ctx.spd_t12_default
+    )
     incomer_ph = ctx.incomer_ph
     poles_lbl = ctx.poles_lbl
     w_main = ctx.w_main
@@ -86,25 +95,26 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             "Internal Busbar",
             "Upstream Time-Delayed Selective RCD (TT Earthing)",
         )
-    db_slots.append(
-        (
-            spd_txt,
-            BoardModuleSlot(
-                slot_start_m=1,
-                width_m=w_main,
-                kind="spd",
-                code="SPD",
-                label=spd_lbl,
-                phase=incomer_ph,
-                power_loss_w=_device_power_loss_w("spd", None, is_3p),
-            ),
+    if include_spd:
+        db_slots.append(
+            (
+                spd_txt,
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=w_main,
+                    kind="spd",
+                    code="SPD",
+                    label=spd_lbl,
+                    phase=incomer_ph,
+                    power_loss_w=_device_power_loss_w("spd", None, is_3p),
+                ),
+            )
         )
-    )
-    db_extra["SPD"] = (
-        spd_txt,
-        "16mm² Cu PE (<0.5m)",
-        "Transient Overvoltage Surge Protection (Reg 443)",
-    )
+        db_extra["SPD"] = (
+            spd_txt,
+            "16mm² Cu PE (<0.5m)",
+            "Transient Overvoltage Surge Protection (Reg 443)",
+        )
     if design.building.pv_capacity_kva > 0:
         db_slots.append(
             (
@@ -209,7 +219,11 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
 
     max_fin = max((c.breaker_in_a for c in design.circuits), default=32)
     sel_ok = main_in >= max_fin
-    prot_mode = brief.final_circuit_protection
+    prot_mode = (
+        ov.protection_mode
+        if (ov is not None and ov.protection_mode is not None)
+        else brief.final_circuit_protection
+    )
     db_prot_txt = (
         f"{'Per-Phase' if is_3p else 'Group'} 30mA RCCB + 1P MCBs"
         if prot_mode == "rccb_mcb"
@@ -217,7 +231,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     )
     layouts.append(
         _finalize_board(
-            board_id=design.building.db_anchor.id,
+            board_id=board_id,
             floor="GF",
             board_role="main",
             parent_board_id=None,
@@ -238,6 +252,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             aux_slots=db_aux_slots,
             protection_mode=prot_mode,
             is_three_phase_board=is_3p,
+            board_override=ov,
         )
     )
 
@@ -249,11 +264,16 @@ def _build_pool_secondary_board(
     pool_feeder: SolvedCircuit,
 ) -> list[DinRailBoardLayout]:
     """Build dedicated outdoor IP65 Pool Plant Secondary Board (DB-POOL, BS 7671 Sec 702)."""
+    ov = ctx.board_overrides.get("DB-POOL")
     ipf_origin = ctx.ipf_origin
     layouts: list[DinRailBoardLayout] = []
     pool_parent = pool_feeder.spec.board_id
     pool_3p = pool_feeder.spec.is_three_phase
-    pool_in = max(25, pool_feeder.breaker_in_a)
+    pool_in = (
+        ov.main_isolator_a
+        if (ov is not None and ov.main_isolator_a is not None)
+        else max(25, pool_feeder.breaker_in_a)
+    )
     pool_slots: list[tuple[str, BoardModuleSlot]] = [
         (
             f"LOCAL ISOLATOR {pool_in}A {'4P' if pool_3p else '2P'}",
@@ -353,6 +373,30 @@ def _build_pool_secondary_board(
             "Pool Plant Room IP65 Maintenance Socket (>3.5m Zone 2)",
         ),
     }
+    pool_inc_spd, pool_spd_txt, pool_spd_lbl = _resolve_board_spd(
+        ov, default_present=False, default_t12=ctx.spd_t12_default
+    )
+    if pool_inc_spd:
+        pool_slots.insert(
+            1,
+            (
+                pool_spd_txt,
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=4 if pool_3p else 2,
+                    kind="spd",
+                    code="SPD-P",
+                    label=pool_spd_lbl,
+                    phase="3P" if pool_3p else "L1",
+                    power_loss_w=_device_power_loss_w("spd", None, pool_3p),
+                ),
+            ),
+        )
+        pool_extra["SPD-P"] = (
+            pool_spd_txt,
+            "16mm² Cu PE (<0.5m)",
+            "Pool Plant Local Surge Protection (Reg 443)",
+        )
     pool_ipf = round(
         (pool_feeder.ik1_min_a / 1000.0) if pool_feeder.ik1_min_a else max(0.8, ipf_origin * 0.45),
         2,
@@ -374,10 +418,11 @@ def _build_pool_secondary_board(
                 f"Feeder {pool_feeder.spec.circuit_id} ({pool_feeder.breaker_in_a}A) -> "
                 f"Local 30mA RCBOs + Sec. 702 Bonding (Ipf={max(0.5, pool_ipf):.2f} kA <= 6 kA)"
             ),
-            busbar_req_a=63,
+            busbar_req_a=max(63, pool_in),
             is_outdoor_ip65=True,
             modules_per_row=12,
             min_rows=2,
+            board_override=ov,
         )
     )
 
@@ -386,6 +431,7 @@ def _build_pool_secondary_board(
 
 def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     """Build dedicated Essential / EPS Backup Secondary Board (DB-EPS, EAC 2026 Storage Guide)."""
+    ov = ctx.board_overrides.get("DB-EPS")
     design = ctx.design
     is_3p = ctx.is_3p
     brief = ctx.brief
@@ -419,7 +465,9 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     if first_ring is not None and first_ring not in eps_circs:
         eps_circs.append(first_ring)
 
-    eps_in = 40
+    eps_in = (
+        ov.main_isolator_a if (ov is not None and ov.main_isolator_a is not None) else 40
+    )
     eps_slots: list[tuple[str, BoardModuleSlot]] = [
         (
             f"EPS ATS {eps_in}A + N-E ISLANDING RELAY",
@@ -450,7 +498,7 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     ]
     eps_supply = (
         f"Hybrid Inverter EPS Port ({brief.battery_storage_kwh:g} kWh LFP) -> "
-        f"40A ATS + Islanding N-E Bonding Contactor (EAC 2026 Storage Guide)"
+        f"{eps_in}A ATS + Islanding N-E Bonding Contactor (EAC 2026 Storage Guide)"
     )
     eps_extra = {
         "ATS": (
@@ -464,7 +512,35 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             "Essential Backup Loads Local Disconnection Switch",
         ),
     }
-    for c in eps_circs[:8]:
+    eps_inc_spd, eps_spd_txt, eps_spd_lbl = _resolve_board_spd(
+        ov, default_present=False, default_t12=ctx.spd_t12_default
+    )
+    if eps_inc_spd:
+        eps_slots.append(
+            (
+                eps_spd_txt,
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=w_main,
+                    kind="spd",
+                    code="SPD-EPS",
+                    label=eps_spd_lbl,
+                    phase=incomer_ph,
+                    power_loss_w=_device_power_loss_w("spd", None, is_3p),
+                ),
+            )
+        )
+        eps_extra["SPD-EPS"] = (
+            eps_spd_txt,
+            "16mm² Cu PE (<0.5m)",
+            "EPS Backup Board Surge Protection (Reg 443)",
+        )
+    eps_selected = eps_circs[:8]
+    if ov is not None and ov.circuit_order:
+        from cyelec.solver.engineering.enclosures import _sort_circuits_by_order
+
+        eps_selected = _sort_circuits_by_order(eps_selected, ov.circuit_order)
+    for c in eps_selected:
         eps_slots.append(_circuit_slot(c))
     eps_ipf = round(max(1.2, ipf_origin * 0.65), 2)
     eps_icu = 10.0 if eps_ipf > 6.0 else 6.0
@@ -475,18 +551,19 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             board_role="secondary_eps",
             parent_board_id=design.building.db_anchor.id,
             raw_slots=eps_slots,
-            circuits=eps_circs[:8],
+            circuits=eps_selected,
             extra_legend=eps_extra,
             incoming_supply_spec=eps_supply,
             incoming_ipf_ka=eps_ipf,
             min_device_icu_ka=eps_icu,
             selectivity_pass=True,
             selectivity_note=(
-                f"Hybrid Inverter EPS + 40A ATS -> Critical 30mA RCBOs "
+                f"Hybrid Inverter EPS + {eps_in}A ATS -> Critical 30mA RCBOs "
                 f"(Grid-mode Ipf={eps_ipf:.2f} kA <= Icu={eps_icu:.0f} kA; Island-mode N-E Bonded)"
             ),
-            busbar_req_a=63,
+            busbar_req_a=max(63, eps_in),
             is_commercial=is_commercial,
+            board_override=ov,
         )
     )
 
@@ -498,10 +575,15 @@ def _build_ev_parking_secondary_board(
     ev_feeder: SolvedCircuit,
 ) -> list[DinRailBoardLayout]:
     """Build dedicated IP65/IK08 EPBD EV-Ready Load-Managed Sub-DB (DB-EV, BS 7671 Sec. 722)."""
+    ov = ctx.board_overrides.get("DB-EV")
     ipf_origin = ctx.ipf_origin
     brief = ctx.brief
     ev_parent = ev_feeder.spec.board_id
-    ev_in = max(40, ev_feeder.breaker_in_a)
+    ev_in = (
+        ov.main_isolator_a
+        if (ov is not None and ov.main_isolator_a is not None)
+        else max(40, ev_feeder.breaker_in_a)
+    )
     n_ways = max(2, min(brief.apartment_count, 6))
     ev_slots: list[tuple[str, BoardModuleSlot]] = [
         (
@@ -517,30 +599,6 @@ def _build_ev_parking_secondary_board(
                 power_loss_w=_device_power_loss_w("incomer", ev_in, True),
             ),
         ),
-        (
-            "SPD TYPE 2 40kA 4P",
-            BoardModuleSlot(
-                slot_start_m=1,
-                width_m=4,
-                kind="spd",
-                code="SPD-EV",
-                label="T2 40kA",
-                phase="3P",
-                power_loss_w=_device_power_loss_w("spd", None, True),
-            ),
-        ),
-        (
-            "DYNAMIC LOAD MANAGER (DLM)",
-            BoardModuleSlot(
-                slot_start_m=1,
-                width_m=4,
-                kind="dlm",
-                code="DLM",
-                label="EV DLM",
-                phase="3P",
-                power_loss_w=_device_power_loss_w("dlm", None, True),
-            ),
-        ),
     ]
     ev_supply = (
         f"{ev_feeder.cable_mm2:g}/{ev_feeder.cpc_mm2:g}mm² Cu XLPE/SWA from "
@@ -553,17 +611,49 @@ def _build_ev_parking_secondary_board(
             ev_supply,
             "EV Parking Sub-DB Main Disconnection (BS 7671 Sec. 722)",
         ),
-        "SPD-EV": (
-            "Type 2 40kA 4P Surge Protection Device",
+    }
+    ev_inc_spd, ev_spd_txt, ev_spd_lbl = _resolve_board_spd(
+        ov, default_present=True, default_t12=False
+    )
+    if ev_inc_spd:
+        ev_slots.append(
+            (
+                f"{ev_spd_txt} 4P",
+                BoardModuleSlot(
+                    slot_start_m=1,
+                    width_m=4,
+                    kind="spd",
+                    code="SPD-EV",
+                    label=ev_spd_lbl,
+                    phase="3P",
+                    power_loss_w=_device_power_loss_w("spd", None, True),
+                ),
+            )
+        )
+        ev_extra["SPD-EV"] = (
+            f"{ev_spd_txt} 4P Surge Protection Device",
             "16mm² Cu PE (<0.5m)",
             "EV Sub-Distribution Transient Overvoltage Protection",
-        ),
-        "DLM": (
-            "4M DIN Dynamic Load Management Controller + 3x CT Clamps",
-            "Modbus RTU / RS485 Bus",
-            "Dynamic Load Balancing across Parking EV Bays (EU EPBD 2024/1275)",
-        ),
-    }
+        )
+    ev_slots.append(
+        (
+            "DYNAMIC LOAD MANAGER (DLM)",
+            BoardModuleSlot(
+                slot_start_m=1,
+                width_m=4,
+                kind="dlm",
+                code="DLM",
+                label="EV DLM",
+                phase="3P",
+                power_loss_w=_device_power_loss_w("dlm", None, True),
+            ),
+        )
+    )
+    ev_extra["DLM"] = (
+        "4M DIN Dynamic Load Management Controller + 3x CT Clamps",
+        "Modbus RTU / RS485 Bus",
+        "Dynamic Load Balancing across Parking EV Bays (EU EPBD 2024/1275)",
+    )
     phases: tuple[Literal["L1", "L2", "L3"], ...] = ("L1", "L2", "L3")
     for idx in range(1, n_ways + 1):
         ph = phases[(idx - 1) % 3]
@@ -614,12 +704,14 @@ def _build_ev_parking_secondary_board(
             is_outdoor_ip65=True,
             modules_per_row=18,
             min_rows=2,
+            board_override=ov,
         )
     ]
 
 
 def compute_din_rail_layouts(
     design: ElectricalDesignResult,
+    board_overrides: dict[str, BoardOverride] | None = None,
 ) -> list[DinRailBoardLayout]:
     """Build complete IEC 61439 Main & Secondary Distribution Board designs + door schedules."""
     from cyelec.solver.eac_compliance import iec_din_incomer_rating_a
@@ -644,6 +736,8 @@ def compute_din_rail_layouts(
         incomer_ph="3P" if is_3p else "L1",
         poles_lbl="4P" if is_3p else "2P",
         w_main=4 if is_3p else 2,
+        spd_t12_default=spd_t12,
+        board_overrides=dict(board_overrides) if board_overrides else {},
     )
 
     if design.building.sub_boards:

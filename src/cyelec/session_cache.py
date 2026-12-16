@@ -101,6 +101,7 @@ S3_OVERRIDE_FIELDS: frozenset[str] = frozenset(
         "switch_group_overrides",
         "custom_sub_boards",
         "deleted_sub_board_ids",
+        "board_overrides",
         "custom_circuits",
         "deleted_circuit_ids",
         "pv_capacity_kva",

@@ -118,6 +118,46 @@ export function buildOverridesPayload(
     }
   }
 
+  const boardOverrides: Record<string, Record<string, unknown>> = {}
+  for (const [bid, draft] of Object.entries(cadOverrides.boardOverrides ?? {})) {
+    const entry: Record<string, unknown> = {}
+    if (draft.display_name?.trim()) entry.display_name = draft.display_name.trim()
+    if (draft.floor?.trim()) entry.floor = draft.floor.trim()
+    if (draft.parent_board_id?.trim()) entry.parent_board_id = draft.parent_board_id.trim()
+    if (draft.modules_per_row !== undefined) entry.modules_per_row = draft.modules_per_row
+    if (draft.min_rows !== undefined) entry.min_rows = Math.round(draft.min_rows)
+    if (draft.ip_rating) entry.ip_rating = draft.ip_rating
+    if (draft.mounting) entry.mounting = draft.mounting
+    if (draft.min_spare_pct !== undefined) entry.min_spare_pct = draft.min_spare_pct
+    if (draft.protection_mode) entry.protection_mode = draft.protection_mode
+    if (draft.main_isolator_a !== undefined) {
+      entry.main_isolator_a = Math.round(draft.main_isolator_a)
+    }
+    if (draft.spd_mode) entry.spd_mode = draft.spd_mode
+    if (draft.is_three_phase !== undefined) entry.is_three_phase = draft.is_three_phase
+    if (draft.submain_length_m !== undefined && draft.submain_length_m > 0) {
+      entry.submain_length_m = draft.submain_length_m
+    }
+    if (draft.installation_method) entry.installation_method = draft.installation_method
+    if (draft.conductor_material) entry.conductor_material = draft.conductor_material
+    if (draft.insulation_type) entry.insulation_type = draft.insulation_type
+    if (draft.submain_breaker_in_a !== undefined && draft.submain_breaker_in_a > 0) {
+      entry.submain_breaker_in_a = Math.round(draft.submain_breaker_in_a)
+    }
+    if (draft.submain_cable_mm2 !== undefined && draft.submain_cable_mm2 > 0) {
+      entry.submain_cable_mm2 = draft.submain_cable_mm2
+    }
+    if (draft.circuit_order && draft.circuit_order.length > 0) {
+      entry.circuit_order = draft.circuit_order
+    }
+    if (draft.location_mm) {
+      entry.location_mm = { x_mm: draft.location_mm[0], y_mm: draft.location_mm[1] }
+    }
+    if (Object.keys(entry).length > 0) {
+      boardOverrides[bid] = entry
+    }
+  }
+
   const movedDevicesMm: Record<string, { x_mm: number; y_mm: number }> = {}
   for (const [did, pt] of Object.entries(cadOverrides.movedDevicesMm)) {
     movedDevicesMm[did] = { x_mm: pt[0], y_mm: pt[1] }
@@ -146,6 +186,7 @@ export function buildOverridesPayload(
     tender_boq_blank_rates: form.tenderBlankRates,
     custom_sub_boards: cadOverrides.customSubBoards,
     deleted_sub_board_ids: cadOverrides.deletedSubBoardIds,
+    board_overrides: boardOverrides,
     custom_circuits: cadOverrides.customCircuits,
     deleted_circuit_ids: cadOverrides.deletedCircuitIds,
     circuit_overrides: circuitOverrides,

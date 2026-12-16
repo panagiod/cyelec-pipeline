@@ -16,6 +16,7 @@ from cyelec.models.building import (
     WindowOpening,
 )
 from cyelec.models.electrical import (
+    BoardOverride,
     BoqItem,
     BoqRateOverrides,
     BoqSummary,
@@ -53,6 +54,7 @@ from cyelec.models.spatial import (
 )
 
 __all__ = [
+    "BoardOverride",
     "BoqItem",
     "BoqRateOverrides",
     "BoqSummary",

@@ -31,9 +31,12 @@ from cyelec.models.building import (
     SubBoardSpec,
 )
 from cyelec.models.electrical import (
+    BoardOverride,
     CircuitCategory,
     CircuitSpec,
     DesignOverrides,
+    DinRailBoardLayout,
+    EacComplianceResult,
     EacProfile,
     EacProjectMetadata,
     EarthingSystem,
@@ -137,6 +140,7 @@ from cyelec.solver.residential_engineering import (
 from cyelec.solver.submain import finalize_submain_cumulative_vd, solve_submain
 from cyelec.solver.tree_overrides import (
     apply_circuit_tree_overrides,
+    apply_single_sub_board_override,
     apply_sub_board_overrides,
     apply_switch_group_overrides,
 )
@@ -425,6 +429,160 @@ def _maybe_generate_boq(
     return result.model_copy(update={"boq": boq})
 
 
+def _patch_active_sub_boards_from_overrides(
+    effective_building: BuildingModel,
+    active_sub_boards: list[SubBoardSpec],
+    board_overrides: dict[str, BoardOverride],
+) -> tuple[BuildingModel, list[SubBoardSpec]]:
+    """Apply engineer BoardOverride specs onto active sub-boards (cycle-safe)."""
+    if not board_overrides or not active_sub_boards:
+        return effective_building, active_sub_boards
+    valid_parent_ids = {
+        effective_building.db_anchor.id,
+        *(sb.board_id for sb in active_sub_boards),
+    }
+    parent_map: dict[str, str | None] = {effective_building.db_anchor.id: None}
+    for sb in active_sub_boards:
+        parent_map[sb.board_id] = sb.parent_board_id
+    patched_sub_boards: list[SubBoardSpec] = []
+    for sb in active_sub_boards:
+        new_sb = apply_single_sub_board_override(
+            sb,
+            board_overrides.get(sb.board_id),
+            valid_parent_ids=valid_parent_ids,
+            parent_map=parent_map,
+        )
+        parent_map[new_sb.board_id] = new_sb.parent_board_id
+        patched_sub_boards.append(new_sb)
+    if effective_building.sub_boards:
+        sb_by_id = {sb.board_id: sb for sb in patched_sub_boards}
+        effective_building = effective_building.model_copy(
+            update={
+                "sub_boards": [
+                    sb_by_id.get(sb.board_id, sb) for sb in effective_building.sub_boards
+                ]
+            }
+        )
+    return effective_building, patched_sub_boards
+
+
+def _apply_per_board_protection_modes(
+    solved_circuits: list[SolvedCircuit],
+    residential_brief: ResidentialSystemsBrief,
+    board_overrides: dict[str, BoardOverride],
+) -> tuple[list[SolvedCircuit], list[ReviewFlag]]:
+    """Apply per-board or project-wide rccb_mcb / rcbo final-circuit protection labels."""
+    prot_flags: list[ReviewFlag] = []
+    any_rccb_mcb = residential_brief.final_circuit_protection == "rccb_mcb" or any(
+        bov.protection_mode == "rccb_mcb" for bov in board_overrides.values()
+    )
+    if not any_rccb_mcb:
+        return solved_circuits, prot_flags
+
+    from cyelec.solver.residential_engineering import is_dedicated_rcbo_circuit
+
+    updated_ckts: list[SolvedCircuit] = []
+    mcb_count = 0
+    for c in solved_circuits:
+        b_ov = board_overrides.get(c.spec.board_id)
+        eff_prot = (
+            b_ov.protection_mode
+            if (b_ov is not None and b_ov.protection_mode is not None)
+            else residential_brief.final_circuit_protection
+        )
+        if (
+            eff_prot == "rccb_mcb"
+            and c.spec.rcd_protected
+            and not is_dedicated_rcbo_circuit(c)
+        ):
+            mcb_count += 1
+            updated_ckts.append(
+                c.model_copy(
+                    update={
+                        "device_label": (
+                            f"{c.breaker_in_a}A Type {c.breaker_curve.value} MCB "
+                            f"(via F-{c.phase.value} 30mA RCCB)"
+                        )
+                    }
+                )
+            )
+        else:
+            updated_ckts.append(c)
+    if mcb_count > 0 or residential_brief.final_circuit_protection == "rccb_mcb":
+        prot_flags.append(
+            ReviewFlag(
+                code="EAC_SPLIT_PHASE_RCCB_MCB_MODE",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                regulation_ref="BS 7671 Reg 314.1, 531.3.2 & 536.4.202 / Cyprus EAC",
+                message=(
+                    f"Per-phase 2P isolators (Q-L1/L2/L3) + 2P 30 mA Type-A RCCBs "
+                    f"(F-L1/F-L2/F-L3) + 1P MCB topology active ({mcb_count} final circuits on "
+                    f"group RCCBs; EV, Pool, Fire, Emergency, Smoke & 3P circuits retained on "
+                    f"dedicated RCBOs downstream of Q-L1/L2/L3). Verify standing earth leakage "
+                    f"per RCCB <= 9 mA (0.3 x IΔn)."
+                ),
+            )
+        )
+    return updated_ckts, prot_flags
+
+
+def _evaluate_board_override_flags(
+    din_rail_boards: list[DinRailBoardLayout],
+    solved_sub_mains: list[SolvedSubMain],
+    eac_compliance: EacComplianceResult,
+    board_overrides: dict[str, BoardOverride],
+) -> list[ReviewFlag]:
+    """Emit BS 7671 / Cyprus EAC compliance warnings for engineer board overrides."""
+    if not board_overrides:
+        return []
+    flags: list[ReviewFlag] = []
+    sm_by_bid = {sm.board_id: sm for sm in solved_sub_mains}
+    for brd in din_rail_boards:
+        bov = board_overrides.get(brd.board_id)
+        if bov is None:
+            continue
+        if bov.spd_mode == "none":
+            flags.append(
+                ReviewFlag(
+                    code="BOARD_SPD_DISABLED_WARNING",
+                    severity=ReviewSeverity.WARNING,
+                    category="bs7671",
+                    regulation_ref="BS 7671 Reg 443.4 / Cyprus EAC",
+                    message=(
+                        f"Surge Protection Device (SPD) explicitly disabled on board "
+                        f"{brd.board_id}; ETEK engineer must document BS 7671 Reg 443.4 "
+                        "risk-assessment justification."
+                    ),
+                )
+            )
+        if bov.main_isolator_a is not None:
+            req_a = (
+                eac_compliance.recommended_main_breaker_a
+                if brd.board_role in ("main", "meter_bank")
+                else (
+                    sm_by_bid[brd.board_id].breaker_in_a
+                    if brd.board_id in sm_by_bid
+                    else 0
+                )
+            )
+            if req_a > 0 and bov.main_isolator_a < req_a:
+                flags.append(
+                    ReviewFlag(
+                        code="BOARD_ISOLATOR_UNDERSIZED_WARNING",
+                        severity=ReviewSeverity.WARNING,
+                        category="bs7671",
+                        regulation_ref="BS 7671 Reg 537.2",
+                        message=(
+                            f"Main isolator override on board {brd.board_id} "
+                            f"({bov.main_isolator_a} A) is below upstream supply/feeder "
+                            f"rating ({req_a} A)."
+                        ),
+                    )
+                )
+    return flags
+
+
 def run_phase1_pipeline(
     building: BuildingModel,
     *,
@@ -539,6 +697,10 @@ def run_phase1_pipeline(
     effective_building, active_sub_boards = _tag_apartment_block_independent_meters(
         effective_building, active_sub_boards
     )
+    board_overrides = overrides.board_overrides if overrides is not None else {}
+    effective_building, active_sub_boards = _patch_active_sub_boards_from_overrides(
+        effective_building, active_sub_boards, board_overrides
+    )
     prelim_sub_mains: dict[str, SolvedSubMain] = {}
     if active_sub_boards:
         is_comm_ipf = effective_building.building_type in _COMMERCIAL_BUILDING_TYPES
@@ -558,6 +720,7 @@ def run_phase1_pipeline(
                 earthing_system=earthing_system,
                 ze_or_ra_ohm=ze_or_ra_ohm,
                 origin_ipf_ka=origin_ipf_ka,
+                board_override=board_overrides.get(sb.board_id),
             )
 
     # 3. BS 7671 deterministic sizing & compliance verification for each circuit
@@ -627,44 +790,10 @@ def run_phase1_pipeline(
     )
     solved_circuits = _tag_solved_circuits(solved_circuits, bound_devices)
 
-    # Apply chosen final-circuit protection topology (individual RCBOs vs per-phase RCCB + MCBs)
-    prot_flags: list[ReviewFlag] = []
-    if residential_brief.final_circuit_protection == "rccb_mcb":
-        from cyelec.solver.residential_engineering import is_dedicated_rcbo_circuit
-
-        updated_ckts: list[SolvedCircuit] = []
-        mcb_count = 0
-        for c in solved_circuits:
-            if c.spec.rcd_protected and not is_dedicated_rcbo_circuit(c):
-                mcb_count += 1
-                updated_ckts.append(
-                    c.model_copy(
-                        update={
-                            "device_label": (
-                                f"{c.breaker_in_a}A Type {c.breaker_curve.value} MCB "
-                                f"(via F-{c.phase.value} 30mA RCCB)"
-                            )
-                        }
-                    )
-                )
-            else:
-                updated_ckts.append(c)
-        solved_circuits = updated_ckts
-        prot_flags.append(
-            ReviewFlag(
-                code="EAC_SPLIT_PHASE_RCCB_MCB_MODE",
-                severity=ReviewSeverity.INFO,
-                category="bs7671",
-                regulation_ref="BS 7671 Reg 314.1, 531.3.2 & 536.4.202 / Cyprus EAC",
-                message=(
-                    f"Per-phase 2P isolators (Q-L1/L2/L3) + 2P 30 mA Type-A RCCBs "
-                    f"(F-L1/F-L2/F-L3) + 1P MCB topology active ({mcb_count} final circuits on "
-                    f"group RCCBs; EV, Pool, Fire, Emergency, Smoke & 3P circuits retained on "
-                    f"dedicated RCBOs downstream of Q-L1/L2/L3). Verify standing earth leakage "
-                    f"per RCCB <= 9 mA (0.3 x IΔn)."
-                ),
-            )
-        )
+    # Apply chosen final-circuit protection topology (per-board override or global default)
+    solved_circuits, prot_flags = _apply_per_board_protection_modes(
+        solved_circuits, residential_brief, board_overrides
+    )
 
     # 4. Cyprus EAC supply & escalation checks
     eac_compliance = evaluate_eac_compliance(
@@ -801,9 +930,15 @@ def run_phase1_pipeline(
     )
     if power_source_design is not None:
         result = result.model_copy(update={"power_source_design": power_source_design})
-    din_rail_boards = compute_din_rail_layouts(result)
+    din_rail_boards = compute_din_rail_layouts(
+        result,
+        board_overrides=board_overrides or None,
+    )
+    board_ov_flags = _evaluate_board_override_flags(
+        din_rail_boards, solved_sub_mains, eac_compliance, board_overrides
+    )
     selectivity_analysis, sel_flags = evaluate_fault_and_selectivity(result)
-    all_flags = [*tree_flags, *result.review_flags, *ps_flags, *sel_flags]
+    all_flags = [*tree_flags, *result.review_flags, *board_ov_flags, *ps_flags, *sel_flags]
     result = result.model_copy(
         update={
             "din_rail_boards": din_rail_boards,
@@ -1874,12 +2009,13 @@ def _compute_s3_stage(
     )
     if sb_flags or tree_flags:
         flags.extend(tree_flags)
+        db_moved = b3.db_anchor.location_mm != s2.building_s2.db_anchor.location_mm
         bound_devices, routed_circuits, routing_flags = route_circuits(
             b3,
             specs,
             placed_devices,
             explicit_circuit_map=explicit_circuit_map or None,
-            graph_cache=conduit_cache,
+            graph_cache=None if db_moved else conduit_cache,
         )
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
@@ -2305,6 +2441,7 @@ def _run_phase2_uncached(
         )
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 
+    prev_db_loc = building.db_anchor.location_mm
     building, sb_flags = apply_sub_board_overrides(building, overrides)
     spatial_flags.extend(sb_flags)
     specs, tree_flags = apply_circuit_tree_overrides(
@@ -2316,12 +2453,13 @@ def _run_phase2_uncached(
     )
     if sb_flags or tree_flags:
         spatial_flags.extend(tree_flags)
+        db_moved = building.db_anchor.location_mm != prev_db_loc
         bound_devices, routed_circuits, routing_flags = route_circuits(
             building,
             specs,
             placed_devices,
             explicit_circuit_map=explicit_circuit_map or None,
-            graph_cache=conduit_cache,
+            graph_cache=None if db_moved else conduit_cache,
         )
         routed_lengths_m = {rc.circuit_id: rc.total_routed_length_m for rc in routed_circuits}
 

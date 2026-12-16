@@ -43,6 +43,7 @@ import type {
   VectorPagePick,
   WorkbenchTabId,
 } from '../types/cyelec'
+import { BoardsManageBar } from './BoardsManageBar'
 import { CadContextMenu, type CadContextMenuTarget } from './CadContextMenu'
 import type { WorkflowStage } from './Header'
 import { LayersPalettePanel } from './LayersPalettePanel'
@@ -2322,18 +2323,32 @@ export function ResultsWorkspace({
           )}
 
           {activeTab === 'boards' && data && (
-            <SvgSheetViewer
-              id="boardsSvg"
-              title={
-                isEl
-                  ? 'E-204 Όψεις Κύριου & Δευτερευόντων Πινάκων'
-                  : 'E-204 Main & Secondary Board Designs'
-              }
-              exportTitle="E-204 Main & Secondary Board Designs"
-              uiLang={uiLang}
-              svgMarkup={data.boards_svg}
-              onOpenFullscreen={onOpenFullscreen}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', height: '100%' }}>
+              {design && (
+                <BoardsManageBar
+                  isEl={isEl}
+                  design={design}
+                  selection={selection}
+                  overrides={overrides}
+                  onSelect={onSelect}
+                  onAddCustomSubBoard={onAddCustomSubBoard}
+                />
+              )}
+              <SvgSheetViewer
+                id="boardsSvg"
+                title={
+                  isEl
+                    ? 'E-204 Όψεις Κύριου & Δευτερευόντων Πινάκων'
+                    : 'E-204 Main & Secondary Board Designs'
+                }
+                exportTitle="E-204 Main & Secondary Board Designs"
+                uiLang={uiLang}
+                svgMarkup={data.boards_svg}
+                selection={selection}
+                onSelectEntity={onSelect}
+                onOpenFullscreen={onOpenFullscreen}
+              />
+            </div>
           )}
 
           {activeTab === 'details' && data && (
