@@ -200,7 +200,8 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
     for room in rooms:
         fill = "#f1f5f9" if room.is_wet_room else ("#f0fdf4" if room.is_outdoor else "#fafbfc")
         parts.append(
-            f'  <polygon class="room-poly" data-layer="rooms" data-room-id="{_esc(room.id)}" '
+            f'  <polygon class="room-poly" data-layer="rooms" data-cad-layer="rooms" '
+            f'data-room-id="{_esc(room.id)}" '
             f'data-room-type="{_esc(room.normalized_type.value)}" '
             f'data-room-label="{_esc(room.raw_label)}" '
             f'data-floor="{_esc(room.floor)}" '
@@ -211,8 +212,9 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
     # 1a. Muted 1:1 Architectural CAD Detail Underlay (stair treads, tracks, fixtures, columns)
     if underlay:
         parts.append(
-            '  <g data-layer="arch_underlay" stroke="#94a3b8" stroke-opacity="0.48" '
-            'stroke-width="0.65" stroke-linecap="round" style="pointer-events:none;">'
+            '  <g data-layer="arch_underlay" data-cad-layer="arch_underlay" stroke="#94a3b8" '
+            'stroke-opacity="0.48" stroke-width="0.65" stroke-linecap="round" '
+            'style="pointer-events:none;">'
         )
         for p0, p1 in underlay:
             parts.append(
@@ -235,7 +237,7 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
             if hm_svg:
                 s0 = len(parts)
                 parts.append(hm_svg)
-                _tag_svg_lines(parts, s0, {"data-layer": "heatmap"})
+                _tag_svg_lines(parts, s0, {"data-layer": "heatmap", "data-cad-layer": "heatmap"})
         except Exception:
             _logger.debug("Skipping photometric lux heatmap overlay on error.", exc_info=True)
 
@@ -262,7 +264,7 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
                     'stroke-width="1.3" style="pointer-events:none;" />'
                 )
         if len(parts) > s0:
-            parts.insert(s0, '  <g data-layer="wet_zones">')
+            parts.insert(s0, '  <g data-layer="wet_zones" data-cad-layer="wet_zones">')
             parts.append("  </g>")
 
     # 3. Plumbing fixtures & auto-detected architectural furniture outlines
@@ -282,7 +284,7 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
                     'stroke-width="0.85" stroke-dasharray="3,2" style="pointer-events:none;" />'
                 )
     if len(parts) > s0:
-        parts.insert(s0, '  <g data-layer="furniture">')
+        parts.insert(s0, '  <g data-layer="furniture" data-cad-layer="furniture">')
         parts.append("  </g>")
 
 
@@ -313,7 +315,7 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
                 _render_double_wall(wx1, wy1, wx2, wy2, int_thick_px, "#e2e8f0", "#475569")
             )
     if len(parts) > s_walls:
-        parts.insert(s_walls, '  <g data-layer="walls">')
+        parts.insert(s_walls, '  <g data-layer="walls" data-cad-layer="walls">')
         parts.append("  </g>")
 
     # Architectural double-glazed windows (clean sill break + twin glass panes)
@@ -369,5 +371,5 @@ def _render_walls_windows_and_doors(ctx: _FloorplanCanvas) -> None:
             'stroke-dasharray="3,2" style="pointer-events:none;" />'
         )
     if len(parts) > s_open:
-        parts.insert(s_open, '  <g data-layer="openings">')
+        parts.insert(s_open, '  <g data-layer="openings" data-cad-layer="openings">')
         parts.append("  </g>")

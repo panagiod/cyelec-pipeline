@@ -1,4 +1,14 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react'
 import {
   ApiError,
   agentPatchApi,
@@ -19,6 +29,14 @@ import {
   solveCadFilesApi,
   type PreviewRequestOptions,
 } from './api/client'
+import { LayerManagerModal } from './cad/LayerManagerModal'
+import {
+  cadLayersReducer,
+  computeLayerEntityCounts,
+  createInitialCadLayerState,
+  isDeviceLocked,
+  resolveDeviceLayerId,
+} from './cad/layers'
 import { AppNavSidebar } from './components/AppNavSidebar'
 import {
   IconAutoSync,
@@ -69,7 +87,6 @@ import type {
   BenchmarkId,
   BlueprintCrossCheckSnapshot,
   CadDrawerMode,
-  CadLayerKey,
   CadOverridesState,
   CadSelection,
   CadTool,
@@ -297,7 +314,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [draftingAids, setDraftingAids] = useState<DraftingAids>(DEFAULT_DRAFTING_AIDS)
   const [anchorTarget, setAnchorTarget] = useState<AnchorTarget>('db')
   const [relocateMode, setRelocateMode] = useState<boolean>(false)
-  const [hiddenLayers, setHiddenLayers] = useState<Partial<Record<CadLayerKey, boolean>>>({})
+  const [layerState, dispatchLayer] = useReducer(
+    cadLayersReducer,
+    undefined,
+    createInitialCadLayerState,
+  )
+  const [layerManagerOpen, setLayerManagerOpen] = useState<boolean>(false)
+  const layerStateRef = useRef(layerState)
   const [cursorEmitter] = useState(createCursorEmitter)
   const [kbQuery, setKbQuery] = useState<string>('')
   const [howToUseOpen, setHowToUseOpen] = useState<boolean>(false)
@@ -331,6 +354,33 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     for (const id of customById.keys()) ids.add(id)
     return ids
   }, [customById, placedById])
+
+  const layerEntityCounts = useMemo(
+    () =>
+      computeLayerEntityCounts(
+        result?.result.spatial.devices ?? [],
+        cad.overrides.customDevices,
+        cad.overrides.deletedDeviceIds,
+        cad.overrides.deviceLayerOverrides,
+      ),
+    [
+      result?.result.spatial.devices,
+      cad.overrides.customDevices,
+      cad.overrides.deletedDeviceIds,
+      cad.overrides.deviceLayerOverrides,
+    ],
+  )
+
+  const selectedDeviceLayerId = useMemo(() => {
+    if (selection.kind !== 'device') return null
+    const dev = placedById.get(selection.deviceId) ?? customById.get(selection.deviceId)
+    if (!dev) return null
+    return resolveDeviceLayerId(
+      selection.deviceId,
+      dev.device_type,
+      cad.overrides.deviceLayerOverrides,
+    )
+  }, [selection, placedById, customById, cad.overrides.deviceLayerOverrides])
 
   const selectedDeviceIds = useMemo(
     () =>
@@ -402,6 +452,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   useLayoutEffect(() => {
     previewViewRef.current = { activeTab, planSheet, activeFloor, splitPlanSld }
     sessionRef.current = session
+    layerStateRef.current = layerState
     const nextToken = result?.preview_token ?? ''
     if (resultTokenRef.current !== nextToken) {
       resultTokenRef.current = nextToken
@@ -533,7 +584,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             ? EMPTY_CAD_OVERRIDES_KEY
             : JSON.stringify(activeCad)
       inFlightOverridesKeyRef.current = activeCadKey
-      const payload = buildOverridesPayload(activeForm, activeCad)
+      const payload = buildOverridesPayload(activeForm, activeCad, layerStateRef.current)
       const view = previewViewRef.current
       const previewOpts: PreviewRequestOptions = {
         sheets: 'active',
@@ -692,6 +743,62 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.authRequired, session.token])
 
+  const handleBlockedLockedLayer = useCallback(
+    (layerCode: string, layerName: string) => {
+      setStatus({
+        msg: isEl
+          ? `Το επίπεδο ${layerCode} (${layerName}) είναι κλειδωμένο — ξεκλειδώστε το από τη γραμμή Επιπέδων.`
+          : `Layer ${layerCode} (${layerName}) is locked — unlock it in the Layers toolbar to edit.`,
+        tone: 'err',
+      })
+    },
+    [isEl],
+  )
+
+  const getDeviceLockedLayer = useCallback(
+    (deviceId: string) => {
+      const dev = placedById.get(deviceId) ?? customById.get(deviceId)
+      if (
+        !isDeviceLocked(
+          layerState,
+          deviceId,
+          dev?.device_type,
+          cad.overrides.deviceLayerOverrides,
+        )
+      ) {
+        return null
+      }
+      const lid = dev
+        ? resolveDeviceLayerId(deviceId, dev.device_type, cad.overrides.deviceLayerOverrides)
+        : cad.overrides.deviceLayerOverrides[deviceId]
+      return layerState.layers.find((l) => l.id === lid) ?? null
+    },
+    [layerState, placedById, customById, cad.overrides.deviceLayerOverrides],
+  )
+
+  const filterUnlockedIds = useCallback(
+    (ids: string[]): string[] => {
+      const unlocked: string[] = []
+      let firstLocked: ReturnType<typeof getDeviceLockedLayer> = null
+      for (const id of ids) {
+        const lockedLayer = getDeviceLockedLayer(id)
+        if (lockedLayer) {
+          if (!firstLocked) firstLocked = lockedLayer
+        } else {
+          unlocked.push(id)
+        }
+      }
+      if (unlocked.length === 0 && firstLocked) {
+        handleBlockedLockedLayer(
+          firstLocked.code,
+          isEl ? firstLocked.labelEl : firstLocked.labelEn,
+        )
+      }
+      return unlocked
+    },
+    [getDeviceLockedLayer, handleBlockedLockedLayer, isEl],
+  )
+
   // Keyboard shortcuts: single mount listener backed by ref (P2-F10) so window listener never churns.
   // Escape cancels active CAD mode, Ctrl+Z/Y undo/redo, V/H/A/G/M/C/X/K/L/R tools,
   // F3/F7/F8/F9 drafting aids, Delete, Arrow nudge (300 ms coalesced), [/] array count.
@@ -703,6 +810,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         setBlueprintModalOpen(false)
         setAuthModalOpen(false)
         setHowToUseOpen(false)
+        setLayerManagerOpen(false)
         setRelocateMode(false)
         setCopySourceDeviceId(null)
         setSelectedDeviceIds([])
@@ -756,14 +864,16 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         !e.ctrlKey &&
         !e.metaKey
       ) {
-        const ids =
+        const rawIds =
           selectedDeviceIds.length > 0
             ? selectedDeviceIds
             : selection.kind === 'device'
               ? [selection.deviceId]
               : []
-        if (ids.length > 0) {
+        if (rawIds.length > 0) {
           e.preventDefault()
+          const ids = filterUnlockedIds(rawIds)
+          if (ids.length === 0) return
           if (ids.length === 1) cad.deleteDevice(ids[0])
           else cad.deleteDevicesBatch(ids)
           setSelectedDeviceIds([])
@@ -782,14 +892,16 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         !e.metaKey &&
         !e.altKey
       ) {
-        const ids =
+        const rawIds =
           selectedDeviceIds.length > 0
             ? selectedDeviceIds
             : selection.kind === 'device'
               ? [selection.deviceId]
               : []
-        if (ids.length > 0 && result) {
+        if (rawIds.length > 0 && result) {
           e.preventDefault()
+          const ids = filterUnlockedIds(rawIds)
+          if (ids.length === 0) return
           const base = draftingAids.snapEnabled ? draftingAids.gridStepMm : 50
           const step = e.shiftKey ? base * 5 : base
           const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
@@ -873,14 +985,16 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               setPlaceAngleDeg((prev) => normalizeAngleDeg((prev ?? 0) + delta))
             }
           } else {
-            const ids =
+            const rawIds =
               selectedDeviceIds.length > 0
                 ? selectedDeviceIds
                 : selection.kind === 'device'
                   ? [selection.deviceId]
                   : []
-            if (ids.length > 0) {
+            if (rawIds.length > 0) {
               e.preventDefault()
+              const ids = filterUnlockedIds(rawIds)
+              if (ids.length === 0) return
               if (k === 'o') {
                 const map: Record<string, number | null> = {}
                 for (const id of ids) map[id] = null
@@ -1496,7 +1610,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     setIsDownloading(true)
     setStatus({ msg: dict.downloadingZipBtn, tone: '' })
     try {
-      const payload = buildOverridesPayload(form, cad.overrides)
+      const payload = buildOverridesPayload(form, cad.overrides, layerStateRef.current)
       const target: Parameters<typeof downloadBundleApi>[0] =
         stage.kind === 'benchmark'
           ? { kind: 'benchmark', template: benchmark }
@@ -1652,17 +1766,22 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handlePlaceAt = (xMm: number, yMm: number, roomId: string) => {
     const seq = customDevCounterRef.current++
     const deviceId = `CUST_${placeDeviceType.toUpperCase().slice(0, 6)}_${seq}`
-    cad.addCustomDevice({
-      device_id: deviceId,
-      room_id: roomId,
-      floor: activeFloor !== 'ALL' ? activeFloor : undefined,
-      device_type: placeDeviceType,
-      x_mm: xMm,
-      y_mm: yMm,
-      circuit_id: placeCircuitId || undefined,
-      mounting_height_mm: parsedPlaceHeightMm,
-      wall_angle_deg: placeAngleDeg ?? undefined,
-    })
+    const targetLayerId =
+      layerState.activeLayerId !== 'auto' ? layerState.activeLayerId : undefined
+    cad.addCustomDevice(
+      {
+        device_id: deviceId,
+        room_id: roomId,
+        floor: activeFloor !== 'ALL' ? activeFloor : undefined,
+        device_type: placeDeviceType,
+        x_mm: xMm,
+        y_mm: yMm,
+        circuit_id: placeCircuitId || undefined,
+        mounting_height_mm: parsedPlaceHeightMm,
+        wall_angle_deg: placeAngleDeg ?? undefined,
+      },
+      targetLayerId,
+    )
     setSelectedDeviceIds([])
     setSelection({ kind: 'device', deviceId })
     setShowInspector(true)
@@ -1682,6 +1801,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handlePlaceArray = (points: Array<{ xMm: number; yMm: number; roomId: string }>) => {
     if (points.length === 0) return
+    const targetLayerId =
+      layerState.activeLayerId !== 'auto' ? layerState.activeLayerId : undefined
     const drafts: CustomDeviceDraft[] = points.map((pt) => {
       const seq = customDevCounterRef.current++
       return {
@@ -1696,7 +1817,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         wall_angle_deg: placeAngleDeg ?? undefined,
       }
     })
-    cad.addCustomDevicesBatch(drafts)
+    cad.addCustomDevicesBatch(drafts, targetLayerId)
     const ids = drafts.map((d) => d.device_id)
     setSelectedDeviceIds(ids)
     setSelection({ kind: 'device', deviceId: ids[0] })
@@ -1708,7 +1829,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     })
   }
 
-  const handleRotateDevices = (deviceIds: string[], deltaDeg: number) => {
+  const handleRotateDevices = (rawDeviceIds: string[], deltaDeg: number) => {
+    const deviceIds = filterUnlockedIds(rawDeviceIds)
     if (deviceIds.length === 0) return
     const rotations: Record<string, number | null> = {}
     for (const id of deviceIds) {
@@ -1740,6 +1862,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleSetDeviceRotation = (deviceId: string, angleDeg: number | null) => {
+    const lockedLayer = getDeviceLockedLayer(deviceId)
+    if (lockedLayer) {
+      handleBlockedLockedLayer(lockedLayer.code, isEl ? lockedLayer.labelEl : lockedLayer.labelEn)
+      return
+    }
     const next = angleDeg === null ? null : normalizeAngleDeg(angleDeg)
     cad.setDeviceRotation(deviceId, next)
     setStatus({
@@ -1755,7 +1882,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     })
   }
 
-  const handleAutoOrientDevices = (deviceIds: string[]) => {
+  const handleAutoOrientDevices = (rawDeviceIds: string[]) => {
+    const deviceIds = filterUnlockedIds(rawDeviceIds)
     if (deviceIds.length === 0) return
     const map: Record<string, number | null> = {}
     for (const id of deviceIds) map[id] = null
@@ -1769,6 +1897,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleMoveDeviceTo = (deviceId: string, xMm: number, yMm: number) => {
+    const lockedLayer = getDeviceLockedLayer(deviceId)
+    if (lockedLayer) {
+      handleBlockedLockedLayer(lockedLayer.code, isEl ? lockedLayer.labelEl : lockedLayer.labelEn)
+      return
+    }
     cad.moveDevice(deviceId, [xMm, yMm])
     setSelection({ kind: 'device', deviceId })
     setStatus({
@@ -1782,8 +1915,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handleMoveAt = (xMm: number, yMm: number) => {
     const placed = result?.result.spatial.devices ?? []
     if (selectedDeviceIds.length > 1) {
+      const movableIds = filterUnlockedIds(selectedDeviceIds)
+      if (movableIds.length === 0) return
       const anchor = getEffectiveDeviceCoord(
-        selectedDeviceIds[0],
+        movableIds[0],
         placed,
         cad.overrides.customDevices,
         cad.overrides.movedDevicesMm,
@@ -1792,7 +1927,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       const dx = xMm - anchor.xMm
       const dy = yMm - anchor.yMm
       const moves: Record<string, [number, number]> = {}
-      for (const id of selectedDeviceIds) {
+      for (const id of movableIds) {
         const cur = getEffectiveDeviceCoord(
           id,
           placed,
@@ -1818,6 +1953,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           : 'Drag any device directly, or click to select one and then click its new location.',
         tone: '',
       })
+      return
+    }
+    const lockedLayer = getDeviceLockedLayer(selection.deviceId)
+    if (lockedLayer) {
+      handleBlockedLockedLayer(lockedLayer.code, isEl ? lockedLayer.labelEl : lockedLayer.labelEn)
       return
     }
     cad.moveDevice(selection.deviceId, [xMm, yMm])
@@ -1888,18 +2028,25 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     if (!meta) return
     const seq = customDevCounterRef.current++
     const newId = `CUST_${meta.deviceType.toUpperCase().slice(0, 6)}_${seq}`
-    cad.addCustomDevice({
-      device_id: newId,
-      room_id: roomId || meta.roomId,
-      floor: activeFloor !== 'ALL' ? activeFloor : undefined,
-      device_type: meta.deviceType,
-      x_mm: xMm,
-      y_mm: yMm,
-      circuit_id: meta.circuitId,
-      mounting_height_mm: meta.heightMm,
-      wall_angle_deg: placeAngleDeg ?? undefined,
-      label: meta.label,
-    })
+    const targetLayerId =
+      layerState.activeLayerId !== 'auto'
+        ? layerState.activeLayerId
+        : cad.overrides.deviceLayerOverrides[copySourceDeviceId]
+    cad.addCustomDevice(
+      {
+        device_id: newId,
+        room_id: roomId || meta.roomId,
+        floor: activeFloor !== 'ALL' ? activeFloor : undefined,
+        device_type: meta.deviceType,
+        x_mm: xMm,
+        y_mm: yMm,
+        circuit_id: meta.circuitId,
+        mounting_height_mm: meta.heightMm,
+        wall_angle_deg: placeAngleDeg ?? undefined,
+        label: meta.label,
+      },
+      targetLayerId,
+    )
     setSelection({ kind: 'device', deviceId: newId })
     setStatus({
       msg: isEl
@@ -1922,17 +2069,24 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     const newId = `CUST_${meta.deviceType.toUpperCase().slice(0, 6)}_${seq}`
     const nx = Math.round(coord.xMm + dxMm)
     const ny = Math.round(coord.yMm + dyMm)
-    cad.addCustomDevice({
-      device_id: newId,
-      room_id: meta.roomId,
-      floor: activeFloor !== 'ALL' ? activeFloor : undefined,
-      device_type: meta.deviceType,
-      x_mm: nx,
-      y_mm: ny,
-      circuit_id: meta.circuitId,
-      mounting_height_mm: meta.heightMm,
-      label: meta.label,
-    })
+    const targetLayerId =
+      layerState.activeLayerId !== 'auto'
+        ? layerState.activeLayerId
+        : cad.overrides.deviceLayerOverrides[deviceId]
+    cad.addCustomDevice(
+      {
+        device_id: newId,
+        room_id: meta.roomId,
+        floor: activeFloor !== 'ALL' ? activeFloor : undefined,
+        device_type: meta.deviceType,
+        x_mm: nx,
+        y_mm: ny,
+        circuit_id: meta.circuitId,
+        mounting_height_mm: meta.heightMm,
+        label: meta.label,
+      },
+      targetLayerId,
+    )
     setSelection({ kind: 'device', deviceId: newId })
     setStatus({
       msg: isEl
@@ -1943,6 +2097,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleEraseOrRestoreDevice = (deviceId: string) => {
+    const lockedLayer = getDeviceLockedLayer(deviceId)
+    if (lockedLayer) {
+      handleBlockedLockedLayer(lockedLayer.code, isEl ? lockedLayer.labelEl : lockedLayer.labelEn)
+      return
+    }
     if (cad.overrides.deletedDeviceIds.includes(deviceId)) {
       cad.restoreDevice(deviceId)
       setStatus({
@@ -1985,6 +2144,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       }
       return
     }
+    const lockedLayer = getDeviceLockedLayer(deviceId)
+    if (lockedLayer) {
+      handleBlockedLockedLayer(lockedLayer.code, isEl ? lockedLayer.labelEl : lockedLayer.labelEn)
+      return
+    }
     cad.reassignDeviceCircuit(deviceId, brushCircuitId)
     setStatus({
       msg: isEl
@@ -1995,6 +2159,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   }
 
   const handleLinkSwitchDevice = (deviceId: string) => {
+    const lockedLayer = getDeviceLockedLayer(deviceId)
+    if (lockedLayer) {
+      handleBlockedLockedLayer(lockedLayer.code, isEl ? lockedLayer.labelEl : lockedLayer.labelEn)
+      return
+    }
     const tag = switchGroupTag.trim() || 'a'
     cad.setSwitchGroup(deviceId, tag)
     setStatus({
@@ -2007,12 +2176,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleNudgeSelected = (dxMm: number, dyMm: number) => {
     const placed = result?.result.spatial.devices ?? []
-    const ids =
+    const rawIds =
       selectedDeviceIds.length > 0
         ? selectedDeviceIds
         : selection.kind === 'device'
           ? [selection.deviceId]
           : []
+    const ids = filterUnlockedIds(rawIds)
+    if (ids.length === 0) return
     const moves: Record<string, [number, number]> = {}
     for (const id of ids) {
       const c = getEffectiveDeviceCoord(id, placed, cad.overrides.customDevices, cad.overrides.movedDevicesMm)
@@ -2031,8 +2202,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const handleAlignSelected = (mode: AlignMode) => {
     if (selectedDeviceIds.length < 2) return
+    const movableIds = filterUnlockedIds(selectedDeviceIds)
+    if (movableIds.length < 2) return
     const placed = result?.result.spatial.devices ?? []
-    const items = selectedDeviceIds
+    const items = movableIds
       .map((id) => {
         const c = getEffectiveDeviceCoord(id, placed, cad.overrides.customDevices, cad.overrides.movedDevicesMm)
         return c ? { deviceId: id, xMm: c.xMm, yMm: c.yMm } : null
@@ -2272,19 +2445,27 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handlePlanSheetChange = (sheet: PlanSheet) => {
     setPlanSheet(sheet)
     if (sheet === 'heatmap') {
-      setHiddenLayers((prev) => ({ ...prev, heatmap: false }))
+      dispatchLayer({ type: 'SET_VISIBLE', layerId: 'heatmap', visible: true })
     }
   }
 
-  const handleToggleLayer = (key: CadLayerKey) => {
-    if (key === 'heatmap' && (activeTab !== 'drawings' || planSheet !== 'heatmap')) {
+  const handleToggleHeatmap = () => {
+    if (activeTab !== 'drawings' || planSheet !== 'heatmap') {
       setActiveTab('drawings')
       setPlanSheet('heatmap')
-      setHiddenLayers((prev) => ({ ...prev, heatmap: false }))
+      dispatchLayer({ type: 'SET_VISIBLE', layerId: 'heatmap', visible: true })
       return
     }
-    setHiddenLayers((prev) => ({ ...prev, [key]: !prev[key] }))
+    dispatchLayer({ type: 'TOGGLE_VISIBLE', layerId: 'heatmap' })
   }
+
+  const handleDeleteCustomLayer = useCallback(
+    (layerId: string) => {
+      cad.clearLayerAssignments(layerId)
+      dispatchLayer({ type: 'DELETE_CUSTOM_LAYER', layerId })
+    },
+    [cad],
+  )
 
   const design = result?.result.design
   const { blockers, warnings, infos } = useMemo(() => {
@@ -2487,6 +2668,11 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         onToggleDraftingAid={handleToggleDraftingAid}
         autoSyncEnabled={autoSyncEnabled}
         onToggleAutoSync={() => setAutoSyncEnabled((v) => !v)}
+        layerState={layerState}
+        layerEntityCounts={layerEntityCounts}
+        selectedDeviceLayerId={selectedDeviceLayerId}
+        onDispatchLayer={dispatchLayer}
+        onOpenLayerManager={() => setLayerManagerOpen(true)}
         onTriggerUpload={handleTriggerFilePicker}
         onSelectDemo={handleSelectDemo}
         onClearUpload={handleClearFiles}
@@ -2614,22 +2800,24 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             onNudgeSelected={handleNudgeSelected}
             onAlignSelected={handleAlignSelected}
             onBatchAssignCircuit={(cid) => {
-              if (selectedDeviceIds.length === 0) return
-              cad.reassignDevicesCircuitBatch(selectedDeviceIds, cid)
+              const ids = filterUnlockedIds(selectedDeviceIds)
+              if (ids.length === 0) return
+              cad.reassignDevicesCircuitBatch(ids, cid)
               setStatus({
                 msg: isEl
-                  ? `Εκχωρήθηκαν ${selectedDeviceIds.length} συσκευές στο κύκλωμα ${cid}.`
-                  : `Assigned ${selectedDeviceIds.length} devices → circuit ${cid}.`,
+                  ? `Εκχωρήθηκαν ${ids.length} συσκευές στο κύκλωμα ${cid}.`
+                  : `Assigned ${ids.length} devices → circuit ${cid}.`,
                 tone: 'ok',
               })
             }}
             onBatchDeleteSelected={() => {
-              if (selectedDeviceIds.length === 0) return
-              cad.deleteDevicesBatch(selectedDeviceIds)
+              const ids = filterUnlockedIds(selectedDeviceIds)
+              if (ids.length === 0) return
+              cad.deleteDevicesBatch(ids)
               setStatus({
                 msg: isEl
-                  ? `Διαγράφηκαν ${selectedDeviceIds.length} συσκευές.`
-                  : `Removed ${selectedDeviceIds.length} selected devices.`,
+                  ? `Διαγράφηκαν ${ids.length} συσκευές.`
+                  : `Removed ${ids.length} selected devices.`,
                 tone: 'ok',
               })
               setSelectedDeviceIds([])
@@ -2712,7 +2900,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           draftingAids={draftingAids}
           anchorTarget={anchorTarget}
           relocateMode={relocateMode}
-          hiddenLayers={hiddenLayers}
+          layerState={layerState}
+          layerEntityCounts={layerEntityCounts}
           isDownloading={isDownloading}
           onSelect={handleSelectEntity}
           onToggleMultiSelect={handleToggleMultiSelect}
@@ -2777,9 +2966,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
             setRelocateMode((cur) => (typeof next === 'boolean' ? next : !cur))
           }
           onCancelCadMode={handleCancelCadMode}
-          onToggleLayer={handleToggleLayer}
-          onApplyLayerPreset={(presetHidden) => setHiddenLayers(presetHidden)}
-          onResetLayers={() => setHiddenLayers({})}
+          onToggleHeatmap={handleToggleHeatmap}
+          onDispatchLayer={dispatchLayer}
+          onOpenLayerManager={() => setLayerManagerOpen(true)}
+          onBlockedLockedLayer={handleBlockedLockedLayer}
+          onSetDeviceLayer={cad.setDeviceLayer}
+          onResetLayers={() => dispatchLayer({ type: 'SHOW_ALL' })}
           onSelectPlaceSymbol={(deviceType) => {
             setRelocateMode(false)
             setPlaceDeviceType(deviceType)
@@ -2817,19 +3009,21 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onNudgeSelected={handleNudgeSelected}
           onAlignSelected={handleAlignSelected}
           onBatchAssignCircuit={(cid) => {
-            if (selectedDeviceIds.length === 0) return
-            cad.reassignDevicesCircuitBatch(selectedDeviceIds, cid)
+            const ids = filterUnlockedIds(selectedDeviceIds)
+            if (ids.length === 0) return
+            cad.reassignDevicesCircuitBatch(ids, cid)
             setStatus({
               msg: isEl
-                ? `Εκχωρήθηκαν ${selectedDeviceIds.length} συσκευές στο κύκλωμα ${cid}.`
-                : `Assigned ${selectedDeviceIds.length} devices → circuit ${cid}.`,
+                ? `Εκχωρήθηκαν ${ids.length} συσκευές στο κύκλωμα ${cid}.`
+                : `Assigned ${ids.length} devices → circuit ${cid}.`,
               tone: 'ok',
             })
           }}
           onBatchDeleteSelected={() => {
-            if (selectedDeviceIds.length === 0) return
-            const n = selectedDeviceIds.length
-            cad.deleteDevicesBatch(selectedDeviceIds)
+            const ids = filterUnlockedIds(selectedDeviceIds)
+            if (ids.length === 0) return
+            const n = ids.length
+            cad.deleteDevicesBatch(ids)
             setSelectedDeviceIds([])
             setSelection({ kind: 'none' })
             setStatus({
@@ -2925,6 +3119,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               session={session}
               selection={selection}
               overrides={cad.overrides}
+              layerState={layerState}
               pendingEditsCount={unappliedPendingCount}
               onSelect={handleSelectEntity}
               onSetRoomType={cad.setRoomType}
@@ -2932,9 +3127,21 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               onPatchCircuit={cad.patchCircuit}
               onDeleteCircuit={cad.deleteCircuit}
               onReassignDeviceCircuit={cad.reassignDeviceCircuit}
+              onSetDeviceLayer={cad.setDeviceLayer}
+              onIsolateLayer={(layerId) =>
+                dispatchLayer({ type: 'ISOLATE_LAYER', layerId, mode: 'fade' })
+              }
               onSetDeviceRotation={handleSetDeviceRotation}
               onSetSwitchGroup={cad.setSwitchGroup}
               onStartMoveDevice={(devId) => {
+                const lockedLayer = getDeviceLockedLayer(devId)
+                if (lockedLayer) {
+                  handleBlockedLockedLayer(
+                    lockedLayer.code,
+                    isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
+                  )
+                  return
+                }
                 setRelocateMode(false)
                 setSelection({ kind: 'device', deviceId: devId })
                 setActiveTool('move')
@@ -2946,6 +3153,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 })
               }}
               onDeleteDevice={(devId) => {
+                const lockedLayer = getDeviceLockedLayer(devId)
+                if (lockedLayer) {
+                  handleBlockedLockedLayer(
+                    lockedLayer.code,
+                    isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
+                  )
+                  return
+                }
                 cad.deleteDevice(devId)
                 setStatus({
                   msg: isEl
@@ -3203,6 +3418,16 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           />
         </Suspense>
       )}
+
+      <LayerManagerModal
+        open={layerManagerOpen}
+        uiLang={config.uiLang}
+        layerState={layerState}
+        entityCounts={layerEntityCounts}
+        onDispatchLayer={dispatchLayer}
+        onDeleteCustomLayer={handleDeleteCustomLayer}
+        onClose={() => setLayerManagerOpen(false)}
+      />
 
       {Boolean(fsModal.svg) &&
         (preloadedFullscreenSvgModal ? (

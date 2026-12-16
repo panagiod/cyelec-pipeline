@@ -1,11 +1,14 @@
 import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
+import { TopLayerControl } from '../cad/TopLayerControl'
+import type { CadLayerAction } from '../cad/layers'
 import type { I18nDict } from '../i18n'
 import type {
   AnchorTarget,
   AuthSession,
   BenchmarkId,
   CadDrawerMode,
+  CadLayerManagerState,
   CadTool,
   CyElecBootstrapConfig,
   DraftingAids,
@@ -109,6 +112,11 @@ interface TopMenuBarProps {
   onToggleDraftingAid?: (key: 'gridVisible' | 'snapEnabled' | 'orthoEnabled' | 'osnapEnabled') => void
   autoSyncEnabled?: boolean
   onToggleAutoSync?: () => void
+  layerState?: CadLayerManagerState
+  layerEntityCounts?: Record<string, number>
+  selectedDeviceLayerId?: string | null
+  onDispatchLayer?: (action: CadLayerAction) => void
+  onOpenLayerManager?: () => void
   onTriggerUpload: () => void
   onSelectDemo: (id: BenchmarkId) => void
   onClearUpload: () => void
@@ -229,6 +237,11 @@ function TopMenuBarImpl({
   onToggleDraftingAid,
   autoSyncEnabled = true,
   onToggleAutoSync,
+  layerState,
+  layerEntityCounts = {},
+  selectedDeviceLayerId = null,
+  onDispatchLayer,
+  onOpenLayerManager,
   onTriggerUpload,
   onSelectDemo,
   onClearUpload,
@@ -652,12 +665,12 @@ function TopMenuBarImpl({
                   icon={<IconLayers size={18} />}
                   label={isEl ? 'Σύμβολα' : 'Symbols'}
                   active={activeTab === 'drawings' && cadDrawer === 'cad'}
-                  tipTitle={isEl ? 'Επίπεδα CAD & 42 Σύμβολα IEC' : 'CAD Layers & 42 IEC Symbols'}
-                  tipBadge="12 · 42"
+                  tipTitle={isEl ? 'Παλέτα 42 Συμβόλων IEC & Επίπεδα' : '42 IEC Symbols & Layers Palette'}
+                  tipBadge="21+ · 42"
                   tipDesc={
                     isEl
-                      ? 'Άνοιγμα/κλείσιμο 12 επιπέδων CAD (0 ms) και παλέτας 42 συμβόλων IEC 60617.'
-                      : 'Toggle 12 instant CAD layers, 6 presets & searchable 42 IEC 60617 symbol library.'
+                      ? 'Άνοιγμα/κλείσιμο παλέτας 42 συμβόλων IEC 60617 και γρήγορων επιπέδων CAD.'
+                      : 'Toggle searchable 42 IEC 60617 symbol library & quick CAD layer toggles.'
                   }
                   onClick={() => onOpenCadDrawer(cadDrawer === 'cad' ? 'none' : 'cad')}
                 />
@@ -824,6 +837,22 @@ function TopMenuBarImpl({
                   onClick={() => activateTool('measure')}
                 />
               </RibbonPanel>
+
+              {layerState && onDispatchLayer && onOpenLayerManager && (
+                <>
+                  <span className="rb-sep" aria-hidden="true" />
+                  <RibbonPanel id="cadRibbonLayersPanel" title={isEl ? 'Επίπεδα CAD' : 'Layers'}>
+                    <TopLayerControl
+                      uiLang={config.uiLang}
+                      layerState={layerState}
+                      entityCounts={layerEntityCounts}
+                      selectedDeviceLayerId={selectedDeviceLayerId}
+                      onDispatchLayer={onDispatchLayer}
+                      onOpenLayerManager={onOpenLayerManager}
+                    />
+                  </RibbonPanel>
+                </>
+              )}
 
               <span className="rb-sep" aria-hidden="true" />
 
@@ -1142,10 +1171,16 @@ function TopMenuBarImpl({
                 <RibbonTile
                   icon={<IconLayers size={18} />}
                   label={isEl ? 'Επίπεδα' : 'Layers'}
-                  active={cadDrawer === 'cad'}
-                  tipTitle={isEl ? 'Επίπεδα CAD & 42 Σύμβολα IEC' : 'CAD Layers & Symbols'}
-                  tipDesc={isEl ? '12 επίπεδα CAD (0 ms) & σύμβολα IEC.' : '12 instant CAD layers & IEC symbols.'}
-                  onClick={() => onOpenCadDrawer(cadDrawer === 'cad' ? 'none' : 'cad')}
+                  sub="ISO"
+                  tipTitle={isEl ? 'Διαχειριστής Επιπέδων CAD' : 'CAD Layer Properties Manager'}
+                  tipDesc={
+                    isEl
+                      ? '21+ επίπεδα ISO, κλείδωμα, απομόνωση, διαφάνεια, προσαρμοσμένα επίπεδα & εξαγωγή.'
+                      : '21+ ISO layers, lock, isolate, opacity, custom layers & PDF/SVG/DXF export.'
+                  }
+                  onClick={() =>
+                    onOpenLayerManager ? onOpenLayerManager() : onOpenCadDrawer(cadDrawer === 'cad' ? 'none' : 'cad')
+                  }
                 />
                 <RibbonTile
                   icon={<IconSplitView size={18} />}

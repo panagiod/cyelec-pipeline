@@ -35,6 +35,7 @@ from cyelec.render.dxf_layout.underlay import (
     _read_dxf_safe,
     _resolve_original_dxf_path,
 )
+from cyelec.render.layers import apply_cad_layers_to_dxf_doc, ensure_custom_dxf_layers
 from cyelec.synth.sample_plan import render_building_to_dxf
 from cyelec.text_clean import clean_utf8_text
 
@@ -225,6 +226,7 @@ def render_electrical_layout_dxf(
     for layer_name, color_idx in {**ELECTRICAL_LAYERS, **STAGE5_EXTRA_LAYERS}.items():
         if layer_name not in doc.layers:
             doc.layers.add(layer_name, color=color_idx)
+    ensure_custom_dxf_layers(doc, result.design.cad_layers)
 
     _ensure_iec_blocks(doc, inv_scale)
     msp = doc.modelspace()
@@ -253,9 +255,17 @@ def render_electrical_layout_dxf(
         doc, msp, result, inv_scale, discipline
     )
     _add_dxf_device_blocks(
-        msp, spatial, inv_scale, discipline, room_floor, occupied_boxes, trunk_callout_anchors
+        msp,
+        spatial,
+        inv_scale,
+        discipline,
+        room_floor,
+        occupied_boxes,
+        trunk_callout_anchors,
+        cad_layers=result.design.cad_layers,
     )
     _add_dxf_border_and_paper_space(doc, msp, result, inv_scale, discipline, preserved_underlay)
+    apply_cad_layers_to_dxf_doc(doc, result.design.cad_layers)
     return doc
 
 

@@ -513,7 +513,7 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
                 ),
             ]
         )
-        _tag_svg_lines(parts, s_hm_leg, {"data-layer": "heatmap"})
+        _tag_svg_lines(parts, s_hm_leg, {"data-layer": "heatmap", "data-cad-layer": "heatmap"})
 
     # Bottom-Right anchored ISO 7200 / Cyprus ETEK Title Block + Metric Scale Bar & North Arrow
     tb_h = _render_iso_title_block(ctx, tx=sx0, frame_y1=ctx.frame_y1, tw=sw)
@@ -521,4 +521,4 @@ def _render_legend_sidebar(ctx: _FloorplanCanvas) -> None:
     sb_y = ctx.frame_y1 - tb_h - sb_h - 8.0
     _render_scale_bar_and_north(ctx, bx=lx, by=sb_y, bw=box_w, bh=sb_h)
 
-    _tag_svg_lines(parts, s_leg, {"data-layer": "legend"})
+    _tag_svg_lines(parts, s_leg, {"data-layer": "legend", "data-cad-layer": "legend"})

@@ -592,6 +592,7 @@ export interface CadOverridesState {
   deviceCircuitOverrides: Record<string, string>
   deviceRotationOverridesDeg: Record<string, number>
   switchGroupOverrides: Record<string, string>
+  deviceLayerOverrides: Record<string, string>
 }
 
 export type CadSelection =
@@ -639,6 +640,86 @@ export type CadLayerKey =
   | 'elv'
   | 'labels'
   | 'legend'
+
+export type GranularCadLayerId =
+  | 'arch_underlay'
+  | 'rooms'
+  | 'walls'
+  | 'openings'
+  | 'furniture'
+  | 'labels_rooms'
+  | 'e_lighting'
+  | 'e_switches'
+  | 'e_sockets'
+  | 'e_hvac'
+  | 'e_appliances'
+  | 'e_boards'
+  | 'e_elv'
+  | 'e_cond_lighting'
+  | 'e_cond_power'
+  | 'e_cond_hvac_appl'
+  | 'e_cond_elv'
+  | 'labels_circuits'
+  | 'wet_zones'
+  | 'heatmap'
+  | 'legend'
+
+export type CadLayerGroup = 'arch' | 'devices' | 'wiring' | 'sheet' | 'custom'
+
+export interface CadLayerRecord {
+  id: string
+  code: string
+  labelEn: string
+  labelEl: string
+  descEn: string
+  descEl: string
+  group: CadLayerGroup
+  legacyKey: CadLayerKey | 'arch_underlay'
+  defaultColor: string
+  color: string
+  visible: boolean
+  locked: boolean
+  opacity: number
+  printable: boolean
+  isCustom: boolean
+}
+
+export interface CadLayerManagerState {
+  activeLayerId: string
+  layers: CadLayerRecord[]
+  isolatedLayerId: string | null
+  isolatedMode: 'fade' | 'hide'
+  preIsolateSnapshot: Record<string, { visible: boolean; opacity: number }> | null
+  archFaded: boolean
+  applyToExports: boolean
+}
+
+export interface CadLayerStylePayload {
+  visible: boolean
+  locked: boolean
+  opacity: number
+  color?: string | null
+  printable: boolean
+}
+
+export interface CustomCadLayerPayload {
+  id: string
+  name: string
+  code: string
+  color: string
+  visible: boolean
+  locked: boolean
+  opacity: number
+  printable: boolean
+}
+
+export interface CadLayerConfigPayload {
+  active_layer_id?: string | null
+  layers: Record<string, CadLayerStylePayload>
+  custom_layers: CustomCadLayerPayload[]
+  device_layer_overrides: Record<string, string>
+  apply_to_exports: boolean
+}
 
 export type LeftRailTab = 'spec' | 'tree' | 'cad' | 'kb'
 

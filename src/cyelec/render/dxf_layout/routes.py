@@ -10,7 +10,7 @@ from contextlib import suppress
 from ezdxf.document import Drawing
 from ezdxf.layouts.layout import Modelspace
 
-from cyelec.models.electrical import CircuitCategory
+from cyelec.models.electrical import CadLayerConfig, CircuitCategory
 from cyelec.models.spatial import DeviceType, Phase2DesignResult, PlacedDevice, SpatialLayoutResult
 from cyelec.render.dxf_layout.blocks import _conduit_layer_for_category
 from cyelec.render.dxf_layout.underlay import (
@@ -20,6 +20,7 @@ from cyelec.render.dxf_layout.underlay import (
     _POWER_DEVICE_TYPES,
     LayoutDiscipline,
 )
+from cyelec.render.layers import resolve_dxf_layer_for_device
 
 Box = tuple[float, float, float, float]
 
@@ -716,6 +717,7 @@ def _add_dxf_device_blocks(
     room_floor: dict[str, str],
     occupied_boxes: list[tuple[float, float, float, float]],
     trunk_callout_anchors: list[tuple[float, float, str, str]],
+    cad_layers: CadLayerConfig | None = None,
 ) -> None:
     """Insert wall-rotated IEC 60617 / ELV blocks, switch arcs & de-collided circuit tags."""
 
@@ -743,7 +745,13 @@ def _add_dxf_device_blocks(
     for dev in active_devices:
         x, y = _s(dev.location_mm.x_mm), _s(dev.location_mm.y_mm)
         tag = _format_dxf_device_tag(dev)
-        blk_name, layer, rot = _dxf_device_block_layer_rot(dev)
+        blk_name, default_layer, rot = _dxf_device_block_layer_rot(dev)
+        layer = resolve_dxf_layer_for_device(
+            dev.device_type,
+            default_layer,
+            device_id=dev.device_id,
+            cad_layers=cad_layers,
+        )
         msp.add_blockref(blk_name, (x, y), dxfattribs={"layer": layer, "rotation": rot})
         lx, ly = _place_decollided_label(x, y, tag, _s(60.0), occupied_boxes, inv_scale)
         msp.add_text(tag, dxfattribs={"layer": layer, "height": _s(60.0)}).set_placement((lx, ly))

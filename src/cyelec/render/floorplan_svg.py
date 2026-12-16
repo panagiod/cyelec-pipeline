@@ -27,6 +27,7 @@ from cyelec.render.floorplan.legend import _render_legend_sidebar
 from cyelec.render.floorplan.symbols import _ELV_TYPES, _LIGHTING_TYPES, _POWER_TYPES, SvgDiscipline
 from cyelec.render.i18n import localize_project_name, t, t_pair
 from cyelec.render.label_layout import LabelLayoutEngine
+from cyelec.render.layers import apply_cad_layers_to_svg
 from cyelec.render.paper import PX_PER_MM, select_floorplan_sheet
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.text_fit import (
@@ -278,6 +279,7 @@ def render_floorplan_svg(
     discipline: SvgDiscipline = "combined",
     show_lux_heatmap: bool = False,
     floor: str | None = None,
+    apply_export_layers: bool = False,
 ) -> str:
     """Render AutoCAD-grade architectural floorplan + discipline electrical overlay as SVG.
 
@@ -630,7 +632,10 @@ def render_floorplan_svg(
 
     parts.append("</svg>")
     # Labels last: no wire, symbol, heatmap cell or fill can ever be painted over text.
-    return hoist_svg_text_to_top("\n".join(parts))
+    svg = hoist_svg_text_to_top("\n".join(parts))
+    if apply_export_layers:
+        return apply_cad_layers_to_svg(svg, result.design.cad_layers)
+    return svg
 
 
 __all__ = ["SvgDiscipline", "render_floorplan_svg"]

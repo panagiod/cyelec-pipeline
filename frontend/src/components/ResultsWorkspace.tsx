@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { buildOverridesPayload, pdfPageImageApi } from '../api/client'
+import type { CadLayerAction } from '../cad/layers'
 import type { I18nDict } from '../i18n'
 import type { CursorCoords } from '../utils/cursorEmitter'
 import { composePairedLpSvg, extractSheetPaperMeta } from '../utils/lazySheets'
@@ -24,7 +25,7 @@ import type {
   BenchmarkId,
   BlueprintCrossCheckSnapshot,
   CadDrawerMode,
-  CadLayerKey,
+  CadLayerManagerState,
   CadOverridesState,
   CadSelection,
   CadTool,
@@ -135,7 +136,8 @@ interface ResultsWorkspaceProps {
   draftingAids?: DraftingAids
   anchorTarget: AnchorTarget
   relocateMode: boolean
-  hiddenLayers: Partial<Record<CadLayerKey, boolean>>
+  layerState: CadLayerManagerState
+  layerEntityCounts: Record<string, number>
   isDownloading: boolean
   onSelect: (sel: CadSelection) => void
   onToggleMultiSelect?: (deviceId: string) => void
@@ -167,8 +169,11 @@ interface ResultsWorkspaceProps {
   onAnchorTargetChange: (anchor: AnchorTarget) => void
   onToggleRelocateMode: (next?: boolean) => void
   onCancelCadMode: () => void
-  onToggleLayer: (key: CadLayerKey) => void
-  onApplyLayerPreset?: (hidden: Partial<Record<CadLayerKey, boolean>>) => void
+  onToggleHeatmap: () => void
+  onDispatchLayer: (action: CadLayerAction) => void
+  onOpenLayerManager: () => void
+  onBlockedLockedLayer: (layerCode: string, layerName: string) => void
+  onSetDeviceLayer: (deviceId: string, layerId: string | null) => void
   onResetLayers: () => void
   onSelectPlaceSymbol: (deviceType: string) => void
   onStartArrayWithSymbol?: (deviceType: string) => void
@@ -353,7 +358,8 @@ export function ResultsWorkspace({
   draftingAids,
   anchorTarget,
   relocateMode,
-  hiddenLayers,
+  layerState,
+  layerEntityCounts,
   isDownloading,
   onSelect,
   onToggleMultiSelect,
@@ -375,8 +381,11 @@ export function ResultsWorkspace({
   onSetCopySource,
   onToggleRelocateMode,
   onCancelCadMode,
-  onToggleLayer,
-  onApplyLayerPreset,
+  onToggleHeatmap,
+  onDispatchLayer,
+  onOpenLayerManager,
+  onBlockedLockedLayer,
+  onSetDeviceLayer,
   onResetLayers,
   onSelectPlaceSymbol,
   onStartArrayWithSymbol,
@@ -1539,7 +1548,9 @@ export function ResultsWorkspace({
                     selectedDeviceIds={selectedDeviceIds}
                     onToggleMultiSelect={onToggleMultiSelect}
                     onMarqueeSelect={onMarqueeSelect}
-                    hiddenLayers={hiddenLayers}
+                    layerState={layerState}
+                    deviceLayerOverrides={overrides.deviceLayerOverrides}
+                    onBlockedLockedLayer={onBlockedLockedLayer}
                     pendingCustomDevices={unappliedCustomDevices}
                     movedDevicesMm={overrides.movedDevicesMm}
                     deletedDeviceIds={overrides.deletedDeviceIds}
@@ -1573,6 +1584,14 @@ export function ResultsWorkspace({
                       ctxMenuTarget?.deviceId &&
                         selectedDeviceIds.includes(ctxMenuTarget.deviceId),
                     )}
+                    activeLayerId={layerState.activeLayerId}
+                    activeLayerCode={
+                      layerState.activeLayerId !== 'auto'
+                        ? (layerState.layers.find((l) => l.id === layerState.activeLayerId)?.code ??
+                          null)
+                        : null
+                    }
+                    isLayerIsolated={Boolean(layerState.isolatedLayerId)}
                     onClose={() => setCtxMenuTarget(null)}
                     onInspectDevice={(devId) => onSelect({ kind: 'device', deviceId: devId })}
                     onMoveDevice={(devId) => {
@@ -1616,6 +1635,17 @@ export function ResultsWorkspace({
                     }}
                     onSelectSameType={(dt) => onSelectSameType?.(dt)}
                     onSelectSameCircuit={(cid) => onSelectSameCircuit?.(cid)}
+                    onIsolateLayer={(lid) =>
+                      onDispatchLayer({ type: 'ISOLATE_LAYER', layerId: lid, mode: 'fade' })
+                    }
+                    onUnisolateLayers={() => onDispatchLayer({ type: 'UNISOLATE' })}
+                    onLockLayer={(lid) => onDispatchLayer({ type: 'SET_LOCK', layerId: lid, locked: true })}
+                    onMoveDeviceToActiveLayer={(devId) => {
+                      if (layerState.activeLayerId !== 'auto') {
+                        onSetDeviceLayer(devId, layerState.activeLayerId)
+                      }
+                    }}
+                    onOpenLayerManager={onOpenLayerManager}
                     onDeleteDevice={(devId) => {
                       if (selectedDeviceIds.length > 1 && selectedDeviceIds.includes(devId)) {
                         onBatchDeleteSelected?.()
@@ -1710,15 +1740,17 @@ export function ResultsWorkspace({
                           <LayersPalettePanel
                             dict={dict}
                             uiLang={uiLang}
-                            hiddenLayers={hiddenLayers}
+                            layerState={layerState}
+                            layerEntityCounts={layerEntityCounts}
                             heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
                             activeTool={activeTool}
                             placeDeviceType={placeDeviceType}
                             placeCircuitId={placeCircuitId}
                             placeHeightMm={placeHeightMm}
                             circuits={design?.circuits ?? []}
-                            onToggleLayer={onToggleLayer}
-                            onApplyLayerPreset={onApplyLayerPreset}
+                            onToggleHeatmap={onToggleHeatmap}
+                            onDispatchLayer={onDispatchLayer}
+                            onOpenLayerManager={onOpenLayerManager}
                             onResetLayers={onResetLayers}
                             onSelectPlaceSymbol={onSelectPlaceSymbol}
                             onStartArrayWithSymbol={onStartArrayWithSymbol}
@@ -2811,7 +2843,7 @@ export function ResultsWorkspace({
                   (data?.result.design.building as unknown as Record<string, unknown> | undefined) ??
                   null
                 }
-                currentOverridesPayload={buildOverridesPayload(form, overrides)}
+                currentOverridesPayload={buildOverridesPayload(form, overrides, layerState)}
                 onApiKeyChange={onApiKeyChange}
                 onLoadRevisionPreview={onLoadRevisionPreview}
                 onStatus={onStatus}

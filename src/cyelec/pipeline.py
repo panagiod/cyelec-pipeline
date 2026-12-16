@@ -775,6 +775,11 @@ def run_phase1_pipeline(
         paper_size=paper_size,
         drawing_scale=drawing_scale,
         branding=branding,
+        cad_layers=(
+            sanitize_model_utf8(deep_clone(overrides.cad_layers))
+            if (overrides is not None and overrides.cad_layers is not None)
+            else None
+        ),
         include_tt_main_rcd_s=(overrides.include_tt_main_rcd_s if overrides is not None else True),
         tt_main_rcd_ma=(overrides.tt_main_rcd_ma if overrides is not None else 100),
         circuit_tag_style=(overrides.circuit_tag_style if overrides is not None else "cyprus_lsp"),
@@ -1935,6 +1940,7 @@ def _strip_s6_fields_for_cache(overrides: DesignOverrides | None) -> DesignOverr
             "paper_size": "auto",
             "drawing_scale": "auto",
             "branding": None,
+            "cad_layers": None,
             "notes": None,
             "eac_metadata": min_meta,
         }
@@ -2178,6 +2184,11 @@ def _replay_s6_stage(
         if (overrides is not None and overrides.branding is not None)
         else None
     )
+    cad_layers = (
+        sanitize_model_utf8(deep_clone(overrides.cad_layers))
+        if (overrides is not None and overrides.cad_layers is not None)
+        else None
+    )
     eac_metadata = (
         sanitize_model_utf8(deep_clone(overrides.eac_metadata))
         if (overrides is not None and overrides.eac_metadata is not None)
@@ -2193,6 +2204,7 @@ def _replay_s6_stage(
             "paper_size": overrides.paper_size if overrides is not None else "auto",
             "drawing_scale": overrides.drawing_scale if overrides is not None else "auto",
             "branding": branding,
+            "cad_layers": cad_layers,
             "eac_metadata": eac_metadata,
             "review_flags": spliced_review_flags,
             "has_blockers": any(f.severity == ReviewSeverity.BLOCKER for f in spliced_review_flags),
@@ -2758,26 +2770,39 @@ def export_phase3_deliverables(
 
     # Vector SVG Sheets: E-101 Lighting (+ 2D Lux Heatmap), E-102 Power, E-103 ELV, E-100 Combined
     e101_svg_path = out_dir / "E101_lighting_layout.svg"
-    e101_svg_path.write_text(render_floorplan_svg(result, discipline="lighting"), encoding="utf-8")
+    e101_svg_path.write_text(
+        render_floorplan_svg(result, discipline="lighting", apply_export_layers=True),
+        encoding="utf-8",
+    )
     outputs["e101_lighting_svg"] = e101_svg_path
 
     e101_hm_path = out_dir / "E101_lighting_heatmap.svg"
     e101_hm_path.write_text(
-        render_floorplan_svg(result, discipline="lighting", show_lux_heatmap=True),
+        render_floorplan_svg(
+            result, discipline="lighting", show_lux_heatmap=True, apply_export_layers=True
+        ),
         encoding="utf-8",
     )
     outputs["e101_lighting_heatmap_svg"] = e101_hm_path
 
     e102_svg_path = out_dir / "E102_power_layout.svg"
-    e102_svg_path.write_text(render_floorplan_svg(result, discipline="power"), encoding="utf-8")
+    e102_svg_path.write_text(
+        render_floorplan_svg(result, discipline="power", apply_export_layers=True),
+        encoding="utf-8",
+    )
     outputs["e102_power_svg"] = e102_svg_path
 
     e103_svg_path = out_dir / "E103_elv_layout.svg"
-    e103_svg_path.write_text(render_floorplan_svg(result, discipline="elv"), encoding="utf-8")
+    e103_svg_path.write_text(
+        render_floorplan_svg(result, discipline="elv", apply_export_layers=True),
+        encoding="utf-8",
+    )
     outputs["e103_elv_svg"] = e103_svg_path
 
     floorplan_svg_path = out_dir / "floorplan_overlay.svg"
-    floorplan_svg_text = render_floorplan_svg(result, discipline="combined")
+    floorplan_svg_text = render_floorplan_svg(
+        result, discipline="combined", apply_export_layers=True
+    )
     floorplan_svg_path.write_text(floorplan_svg_text, encoding="utf-8")
     outputs["floorplan_svg"] = floorplan_svg_path
 
@@ -2792,20 +2817,30 @@ def export_phase3_deliverables(
             slug_l = slug.lower()
             flr_e100 = out_dir / f"E100_combined_{slug}.svg"
             flr_e100.write_text(
-                render_floorplan_svg(result, discipline="combined", floor=flr), encoding="utf-8"
+                render_floorplan_svg(
+                    result, discipline="combined", floor=flr, apply_export_layers=True
+                ),
+                encoding="utf-8",
             )
             outputs[f"e100_combined_{slug_l}_svg"] = flr_e100
 
             flr_e101 = out_dir / f"E101_lighting_{slug}.svg"
             flr_e101.write_text(
-                render_floorplan_svg(result, discipline="lighting", floor=flr), encoding="utf-8"
+                render_floorplan_svg(
+                    result, discipline="lighting", floor=flr, apply_export_layers=True
+                ),
+                encoding="utf-8",
             )
             outputs[f"e101_lighting_{slug_l}_svg"] = flr_e101
 
             flr_e101_hm = out_dir / f"E101_lighting_heatmap_{slug}.svg"
             flr_e101_hm.write_text(
                 render_floorplan_svg(
-                    result, discipline="lighting", show_lux_heatmap=True, floor=flr
+                    result,
+                    discipline="lighting",
+                    show_lux_heatmap=True,
+                    floor=flr,
+                    apply_export_layers=True,
                 ),
                 encoding="utf-8",
             )
@@ -2813,13 +2848,19 @@ def export_phase3_deliverables(
 
             flr_e102 = out_dir / f"E102_power_{slug}.svg"
             flr_e102.write_text(
-                render_floorplan_svg(result, discipline="power", floor=flr), encoding="utf-8"
+                render_floorplan_svg(
+                    result, discipline="power", floor=flr, apply_export_layers=True
+                ),
+                encoding="utf-8",
             )
             outputs[f"e102_power_{slug_l}_svg"] = flr_e102
 
             flr_e103 = out_dir / f"E103_elv_{slug}.svg"
             flr_e103.write_text(
-                render_floorplan_svg(result, discipline="elv", floor=flr), encoding="utf-8"
+                render_floorplan_svg(
+                    result, discipline="elv", floor=flr, apply_export_layers=True
+                ),
+                encoding="utf-8",
             )
             outputs[f"e103_elv_{slug_l}_svg"] = flr_e103
 

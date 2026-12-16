@@ -581,6 +581,45 @@ ContainmentGroupingMode = Literal[
 ]
 
 
+class CadLayerStyleOverride(BaseModel):
+    """Per-layer CAD visibility, lock, opacity, color, and print settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    visible: bool = True
+    locked: bool = False
+    opacity: float = Field(default=1.0, ge=0.05, le=1.0)
+    color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+    printable: bool = True
+
+
+class CustomCadLayerSpec(BaseModel):
+    """User-defined custom CAD layer carried across SVG, PDF, and AutoCAD DXF exports."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=48, pattern=r"^[A-Za-z0-9_:-]+$")
+    name: str = Field(min_length=1, max_length=64)
+    code: str = Field(default="E-USER", min_length=1, max_length=32)
+    color: str = Field(default="#0ea5e9", pattern=r"^#[0-9A-Fa-f]{6}$")
+    visible: bool = True
+    locked: bool = False
+    opacity: float = Field(default=1.0, ge=0.05, le=1.0)
+    printable: bool = True
+
+
+class CadLayerConfig(BaseModel):
+    """Full AutoCAD-style layer manager state carried into SVG, PDF, and DXF exports."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    active_layer_id: str | None = Field(default=None, max_length=48)
+    layers: dict[str, CadLayerStyleOverride] = Field(default_factory=dict)
+    custom_layers: list[CustomCadLayerSpec] = Field(default_factory=list, max_length=48)
+    device_layer_overrides: dict[str, str] = Field(default_factory=dict)
+    apply_to_exports: bool = True
+
+
 class DesignOverrides(BaseModel):
     """Structured stateless engineer overrides accepted by every pipeline run."""
 
@@ -628,6 +667,7 @@ class DesignOverrides(BaseModel):
     mv_lv_transformer_kva: int | None = Field(default=None, ge=160, le=2500)
     standby_generator_kva: float = Field(default=0.0, ge=0.0, le=2000.0)
     eac_metadata: EacProjectMetadata | None = None
+    cad_layers: CadLayerConfig | None = None
     notes: str | None = None
 
 
@@ -964,6 +1004,7 @@ class ElectricalDesignResult(BaseModel):
     include_tt_main_rcd_s: bool = True
     tt_main_rcd_ma: Literal[100, 300] = 100
     eac_metadata: EacProjectMetadata | None = None
+    cad_layers: CadLayerConfig | None = None
     residential_brief: ResidentialSystemsBrief = Field(default_factory=ResidentialSystemsBrief)
     lumen_checks: list[RoomLumenCheck] = Field(default_factory=list)
     din_rail_boards: list[DinRailBoardLayout] = Field(default_factory=list)

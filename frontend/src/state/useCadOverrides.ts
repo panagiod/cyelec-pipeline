@@ -24,6 +24,7 @@ export const EMPTY_CAD_OVERRIDES: CadOverridesState = {
   deviceCircuitOverrides: {},
   deviceRotationOverridesDeg: {},
   switchGroupOverrides: {},
+  deviceLayerOverrides: {},
 }
 
 export interface CadOverridesHistory {
@@ -49,8 +50,8 @@ export type CadOverrideAction =
   | { type: 'SET_ROOM_TYPE'; roomId: string; roomType: RoomType | null }
   | { type: 'SET_ROOM_CEILING'; roomId: string; ceilingMm: number | null }
   | { type: 'SET_ANCHOR'; anchor: AnchorTarget; coords: [number, number] }
-  | { type: 'ADD_CUSTOM_DEVICE'; device: CustomDeviceDraft }
-  | { type: 'ADD_CUSTOM_DEVICES_BATCH'; devices: CustomDeviceDraft[] }
+  | { type: 'ADD_CUSTOM_DEVICE'; device: CustomDeviceDraft; layerId?: string }
+  | { type: 'ADD_CUSTOM_DEVICES_BATCH'; devices: CustomDeviceDraft[]; layerId?: string }
   | {
       type: 'MOVE_DEVICE'
       deviceId: string
@@ -83,6 +84,9 @@ export type CadOverrideAction =
       timestampMs?: number
     }
   | { type: 'SET_SWITCH_GROUP'; deviceId: string; switchGroup: string | null }
+  | { type: 'SET_DEVICE_LAYER'; deviceId: string; layerId: string | null }
+  | { type: 'SET_DEVICES_LAYER_BATCH'; deviceIds: string[]; layerId: string | null }
+  | { type: 'CLEAR_LAYER_ASSIGNMENTS'; layerId: string }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'RESET_ALL' }
@@ -313,16 +317,31 @@ export function cadOverridesReducer(
       })
     }
     case 'ADD_CUSTOM_DEVICE': {
+      const nextLyr =
+        action.layerId && action.layerId !== 'auto'
+          ? { ...cur.deviceLayerOverrides, [action.device.device_id]: action.layerId }
+          : cur.deviceLayerOverrides
       return pushHistory(state, {
         ...cur,
         customDevices: [...cur.customDevices, action.device],
+        deviceLayerOverrides: nextLyr,
       })
     }
     case 'ADD_CUSTOM_DEVICES_BATCH': {
       if (action.devices.length === 0) return state
+      const nextLyr =
+        action.layerId && action.layerId !== 'auto'
+          ? {
+              ...cur.deviceLayerOverrides,
+              ...Object.fromEntries(
+                action.devices.map((d) => [d.device_id, action.layerId as string]),
+              ),
+            }
+          : cur.deviceLayerOverrides
       return pushHistory(state, {
         ...cur,
         customDevices: [...cur.customDevices, ...action.devices],
+        deviceLayerOverrides: nextLyr,
       })
     }
     case 'MOVE_DEVICE': {
@@ -403,12 +422,15 @@ export function cadOverridesReducer(
         delete nextSw[action.deviceId]
         const nextRot = { ...cur.deviceRotationOverridesDeg }
         delete nextRot[action.deviceId]
+        const nextLyr = { ...cur.deviceLayerOverrides }
+        delete nextLyr[action.deviceId]
         return pushHistory(state, {
           ...cur,
           customDevices: cur.customDevices.filter((d) => d.device_id !== action.deviceId),
           deviceCircuitOverrides: nextReassign,
           deviceRotationOverridesDeg: nextRot,
           switchGroupOverrides: nextSw,
+          deviceLayerOverrides: nextLyr,
         })
       }
       if (cur.deletedDeviceIds.includes(action.deviceId)) return state
@@ -420,12 +442,15 @@ export function cadOverridesReducer(
       delete nextRot[action.deviceId]
       const nextSw = { ...cur.switchGroupOverrides }
       delete nextSw[action.deviceId]
+      const nextLyr = { ...cur.deviceLayerOverrides }
+      delete nextLyr[action.deviceId]
       return pushHistory(state, {
         ...cur,
         movedDevicesMm: nextMoved,
         deviceCircuitOverrides: nextReassign,
         deviceRotationOverridesDeg: nextRot,
         switchGroupOverrides: nextSw,
+        deviceLayerOverrides: nextLyr,
         deletedDeviceIds: [...cur.deletedDeviceIds, action.deviceId],
       })
     }
@@ -438,6 +463,7 @@ export function cadOverridesReducer(
       const nextReassign = { ...cur.deviceCircuitOverrides }
       const nextRot = { ...cur.deviceRotationOverridesDeg }
       const nextSw = { ...cur.switchGroupOverrides }
+      const nextLyr = { ...cur.deviceLayerOverrides }
       const nextDeleted = [...cur.deletedDeviceIds]
       let changed = false
       for (const id of removeSet) {
@@ -464,6 +490,10 @@ export function cadOverridesReducer(
           delete nextSw[id]
           changed = true
         }
+        if (id in nextLyr) {
+          delete nextLyr[id]
+          changed = true
+        }
       }
       if (!changed) return state
       return pushHistory(state, {
@@ -473,6 +503,7 @@ export function cadOverridesReducer(
         deviceCircuitOverrides: nextReassign,
         deviceRotationOverridesDeg: nextRot,
         switchGroupOverrides: nextSw,
+        deviceLayerOverrides: nextLyr,
         deletedDeviceIds: nextDeleted,
       })
     }
@@ -595,6 +626,42 @@ export function cadOverridesReducer(
       else nextMap[action.deviceId] = clean
       return pushHistory(state, { ...cur, switchGroupOverrides: nextMap })
     }
+    case 'SET_DEVICE_LAYER': {
+      const clean = action.layerId?.trim() || undefined
+      if (cur.deviceLayerOverrides[action.deviceId] === clean) return state
+      const nextMap = { ...cur.deviceLayerOverrides }
+      if (!clean || clean === 'auto') delete nextMap[action.deviceId]
+      else nextMap[action.deviceId] = clean
+      return pushHistory(state, { ...cur, deviceLayerOverrides: nextMap })
+    }
+    case 'SET_DEVICES_LAYER_BATCH': {
+      if (action.deviceIds.length === 0) return state
+      const clean = action.layerId?.trim() || undefined
+      const eff = !clean || clean === 'auto' ? undefined : clean
+      const nextMap = { ...cur.deviceLayerOverrides }
+      let changed = false
+      for (const id of action.deviceIds) {
+        if (nextMap[id] !== eff) {
+          if (!eff) delete nextMap[id]
+          else nextMap[id] = eff
+          changed = true
+        }
+      }
+      if (!changed) return state
+      return pushHistory(state, { ...cur, deviceLayerOverrides: nextMap })
+    }
+    case 'CLEAR_LAYER_ASSIGNMENTS': {
+      const nextMap = { ...cur.deviceLayerOverrides }
+      let changed = false
+      for (const [id, lid] of Object.entries(nextMap)) {
+        if (lid === action.layerId) {
+          delete nextMap[id]
+          changed = true
+        }
+      }
+      if (!changed) return state
+      return pushHistory(state, { ...cur, deviceLayerOverrides: nextMap })
+    }
   }
 }
 
@@ -617,7 +684,8 @@ export function countPendingOverrides(ov: CadOverridesState): number {
     ov.deletedDeviceIds.length +
     Object.keys(ov.deviceCircuitOverrides).length +
     Object.keys(ov.deviceRotationOverridesDeg).length +
-    Object.keys(ov.switchGroupOverrides).length
+    Object.keys(ov.switchGroupOverrides).length +
+    Object.keys(ov.deviceLayerOverrides).length
   )
 }
 
@@ -675,11 +743,13 @@ export function useCadOverrides() {
     [],
   )
   const addCustomDevice = useCallback(
-    (device: CustomDeviceDraft) => dispatch({ type: 'ADD_CUSTOM_DEVICE', device }),
+    (device: CustomDeviceDraft, layerId?: string) =>
+      dispatch({ type: 'ADD_CUSTOM_DEVICE', device, layerId }),
     [],
   )
   const addCustomDevicesBatch = useCallback(
-    (devices: CustomDeviceDraft[]) => dispatch({ type: 'ADD_CUSTOM_DEVICES_BATCH', devices }),
+    (devices: CustomDeviceDraft[], layerId?: string) =>
+      dispatch({ type: 'ADD_CUSTOM_DEVICES_BATCH', devices, layerId }),
     [],
   )
   const moveDevice = useCallback(
@@ -739,6 +809,20 @@ export function useCadOverrides() {
       dispatch({ type: 'SET_SWITCH_GROUP', deviceId, switchGroup }),
     [],
   )
+  const setDeviceLayer = useCallback(
+    (deviceId: string, layerId: string | null) =>
+      dispatch({ type: 'SET_DEVICE_LAYER', deviceId, layerId }),
+    [],
+  )
+  const setDevicesLayerBatch = useCallback(
+    (deviceIds: string[], layerId: string | null) =>
+      dispatch({ type: 'SET_DEVICES_LAYER_BATCH', deviceIds, layerId }),
+    [],
+  )
+  const clearLayerAssignments = useCallback(
+    (layerId: string) => dispatch({ type: 'CLEAR_LAYER_ASSIGNMENTS', layerId }),
+    [],
+  )
   const undo = useCallback(() => dispatch({ type: 'UNDO' }), [])
   const redo = useCallback(() => dispatch({ type: 'REDO' }), [])
   const resetAll = useCallback(() => dispatch({ type: 'RESET_ALL' }), [])
@@ -776,6 +860,9 @@ export function useCadOverrides() {
       setDeviceRotation,
       setDevicesRotationBatch,
       setSwitchGroup,
+      setDeviceLayer,
+      setDevicesLayerBatch,
+      clearLayerAssignments,
       undo,
       redo,
       resetAll,
@@ -805,6 +892,9 @@ export function useCadOverrides() {
       setDeviceRotation,
       setDevicesRotationBatch,
       setSwitchGroup,
+      setDeviceLayer,
+      setDevicesLayerBatch,
+      clearLayerAssignments,
       undo,
       redo,
       resetAll,

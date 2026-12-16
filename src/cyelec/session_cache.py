@@ -142,6 +142,7 @@ S6_OVERRIDE_FIELDS: frozenset[str] = frozenset(
         "paper_size",
         "drawing_scale",
         "branding",
+        "cad_layers",
         "notes",
     }
 )

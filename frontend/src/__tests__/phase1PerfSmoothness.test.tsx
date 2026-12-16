@@ -3,6 +3,7 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import DOMPurify from 'dompurify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
+import { createInitialCadLayerState } from '../cad/layers'
 import { CursorCoordsReadout } from '../components/CursorCoordsReadout'
 import { ResultsWorkspace } from '../components/ResultsWorkspace'
 import { SvgSheetViewer } from '../components/SvgSheetViewer'
@@ -1738,14 +1739,19 @@ describe('Phase 1 Frontend P0 Smoothness (M2)', () => {
             placeDeviceType="socket_twin"
             anchorTarget="db"
             relocateMode={false}
-            hiddenLayers={{}}
+            layerState={createInitialCadLayerState()}
+            layerEntityCounts={{}}
             isDownloading={false}
             onSelect={vi.fn()}
             onToolChange={vi.fn()}
             onAnchorTargetChange={vi.fn()}
             onToggleRelocateMode={vi.fn()}
             onCancelCadMode={vi.fn()}
-            onToggleLayer={vi.fn()}
+            onToggleHeatmap={vi.fn()}
+            onDispatchLayer={vi.fn()}
+            onOpenLayerManager={vi.fn()}
+            onBlockedLockedLayer={vi.fn()}
+            onSetDeviceLayer={vi.fn()}
             onResetLayers={vi.fn()}
             onSelectPlaceSymbol={vi.fn()}
             onStartRelocateAnchor={vi.fn()}

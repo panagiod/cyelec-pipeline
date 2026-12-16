@@ -13,6 +13,7 @@ from cyelec.render.floorplan.symbols import (
     _render_iec_twin_socket,
 )
 from cyelec.render.i18n import localize_room_label
+from cyelec.render.layers import resolve_device_cad_layer
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 from cyelec.render.text_fit import (
@@ -306,6 +307,11 @@ def _render_placed_devices_and_tags(
 
         dev_attrs = {
             "data-layer": _device_layer_name(dt),
+            "data-cad-layer": resolve_device_cad_layer(
+                dt,
+                device_id=dev.device_id,
+                cad_layers=ctx.result.design.cad_layers,
+            ),
             "data-device-id": dev.device_id,
             "data-device-type": dt.value,
             "data-room-id": dev.room_id,
@@ -374,7 +380,11 @@ def _render_placed_devices_and_tags(
                     f'  <text x="{blk_cx:.1f}" y="{base_y:.1f}" text-anchor="middle" '
                     f'class="room-area">{_esc(txt_s)}</text>'
                 )
-        _tag_svg_lines(parts, s_rlbl, {"data-layer": "labels", "data-room-id": room.id})
+        _tag_svg_lines(
+            parts,
+            s_rlbl,
+            {"data-layer": "labels", "data-cad-layer": "labels_rooms", "data-room-id": room.id},
+        )
 
     # 8c. Emit all deferred device & home-run tags via strict zero-overlap LabelLayoutEngine
     for tx0, ty0, t_str, t_col, t_cid in deferred_tags:
@@ -396,4 +406,8 @@ def _render_placed_devices_and_tags(
             f'  <text x="{placed.text_x:.1f}" y="{placed.text_y:.1f}" '
             f'class="dev-tag"{style_attr}>{_esc(t_str)}</text>'
         )
-        _tag_svg_lines(parts, s_tag, {"data-layer": "labels", "data-circuit-id": t_cid})
+        _tag_svg_lines(
+            parts,
+            s_tag,
+            {"data-layer": "labels", "data-cad-layer": "labels_circuits", "data-circuit-id": t_cid},
+        )

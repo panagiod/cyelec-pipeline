@@ -1,3 +1,4 @@
+import { buildCadLayersApiPayload } from '../cad/layers'
 import type {
   AgentCriticPatchOp,
   AgentIngestResult,
@@ -7,6 +8,7 @@ import type {
   AuthUser,
   AutoDetectedBlueprintResponse,
   BenchmarkId,
+  CadLayerManagerState,
   CadOverridesState,
   DxfLayerInfo,
   EngineeringFormState,
@@ -69,6 +71,7 @@ async function requestJson<T>(
 export function buildOverridesPayload(
   form: EngineeringFormState,
   cadOverrides: CadOverridesState,
+  layerState?: CadLayerManagerState,
 ) {
   const numOrUndef = (v: string): number | undefined => {
     const n = Number.parseFloat(v)
@@ -241,6 +244,10 @@ export function buildOverridesPayload(
       x_mm: anchorOverrides.telecom[0],
       y_mm: anchorOverrides.telecom[1],
     }
+  }
+  const cadLayersPayload = buildCadLayersApiPayload(layerState, cadOverrides.deviceLayerOverrides)
+  if (cadLayersPayload) {
+    overrides.cad_layers = cadLayersPayload
   }
 
   return overrides

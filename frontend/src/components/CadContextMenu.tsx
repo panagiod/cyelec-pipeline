@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { IconIsolate, IconLock } from '../cad/LayerIcons'
 import {
   IconAnchorPin,
   IconArrayGrid,
@@ -28,6 +29,7 @@ export interface CadContextMenuTarget {
   deviceId: string | null
   deviceLabel?: string
   deviceType?: string
+  layerId?: string
   circuitId?: string | null
   isDeleted?: boolean
 }
@@ -37,6 +39,9 @@ interface CadContextMenuProps {
   uiLang: 'en' | 'el'
   selectedCount: number
   targetInSelection?: boolean
+  activeLayerCode?: string | null
+  activeLayerId?: string
+  isLayerIsolated?: boolean
   onClose: () => void
   onInspectDevice: (deviceId: string) => void
   onMoveDevice: (deviceId: string) => void
@@ -48,6 +53,11 @@ interface CadContextMenuProps {
   onStartSwitchLink: (deviceId: string) => void
   onSelectSameType: (deviceType: string) => void
   onSelectSameCircuit: (circuitId: string) => void
+  onIsolateLayer?: (layerId: string) => void
+  onUnisolateLayers?: () => void
+  onLockLayer?: (layerId: string) => void
+  onMoveDeviceToActiveLayer?: (deviceId: string) => void
+  onOpenLayerManager?: () => void
   onDeleteDevice: (deviceId: string) => void
   onRestoreDevice: (deviceId: string) => void
   onPlaceHere: (xMm: number, yMm: number, roomId: string) => void
@@ -64,6 +74,9 @@ export function CadContextMenu({
   uiLang,
   selectedCount,
   targetInSelection = true,
+  activeLayerCode = null,
+  activeLayerId = 'auto',
+  isLayerIsolated = false,
   onClose,
   onInspectDevice,
   onMoveDevice,
@@ -75,6 +88,11 @@ export function CadContextMenu({
   onStartSwitchLink,
   onSelectSameType,
   onSelectSameCircuit,
+  onIsolateLayer,
+  onUnisolateLayers,
+  onLockLayer,
+  onMoveDeviceToActiveLayer,
+  onOpenLayerManager,
   onDeleteDevice,
   onRestoreDevice,
   onPlaceHere,
@@ -113,8 +131,8 @@ export function CadContextMenu({
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const estW = 236
-  const estH = target.deviceId ? 340 : 250
+  const estW = 248
+  const estH = target.deviceId ? 420 : 290
   const left = Math.max(8, Math.min(target.clientX, vw - estW - 8))
   const top = Math.max(8, Math.min(target.clientY, vh - estH - 8))
 
@@ -288,6 +306,51 @@ export function CadContextMenu({
               </span>
             </button>
           )}
+          {target.layerId && (onIsolateLayer || onLockLayer || onMoveDeviceToActiveLayer) && (
+            <>
+              <div className="cad-ctx-sep" />
+              {onIsolateLayer && (
+                <button
+                  type="button"
+                  className="cad-ctx-item"
+                  role="menuitem"
+                  onClick={() => run(() => onIsolateLayer(target.layerId!))}
+                >
+                  <IconIsolate size={13} />
+                  <span>{isEl ? 'Απομόνωση Επιπέδου (LAYISO)' : 'Isolate Device Layer'}</span>
+                </button>
+              )}
+              {onLockLayer && (
+                <button
+                  type="button"
+                  className="cad-ctx-item"
+                  role="menuitem"
+                  onClick={() => run(() => onLockLayer(target.layerId!))}
+                >
+                  <IconLock size={13} />
+                  <span>{isEl ? 'Κλείδωμα Επιπέδου' : 'Lock Device Layer'}</span>
+                </button>
+              )}
+              {onMoveDeviceToActiveLayer &&
+                activeLayerId !== 'auto' &&
+                activeLayerCode &&
+                activeLayerId !== target.layerId && (
+                  <button
+                    type="button"
+                    className="cad-ctx-item"
+                    role="menuitem"
+                    onClick={() => run(() => onMoveDeviceToActiveLayer(target.deviceId!))}
+                  >
+                    <IconLayers size={13} />
+                    <span>
+                      {isEl
+                        ? `Μεταφορά στο ${activeLayerCode}`
+                        : `Move to Layer ${activeLayerCode}`}
+                    </span>
+                  </button>
+                )}
+            </>
+          )}
           <div className="cad-ctx-sep" />
           {target.isDeleted ? (
             <button
@@ -382,6 +445,28 @@ export function CadContextMenu({
             <span>{isEl ? 'Μετακίνηση Μετρητή ΑΗΚ Εδώ' : 'Move EAC Meter Cabinet Here'}</span>
           </button>
           <div className="cad-ctx-sep" />
+          {isLayerIsolated && onUnisolateLayers && (
+            <button
+              type="button"
+              className="cad-ctx-item is-ok"
+              role="menuitem"
+              onClick={() => run(onUnisolateLayers)}
+            >
+              <IconIsolate size={13} />
+              <span>{isEl ? 'Επαναφορά Απομόνωσης (LAYUNISO)' : 'Unisolate Layers (LAYUNISO)'}</span>
+            </button>
+          )}
+          {onOpenLayerManager && (
+            <button
+              type="button"
+              className="cad-ctx-item"
+              role="menuitem"
+              onClick={() => run(onOpenLayerManager)}
+            >
+              <IconLayers size={13} />
+              <span>{isEl ? 'Διαχειριστής Επιπέδων CAD…' : 'Layer Properties Manager…'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="cad-ctx-item"

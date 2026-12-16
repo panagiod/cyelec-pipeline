@@ -795,19 +795,65 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         # 4. CAD Layers (0ms toggle) + Anchor Relocate + Auto-Applied Symbol Place & Rotation
         page.click("#railBtn_cad")
         page.wait_for_selector("#layersPalettePanel", timeout=10000)
-        page.locator("#layersPalettePanel button:has-text('Meter')").click()
+        page.locator("#layersPalettePanel .anchor-quick-grid button:has-text('Meter')").click()
         page.wait_for_selector("#cadModeBanner", timeout=10000)
         assert "Meter" in (page.locator("#cadModeBanner").text_content() or "")
         page.keyboard.press("Escape")
         assert page.locator("#cadModeBanner").count() == 0
 
-        page.uncheck("input[data-layer-toggle='conduits']")
+        # 4a. AutoCAD CAD Layer Engine: Granular 0ms toggle, Top Bar Popover, Fade Arch, Isolate,
+        # Layer Manager Custom Layer & Lock enforcement
+        page.uncheck("input[data-layer-toggle='e_cond_lighting']")
         conduit_disp = page.evaluate("""() => {
-            const el = document.querySelector('#floorplanSvg [data-layer="conduits"]');
+            const el = document.querySelector('#floorplanSvg [data-cad-layer="e_cond_lighting"]');
             return el ? getComputedStyle(el).display : 'missing';
         }""")
-        assert conduit_disp == "none", f"Expected conduits hidden, got {conduit_disp}"
-        page.check("input[data-layer-toggle='conduits']")
+        assert conduit_disp == "none", f"Expected lighting conduits hidden, got {conduit_disp}"
+        page.check("input[data-layer-toggle='e_cond_lighting']")
+
+        # Top Bar Portaled Layer Quick Popover (unclipped & below #cadActiveLayerBtn)
+        page.click("#cadActiveLayerBtn")
+        page.wait_for_selector("#cadLayerQuickPopover", timeout=5000)
+        pop_box = page.locator("#cadLayerQuickPopover").bounding_box()
+        assert pop_box is not None and pop_box["height"] > 180, (
+            f"Expected unclipped portaled layer popover, got {pop_box}"
+        )
+        page.screenshot(path=str(shot_dir / "13_cad_layers_quick_popover.png"), full_page=False)
+        page.keyboard.press("Escape")
+        assert page.locator("#cadLayerQuickPopover").count() == 0
+
+        # Fade Architecture 35% button
+        page.click("#btnFadeArchLayers")
+        wall_op = page.evaluate("""() => {
+            const el = document.querySelector('#floorplanSvg [data-cad-layer="walls"]');
+            return el ? parseFloat(getComputedStyle(el).opacity) : -1;
+        }""")
+        assert 0.25 <= wall_op <= 0.45, f"Expected faded walls opacity ~0.35, got {wall_op}"
+        page.click("#btnFadeArchLayers")
+
+        # Layer Properties Manager Modal: create custom layer + verify lock pointer-events
+        page.click("#btnOpenLayerManager")
+        page.wait_for_selector("#cadLayerManagerModal", timeout=5000)
+        page.fill("#cadNewLayerName", "Security CCTV")
+        page.fill("#cadNewLayerCode", "E-CCTV")
+        page.click("#btnCreateCustomLayer")
+        page.wait_for_selector("#cadLayerManagerModal tr:has-text('E-CCTV')", timeout=5000)
+        page.click("#cadLayerManagerModal [data-mgr-lock='e_sockets']")
+        page.screenshot(path=str(shot_dir / "14_cad_layer_manager_modal.png"), full_page=False)
+        page.click("#btnCloseLayerManager")
+        assert page.locator("#cadLayerManagerModal").count() == 0
+
+        sock_pe = page.evaluate("""() => {
+            const el = document.querySelector('#floorplanSvg [data-cad-layer="e_sockets"]');
+            return el ? getComputedStyle(el).pointerEvents : 'missing';
+        }""")
+        assert sock_pe == "none", f"Expected locked e_sockets pointer-events: none, got {sock_pe}"
+
+        # Reset active layer back to AUTO & unlock all before symbol placement test
+        page.click("#cadActiveLayerBtn")
+        page.wait_for_selector("#cadLayerQuickPopover", timeout=5000)
+        page.locator("#cadLayerQuickPopover button:has-text('Unlock All')").click()
+        page.locator("#cadLayerQuickPopover .rb-lp-row.is-auto .rb-lp-pick").click()
 
         page.click("[data-palette-symbol='emergency_luminaire']")
         page.wait_for_selector("#cadModeBanner", timeout=10000)

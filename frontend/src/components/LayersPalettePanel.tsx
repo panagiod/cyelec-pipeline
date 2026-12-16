@@ -1,123 +1,27 @@
 import { useMemo, useState } from 'react'
+import { IconIsolate, IconLock, IconUnlock } from '../cad/LayerIcons'
 import {
-  LAYER_PRESETS,
+  CAD_LAYER_PRESETS,
+  type CadLayerAction,
+  countModifiedLayers,
+} from '../cad/layers'
+import {
   SYMBOL_BY_TYPE,
   SYMBOL_PALETTE,
   type SymbolGroupKey,
 } from '../data/symbolCatalog'
 import type { I18nDict } from '../i18n'
-import type { AnchorTarget, CadLayerKey, CadTool, CircuitResult } from '../types/cyelec'
-import { IconAnchorPin, IconArrayGrid, IconSearch } from './CadIcons'
+import type {
+  AnchorTarget,
+  CadLayerGroup,
+  CadLayerManagerState,
+  CadTool,
+  CircuitResult,
+} from '../types/cyelec'
+import { IconAnchorPin, IconArrayGrid, IconLayers, IconSearch } from './CadIcons'
 import { RichTooltip } from './RichTooltip'
 
 export type { SymbolPaletteItem } from '../data/symbolCatalog'
-
-const CAD_LAYER_ITEMS: Array<{
-  key: CadLayerKey
-  labelEn: string
-  labelEl: string
-  swatch: string
-  descEn: string
-  descEl: string
-}> = [
-  {
-    key: 'walls',
-    labelEn: 'Walls & Structure',
-    labelEl: 'Τοιχοποιία',
-    swatch: '#1e293b',
-    descEn: 'Architectural exterior & interior load-bearing/partition walls.',
-    descEl: 'Εξωτερικοί και εσωτερικοί τοίχοι της αρχιτεκτονικής κάτοψης.',
-  },
-  {
-    key: 'openings',
-    labelEn: 'Doors & Windows',
-    labelEl: 'Θύρες & Παράθυρα',
-    swatch: '#0284c7',
-    descEn: 'Door swings, sliding patio doors, and window openings used for switch placement.',
-    descEl: 'Ανοίγματα θυρών και παραθύρων που καθοδηγούν τη θέση διακοπτών.',
-  },
-  {
-    key: 'rooms',
-    labelEn: 'Room Fills',
-    labelEl: 'Πολύγωνα Χώρων',
-    swatch: '#cbd5e1',
-    descEn: 'Subtle room area fills by architectural room type (living, wet, circulation).',
-    descEl: 'Χρωματική επισήμανση των αναγνωρισμένων χώρων ανά χρήση.',
-  },
-  {
-    key: 'furniture',
-    labelEn: 'Fixtures & Furniture',
-    labelEl: 'Είδη Υγιεινής',
-    swatch: '#94a3b8',
-    descEn: 'Sanitary ware, tubs/showers, kitchen counters & architectural context.',
-    descEl: 'Είδη υγιεινής, ντουζιέρες, πάγκοι κουζίνας και σταθερός εξοπλισμός.',
-  },
-  {
-    key: 'wet_zones',
-    labelEn: 'Wet Zones (Sec 701)',
-    labelEl: 'Ζώνες Λουτρού 701',
-    swatch: '#dc2626',
-    descEn:
-      'Red hatched Cyprus EAC 3.0 m (17th Ed.) or 2.5 m (18th Ed.) bathroom socket exclusion zones.',
-    descEl: 'Ερυθρές ζώνες αποκλεισμού ρευματοδοτών 3.0 m (ΑΗΚ 17η) / 2.5 m (18η) σε λουτρά.',
-  },
-  {
-    key: 'heatmap',
-    labelEn: '2D Lux Heatmap',
-    labelEl: 'Χάρτης Φωτισμού (Lux)',
-    swatch: '#22c55e',
-    descEn: 'Switches to E-101 Photometric 2D Lux Heatmap showing 50–500+ lx contours & scale.',
-    descEl: 'Εμφανίζει τον φωτομετρικό χάρτη 2D Lux (50–500+ lx) και την κλίμακα φωτεινότητας.',
-  },
-  {
-    key: 'conduits',
-    labelEn: 'Conduits & Switch Arcs',
-    labelEl: 'Γραμμές & Τόξα',
-    swatch: '#0284c7',
-    descEn: 'Routed home-run cable paths to DB and curved switch-to-luminaire control arcs.',
-    descEl: 'Διαδρομές καλωδίων προς τον πίνακα και τόξα διακοπτών φωτισμού.',
-  },
-  {
-    key: 'lighting',
-    labelEn: 'Lighting & Switches',
-    labelEl: 'Φωτισμός & Διακόπτες',
-    swatch: '#b7791f',
-    descEn: 'LED luminaires, mirror lights, emergency fittings, and wall switches.',
-    descEl: 'Φωτιστικά LED, φωτιστικά ασφαλείας και διακόπτες φωτισμού.',
-  },
-  {
-    key: 'power',
-    labelEn: 'Power, HVAC & Boards',
-    labelEl: 'Ισχύς, A/C & Πίνακες',
-    swatch: '#0f766e',
-    descEn: '13A sockets, kitchen FCUs, A/C isolators, EV wallbox, and distribution boards.',
-    descEl: 'Ρευματοδότες 13A, συσκευές κουζίνας, κλιματιστικά, EV και πίνακες.',
-  },
-  {
-    key: 'elv',
-    labelEn: 'ELV, Data & Fire',
-    labelEl: 'Ασθενή & Πυρανίχνευση',
-    swatch: '#4f46e5',
-    descEn: 'Cat6 RJ45 data outlets, Wi-Fi APs, TV, intercom, smoke/heat detectors & rack.',
-    descEl: 'Έξοδοι Cat6, Wi-Fi APs, θυροτηλεόραση, ανιχνευτές καπνού/θερμότητας & rack.',
-  },
-  {
-    key: 'labels',
-    labelEn: 'Room & Circuit Labels',
-    labelEl: 'Ετικέτες Χώρων/Κυκλ.',
-    swatch: '#334155',
-    descEn: 'Room names, m² areas, and circuit tags (L1, S1, AC1, etc.) on the drawing.',
-    descEl: 'Ονόματα χώρων, εμβαδά m² και κωδικοί κυκλωμάτων πάνω στο σχέδιο.',
-  },
-  {
-    key: 'legend',
-    labelEn: 'Sheet Legend Sidebar',
-    labelEl: 'Υπόμνημα Σχεδίου',
-    swatch: '#64748b',
-    descEn: 'Toggle the right-hand IEC 60617 symbol legend and title block on the sheet.',
-    descEl: 'Εναλλαγή του δεξιού υπομνήματος συμβόλων IEC 60617 και του πινακιδίου.',
-  },
-]
 
 const GROUP_TABS: Array<{ key: 'all' | SymbolGroupKey; labelEn: string; labelEl: string }> = [
   { key: 'all', labelEn: 'All', labelEl: 'Όλα' },
@@ -127,18 +31,28 @@ const GROUP_TABS: Array<{ key: 'all' | SymbolGroupKey; labelEn: string; labelEl:
   { key: 'elv_fire', labelEn: 'ELV', labelEl: 'Ασθ.' },
 ]
 
+const LAYER_FILTER_TABS: Array<{ key: 'all' | CadLayerGroup; en: string; el: string }> = [
+  { key: 'all', en: 'All', el: 'Όλα' },
+  { key: 'devices', en: 'Dev', el: 'Συσκ.' },
+  { key: 'wiring', en: 'Wire', el: 'Γραμ.' },
+  { key: 'arch', en: 'Arch', el: 'Αρχ.' },
+  { key: 'custom', en: 'User', el: 'Χρήστ.' },
+]
+
 interface LayersPalettePanelProps {
   dict: I18nDict
   uiLang: 'en' | 'el'
-  hiddenLayers: Partial<Record<CadLayerKey, boolean>>
+  layerState: CadLayerManagerState
+  layerEntityCounts?: Record<string, number>
   heatmapSheetActive: boolean
   activeTool: CadTool
   placeDeviceType: string
   placeCircuitId?: string
   placeHeightMm?: string
   circuits?: CircuitResult[]
-  onToggleLayer: (key: CadLayerKey) => void
-  onApplyLayerPreset?: (hidden: Partial<Record<CadLayerKey, boolean>>) => void
+  onToggleHeatmap: () => void
+  onDispatchLayer: (action: CadLayerAction) => void
+  onOpenLayerManager: () => void
   onResetLayers: () => void
   onSelectPlaceSymbol: (deviceType: string) => void
   onStartArrayWithSymbol?: (deviceType: string) => void
@@ -150,15 +64,17 @@ interface LayersPalettePanelProps {
 export function LayersPalettePanel({
   dict,
   uiLang,
-  hiddenLayers,
+  layerState,
+  layerEntityCounts = {},
   heatmapSheetActive,
   activeTool,
   placeDeviceType,
   placeCircuitId = '',
   placeHeightMm = '',
   circuits = [],
-  onToggleLayer,
-  onApplyLayerPreset,
+  onToggleHeatmap,
+  onDispatchLayer,
+  onOpenLayerManager,
   onResetLayers,
   onSelectPlaceSymbol,
   onStartArrayWithSymbol,
@@ -169,7 +85,10 @@ export function LayersPalettePanel({
   const isEl = uiLang === 'el'
   const [symQuery, setSymQuery] = useState('')
   const [symGroup, setSymGroup] = useState<'all' | SymbolGroupKey>('all')
-  const hiddenCount = Object.values(hiddenLayers).filter(Boolean).length
+  const [layerSearch, setLayerSearch] = useState('')
+  const [layerGroup, setLayerGroup] = useState<'all' | CadLayerGroup>('all')
+
+  const modifiedLayersCount = countModifiedLayers(layerState)
 
   const filteredSymbols = useMemo(() => {
     const q = symQuery.trim().toLowerCase()
@@ -185,6 +104,19 @@ export function LayersPalettePanel({
       )
     })
   }, [symGroup, symQuery])
+
+  const filteredGranularLayers = useMemo(() => {
+    const q = layerSearch.trim().toLowerCase()
+    return layerState.layers.filter((l) => {
+      if (layerGroup !== 'all' && l.group !== layerGroup) return false
+      if (!q) return true
+      return (
+        l.code.toLowerCase().includes(q) ||
+        l.labelEn.toLowerCase().includes(q) ||
+        l.labelEl.toLowerCase().includes(q)
+      )
+    })
+  }, [layerGroup, layerSearch, layerState.layers])
 
   const activeMeta = SYMBOL_BY_TYPE[placeDeviceType]
 
@@ -262,7 +194,9 @@ export function LayersPalettePanel({
             value={symQuery}
             onChange={(e) => setSymQuery(e.target.value)}
             placeholder={
-              isEl ? 'Αναζήτηση συμβόλου (π.χ. 13A, AC, PIR)…' : 'Filter symbols (13A, AC, PIR, CCTV)…'
+              isEl
+                ? 'Αναζήτηση συμβόλου (π.χ. 13A, AC, PIR)…'
+                : 'Filter symbols (13A, AC, PIR, CCTV)…'
             }
             aria-label={isEl ? 'Αναζήτηση συμβόλων IEC' : 'Filter IEC symbols'}
           />
@@ -372,59 +306,132 @@ export function LayersPalettePanel({
 
       <section className="tree-section">
         <div className="tree-sec-hdr">
-          <span>{dict.layersHdr}</span>
-          {hiddenCount > 0 && (
+          <span>
+            {dict.layersHdr} ({layerState.layers.length})
+          </span>
+          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
             <button
               type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={onResetLayers}
+              className="btn btn-accent btn-xs"
+              onClick={onOpenLayerManager}
+              title={
+                isEl
+                  ? 'Άνοιγμα πλήρους Διαχειριστή Επιπέδων (Προσαρμοσμένα επίπεδα, Χρώματα, Εκτύπωση)'
+                  : 'Open full Layer Properties Manager (Custom layers, Colors, Plot flags)'
+              }
             >
-              {dict.layersResetAll}
+              <IconLayers size={11} /> {isEl ? 'Διαχείρ.' : 'Manager'}
             </button>
-          )}
-        </div>
-        {onApplyLayerPreset && (
-          <div className="cad-layer-presets" role="group" aria-label="Layer presets">
-            {LAYER_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className="cad-preset-chip"
-                data-layer-preset={preset.id}
-                onClick={() => onApplyLayerPreset(preset.hidden)}
-              >
-                {isEl ? preset.labelEl : preset.labelEn}
+            {modifiedLayersCount > 0 && (
+              <button type="button" className="btn btn-secondary btn-xs" onClick={onResetLayers}>
+                {dict.layersResetAll}
               </button>
-            ))}
+            )}
           </div>
-        )}
-        <div className="layer-list">
-          {CAD_LAYER_ITEMS.map((item) => {
-            const visible =
-              item.key === 'heatmap'
-                ? heatmapSheetActive && !hiddenLayers.heatmap
-                : !hiddenLayers[item.key]
+        </div>
+
+        <div className="cad-layer-presets" role="group" aria-label="Layer presets">
+          {CAD_LAYER_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="cad-preset-chip"
+              data-layer-preset={preset.id}
+              onClick={() => onDispatchLayer({ type: 'APPLY_PRESET', presetId: preset.id })}
+            >
+              {isEl ? preset.labelEl : preset.labelEn}
+            </button>
+          ))}
+        </div>
+
+        <div className="cad-sym-search-wrap" style={{ marginBottom: '4px' }}>
+          <IconSearch size={11} className="cad-sym-search-ico" />
+          <input
+            type="search"
+            className="cad-sym-search"
+            value={layerSearch}
+            onChange={(e) => setLayerSearch(e.target.value)}
+            placeholder={
+              isEl ? 'Φίλτρο επιπέδων (E-LITE, A-WALL)…' : 'Filter layers (E-LITE, A-WALL)…'
+            }
+          />
+        </div>
+
+        <div className="cad-sym-tabs" role="tablist">
+          {LAYER_FILTER_TABS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={layerGroup === t.key}
+              className={`cad-sym-tab ${layerGroup === t.key ? 'active' : ''}`}
+              onClick={() => setLayerGroup(t.key)}
+            >
+              {isEl ? t.el : t.en}
+            </button>
+          ))}
+        </div>
+
+        <div className="layer-list cad-layer-scroll">
+          {filteredGranularLayers.map((lyr) => {
+            const isHeatmap = lyr.id === 'heatmap'
+            const visible = isHeatmap ? heatmapSheetActive && lyr.visible : lyr.visible
+            const isSolo = layerState.isolatedLayerId === lyr.id
+            const cnt = layerEntityCounts[lyr.id] ?? 0
             return (
-              <RichTooltip
-                key={item.key}
-                title={isEl ? item.labelEl : item.labelEn}
-                badge={isEl ? 'ΕΠΙΠΕΔΟ CAD' : '0 ms LAYER'}
-                description={isEl ? item.descEl : item.descEn}
-                side="right"
+              <div
+                key={lyr.id}
+                className={`layer-row cad-granular-row ${visible ? '' : 'is-hidden'} ${lyr.locked ? 'is-locked' : ''} ${layerState.activeLayerId === lyr.id ? 'is-current' : ''}`}
+                data-drawer-layer-id={lyr.id}
               >
-                <label className={`layer-row ${visible ? '' : 'is-hidden'}`}>
-                  <input
-                    type="checkbox"
-                    data-layer-toggle={item.key}
-                    checked={visible}
-                    onChange={() => onToggleLayer(item.key)}
-                  />
-                  <span className="layer-swatch" style={{ background: item.swatch }} />
-                  <span>{isEl ? item.labelEl : item.labelEn}</span>
-                </label>
-              </RichTooltip>
+                <input
+                  type="checkbox"
+                  data-layer-toggle={lyr.id}
+                  checked={visible}
+                  aria-label={isEl ? lyr.labelEl : lyr.labelEn}
+                  onChange={() =>
+                    isHeatmap
+                      ? onToggleHeatmap()
+                      : onDispatchLayer({ type: 'TOGGLE_VISIBLE', layerId: lyr.id })
+                  }
+                />
+                <span className="layer-swatch" style={{ background: lyr.color }} />
+                <button
+                  type="button"
+                  className="layer-row-pick"
+                  title={`${lyr.code} — ${isEl ? lyr.descEl : lyr.descEn}`}
+                  onClick={() => onDispatchLayer({ type: 'SET_ACTIVE_LAYER', layerId: lyr.id })}
+                >
+                  <span className="layer-row-code mono">{lyr.code}</span>
+                  <span className="layer-row-name">{isEl ? lyr.labelEl : lyr.labelEn}</span>
+                </button>
+                {cnt > 0 && <span className="layer-row-cnt mono">{cnt}</span>}
+                <button
+                  type="button"
+                  className={`layer-mini-ico ${lyr.locked ? 'is-on' : ''}`}
+                  title={lyr.locked ? (isEl ? 'Ξεκλείδωμα' : 'Unlock') : isEl ? 'Κλείδωμα' : 'Lock'}
+                  onClick={() => onDispatchLayer({ type: 'TOGGLE_LOCK', layerId: lyr.id })}
+                >
+                  {lyr.locked ? <IconLock size={11} /> : <IconUnlock size={11} />}
+                </button>
+                <button
+                  type="button"
+                  className={`layer-mini-ico ${isSolo ? 'is-on' : ''}`}
+                  title={isSolo ? (isEl ? 'Επαναφορά' : 'Unisolate') : isEl ? 'Απομόνωση' : 'Isolate'}
+                  onClick={() =>
+                    onDispatchLayer({ type: 'ISOLATE_LAYER', layerId: lyr.id, mode: 'fade' })
+                  }
+                >
+                  <IconIsolate size={11} />
+                </button>
+              </div>
             )
           })}
+          {filteredGranularLayers.length === 0 && (
+            <div className="cad-sym-empty">
+              {isEl ? 'Δεν βρέθηκαν επίπεδα.' : 'No matching layers.'}
+            </div>
+          )}
         </div>
       </section>
 

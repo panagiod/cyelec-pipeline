@@ -19,6 +19,7 @@ from cyelec.render.floorplan.symbols import (
     _chain_nearest_neighbor,
 )
 from cyelec.render.label_layout import estimate_text_size
+from cyelec.render.layers import resolve_conduit_cad_layer
 from cyelec.render.svg_utils import esc as _esc
 from cyelec.render.svg_utils import tag_svg_lines as _tag_svg_lines
 
@@ -155,7 +156,7 @@ def _render_elv_conduits(
                         'stroke="#2563eb" stroke-width="0.95" stroke-opacity="0.65" '
                         'style="pointer-events:none;" />'
                     )
-    _tag_svg_lines(parts, s_elv, {"data-layer": "conduits"})
+    _tag_svg_lines(parts, s_elv, {"data-layer": "conduits", "data-cad-layer": "e_cond_elv"})
 
 
 def _extract_ring_arc_pts(
@@ -456,7 +457,15 @@ def _render_homerun_conduits(
         if (not is_ext) and len(ordered) >= 2:
             # On E-100 Combined, avoid duplicating luminaire chains shown by green switch legs
             if discipline == "combined" and is_lite:
-                _tag_svg_lines(parts, s_cid, {"data-layer": "conduits", "data-circuit-id": cid})
+                _tag_svg_lines(
+                    parts,
+                    s_cid,
+                    {
+                        "data-layer": "conduits",
+                        "data-cad-layer": resolve_conduit_cad_layer(cat),
+                        "data-circuit-id": cid,
+                    },
+                )
                 continue
             wet_excl = wet_excl_by_room.get(rid)
             for idx, (a_d, b_d) in enumerate(itertools.pairwise(ordered)):
@@ -491,7 +500,15 @@ def _render_homerun_conduits(
                     f'fill="none" stroke="{c_stroke}" stroke-width="1.0" stroke-opacity="0.65" '
                     'style="pointer-events:none;" />'
                 )
-        _tag_svg_lines(parts, s_cid, {"data-layer": "conduits", "data-circuit-id": cid})
+        _tag_svg_lines(
+            parts,
+            s_cid,
+            {
+                "data-layer": "conduits",
+                "data-cad-layer": resolve_conduit_cad_layer(cat),
+                "data-circuit-id": cid,
+            },
+        )
 
 
 def _render_switch_legs(
@@ -566,6 +583,7 @@ def _render_switch_legs(
             s_leg,
             {
                 "data-layer": "conduits",
+                "data-cad-layer": "e_cond_lighting",
                 "data-circuit-id": leg.circuit_id or sw_dev.circuit_id or "",
             },
         )
@@ -641,7 +659,13 @@ def _render_conduits_and_wiring(
                     'style="pointer-events:none;" />'
                 )
             _tag_svg_lines(
-                parts, s_rc, {"data-layer": "conduits", "data-circuit-id": rc.circuit_id}
+                parts,
+                s_rc,
+                {
+                    "data-layer": "conduits",
+                    "data-cad-layer": resolve_conduit_cad_layer(cat),
+                    "data-circuit-id": rc.circuit_id,
+                },
             )
 
     _render_switch_legs(ctx, active_devices, room_floor)
@@ -716,7 +740,15 @@ def _render_kitchen_dp_grid_arcs(
                 'fill="#be185d" style="pointer-events:none;" />'
             )
         if len(parts) > s_arc:
-            _tag_svg_lines(parts, s_arc, {"data-layer": "conduits", "data-kitchen-grid": "true"})
+            _tag_svg_lines(
+                parts,
+                s_arc,
+                {
+                    "data-layer": "conduits",
+                    "data-cad-layer": "e_cond_hvac_appl",
+                    "data-kitchen-grid": "true",
+                },
+            )
 
 
 def _iec_diagonal_db_symbol(
@@ -796,7 +828,15 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
         layout.register_badge(dbx, dby, db_w, 16.0)
         s_db = len(parts)
         parts.extend(db_lines)
-        _tag_svg_lines(parts, s_db, {"data-layer": "power", "data-board-id": building.db_anchor.id})
+        _tag_svg_lines(
+            parts,
+            s_db,
+            {
+                "data-layer": "power",
+                "data-cad-layer": "e_boards",
+                "data-board-id": building.db_anchor.id,
+            },
+        )
 
         # Multi-storey vertical sub-main riser reference at MDB (pointing to E-202)
         if (
@@ -831,6 +871,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
                     s_rm,
                     {
                         "data-layer": "power",
+                        "data-cad-layer": "e_boards",
                         "data-riser": "submain",
                         "data-board-id": building.db_anchor.id,
                     },
@@ -863,7 +904,11 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
                 f'stroke="{sb_stroke}" stroke-width="0.75" style="pointer-events:none;" />'
             )
         parts.extend(sb_lines)
-        _tag_svg_lines(parts, s_sb, {"data-layer": "power", "data-board-id": sb.board_id})
+        _tag_svg_lines(
+            parts,
+            s_sb,
+            {"data-layer": "power", "data-cad-layer": "e_boards", "data-board-id": sb.board_id},
+        )
 
         if (
             is_multifloor
@@ -887,7 +932,12 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
             _tag_svg_lines(
                 parts,
                 s_rs,
-                {"data-layer": "power", "data-riser": "submain", "data-board-id": sb.board_id},
+                {
+                    "data-layer": "power",
+                    "data-cad-layer": "e_boards",
+                    "data-riser": "submain",
+                    "data-board-id": sb.board_id,
+                },
             )
 
     # 7b. Cross-Floor Stairwell Vertical Strapper Callouts (BS 7671 Reg. 314.1)
@@ -931,6 +981,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
                     s_st,
                     {
                         "data-layer": "conduits",
+                        "data-cad-layer": "e_cond_lighting",
                         "data-riser": "stairwell",
                         "data-circuit-id": cid_str,
                         "data-room-id": room.id,

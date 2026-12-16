@@ -1,5 +1,7 @@
 import { memo, useEffect, useState } from 'react'
 import { knowledgeRoomApi } from '../api/client'
+import { IconIsolate } from '../cad/LayerIcons'
+import { resolveDefaultDeviceLayerId } from '../cad/layers'
 import type { I18nDict } from '../i18n'
 import { IconFlip180, IconRotateCcw, IconRotateCw, IconSnapMagnet } from './CadIcons'
 import {
@@ -15,6 +17,7 @@ import {
 import {
   ALL_ROOM_TYPES,
   type AuthSession,
+  type CadLayerManagerState,
   type CadOverridesState,
   type CadSelection,
   type CircuitOverrideDraft,
@@ -39,6 +42,7 @@ interface PropertyInspectorProps {
   session: AuthSession
   selection: CadSelection
   overrides: CadOverridesState
+  layerState?: CadLayerManagerState
   pendingEditsCount: number
   onSelect: (sel: CadSelection) => void
   onSetRoomType: (roomId: string, roomType: RoomType | null) => void
@@ -46,6 +50,8 @@ interface PropertyInspectorProps {
   onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
   onDeleteCircuit?: (circuitId: string) => void
   onReassignDeviceCircuit: (deviceId: string, circuitId: string | null) => void
+  onSetDeviceLayer?: (deviceId: string, layerId: string | null) => void
+  onIsolateLayer?: (layerId: string) => void
   onSetDeviceRotation?: (deviceId: string, angleDeg: number | null) => void
   onSetSwitchGroup?: (deviceId: string, group: string | null) => void
   onStartMoveDevice: (deviceId: string) => void
@@ -84,6 +90,7 @@ function PropertyInspectorImpl({
   session,
   selection,
   overrides,
+  layerState,
   pendingEditsCount,
   onSelect,
   onSetRoomType,
@@ -91,6 +98,8 @@ function PropertyInspectorImpl({
   onPatchCircuit,
   onDeleteCircuit,
   onReassignDeviceCircuit,
+  onSetDeviceLayer,
+  onIsolateLayer,
   onSetDeviceRotation,
   onSetSwitchGroup,
   onStartMoveDevice,
@@ -505,6 +514,72 @@ function PropertyInspectorImpl({
               </option>
             ))}
           </select>
+
+          {layerState && onSetDeviceLayer && (() => {
+            const defaultLayerId = resolveDefaultDeviceLayerId(devType)
+            const assignedLayerId = overrides.deviceLayerOverrides[devId] ?? ''
+            const effectiveLayerId = assignedLayerId || defaultLayerId
+            const defaultLayer = layerState.layers.find((l) => l.id === defaultLayerId)
+            return (
+              <div style={{ marginTop: '8px' }} id="inspDeviceLayerBox">
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                  }}
+                >
+                  <label className="field-label" htmlFor="inspDeviceLayerSel" style={{ margin: 0 }}>
+                    {isEl ? 'Επίπεδο CAD (Layer)' : 'CAD Layer'}
+                  </label>
+                  {onIsolateLayer && (
+                    <button
+                      type="button"
+                      id="inspBtnIsolateLayer"
+                      className={`btn btn-xs ${layerState.isolatedLayerId === effectiveLayerId ? 'btn-accent' : 'btn-secondary'}`}
+                      title={
+                        isEl
+                          ? 'Απομόνωση αυτού του επιπέδου CAD (LAYISO)'
+                          : 'Isolate this CAD layer (LAYISO)'
+                      }
+                      onClick={() => onIsolateLayer(effectiveLayerId)}
+                    >
+                      <IconIsolate size={11} />{' '}
+                      {layerState.isolatedLayerId === effectiveLayerId
+                        ? isEl
+                          ? 'Επαναφ.'
+                          : 'Uniso'
+                        : isEl
+                          ? 'Απομ.'
+                          : 'Solo'}
+                    </button>
+                  )}
+                </div>
+                <select
+                  id="inspDeviceLayerSel"
+                  className="select mono"
+                  style={{ marginTop: '4px' }}
+                  value={assignedLayerId}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    onSetDeviceLayer(devId, val && val !== defaultLayerId ? val : null)
+                  }}
+                >
+                  <option value="">
+                    {isEl
+                      ? `Αυτόματο (${defaultLayer?.code ?? defaultLayerId})`
+                      : `Auto (${defaultLayer?.code ?? defaultLayerId})`}
+                  </option>
+                  {layerState.layers.map((lyr) => (
+                    <option key={lyr.id} value={lyr.id}>
+                      {lyr.code} — {isEl ? lyr.labelEl : lyr.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )
+          })()}
 
           {onSetSwitchGroup && SWITCH_GROUP_DEVICES.has(devType) && (
             <div style={{ marginTop: '8px' }}>
