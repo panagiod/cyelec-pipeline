@@ -54,12 +54,15 @@ interface AppNavSidebarProps {
   collapsed: boolean
   activeTab: WorkbenchTabId
   cadDrawer: CadDrawerMode
+  layersDockActive?: boolean
+  layerCount?: number
   roomCount: number
   circuitCount: number
   blockers: number
   warnings: number
   hasUploadedFile: boolean
   onNavigate: (tab: WorkbenchTabId, drawer?: CadDrawerMode) => void
+  onToggleLayersDock?: () => void
   onToggleCollapse: () => void
 }
 
@@ -68,12 +71,15 @@ export function AppNavSidebar({
   collapsed,
   activeTab,
   cadDrawer,
+  layersDockActive = false,
+  layerCount = 0,
   roomCount,
   circuitCount,
   blockers,
   warnings,
   hasUploadedFile,
   onNavigate,
+  onToggleLayersDock,
   onToggleCollapse,
 }: AppNavSidebarProps) {
   const isEl = uiLang === 'el'
@@ -157,6 +163,22 @@ export function AppNavSidebar({
           tipBadge: 'E-100..106',
         },
         {
+          id: 'railBtn_layers',
+          tab: 'drawings',
+          icon: <IconLayers size={14} />,
+          labelEn: 'CAD Layers',
+          labelEl: 'Επίπεδα CAD',
+          hintEn: 'Side layer panel (ISO 13567)',
+          hintEl: 'Πλαϊνό πάνελ επιπέδων (ISO 13567)',
+          tipTitleEn: 'CAD Layers Side Panel',
+          tipTitleEl: 'Πλαϊνό Πάνελ Επιπέδων CAD',
+          tipDescEn: 'Toggle the docked right-hand Layers panel (show/hide, lock, isolate, opacity, colors & custom layers).',
+          tipDescEl: 'Εμφάνιση/απόκρυψη πλαϊνού πάνελ επιπέδων (ορατότητα, κλείδωμα, απομόνωση, διαφάνεια, προσαρμοσμένα επίπεδα).',
+          tipBadge: 'ISO 13567',
+          badgeText: layerCount > 0 ? `${layerCount}` : undefined,
+          badgeTone: 'info',
+        },
+        {
           id: 'railBtn_tree',
           tab: 'drawings',
           drawer: 'tree',
@@ -176,15 +198,15 @@ export function AppNavSidebar({
           id: 'railBtn_cad',
           tab: 'drawings',
           drawer: 'cad',
-          icon: <IconLayers size={14} />,
-          labelEn: 'Layers & Symbols',
-          labelEl: 'Επίπεδα & Σύμβολα',
-          hintEn: 'Toggle layers & stamp IEC icons',
-          hintEl: 'Επίπεδα CAD & σύμβολα IEC',
-          tipTitleEn: 'Layers & IEC Symbols',
-          tipTitleEl: 'Επίπεδα & Σύμβολα IEC',
-          tipDescEn: 'Toggle 12 floorplan layers instantly and stamp 14 IEC 60617 symbols onto the drawing.',
-          tipDescEl: 'Άμεση εναλλαγή 12 επιπέδων CAD και τοποθέτηση 14 συμβόλων IEC 60617.',
+          icon: <IconSystems size={14} />,
+          labelEn: 'IEC Symbols',
+          labelEl: 'Σύμβολα IEC',
+          hintEn: 'Stamp 42 IEC 60617 symbols & anchors',
+          hintEl: '42 σύμβολα IEC 60617 & κύρια σημεία',
+          tipTitleEn: 'IEC 60617 Symbols & Anchors',
+          tipTitleEl: 'Σύμβολα IEC 60617 & Κύρια Σημεία',
+          tipDescEn: 'Search and place 42 IEC 60617 electrical symbols, arrays, and relocate building anchors.',
+          tipDescEl: 'Αναζήτηση και τοποθέτηση 42 ηλεκτρολογικών συμβόλων IEC 60617 και κύριων σημείων.',
           tipBadge: 'IEC 60617',
         },
       ],
@@ -340,6 +362,9 @@ export function AppNavSidebar({
   ]
 
   const isItemActive = (it: NavItemDef): boolean => {
+    if (it.id === 'railBtn_layers') {
+      return activeTab === 'drawings' && layersDockActive
+    }
     if (it.tab === 'drawings' && it.drawer) {
       return activeTab === 'drawings' && cadDrawer === it.drawer
     }
@@ -439,7 +464,13 @@ export function AppNavSidebar({
                           aria-current={active ? 'page' : undefined}
                           onMouseEnter={() => setHoverHint(isEl ? it.hintEl : it.hintEn)}
                           onFocus={() => setHoverHint(isEl ? it.hintEl : it.hintEn)}
-                          onClick={() => onNavigate(it.tab, it.drawer)}
+                          onClick={() => {
+                            if (it.id === 'railBtn_layers' && onToggleLayersDock) {
+                              onToggleLayersDock()
+                            } else {
+                              onNavigate(it.tab, it.drawer)
+                            }
+                          }}
                         >
                           <span className="nav-item-icon" aria-hidden="true">
                             {it.icon}

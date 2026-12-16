@@ -1,10 +1,4 @@
 import { useMemo, useState } from 'react'
-import { IconIsolate, IconLock, IconUnlock } from '../cad/LayerIcons'
-import {
-  CAD_LAYER_PRESETS,
-  type CadLayerAction,
-  countModifiedLayers,
-} from '../cad/layers'
 import {
   SYMBOL_BY_TYPE,
   SYMBOL_PALETTE,
@@ -13,12 +7,10 @@ import {
 import type { I18nDict } from '../i18n'
 import type {
   AnchorTarget,
-  CadLayerGroup,
-  CadLayerManagerState,
   CadTool,
   CircuitResult,
 } from '../types/cyelec'
-import { IconAnchorPin, IconArrayGrid, IconLayers, IconSearch } from './CadIcons'
+import { IconAnchorPin, IconArrayGrid, IconSearch } from './CadIcons'
 import { RichTooltip } from './RichTooltip'
 
 export type { SymbolPaletteItem } from '../data/symbolCatalog'
@@ -31,29 +23,14 @@ const GROUP_TABS: Array<{ key: 'all' | SymbolGroupKey; labelEn: string; labelEl:
   { key: 'elv_fire', labelEn: 'ELV', labelEl: 'Ασθ.' },
 ]
 
-const LAYER_FILTER_TABS: Array<{ key: 'all' | CadLayerGroup; en: string; el: string }> = [
-  { key: 'all', en: 'All', el: 'Όλα' },
-  { key: 'devices', en: 'Dev', el: 'Συσκ.' },
-  { key: 'wiring', en: 'Wire', el: 'Γραμ.' },
-  { key: 'arch', en: 'Arch', el: 'Αρχ.' },
-  { key: 'custom', en: 'User', el: 'Χρήστ.' },
-]
-
 interface LayersPalettePanelProps {
   dict: I18nDict
   uiLang: 'en' | 'el'
-  layerState: CadLayerManagerState
-  layerEntityCounts?: Record<string, number>
-  heatmapSheetActive: boolean
   activeTool: CadTool
   placeDeviceType: string
   placeCircuitId?: string
   placeHeightMm?: string
   circuits?: CircuitResult[]
-  onToggleHeatmap: () => void
-  onDispatchLayer: (action: CadLayerAction) => void
-  onOpenLayerManager: () => void
-  onResetLayers: () => void
   onSelectPlaceSymbol: (deviceType: string) => void
   onStartArrayWithSymbol?: (deviceType: string) => void
   onPlaceCircuitChange?: (circuitId: string) => void
@@ -64,18 +41,11 @@ interface LayersPalettePanelProps {
 export function LayersPalettePanel({
   dict,
   uiLang,
-  layerState,
-  layerEntityCounts = {},
-  heatmapSheetActive,
   activeTool,
   placeDeviceType,
   placeCircuitId = '',
   placeHeightMm = '',
   circuits = [],
-  onToggleHeatmap,
-  onDispatchLayer,
-  onOpenLayerManager,
-  onResetLayers,
   onSelectPlaceSymbol,
   onStartArrayWithSymbol,
   onPlaceCircuitChange,
@@ -85,10 +55,6 @@ export function LayersPalettePanel({
   const isEl = uiLang === 'el'
   const [symQuery, setSymQuery] = useState('')
   const [symGroup, setSymGroup] = useState<'all' | SymbolGroupKey>('all')
-  const [layerSearch, setLayerSearch] = useState('')
-  const [layerGroup, setLayerGroup] = useState<'all' | CadLayerGroup>('all')
-
-  const modifiedLayersCount = countModifiedLayers(layerState)
 
   const filteredSymbols = useMemo(() => {
     const q = symQuery.trim().toLowerCase()
@@ -104,19 +70,6 @@ export function LayersPalettePanel({
       )
     })
   }, [symGroup, symQuery])
-
-  const filteredGranularLayers = useMemo(() => {
-    const q = layerSearch.trim().toLowerCase()
-    return layerState.layers.filter((l) => {
-      if (layerGroup !== 'all' && l.group !== layerGroup) return false
-      if (!q) return true
-      return (
-        l.code.toLowerCase().includes(q) ||
-        l.labelEn.toLowerCase().includes(q) ||
-        l.labelEl.toLowerCase().includes(q)
-      )
-    })
-  }, [layerGroup, layerSearch, layerState.layers])
 
   const activeMeta = SYMBOL_BY_TYPE[placeDeviceType]
 
@@ -299,137 +252,6 @@ export function LayersPalettePanel({
           {filteredSymbols.length === 0 && (
             <div className="cad-sym-empty">
               {isEl ? 'Δεν βρέθηκαν σύμβολα.' : 'No matching symbols.'}
-            </div>
-          )}
-        </div>
-      </section>
-
-      <section className="tree-section">
-        <div className="tree-sec-hdr">
-          <span>
-            {dict.layersHdr} ({layerState.layers.length})
-          </span>
-          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn btn-accent btn-xs"
-              onClick={onOpenLayerManager}
-              title={
-                isEl
-                  ? 'Άνοιγμα πλήρους Διαχειριστή Επιπέδων (Προσαρμοσμένα επίπεδα, Χρώματα, Εκτύπωση)'
-                  : 'Open full Layer Properties Manager (Custom layers, Colors, Plot flags)'
-              }
-            >
-              <IconLayers size={11} /> {isEl ? 'Διαχείρ.' : 'Manager'}
-            </button>
-            {modifiedLayersCount > 0 && (
-              <button type="button" className="btn btn-secondary btn-xs" onClick={onResetLayers}>
-                {dict.layersResetAll}
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="cad-layer-presets" role="group" aria-label="Layer presets">
-          {CAD_LAYER_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="cad-preset-chip"
-              data-layer-preset={preset.id}
-              onClick={() => onDispatchLayer({ type: 'APPLY_PRESET', presetId: preset.id })}
-            >
-              {isEl ? preset.labelEl : preset.labelEn}
-            </button>
-          ))}
-        </div>
-
-        <div className="cad-sym-search-wrap" style={{ marginBottom: '4px' }}>
-          <IconSearch size={11} className="cad-sym-search-ico" />
-          <input
-            type="search"
-            className="cad-sym-search"
-            value={layerSearch}
-            onChange={(e) => setLayerSearch(e.target.value)}
-            placeholder={
-              isEl ? 'Φίλτρο επιπέδων (E-LITE, A-WALL)…' : 'Filter layers (E-LITE, A-WALL)…'
-            }
-          />
-        </div>
-
-        <div className="cad-sym-tabs" role="tablist">
-          {LAYER_FILTER_TABS.map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              aria-selected={layerGroup === t.key}
-              className={`cad-sym-tab ${layerGroup === t.key ? 'active' : ''}`}
-              onClick={() => setLayerGroup(t.key)}
-            >
-              {isEl ? t.el : t.en}
-            </button>
-          ))}
-        </div>
-
-        <div className="layer-list cad-layer-scroll">
-          {filteredGranularLayers.map((lyr) => {
-            const isHeatmap = lyr.id === 'heatmap'
-            const visible = isHeatmap ? heatmapSheetActive && lyr.visible : lyr.visible
-            const isSolo = layerState.isolatedLayerId === lyr.id
-            const cnt = layerEntityCounts[lyr.id] ?? 0
-            return (
-              <div
-                key={lyr.id}
-                className={`layer-row cad-granular-row ${visible ? '' : 'is-hidden'} ${lyr.locked ? 'is-locked' : ''} ${layerState.activeLayerId === lyr.id ? 'is-current' : ''}`}
-                data-drawer-layer-id={lyr.id}
-              >
-                <input
-                  type="checkbox"
-                  data-layer-toggle={lyr.id}
-                  checked={visible}
-                  aria-label={isEl ? lyr.labelEl : lyr.labelEn}
-                  onChange={() =>
-                    isHeatmap
-                      ? onToggleHeatmap()
-                      : onDispatchLayer({ type: 'TOGGLE_VISIBLE', layerId: lyr.id })
-                  }
-                />
-                <span className="layer-swatch" style={{ background: lyr.color }} />
-                <button
-                  type="button"
-                  className="layer-row-pick"
-                  title={`${lyr.code} — ${isEl ? lyr.descEl : lyr.descEn}`}
-                  onClick={() => onDispatchLayer({ type: 'SET_ACTIVE_LAYER', layerId: lyr.id })}
-                >
-                  <span className="layer-row-code mono">{lyr.code}</span>
-                  <span className="layer-row-name">{isEl ? lyr.labelEl : lyr.labelEn}</span>
-                </button>
-                {cnt > 0 && <span className="layer-row-cnt mono">{cnt}</span>}
-                <button
-                  type="button"
-                  className={`layer-mini-ico ${lyr.locked ? 'is-on' : ''}`}
-                  title={lyr.locked ? (isEl ? 'Ξεκλείδωμα' : 'Unlock') : isEl ? 'Κλείδωμα' : 'Lock'}
-                  onClick={() => onDispatchLayer({ type: 'TOGGLE_LOCK', layerId: lyr.id })}
-                >
-                  {lyr.locked ? <IconLock size={11} /> : <IconUnlock size={11} />}
-                </button>
-                <button
-                  type="button"
-                  className={`layer-mini-ico ${isSolo ? 'is-on' : ''}`}
-                  title={isSolo ? (isEl ? 'Επαναφορά' : 'Unisolate') : isEl ? 'Απομόνωση' : 'Isolate'}
-                  onClick={() =>
-                    onDispatchLayer({ type: 'ISOLATE_LAYER', layerId: lyr.id, mode: 'fade' })
-                  }
-                >
-                  <IconIsolate size={11} />
-                </button>
-              </div>
-            )
-          })}
-          {filteredGranularLayers.length === 0 && (
-            <div className="cad-sym-empty">
-              {isEl ? 'Δεν βρέθηκαν επίπεδα.' : 'No matching layers.'}
             </div>
           )}
         </div>

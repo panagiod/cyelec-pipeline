@@ -29,6 +29,7 @@ import {
   solveCadFilesApi,
   type PreviewRequestOptions,
 } from './api/client'
+import { CadLayersSidePanel } from './cad/CadLayersSidePanel'
 import { LayerManagerModal } from './cad/LayerManagerModal'
 import {
   cadLayersReducer,
@@ -42,6 +43,8 @@ import {
   IconAutoSync,
   IconCrosshair,
   IconGridDots,
+  IconInspector,
+  IconLayers,
   IconOrthoAngle,
   IconSnapMagnet,
 } from './components/CadIcons'
@@ -289,7 +292,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
   const [demoBannerDismissed, setDemoBannerDismissed] = useState<boolean>(false)
   const [cadDrawer, setCadDrawer] = useState<CadDrawerMode>('none')
-  const [showInspector, setShowInspector] = useState<boolean>(false)
+  const [rightDockOpen, setRightDockOpen] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1100,
+  )
+  const [rightDockTab, setRightDockTab] = useState<'layers' | 'inspector'>('layers')
   const [selection, setSelection] = useState<CadSelection>({ kind: 'none' })
   const [rawSelectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([])
   const [activeTool, setActiveTool] = useState<CadTool>('select')
@@ -1827,7 +1833,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     )
     setSelectedDeviceIds([])
     setSelection({ kind: 'device', deviceId })
-    setShowInspector(true)
+    setRightDockOpen(true)
+    setRightDockTab('inspector')
     const orientNote =
       placeAngleDeg !== null
         ? `${Math.round(placeAngleDeg)}°`
@@ -2442,7 +2449,12 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handleSelectEntity = (sel: CadSelection) => {
     setSelectedDeviceIds([])
     setSelection(sel)
-    if (sel.kind !== 'none') setShowInspector(true)
+    if (sel.kind !== 'none') {
+      setRightDockOpen(true)
+      setRightDockTab('inspector')
+    } else if (activeTab === 'drawings') {
+      setRightDockTab('layers')
+    }
     if (result && activeFloor !== 'ALL' && (result.floor_sheets || result.preview_token)) {
       const rooms = result.result.design.building.rooms
       const subBoards = result.result.design.building.sub_boards ?? []
@@ -2562,10 +2574,40 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     stage.kind === 'pdf_scanned_review' ||
     stage.kind === 'pdf_error'
 
+  const showRightDock =
+    rightDockOpen && (rightDockTab === 'inspector' || activeTab === 'drawings')
+  const showLayersInDock = showRightDock && rightDockTab === 'layers' && activeTab === 'drawings'
+  const showInspectorInDock = showRightDock && rightDockTab === 'inspector'
+
+  const handleToggleInspector = () => {
+    if (showInspectorInDock) {
+      setRightDockOpen(false)
+    } else {
+      setRightDockOpen(true)
+      setRightDockTab('inspector')
+    }
+  }
+
+  const handleToggleLayersDock = () => {
+    if (activeTab !== 'drawings') {
+      setActiveTab('drawings')
+      syncRibbonForTab('drawings')
+      setRightDockOpen(true)
+      setRightDockTab('layers')
+      return
+    }
+    if (showLayersInDock) {
+      setRightDockOpen(false)
+    } else {
+      setRightDockOpen(true)
+      setRightDockTab('layers')
+    }
+  }
+
   const shellGridClass = [
     'wb-cad-shell',
     navCollapsed ? 'no-left' : 'has-left',
-    showInspector ? 'has-right' : 'no-right',
+    showRightDock ? 'has-right' : 'no-right',
   ].join(' ')
 
   const activeStage: WorkflowStage =
@@ -2690,7 +2732,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         downloadDisabled={downloadDisabled}
         primaryButtonText={primaryButtonText}
         primaryDisabled={primaryAction.disabled}
-        showInspector={showInspector}
+        showInspector={showInspectorInDock}
         activeRibbonTab={ribbonTab}
         onRibbonTabChange={setRibbonTab}
         ribbonCollapsed={ribbonCollapsed}
@@ -2713,9 +2755,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         autoSyncEnabled={autoSyncEnabled}
         onToggleAutoSync={() => setAutoSyncEnabled((v) => !v)}
         layerState={layerState}
-        layerEntityCounts={layerEntityCounts}
-        selectedDeviceLayerId={selectedDeviceLayerId}
-        onDispatchLayer={dispatchLayer}
+        layersDockOpen={showLayersInDock}
+        onToggleLayersDock={handleToggleLayersDock}
         onOpenLayerManager={() => setLayerManagerOpen(true)}
         onTriggerUpload={handleTriggerFilePicker}
         onSelectDemo={handleSelectDemo}
@@ -2747,7 +2788,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         onToggleSplitPlanSld={() => setSplitPlanSld((v) => !v)}
         onRotateAction={handleRibbonRotate}
         onAutoOrientAction={handleRibbonAutoOrient}
-        onToggleInspector={() => setShowInspector((v) => !v)}
+        onToggleInspector={handleToggleInspector}
         onUndo={cad.undo}
         onRedo={cad.redo}
         onRecalculate={() => void handlePrimaryCtaClick()}
@@ -2880,12 +2921,15 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           collapsed={navCollapsed}
           activeTab={activeTab}
           cadDrawer={cadDrawer}
+          layersDockActive={showLayersInDock}
+          layerCount={layerState.layers.length}
           roomCount={roomCount}
           circuitCount={circuitCount}
           blockers={blockers}
           warnings={warnings}
           hasUploadedFile={hasUploadedFile}
           onNavigate={handleNavigate}
+          onToggleLayersDock={handleToggleLayersDock}
           onToggleCollapse={() => setNavCollapsed((v) => !v)}
         />
 
@@ -3149,99 +3193,166 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onStatus={(msg, tone) => setStatus({ msg, tone })}
         />
 
-        {showInspector && (
-          <aside className="wb-right-inspector" aria-label={dict.inspectorTitle}>
-            <PropertyInspector
-              dict={dict}
-              uiLang={config.uiLang}
-              data={result}
-              hasUploadedFile={hasUploadedFile}
-              uploadedFileName={uploadedShortName}
-              isSolving={isSolving}
-              primaryButtonText={primaryButtonText}
-              primaryDisabled={primaryAction.disabled}
-              session={session}
-              selection={selection}
-              overrides={cad.overrides}
-              layerState={layerState}
-              pendingEditsCount={unappliedPendingCount}
-              onSelect={handleSelectEntity}
-              onSetRoomType={cad.setRoomType}
-              onSetRoomCeiling={cad.setRoomCeiling}
-              onPatchCircuit={cad.patchCircuit}
-              onPatchBoard={cad.patchBoard}
-              onResetBoard={cad.resetBoard}
-              onReorderBoardCircuits={cad.reorderBoardCircuits}
-              onDeleteSubBoard={cad.deleteSubBoard}
-              onAddCustomCircuit={cad.addCustomCircuit}
-              onRelocateBoard={handleStartRelocateBoard}
-              onOpenBoardSld={() => setActiveTab('sld')}
-              onDeleteCircuit={cad.deleteCircuit}
-              onReassignDeviceCircuit={cad.reassignDeviceCircuit}
-              onSetDeviceLayer={cad.setDeviceLayer}
-              onIsolateLayer={(layerId) =>
-                dispatchLayer({ type: 'ISOLATE_LAYER', layerId, mode: 'fade' })
-              }
-              onSetDeviceRotation={handleSetDeviceRotation}
-              onSetSwitchGroup={cad.setSwitchGroup}
-              onStartMoveDevice={(devId) => {
-                const lockedLayer = getDeviceLockedLayer(devId)
-                if (lockedLayer) {
-                  handleBlockedLockedLayer(
-                    lockedLayer.code,
-                    isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
-                  )
-                  return
-                }
-                setRelocateMode(false)
-                setSelection({ kind: 'device', deviceId: devId })
-                setActiveTool('move')
-                setStatus({
-                  msg: isEl
-                    ? `Κάντε κλικ στην κάτοψη για μετακίνηση της συσκευής ${devId} (Esc για ακύρωση).`
-                    : `Click anywhere on the Floorplan to relocate device ${devId} (Esc to cancel).`,
-                  tone: '',
-                })
-              }}
-              onDeleteDevice={(devId) => {
-                const lockedLayer = getDeviceLockedLayer(devId)
-                if (lockedLayer) {
-                  handleBlockedLockedLayer(
-                    lockedLayer.code,
-                    isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
-                  )
-                  return
-                }
-                cad.deleteDevice(devId)
-                setStatus({
-                  msg: isEl
-                    ? `Διαγράφηκε το ${devId} — ${autoSyncEnabled ? 'αυτόματη ενημέρωση σχεδίου…' : `πατήστε «${dict.applyOverrides}» (ή Αναίρεση).`}`
-                    : `Deleted ${devId} — ${autoSyncEnabled ? 'updating plan automatically…' : 'click Apply & Recalculate (or Undo).'}`,
-                  tone: 'ok',
-                })
-              }}
-              onApplyOverrides={() => void handlePrimaryCtaClick()}
-              onNavigateToSetup={() => setActiveTab('setup')}
-              onJumpToDrawings={() => setActiveTab('drawings')}
-              onJumpToSld={() => setActiveTab('sld')}
-              onSearchKnowledge={handleSearchKnowledge}
-              onQuickAddSymbol={() => {
-                setActiveTab('drawings')
-                setCadDrawer('cad')
-                setRelocateMode(false)
-                setActiveTool('place')
-              }}
-              onQuickViewHeatmap={() => {
-                setActiveTab('drawings')
-                handlePlanSheetChange('heatmap')
-              }}
-              onQuickMeasureRuler={() => {
-                setActiveTab('drawings')
-                setRelocateMode(false)
-                setActiveTool('measure')
-              }}
-              onQuickViewExport={() => setActiveTab('export')}
-            />
+        {showRightDock && (
+          <aside
+            className="wb-right-inspector"
+            data-dock-tab={showLayersInDock ? 'layers' : 'inspector'}
+            aria-label={
+              showLayersInDock
+                ? isEl
+                  ? 'Πλαϊνό Πάνελ Επιπέδων CAD'
+                  : 'CAD Layers Panel'
+                : dict.inspectorTitle
+            }
+          >
+            <div className="right-dock-hdr" role="tablist" aria-label={isEl ? 'Πλαϊνά Πάνελ CAD' : 'CAD Side Panels'}>
+              {activeTab === 'drawings' && (
+                <button
+                  id="rightDockTab_layers"
+                  type="button"
+                  role="tab"
+                  aria-selected={showLayersInDock}
+                  className={`right-dock-tab ${showLayersInDock ? 'is-active' : ''}`}
+                  onClick={() => setRightDockTab('layers')}
+                >
+                  <IconLayers size={12} />
+                  <span>{isEl ? 'Επίπεδα' : 'Layers'}</span>
+                  <span className="right-dock-cnt mono">{layerState.layers.length}</span>
+                </button>
+              )}
+              <button
+                id="rightDockTab_inspector"
+                type="button"
+                role="tab"
+                aria-selected={showInspectorInDock}
+                className={`right-dock-tab ${showInspectorInDock ? 'is-active' : ''}`}
+                onClick={() => setRightDockTab('inspector')}
+              >
+                <IconInspector size={12} />
+                <span>{dict.toggleInspector}</span>
+              </button>
+              <button
+                id="btnCloseRightDock"
+                type="button"
+                className="right-dock-close"
+                aria-label={isEl ? 'Κλείσιμο πλαϊνού πάνελ' : 'Close side panel'}
+                title={isEl ? 'Απόκρυψη πλαϊνού πάνελ' : 'Collapse side panel'}
+                onClick={() => setRightDockOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            {showLayersInDock ? (
+              <div className="right-dock-layers-wrap">
+                <CadLayersSidePanel
+                  uiLang={config.uiLang}
+                  layerState={layerState}
+                  entityCounts={layerEntityCounts}
+                  heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
+                  selectedDeviceLayerId={selectedDeviceLayerId}
+                  onToggleHeatmap={handleToggleHeatmap}
+                  onDispatchLayer={dispatchLayer}
+                  onDeleteCustomLayer={handleDeleteCustomLayer}
+                  onOpenLayerManager={() => setLayerManagerOpen(true)}
+                  onResetLayers={() => dispatchLayer({ type: 'RESET_ALL' })}
+                />
+              </div>
+            ) : (
+              <div className="right-dock-insp-wrap">
+                <PropertyInspector
+                  dict={dict}
+                  uiLang={config.uiLang}
+                  data={result}
+                  hasUploadedFile={hasUploadedFile}
+                  uploadedFileName={uploadedShortName}
+                  isSolving={isSolving}
+                  primaryButtonText={primaryButtonText}
+                  primaryDisabled={primaryAction.disabled}
+                  session={session}
+                  selection={selection}
+                  overrides={cad.overrides}
+                  layerState={layerState}
+                  pendingEditsCount={unappliedPendingCount}
+                  onSelect={handleSelectEntity}
+                  onSetRoomType={cad.setRoomType}
+                  onSetRoomCeiling={cad.setRoomCeiling}
+                  onPatchCircuit={cad.patchCircuit}
+                  onPatchBoard={cad.patchBoard}
+                  onResetBoard={cad.resetBoard}
+                  onReorderBoardCircuits={cad.reorderBoardCircuits}
+                  onDeleteSubBoard={cad.deleteSubBoard}
+                  onAddCustomCircuit={cad.addCustomCircuit}
+                  onRelocateBoard={handleStartRelocateBoard}
+                  onOpenBoardSld={() => setActiveTab('sld')}
+                  onDeleteCircuit={cad.deleteCircuit}
+                  onReassignDeviceCircuit={cad.reassignDeviceCircuit}
+                  onSetDeviceLayer={cad.setDeviceLayer}
+                  onIsolateLayer={(layerId) =>
+                    dispatchLayer({ type: 'ISOLATE_LAYER', layerId, mode: 'fade' })
+                  }
+                  onSetDeviceRotation={handleSetDeviceRotation}
+                  onSetSwitchGroup={cad.setSwitchGroup}
+                  onStartMoveDevice={(devId) => {
+                    const lockedLayer = getDeviceLockedLayer(devId)
+                    if (lockedLayer) {
+                      handleBlockedLockedLayer(
+                        lockedLayer.code,
+                        isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
+                      )
+                      return
+                    }
+                    setRelocateMode(false)
+                    setSelection({ kind: 'device', deviceId: devId })
+                    setActiveTool('move')
+                    setStatus({
+                      msg: isEl
+                        ? `Κάντε κλικ στην κάτοψη για μετακίνηση της συσκευής ${devId} (Esc για ακύρωση).`
+                        : `Click anywhere on the Floorplan to relocate device ${devId} (Esc to cancel).`,
+                      tone: '',
+                    })
+                  }}
+                  onDeleteDevice={(devId) => {
+                    const lockedLayer = getDeviceLockedLayer(devId)
+                    if (lockedLayer) {
+                      handleBlockedLockedLayer(
+                        lockedLayer.code,
+                        isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
+                      )
+                      return
+                    }
+                    cad.deleteDevice(devId)
+                    setStatus({
+                      msg: isEl
+                        ? `Διαγράφηκε το ${devId} — ${autoSyncEnabled ? 'αυτόματη ενημέρωση σχεδίου…' : `πατήστε «${dict.applyOverrides}» (ή Αναίρεση).`}`
+                        : `Deleted ${devId} — ${autoSyncEnabled ? 'updating plan automatically…' : 'click Apply & Recalculate (or Undo).'}`,
+                      tone: 'ok',
+                    })
+                  }}
+                  onApplyOverrides={() => void handlePrimaryCtaClick()}
+                  onNavigateToSetup={() => setActiveTab('setup')}
+                  onJumpToDrawings={() => setActiveTab('drawings')}
+                  onJumpToSld={() => setActiveTab('sld')}
+                  onSearchKnowledge={handleSearchKnowledge}
+                  onQuickAddSymbol={() => {
+                    setActiveTab('drawings')
+                    setCadDrawer('cad')
+                    setRelocateMode(false)
+                    setActiveTool('place')
+                  }}
+                  onQuickViewHeatmap={() => {
+                    setActiveTab('drawings')
+                    handlePlanSheetChange('heatmap')
+                  }}
+                  onQuickMeasureRuler={() => {
+                    setActiveTab('drawings')
+                    setRelocateMode(false)
+                    setActiveTool('measure')
+                  }}
+                  onQuickViewExport={() => setActiveTab('export')}
+                />
+              </div>
+            )}
           </aside>
         )}
       </div>

@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
-import { TopLayerControl } from '../cad/TopLayerControl'
-import type { CadLayerAction } from '../cad/layers'
+import { countModifiedLayers } from '../cad/layers'
 import type { I18nDict } from '../i18n'
 import type {
   AnchorTarget,
@@ -113,9 +112,8 @@ interface TopMenuBarProps {
   autoSyncEnabled?: boolean
   onToggleAutoSync?: () => void
   layerState?: CadLayerManagerState
-  layerEntityCounts?: Record<string, number>
-  selectedDeviceLayerId?: string | null
-  onDispatchLayer?: (action: CadLayerAction) => void
+  layersDockOpen?: boolean
+  onToggleLayersDock?: () => void
   onOpenLayerManager?: () => void
   onTriggerUpload: () => void
   onSelectDemo: (id: BenchmarkId) => void
@@ -238,9 +236,8 @@ function TopMenuBarImpl({
   autoSyncEnabled = true,
   onToggleAutoSync,
   layerState,
-  layerEntityCounts = {},
-  selectedDeviceLayerId = null,
-  onDispatchLayer,
+  layersDockOpen = false,
+  onToggleLayersDock,
   onOpenLayerManager,
   onTriggerUpload,
   onSelectDemo,
@@ -838,22 +835,6 @@ function TopMenuBarImpl({
                 />
               </RibbonPanel>
 
-              {layerState && onDispatchLayer && onOpenLayerManager && (
-                <>
-                  <span className="rb-sep" aria-hidden="true" />
-                  <RibbonPanel id="cadRibbonLayersPanel" title={isEl ? 'Επίπεδα CAD' : 'Layers'}>
-                    <TopLayerControl
-                      uiLang={config.uiLang}
-                      layerState={layerState}
-                      entityCounts={layerEntityCounts}
-                      selectedDeviceLayerId={selectedDeviceLayerId}
-                      onDispatchLayer={onDispatchLayer}
-                      onOpenLayerManager={onOpenLayerManager}
-                    />
-                  </RibbonPanel>
-                </>
-              )}
-
               <span className="rb-sep" aria-hidden="true" />
 
               <RibbonPanel title={isEl ? 'Κύρια Σημ.' : 'Anchors'}>
@@ -981,6 +962,31 @@ function TopMenuBarImpl({
               <span className="rb-sep" aria-hidden="true" />
 
               <RibbonPanel title={isEl ? 'Προβολή' : 'Panels'}>
+                <RibbonTile
+                  id="btnToggleLayersSide"
+                  icon={<IconLayers size={18} />}
+                  label={isEl ? 'Επίπεδα' : 'Layers'}
+                  sub={
+                    layerState
+                      ? (() => {
+                          const mod = countModifiedLayers(layerState)
+                          return mod > 0 ? `${mod} mod` : `${layerState.layers.length}`
+                        })()
+                      : undefined
+                  }
+                  active={activeTab === 'drawings' && layersDockOpen}
+                  tipTitle={isEl ? 'Πλαϊνό Πάνελ Επιπέδων CAD' : 'CAD Layers Side Panel'}
+                  tipBadge="ISO 13567"
+                  tipDesc={
+                    isEl
+                      ? 'Άνοιγμα ή κλείσιμο του πλαϊνού πάνελ επιπέδων (ορατότητα, κλείδωμα, απομόνωση, διαφάνεια, προσαρμοσμένα επίπεδα).'
+                      : 'Show or hide the docked side Layers panel (visibility, lock, isolate, opacity, colors & custom layers).'
+                  }
+                  onClick={() => {
+                    if (onToggleLayersDock) onToggleLayersDock()
+                    else onOpenLayerManager?.()
+                  }}
+                />
                 <RibbonTile
                   id="btnDrawerTree"
                   icon={<IconModelTree size={18} />}
@@ -1172,14 +1178,19 @@ function TopMenuBarImpl({
                   icon={<IconLayers size={18} />}
                   label={isEl ? 'Επίπεδα' : 'Layers'}
                   sub="ISO"
-                  tipTitle={isEl ? 'Διαχειριστής Επιπέδων CAD' : 'CAD Layer Properties Manager'}
+                  active={activeTab === 'drawings' && layersDockOpen}
+                  tipTitle={isEl ? 'Πλαϊνό Πάνελ Επιπέδων CAD' : 'CAD Layers Side Panel'}
                   tipDesc={
                     isEl
-                      ? '21+ επίπεδα ISO, κλείδωμα, απομόνωση, διαφάνεια, προσαρμοσμένα επίπεδα & εξαγωγή.'
-                      : '21+ ISO layers, lock, isolate, opacity, custom layers & PDF/SVG/DXF export.'
+                      ? 'Άνοιγμα/κλείσιμο πλαϊνού πάνελ 21+ επιπέδων ISO, κλείδωμα, απομόνωση, διαφάνεια & εξαγωγή.'
+                      : 'Show/hide docked side panel with 21+ ISO layers, lock, isolate, opacity & PDF/SVG/DXF export.'
                   }
                   onClick={() =>
-                    onOpenLayerManager ? onOpenLayerManager() : onOpenCadDrawer(cadDrawer === 'cad' ? 'none' : 'cad')
+                    onToggleLayersDock
+                      ? onToggleLayersDock()
+                      : onOpenLayerManager
+                        ? onOpenLayerManager()
+                        : onOpenCadDrawer(cadDrawer === 'cad' ? 'none' : 'cad')
                   }
                 />
                 <RibbonTile

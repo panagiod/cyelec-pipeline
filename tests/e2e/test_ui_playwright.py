@@ -142,8 +142,9 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert desktop_metrics["hasGroupedNav"] is True
         assert page.locator("#floorplanSvg svg").is_visible()
         assert page.locator("#demoStrip").is_visible()
-        # Idle right inspector starts collapsed to maximize canvas; Plan Focus fills viewport
-        assert page.locator(".wb-right-inspector").count() == 0
+        # Right CAD dock opens on the docked Side Layers panel by default on 1440px desktop
+        assert page.locator(".wb-right-inspector").count() == 1
+        assert page.locator("#cadLayersSidePanel").is_visible()
         assert page.locator("#floorplanSvg").get_attribute("data-view-mode") == "plan"
         assert page.locator("#btnViewPlanFocus").is_visible()
         assert page.locator("#btnViewIsoSheet").is_visible()
@@ -549,16 +550,19 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert "Κάτοψη" in svg_tb and "Φύλλο ISO" in svg_tb
         assert "Fullscreen" not in svg_tb and "Save SVG" not in svg_tb
         assert "ISO Sheet" not in svg_tb
-        # Right inspector starts collapsed on landing to maximize floorplan readability
-        assert page.locator(".wb-right-inspector").count() == 0
+        # Right CAD dock opens on the docked Side Layers panel by default in Greek
+        page.wait_for_selector("#cadLayersSidePanel", timeout=10000)
+        layers_el_txt = page.locator("#cadLayersSidePanel").inner_text()
+        assert "ΕΝΕΡΓΟ ΕΠΙΠΕΔΟ" in layers_el_txt and "CURRENT LAYER" not in layers_el_txt
         page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
         page.click("#btnToggleInspector")
-        page.wait_for_selector(".wb-right-inspector", timeout=10000)
+        page.wait_for_selector("#propertyInspector", timeout=10000)
         insp_txt = page.locator(".wb-right-inspector").inner_text()
         assert "ΣΥΝΟΨΗ ΜΕΛΕΤΗΣ" in insp_txt
         assert "ΧΩΡΟΙ" in insp_txt and "ΚΥΚΛΩΜΑΤΑ" in insp_txt
         assert "ACTIVE REVIEW FLAGS" not in insp_txt and "KB Lookup" not in insp_txt
         page.click("#btnToggleInspector")
+        assert page.locator(".wb-right-inspector").count() == 0
         footer_txt = page.locator(".wb-statusbar").inner_text()
         assert "Εργαλείο:" in footer_txt and "Tool:" not in footer_txt
 
@@ -801,28 +805,39 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.keyboard.press("Escape")
         assert page.locator("#cadModeBanner").count() == 0
 
-        # 4a. AutoCAD CAD Layer Engine: Granular 0ms toggle, Top Bar Popover, Fade Arch, Isolate,
-        # Layer Manager Custom Layer & Lock enforcement
-        page.uncheck("input[data-layer-toggle='e_cond_lighting']")
+        # 4a. Docked Side CAD Layers Panel (AutoCAD/Rhino style, zero top-bar dropdown)
+        assert page.locator("#cadActiveLayerBtn").count() == 0
+        assert page.locator("#cadLayerQuickPopover").count() == 0
+        page.click("#rightDockTab_layers")
+        page.wait_for_selector("#cadLayersSidePanel", timeout=5000)
+
+        # Verify Layers panel is genuinely docked on the right side beside the floorplan canvas
+        fp_box_lyr = page.locator("#floorplanSvg").bounding_box()
+        side_box = page.locator("#cadLayersSidePanel").bounding_box()
+        assert fp_box_lyr is not None and side_box is not None
+        assert side_box["x"] >= fp_box_lyr["x"] + fp_box_lyr["width"] - 12, (
+            f"Expected Layers panel docked on right side, got fp={fp_box_lyr} side={side_box}"
+        )
+        assert side_box["height"] > 350, f"Expected full-height side layers panel, got {side_box}"
+
+        # 0ms visibility toggle right from the docked side panel
+        page.uncheck("#cadLayersSidePanel input[data-layer-toggle='e_cond_lighting']")
         conduit_disp = page.evaluate("""() => {
             const el = document.querySelector('#floorplanSvg [data-cad-layer="e_cond_lighting"]');
             return el ? getComputedStyle(el).display : 'missing';
         }""")
         assert conduit_disp == "none", f"Expected lighting conduits hidden, got {conduit_disp}"
-        page.check("input[data-layer-toggle='e_cond_lighting']")
+        page.check("#cadLayersSidePanel input[data-layer-toggle='e_cond_lighting']")
 
-        # Top Bar Portaled Layer Quick Popover (unclipped & below #cadActiveLayerBtn)
-        page.click("#cadActiveLayerBtn")
-        page.wait_for_selector("#cadLayerQuickPopover", timeout=5000)
-        pop_box = page.locator("#cadLayerQuickPopover").bounding_box()
-        assert pop_box is not None and pop_box["height"] > 180, (
-            f"Expected unclipped portaled layer popover, got {pop_box}"
+        # Expand inline layer properties drawer (color / opacity / plot) & capture side panel shot
+        page.click("#cadLayersSidePanel [data-side-props='e_sockets']")
+        page.wait_for_selector(
+            "#cadLayersSidePanel [data-side-props-drawer='e_sockets']", timeout=5000
         )
-        page.screenshot(path=str(shot_dir / "13_cad_layers_quick_popover.png"), full_page=False)
-        page.keyboard.press("Escape")
-        assert page.locator("#cadLayerQuickPopover").count() == 0
+        page.screenshot(path=str(shot_dir / "13_cad_layers_side_panel.png"), full_page=False)
+        page.click("#cadLayersSidePanel [data-side-props='e_sockets']")
 
-        # Fade Architecture 35% button
+        # Fade Architecture 35% button inside side panel
         page.click("#btnFadeArchLayers")
         wall_op = page.evaluate("""() => {
             const el = document.querySelector('#floorplanSvg [data-cad-layer="walls"]');
@@ -831,17 +846,14 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert 0.25 <= wall_op <= 0.45, f"Expected faded walls opacity ~0.35, got {wall_op}"
         page.click("#btnFadeArchLayers")
 
-        # Layer Properties Manager Modal: create custom layer + verify lock pointer-events
-        page.click("#btnOpenLayerManager")
-        page.wait_for_selector("#cadLayerManagerModal", timeout=5000)
-        page.fill("#cadNewLayerName", "Security CCTV")
-        page.fill("#cadNewLayerCode", "E-CCTV")
-        page.click("#btnCreateCustomLayer")
-        page.wait_for_selector("#cadLayerManagerModal tr:has-text('E-CCTV')", timeout=5000)
-        page.click("#cadLayerManagerModal [data-mgr-lock='e_sockets']")
-        page.screenshot(path=str(shot_dir / "14_cad_layer_manager_modal.png"), full_page=False)
-        page.click("#btnCloseLayerManager")
-        assert page.locator("#cadLayerManagerModal").count() == 0
+        # Create custom layer inline inside the docked side panel + lock e_sockets
+        page.click("#btnSideNewLayer")
+        page.wait_for_selector("#sideNewLayerForm", timeout=5000)
+        page.fill("#sideNewLayerName", "Security CCTV")
+        page.fill("#sideNewLayerCode", "E-CCTV")
+        page.click("#btnSideCreateLayer")
+        page.wait_for_selector("#cadLayersSidePanel:has-text('E-CCTV')", timeout=5000)
+        page.click("#cadLayersSidePanel [data-side-lock='e_sockets']")
 
         sock_pe = page.evaluate("""() => {
             const el = document.querySelector('#floorplanSvg [data-cad-layer="e_sockets"]');
@@ -849,11 +861,17 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         }""")
         assert sock_pe == "none", f"Expected locked e_sockets pointer-events: none, got {sock_pe}"
 
-        # Reset active layer back to AUTO & unlock all before symbol placement test
-        page.click("#cadActiveLayerBtn")
-        page.wait_for_selector("#cadLayerQuickPopover", timeout=5000)
-        page.locator("#cadLayerQuickPopover button:has-text('Unlock All')").click()
-        page.locator("#cadLayerQuickPopover .rb-lp-row.is-auto .rb-lp-pick").click()
+        # Optional full Table Layer Properties Manager modal shows custom layer cleanly
+        page.click("#btnOpenLayerManager")
+        page.wait_for_selector("#cadLayerManagerModal", timeout=5000)
+        page.wait_for_selector("#cadLayerManagerModal tr:has-text('E-CCTV')", timeout=5000)
+        page.screenshot(path=str(shot_dir / "14_cad_layer_manager_modal.png"), full_page=False)
+        page.click("#btnCloseLayerManager")
+        assert page.locator("#cadLayerManagerModal").count() == 0
+
+        # Reset active layer back to AUTO & unlock all directly from docked side panel
+        page.click("#btnSideUnlockAll")
+        page.click("#btnSideLayerAuto")
 
         page.click("[data-palette-symbol='emergency_luminaire']")
         page.wait_for_selector("#cadModeBanner", timeout=10000)
@@ -973,13 +991,15 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert "500+ lx" in (page.locator("#floorplanSvg").text_content() or "")
         page.screenshot(path=str(shot_dir / "12_v2_lux_heatmap.png"), full_page=False)
 
-        page.uncheck("input[data-layer-toggle='heatmap']")
+        page.click("#rightDockTab_layers")
+        page.wait_for_selector("#cadLayersSidePanel", timeout=5000)
+        page.uncheck("#cadLayersSidePanel input[data-layer-toggle='heatmap']")
         hm_disp = page.evaluate("""() => {
             const el = document.querySelector('#floorplanSvg .lux-heatmap');
             return el ? getComputedStyle(el).display : 'missing';
         }""")
         assert hm_disp == "none", f"Expected Lux heatmap hidden on layer uncheck, got {hm_disp}"
-        page.check("input[data-layer-toggle='heatmap']")
+        page.check("#cadLayersSidePanel input[data-layer-toggle='heatmap']")
         hm_disp_on = page.evaluate("""() => {
             const el = document.querySelector('#floorplanSvg .lux-heatmap');
             return el ? getComputedStyle(el).display : 'missing';

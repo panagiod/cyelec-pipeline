@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { CadLayersSidePanel } from '../cad/CadLayersSidePanel'
 import { LayerManagerModal } from '../cad/LayerManagerModal'
-import { TopLayerControl } from '../cad/TopLayerControl'
 import { buildScopedCadCss } from '../cad/layerCss'
 import {
   BUILTIN_CAD_LAYERS,
@@ -238,28 +238,67 @@ describe('AutoCAD-Style CAD Layer Engine', () => {
     expect(counts.e_sockets).toBeUndefined()
   })
 
-  it('renders TopLayerControl portaled quick switcher and LayerManagerModal custom layer workflow', () => {
+  it('renders docked CadLayersSidePanel with inline properties/new-layer and LayerManagerModal workflow', () => {
     const dispatchSpy = vi.fn()
     const openMgrSpy = vi.fn()
     const deleteCustomSpy = vi.fn()
+    const toggleHeatmapSpy = vi.fn()
+    const resetSpy = vi.fn()
     const state = createInitialCadLayerState()
 
     const { unmount } = render(
-      <TopLayerControl
+      <CadLayersSidePanel
         uiLang="en"
         layerState={state}
         entityCounts={{ e_sockets: 6, e_lighting: 4 }}
+        heatmapSheetActive={false}
         selectedDeviceLayerId="e_sockets"
+        onToggleHeatmap={toggleHeatmapSpy}
         onDispatchLayer={dispatchSpy}
+        onDeleteCustomLayer={deleteCustomSpy}
         onOpenLayerManager={openMgrSpy}
+        onResetLayers={resetSpy}
       />,
     )
 
-    // Open portaled popover
-    fireEvent.click(document.getElementById('cadActiveLayerBtn') as HTMLButtonElement)
-    expect(document.getElementById('cadLayerQuickPopover')).not.toBeNull()
+    expect(document.getElementById('cadLayersSidePanel')).not.toBeNull()
 
-    // Click Fade Arch & Isolate buttons
+    // Eye checkbox toggles visibility
+    const visChk = document.querySelector(
+      'input[data-layer-toggle="e_sockets"]',
+    ) as HTMLInputElement
+    fireEvent.click(visChk)
+    expect(dispatchSpy).toHaveBeenCalledWith({ type: 'TOGGLE_VISIBLE', layerId: 'e_sockets' })
+
+    // Lock toggle
+    fireEvent.click(document.querySelector('[data-side-lock="e_sockets"]') as HTMLButtonElement)
+    expect(dispatchSpy).toHaveBeenCalledWith({ type: 'TOGGLE_LOCK', layerId: 'e_sockets' })
+
+    // Expand inline layer properties drawer (color / opacity / plot)
+    fireEvent.click(document.querySelector('[data-side-props="e_sockets"]') as HTMLButtonElement)
+    expect(document.querySelector('[data-side-props-drawer="e_sockets"]')).not.toBeNull()
+    fireEvent.click(document.querySelector('[data-side-print="e_sockets"]') as HTMLButtonElement)
+    expect(dispatchSpy).toHaveBeenCalledWith({ type: 'TOGGLE_PRINTABLE', layerId: 'e_sockets' })
+
+    // Inline + New Custom Layer directly inside side panel
+    fireEvent.click(document.getElementById('btnSideNewLayer') as HTMLButtonElement)
+    fireEvent.change(document.getElementById('sideNewLayerName') as HTMLInputElement, {
+      target: { value: 'Security CCTV' },
+    })
+    fireEvent.change(document.getElementById('sideNewLayerCode') as HTMLInputElement, {
+      target: { value: 'E-CCTV' },
+    })
+    fireEvent.click(document.getElementById('btnSideCreateLayer') as HTMLButtonElement)
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'ADD_CUSTOM_LAYER',
+        name: 'Security CCTV',
+        code: 'E-CCTV',
+        setActive: true,
+      }),
+    )
+
+    // Fade Arch & Isolate quick CAD actions
     fireEvent.click(document.getElementById('btnFadeArchLayers') as HTMLButtonElement)
     expect(dispatchSpy).toHaveBeenCalledWith({ type: 'TOGGLE_FADE_ARCH' })
 
@@ -270,7 +309,7 @@ describe('AutoCAD-Style CAD Layer Engine', () => {
       mode: 'fade',
     })
 
-    // Click Manager button
+    // Table Manager button opens full modal
     fireEvent.click(document.getElementById('btnOpenLayerManager') as HTMLButtonElement)
     expect(openMgrSpy).toHaveBeenCalledTimes(1)
     unmount()

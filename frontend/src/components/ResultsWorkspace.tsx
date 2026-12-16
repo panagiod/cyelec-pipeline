@@ -360,7 +360,6 @@ export function ResultsWorkspace({
   anchorTarget,
   relocateMode,
   layerState,
-  layerEntityCounts,
   isDownloading,
   onSelect,
   onToggleMultiSelect,
@@ -382,7 +381,6 @@ export function ResultsWorkspace({
   onSetCopySource,
   onToggleRelocateMode,
   onCancelCadMode,
-  onToggleHeatmap,
   onDispatchLayer,
   onOpenLayerManager,
   onBlockedLockedLayer,
@@ -1708,8 +1706,8 @@ export function ResultsWorkspace({
                               ? '◫ Δέντρο Χώρων & Κυκλωμάτων'
                               : '◫ Model Tree & Circuits'
                             : isEl
-                              ? '❖ Επίπεδα & Σύμβολα IEC'
-                              : '❖ CAD Layers & IEC Symbols'}
+                              ? '❖ Σύμβολα IEC & Κύρια Σημεία'
+                              : '❖ IEC Symbols & Anchors'}
                         </strong>
                         <button
                           type="button"
@@ -1741,18 +1739,11 @@ export function ResultsWorkspace({
                           <LayersPalettePanel
                             dict={dict}
                             uiLang={uiLang}
-                            layerState={layerState}
-                            layerEntityCounts={layerEntityCounts}
-                            heatmapSheetActive={activeTab === 'drawings' && planSheet === 'heatmap'}
                             activeTool={activeTool}
                             placeDeviceType={placeDeviceType}
                             placeCircuitId={placeCircuitId}
                             placeHeightMm={placeHeightMm}
                             circuits={design?.circuits ?? []}
-                            onToggleHeatmap={onToggleHeatmap}
-                            onDispatchLayer={onDispatchLayer}
-                            onOpenLayerManager={onOpenLayerManager}
-                            onResetLayers={onResetLayers}
                             onSelectPlaceSymbol={onSelectPlaceSymbol}
                             onStartArrayWithSymbol={onStartArrayWithSymbol}
                             onPlaceCircuitChange={onPlaceCircuitChange}
