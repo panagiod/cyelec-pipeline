@@ -281,6 +281,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [stage, setStage] = useState<InputStage>({ kind: 'benchmark', template: 'apartment_3bed' })
   const [form, setForm] = useState<EngineeringFormState>(() => defaultForm(config.uiLang))
   const [isDirty, setIsDirty] = useState<boolean>(false)
+  const [solveSeq, setSolveSeq] = useState<number>(0)
 
   // CyElec Studio v4 Navigation & CAD State
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('drawings')
@@ -641,6 +642,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           setRibbonTab('tools')
         }
         const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
+        setSolveSeq((n) => n + 1)
         setStatus({
           msg: `${dict.solvedCleanly} ${dict.solvedIn} ${res.processTimeMs} ms (SHA-256: ${sha}).`,
           tone: 'ok',
@@ -726,6 +728,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         syncFloorSelectionForEnvelope(res.data, true)
         setHasSolvedUpload(false)
         const sha = res.data.result.design.provenance.input_sha256.slice(0, 12)
+        setSolveSeq((n) => n + 1)
         setStatus({
           msg: `${dict.solvedCleanly} ${dict.solvedIn} ${res.processTimeMs} ms (SHA-256: ${sha}).`,
           tone: 'ok',
@@ -3358,7 +3361,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       </div>
 
       <footer className="wb-statusbar">
-        <div id="statusLine" className={`status-line ${status.tone}`}>
+        <div id="statusLine" className={`status-line ${status.tone}`} data-solve-seq={solveSeq}>
           {status.msg || `v${config.version} · ${dict.metaStandard}`}
         </div>
         <div className="sb-right">

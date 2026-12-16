@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -40,6 +41,27 @@ def _chrome_launch_kwargs() -> dict[str, object]:
     if sys_chrome and not os.environ.get("PLAYWRIGHT_USE_BUNDLED_CHROMIUM"):
         kwargs["executable_path"] = sys_chrome
     return kwargs
+
+
+def _solve_seq(page: Any) -> int:
+    raw = page.get_attribute("#statusLine", "data-solve-seq") or "0"
+    return int(raw)
+
+
+def _wait_for_next_solve(
+    page: Any,
+    prev_seq: int,
+    expected: str = "Solved cleanly",
+    timeout: int = 45000,
+) -> None:
+    page.wait_for_function(
+        "([prev, exp]) => { const el = document.getElementById('statusLine'); "
+        "if (!el) return false; "
+        "const seq = Number(el.dataset.solveSeq || '0'); "
+        "return seq > prev && (el.textContent || '').includes(exp); }",
+        arg=[prev_seq, expected],
+        timeout=timeout,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -178,27 +200,17 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
 
         # 2. Interactive circuit override auto-recalculates live (Auto-Sync ON by default)
         assert page.get_attribute("#btnAidAutoSync", "aria-pressed") == "true"
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.locator("#circuitsBody select").first.select_option("L3")
         cg_inp = page.locator("#circuitsBody input[type='number']").first
         cg_inp.fill("2")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
 
         # 3. Villa 2-Storey Turnkey Brief across separated Pages (Files -> Supply -> Systems -> BOQ)
         page.click("#nav_setup")
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.select_option("#benchmarkSel", "villa_2storey")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
         page.click("#nav_supply")
         page.wait_for_selector("#supplyStandardsPage", timeout=10000)
         row2_disp = page.evaluate("""() => {
@@ -225,14 +237,9 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
 
         page.click("#nav_boq")
         page.check("#tenderBlankChk")
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.click("#btnRunSolve")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
         assert "3x80A" in (page.locator("#kpiSupply").text_content() or "")
         assert "Unpriced" in (page.locator("#kpiBoq").text_content() or "")
         sec_headers = page.locator("#boqBody tr.boq-sec-row").all_inner_texts()
@@ -244,14 +251,9 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
 
         # 3b. Cyprus Per-Point (τιμή ανά σημείο) BOQ mode + Section 11 Builders' Work (Issue #8)
         page.select_option("#boqPricingModeSel", "cyprus_per_point")
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.click("#btnRunSolve")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
         pp_headers = page.locator("#boqBody tr.boq-sec-row").all_inner_texts()
         assert pp_headers[-1].startswith("SEC 11"), f"Expected SEC 11 BWIC, got: {pp_headers[-3:]}"
         page.select_option("#boqPricingModeSel", "itemized")
@@ -265,17 +267,12 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert page.locator("#cadModeBanner").is_visible()
         svg_box = page.locator("#floorplanSvg svg").bounding_box()
         assert svg_box is not None
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.mouse.click(
             svg_box["x"] + svg_box["width"] * 0.28,
             svg_box["y"] + svg_box["height"] * 0.45,
         )
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
         # Dedicated Per-Floor Plan Switcher (multi-storey villa defaults to GF)
         assert page.locator("#floorPlanBar").is_visible()
         assert page.locator("#floorBtn_GF").get_attribute("aria-selected") == "true"
@@ -380,14 +377,9 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert "YOUR PLAN" in (page.locator("#menubarProjectChip").text_content() or "")
         page.screenshot(path=str(shot_dir / "v5_01_upload_guided_path.png"), full_page=False)
 
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.click("#btnGenerateUploadedPlan")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
         # Auto-navigates cleanly straight into Step 2 Floorplan CAD with Next-Step bar!
         page.wait_for_selector("#floorplanSvg svg", timeout=15000)
         assert "YOUR PLAN" in (page.locator("#fileStatusRow").text_content() or "")
@@ -450,14 +442,9 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.keyboard.press("Escape")
         assert page.locator("#pdfTracerModal").count() == 0
         assert "Solve Confirmed Blueprint" in (page.locator("#btnRunSolve").text_content() or "")
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.click("#btnRunSolve")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
         page.click("#btnClearFiles")
         time.sleep(0.2)
 
@@ -606,14 +593,9 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         page.wait_for_selector("#briefBox", timeout=10000)
         page.select_option("#boardProtMode", "rccb_mcb")
         assert "●" in (page.locator("#btnRunSolve").text_content() or "")
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.click("#btnRunSolve")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Επιτυχής επίλυση'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq, expected="Επιτυχής επίλυση")
         page.click("#stageBtn_3")
         assert "Type 1+2" in page.locator("#stage5EngSummary").inner_text()
         page.click("button.tab:has-text('Μονογραμμικό')")
@@ -776,14 +758,10 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert page.locator("#pendingEditsBar").count() == 0
         page.click("#btnRedo")
         assert page.locator("#pendingEditsBar").is_visible()
-        prev_st = page.locator("#statusLine").text_content() or ""
+        prev_seq = _solve_seq(page)
         page.click("#pendingEditsBar button:has-text('Apply')")
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq)
+        assert page.locator("#pendingEditsBar").count() == 0
         page.click("#btnAidAutoSync")
         assert page.get_attribute("#btnAidAutoSync", "aria-pressed") == "true"
 
@@ -948,14 +926,9 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert abs(ov_align["ovH"] - ov_align["stH"]) < 2.0, (
             f"CAD overlay SVG height mismatched floorplan stage height: {ov_align}"
         )
-        prev_st_mv = page.locator("#statusLine").text_content() or ""
+        prev_seq_mv = _solve_seq(page)
         page.mouse.click(mv_tx, mv_ty)
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_st_mv,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_seq_mv)
         leftover_circles = page.locator("#floorplanSvg svg.cad-ruler-overlay circle").count()
         assert leftover_circles == 0, (
             f"Expected 0 leftover move circles after auto-sync, got {leftover_circles}"
@@ -1039,14 +1012,9 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
         # Reorder a circuit way on the DIN rail and verify Auto-Sync completes cleanly
-        prev_ord_st = page.locator("#statusLine").text_content() or ""
+        prev_ord_seq = _solve_seq(page)
         page.locator("#propertyInspector [data-move-down]").first.click()
-        page.wait_for_function(
-            "(prev) => { const t = document.getElementById('statusLine')?.textContent || ''; "
-            "return t !== prev && t.includes('Solved cleanly'); }",
-            arg=prev_ord_st,
-            timeout=45000,
-        )
+        _wait_for_next_solve(page, prev_ord_seq)
         # Create a new custom sub-board right from the E-204 Boards Studio bar
         page.click("#btnBoardsTabAddSubBoard")
         page.wait_for_selector("#boardsAddSubBoardForm", timeout=5000)
