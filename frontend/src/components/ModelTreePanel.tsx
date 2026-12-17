@@ -17,6 +17,7 @@ import type {
   MotorStartingMode,
   SolvePreviewEnvelope,
 } from '../types/cyelec'
+import { IconRoomFocus } from './CadIcons'
 
 interface ModelTreePanelProps {
   dict: I18nDict
@@ -25,6 +26,9 @@ interface ModelTreePanelProps {
   selection: CadSelection
   roomTypeOverrides: Record<string, string>
   overrides?: CadOverridesState
+  focusedRoomId?: string | null
+  reviewedRoomIds?: string[]
+  onFocusRoom?: (roomId: string | null) => void
   onSelect: (sel: CadSelection) => void
   onJumpToDrawings: () => void
   onJumpToSld: () => void
@@ -150,6 +154,9 @@ function ModelTreePanelImpl({
   selection,
   roomTypeOverrides,
   overrides,
+  focusedRoomId = null,
+  reviewedRoomIds = [],
+  onFocusRoom,
   onSelect,
   onJumpToDrawings,
   onJumpToSld,
@@ -410,43 +417,91 @@ function ModelTreePanelImpl({
                 <div className="tree-items">
                   {rooms.map((room) => {
                     const active = selection.kind === 'room' && selection.roomId === room.id
+                    const isFocused = focusedRoomId === room.id
+                    const isReviewed = reviewedRoomIds.includes(room.id)
                     const effType = roomTypeOverrides[room.id] ?? room.normalized_type
                     const devCount = deviceCountByRoom.get(room.id) ?? 0
                     const lux = lumenByRoom.get(room.id)
                     const isOverridden = Boolean(roomTypeOverrides[room.id])
                     return (
-                      <button
+                      <div
                         key={room.id}
-                        type="button"
-                        className={`tree-row ${active ? 'active' : ''}`}
-                        data-tree-room={room.id}
-                        onClick={() => {
-                          onSelect({ kind: 'room', roomId: room.id })
-                          onJumpToDrawings()
-                        }}
+                        className={`tree-room-item ${isFocused ? 'is-focused' : ''}`}
                       >
-                        <span
-                          className={`tree-dot ${
-                            lux ? (lux.compliant ? 'dot-ok' : 'dot-warn') : 'dot-muted'
-                          }`}
-                          title={lux ? `${Math.round(lux.achieved)} / ${lux.target} lx` : ''}
-                        />
-                        <span className="tree-row-main">
-                          <span className="tree-row-title">
-                            {formatRoomLabel(room.raw_label, isEl)}
-                            {isOverridden && (
-                              <em className="tree-edited-tag">{isEl ? 'τροπ.' : 'edited'}</em>
-                            )}
+                        <button
+                          type="button"
+                          className={`tree-row ${active || isFocused ? 'active' : ''}`}
+                          data-tree-room={room.id}
+                          onClick={() => {
+                            onSelect({ kind: 'room', roomId: room.id })
+                            onJumpToDrawings()
+                          }}
+                          onDoubleClick={() => onFocusRoom?.(room.id)}
+                          title={
+                            isEl
+                              ? 'Κλικ για επιλογή · Διπλό κλικ για εστίαση χώρου'
+                              : 'Click to select · Double-click to focus room on floorplan'
+                          }
+                        >
+                          <span
+                            className={`tree-dot ${
+                              lux ? (lux.compliant ? 'dot-ok' : 'dot-warn') : 'dot-muted'
+                            }`}
+                            title={lux ? `${Math.round(lux.achieved)} / ${lux.target} lx` : ''}
+                          />
+                          <span className="tree-row-main">
+                            <span className="tree-row-title">
+                              {isReviewed && (
+                                <span
+                                  className="tree-room-done"
+                                  title={isEl ? 'Ολοκληρώθηκε' : 'Reviewed'}
+                                >
+                                  ✓
+                                </span>
+                              )}
+                              {formatRoomLabel(room.raw_label, isEl)}
+                              {isOverridden && (
+                                <em className="tree-edited-tag">{isEl ? 'τροπ.' : 'edited'}</em>
+                              )}
+                            </span>
+                            <span className="tree-row-sub">
+                              {formatRoomType(effType, isEl)} · {room.area_m2.toFixed(1)} m²
+                            </span>
                           </span>
-                          <span className="tree-row-sub">
-                            {formatRoomType(effType, isEl)} · {room.area_m2.toFixed(1)} m²
+                          <span className="tree-pill">
+                            {devCount}
+                            {isEl ? ' σημ.' : 'pt'}
                           </span>
-                        </span>
-                        <span className="tree-pill">
-                          {devCount}
-                          {isEl ? ' σημ.' : 'pt'}
-                        </span>
-                      </button>
+                        </button>
+                        {onFocusRoom && (
+                          <button
+                            type="button"
+                            className={`tree-room-focus-btn ${isFocused ? 'is-active' : ''}`}
+                            data-focus-room-btn={room.id}
+                            aria-label={
+                              isFocused
+                                ? isEl
+                                  ? `Έξοδος εστίασης: ${formatRoomLabel(room.raw_label, true)}`
+                                  : `Exit focus: ${formatRoomLabel(room.raw_label, false)}`
+                                : isEl
+                                  ? `Εστίαση χώρου: ${formatRoomLabel(room.raw_label, true)}`
+                                  : `Focus room: ${formatRoomLabel(room.raw_label, false)}`
+                            }
+                            title={
+                              isFocused
+                                ? isEl
+                                  ? 'Επιστροφή σε όλους τους χώρους'
+                                  : 'Exit room focus (All Rooms)'
+                                : isEl
+                                  ? 'Εστίαση & απομόνωση αυτού του χώρου'
+                                  : 'Focus & isolate this room'
+                            }
+                            onClick={() => onFocusRoom(isFocused ? null : room.id)}
+                          >
+                            <IconRoomFocus size={11} />
+                          </button>
+                        )}
+                      </div>
                     )
                   })}
                 </div>

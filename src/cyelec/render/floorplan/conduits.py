@@ -97,8 +97,14 @@ def _render_elv_conduits(
             if dist >= 3.0:
                 cx = (ax + bx) * 0.5 - (ddy / dist) * (0.12 * dist)
                 cy = (ay + by) * 0.5 + (ddx / dist) * (0.12 * dist)
+                rid_attr = (
+                    f' data-room-id="{_esc(a_d.room_id)}"'
+                    if a_d.room_id and a_d.room_id == b_d.room_id
+                    else ""
+                )
                 parts.append(
-                    f'  <path d="M {ax:.1f} {ay:.1f} Q {cx:.1f} {cy:.1f} {bx:.1f} {by:.1f}" '
+                    f"  <path{rid_attr} "
+                    f'd="M {ax:.1f} {ay:.1f} Q {cx:.1f} {cy:.1f} {bx:.1f} {by:.1f}" '
                     'fill="none" stroke="#dc2626" stroke-width="1.15" stroke-dasharray="5,3" '
                     'stroke-opacity="0.78" style="pointer-events:none;" />'
                 )
@@ -126,8 +132,14 @@ def _render_elv_conduits(
             if dist >= 3.0:
                 cx = (ax + bx) * 0.5 + (ddy / dist) * (0.12 * dist)
                 cy = (ay + by) * 0.5 - (ddx / dist) * (0.12 * dist)
+                rid_attr = (
+                    f' data-room-id="{_esc(a_d.room_id)}"'
+                    if a_d.room_id and a_d.room_id == b_d.room_id
+                    else ""
+                )
                 parts.append(
-                    f'  <path d="M {ax:.1f} {ay:.1f} Q {cx:.1f} {cy:.1f} {bx:.1f} {by:.1f}" '
+                    f"  <path{rid_attr} "
+                    f'd="M {ax:.1f} {ay:.1f} Q {cx:.1f} {cy:.1f} {bx:.1f} {by:.1f}" '
                     'fill="none" stroke="#16a34a" stroke-width="1.2" stroke-dasharray="3,2" '
                     'stroke-opacity="0.82" style="pointer-events:none;" />'
                 )
@@ -151,8 +163,10 @@ def _render_elv_conduits(
                 if dist > 20.0:
                     ux, uy = ddx / dist, ddy / dist
                     ax, ay = ex + ux * 18.0, ey + uy * 18.0
+                    rid_attr = f' data-room-id="{_esc(ep.room_id)}"' if ep.room_id else ""
                     parts.append(
-                        f'  <line x1="{ex:.1f}" y1="{ey:.1f}" x2="{ax:.1f}" y2="{ay:.1f}" '
+                        f"  <line{rid_attr} "
+                        f'x1="{ex:.1f}" y1="{ey:.1f}" x2="{ax:.1f}" y2="{ay:.1f}" '
                         'stroke="#2563eb" stroke-width="0.95" stroke-opacity="0.65" '
                         'style="pointer-events:none;" />'
                     )
@@ -430,7 +444,7 @@ def _render_homerun_conduits(
                 tag_txt = (
                     f"{disp_cid}{arrow}{true_bid}" if is_primary_room else f"{disp_cid}{arrow}"
                 )
-                deferred_tags.append((hx, hy, tag_txt, c_stroke, cid))
+                deferred_tags.append((hx, hy, tag_txt, c_stroke, cid, rid))
             else:
                 ddx, ddy = db_x - fx, db_y - fy
                 dist = math.hypot(ddx, ddy)
@@ -452,7 +466,7 @@ def _render_homerun_conduits(
                     )
                     hr_target = local_bid if local_bid else building.db_anchor.id
                     tag_txt = f"{disp_cid}→{hr_target}" if is_primary_room else f"{disp_cid}→"
-                    deferred_tags.append((hx, hy, tag_txt, c_stroke, cid))
+                    deferred_tags.append((hx, hy, tag_txt, c_stroke, cid, rid))
 
         if (not is_ext) and len(ordered) >= 2:
             # On E-100 Combined, avoid duplicating luminaire chains shown by green switch legs
@@ -464,6 +478,7 @@ def _render_homerun_conduits(
                         "data-layer": "conduits",
                         "data-cad-layer": resolve_conduit_cad_layer(cat),
                         "data-circuit-id": cid,
+                        "data-room-id": rid,
                     },
                 )
                 continue
@@ -507,6 +522,7 @@ def _render_homerun_conduits(
                 "data-layer": "conduits",
                 "data-cad-layer": resolve_conduit_cad_layer(cat),
                 "data-circuit-id": cid,
+                "data-room-id": rid,
             },
         )
 
@@ -585,6 +601,7 @@ def _render_switch_legs(
                 "data-layer": "conduits",
                 "data-cad-layer": "e_cond_lighting",
                 "data-circuit-id": leg.circuit_id or sw_dev.circuit_id or "",
+                "data-room-id": sw_dev.room_id,
             },
         )
 
@@ -747,6 +764,7 @@ def _render_kitchen_dp_grid_arcs(
                     "data-layer": "conduits",
                     "data-cad-layer": "e_cond_hvac_appl",
                     "data-kitchen-grid": "true",
+                    "data-room-id": k_rid,
                 },
             )
 

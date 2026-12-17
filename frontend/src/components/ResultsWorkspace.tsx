@@ -5,7 +5,13 @@ import type { I18nDict } from '../i18n'
 import type { CursorCoords } from '../utils/cursorEmitter'
 import { composePairedLpSvg, extractSheetPaperMeta } from '../utils/lazySheets'
 import { sanitizeHtmlMarkup } from '../utils/sanitize'
-import { IconPrinter } from './CadIcons'
+import {
+  IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
+  IconPrinter,
+  IconRoomFocus,
+} from './CadIcons'
 import {
   formatBoqUnit,
   formatCircuitDescription,
@@ -113,6 +119,12 @@ interface ResultsWorkspaceProps {
   onPlanSheetChange: (sheet: PlanSheet) => void
   activeFloor?: string
   onActiveFloorChange?: (floor: string) => void
+  focusedRoomId?: string | null
+  roomContextMode?: 'dim' | 'hide'
+  reviewedRoomIds?: string[]
+  onFocusRoom?: (roomId: string | null) => void
+  onRoomContextModeChange?: (mode: 'dim' | 'hide') => void
+  onToggleRoomReviewed?: (roomId: string) => void
   blueprintCrossCheck?: BlueprintCrossCheckSnapshot | null
   overrides: CadOverridesState
   pendingEditsCount: number
@@ -335,6 +347,12 @@ export function ResultsWorkspace({
   onPlanSheetChange,
   activeFloor = 'ALL',
   onActiveFloorChange,
+  focusedRoomId = null,
+  roomContextMode = 'dim',
+  reviewedRoomIds = EMPTY_STRING_ARRAY,
+  onFocusRoom,
+  onRoomContextModeChange,
+  onToggleRoomReviewed,
   blueprintCrossCheck = null,
   overrides,
   pendingEditsCount,
@@ -551,6 +569,71 @@ export function ResultsWorkspace({
     }
     return map
   }, [design?.building.rooms])
+
+  const orderedRooms = useMemo(() => {
+    const rooms = design?.building.rooms ?? []
+    if (rooms.length === 0) return []
+    if (availableFloors.length < 2) return rooms
+    const floorOrder = new Map(availableFloors.map((f, idx) => [f, idx]))
+    return [...rooms].sort((a, b) => {
+      const fa = floorOrder.get(a.floor) ?? 99
+      const fb = floorOrder.get(b.floor) ?? 99
+      return fa - fb
+    })
+  }, [availableFloors, design?.building.rooms])
+
+  const roomsGroupedByFloor = useMemo(() => {
+    const map = new Map<string, typeof orderedRooms>()
+    for (const r of orderedRooms) {
+      const list = map.get(r.floor) ?? []
+      list.push(r)
+      map.set(r.floor, list)
+    }
+    return Array.from(map.entries())
+  }, [orderedRooms])
+
+  const reviewedRoomSet = useMemo(() => new Set(reviewedRoomIds), [reviewedRoomIds])
+
+  const activeFocusedRoomId =
+    focusedRoomId && orderedRooms.some((r) => r.id === focusedRoomId) ? focusedRoomId : null
+  const focusedRoomIndex = activeFocusedRoomId
+    ? orderedRooms.findIndex((r) => r.id === activeFocusedRoomId)
+    : -1
+  const focusedRoomObj = focusedRoomIndex >= 0 ? orderedRooms[focusedRoomIndex] : null
+
+  const focusedRoomDeviceCount = useMemo(() => {
+    if (!activeFocusedRoomId) return 0
+    const deleted = new Set(overrides.deletedDeviceIds)
+    let count = 0
+    for (const d of spatial?.devices ?? []) {
+      if (d.room_id === activeFocusedRoomId && !deleted.has(d.device_id)) count += 1
+    }
+    for (const c of overrides.customDevices) {
+      if (
+        c.room_id === activeFocusedRoomId &&
+        !deleted.has(c.device_id) &&
+        !(spatial?.devices ?? []).some((d) => d.device_id === c.device_id)
+      ) {
+        count += 1
+      }
+    }
+    return count
+  }, [activeFocusedRoomId, overrides.customDevices, overrides.deletedDeviceIds, spatial?.devices])
+
+  const focusedRoomLumen = useMemo(() => {
+    if (!activeFocusedRoomId) return null
+    return design?.lumen_checks?.find((l) => l.room_id === activeFocusedRoomId) ?? null
+  }, [activeFocusedRoomId, design?.lumen_checks])
+
+  const stepFocusedRoom = (delta: -1 | 1) => {
+    if (orderedRooms.length === 0 || !onFocusRoom) return
+    const nextIdx =
+      focusedRoomIndex < 0
+        ? 0
+        : (focusedRoomIndex + delta + orderedRooms.length) % orderedRooms.length
+    const nextRoom = orderedRooms[nextIdx]
+    if (nextRoom) onFocusRoom(nextRoom.id)
+  }
 
   const stairFloors = useMemo(() => {
     const s = new Set<string>()
@@ -1369,6 +1452,49 @@ export function ResultsWorkspace({
                     </button>
                   </RichTooltip>
                 )}
+
+                {activeTab === 'drawings' && orderedRooms.length > 0 && onFocusRoom && (
+                  <div
+                    className={`room-focus-picker ${activeFocusedRoomId ? 'is-active' : ''}`}
+                    title={
+                      isEl
+                        ? 'Εργασία ανά χώρο: επιλέξτε δωμάτιο (ή διπλό κλικ στην κάτοψη) για ζουμ & απομόνωση'
+                        : 'Work per room: pick any room (or double-click on floorplan) to zoom & isolate'
+                    }
+                  >
+                    <IconRoomFocus size={11} className="room-focus-picker-ico" />
+                    <select
+                      id="floorplanRoomSel"
+                      className="room-focus-sel"
+                      aria-label={isEl ? 'Εργασία ανά Χώρο' : 'Work per Room'}
+                      value={activeFocusedRoomId ?? ''}
+                      onChange={(e) => onFocusRoom(e.target.value || null)}
+                    >
+                      <option value="">
+                        {isEl
+                          ? `Όλοι οι Χώροι (${orderedRooms.length})`
+                          : `All Rooms (${orderedRooms.length})`}
+                      </option>
+                      {roomsGroupedByFloor.length >= 2
+                        ? roomsGroupedByFloor.map(([flr, flrRooms]) => (
+                            <optgroup key={flr} label={formatFloorPillName(flr)}>
+                              {flrRooms.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {reviewedRoomSet.has(r.id) ? '✓ ' : ''}
+                                  {formatRoomLabel(r.raw_label, isEl)} ({r.area_m2.toFixed(1)} m²)
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))
+                        : orderedRooms.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {reviewedRoomSet.has(r.id) ? '✓ ' : ''}
+                              {formatRoomLabel(r.raw_label, isEl)} ({r.area_m2.toFixed(1)} m²)
+                            </option>
+                          ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )
 
@@ -1409,6 +1535,164 @@ export function ResultsWorkspace({
                           : planSheet === 'roof_solar'
                             ? 'E-106 Roof Solar Tanks & PV Plan'
                             : `E-100${flrCodeSfx} Combined Layout`
+
+              const canFocusRoomOnSheet =
+                planSheet !== 'paired_lp' && planSheet !== 'roof_solar'
+              const effectiveFocusedRoomId = canFocusRoomOnSheet ? activeFocusedRoomId : null
+              const isFocusedRoomReviewed = Boolean(
+                focusedRoomObj && reviewedRoomSet.has(focusedRoomObj.id),
+              )
+              const reviewedCount = orderedRooms.filter((r) => reviewedRoomSet.has(r.id)).length
+
+              const roomFocusContextBar =
+                effectiveFocusedRoomId && focusedRoomObj && onFocusRoom ? (
+                  <div
+                    id="roomFocusBar"
+                    className="room-focus-bar"
+                    role="region"
+                    aria-label={isEl ? 'Εργαλειοθήκη Εστίασης Χώρου' : 'Per-Room Workspace Bar'}
+                  >
+                    <div className="rfb-left">
+                      <div className="rfb-stepper" role="group" aria-label={isEl ? 'Πλοήγηση Χώρων' : 'Step Rooms'}>
+                        <button
+                          id="btnPrevRoom"
+                          type="button"
+                          className="rfb-icon-btn"
+                          title={isEl ? 'Προηγούμενος Χώρος (Alt+←)' : 'Previous Room (Alt+←)'}
+                          aria-label={isEl ? 'Προηγούμενος Χώρος' : 'Previous Room'}
+                          onClick={() => stepFocusedRoom(-1)}
+                        >
+                          <IconChevronLeft size={12} />
+                        </button>
+                        <span className="rfb-index mono" id="roomFocusIndex">
+                          {focusedRoomIndex + 1}/{orderedRooms.length}
+                        </span>
+                        <button
+                          id="btnNextRoom"
+                          type="button"
+                          className="rfb-icon-btn"
+                          title={isEl ? 'Επόμενος Χώρος (Alt+→)' : 'Next Room (Alt+→)'}
+                          aria-label={isEl ? 'Επόμενος Χώρος' : 'Next Room'}
+                          onClick={() => stepFocusedRoom(1)}
+                        >
+                          <IconChevronRight size={12} />
+                        </button>
+                      </div>
+
+                      <strong className="rfb-room-name" id="roomFocusTitle">
+                        {formatRoomLabel(focusedRoomObj.raw_label, isEl)}
+                      </strong>
+                      {availableFloors.length >= 2 && (
+                        <span className="rfb-meta-chip mono">{focusedRoomObj.floor}</span>
+                      )}
+                      <span className="rfb-meta-chip mono">
+                        {focusedRoomObj.area_m2.toFixed(1)} m²
+                      </span>
+                      <span className="rfb-meta-chip mono">
+                        {focusedRoomDeviceCount} {isEl ? 'σημ.' : 'pts'}
+                      </span>
+                      {focusedRoomLumen && (
+                        <span
+                          className={`rfb-meta-chip mono ${
+                            focusedRoomLumen.compliant ? 'is-ok' : 'is-warn'
+                          }`}
+                          title="EN 12464-1"
+                        >
+                          {Math.round(focusedRoomLumen.achieved_lux)}/{focusedRoomLumen.target_lux} lx
+                        </span>
+                      )}
+                      {focusedRoomObj.is_wet_room && (
+                        <span className="rfb-meta-chip is-wet">
+                          {isEl ? 'Τμ. 701' : 'Sec 701'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="rfb-right">
+                      {onRoomContextModeChange && (
+                        <div
+                          className="room-ctx-seg"
+                          role="group"
+                          aria-label={isEl ? 'Εμφάνιση γειτονικών χώρων' : 'Adjacent rooms display'}
+                        >
+                          <button
+                            id="btnRoomCtxDim"
+                            type="button"
+                            className={`rfb-seg-btn ${roomContextMode === 'dim' ? 'is-active' : ''}`}
+                            aria-pressed={roomContextMode === 'dim'}
+                            title={
+                              isEl
+                                ? 'Αχνή προβολή γειτονικών χώρων για προσανατολισμό'
+                                : 'Dim adjacent rooms for calm architectural context'
+                            }
+                            onClick={() => onRoomContextModeChange('dim')}
+                          >
+                            {isEl ? 'Αχνό' : 'Dim'}
+                          </button>
+                          <button
+                            id="btnRoomCtxHide"
+                            type="button"
+                            className={`rfb-seg-btn ${roomContextMode === 'hide' ? 'is-active' : ''}`}
+                            aria-pressed={roomContextMode === 'hide'}
+                            title={
+                              isEl
+                                ? 'Πλήρης απόκρυψη συσκευών & ετικετών εκτός του χώρου'
+                                : 'Hide all devices, conduits & tags outside this room'
+                            }
+                            onClick={() => onRoomContextModeChange('hide')}
+                          >
+                            {isEl ? 'Απόκρυψη' : 'Hide'}
+                          </button>
+                        </div>
+                      )}
+
+                      {onToggleRoomReviewed && (
+                        <button
+                          id="btnToggleRoomReviewed"
+                          type="button"
+                          className={`rfb-done-btn ${isFocusedRoomReviewed ? 'is-done' : ''}`}
+                          aria-pressed={isFocusedRoomReviewed}
+                          title={
+                            isEl
+                              ? 'Σήμανση χώρου ως ολοκληρωμένου για παρακολούθηση προόδου'
+                              : 'Mark this room reviewed to track room-by-room completion'
+                          }
+                          onClick={() => onToggleRoomReviewed(focusedRoomObj.id)}
+                        >
+                          <IconCheck size={11} />
+                          <span>
+                            {isFocusedRoomReviewed
+                              ? isEl
+                                ? 'Έτοιμο'
+                                : 'Done'
+                              : isEl
+                                ? 'ΟΚ'
+                                : 'Mark Done'}
+                          </span>
+                          {reviewedCount > 0 && (
+                            <span className="rfb-done-cnt mono">
+                              {reviewedCount}/{orderedRooms.length}
+                            </span>
+                          )}
+                        </button>
+                      )}
+
+                      <button
+                        id="btnExitRoomFocus"
+                        type="button"
+                        className="rfb-exit-btn"
+                        title={
+                          isEl
+                            ? 'Επιστροφή στην πλήρη κάτοψη όλων των χώρων'
+                            : 'Return to full building floorplan'
+                        }
+                        onClick={() => onFocusRoom(null)}
+                      >
+                        {isEl ? 'Όλοι οι Χώροι' : 'All Rooms'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null
 
               const drawingViewer = (
                 <>
@@ -1466,8 +1750,12 @@ export function ResultsWorkspace({
                     }}
                     onCursorMm={onCursorMm}
                     onContextMenuTarget={setCtxMenuTarget}
+                    focusedRoomId={effectiveFocusedRoomId}
+                    roomContextMode={roomContextMode}
+                    onFocusRoom={onFocusRoom}
                     onOpenFullscreen={onOpenFullscreen}
                     extraToolbar={sheetTabsToolbar}
+                    contextBar={roomFocusContextBar}
                   />
                   <CadContextMenu
                     target={ctxMenuTarget}
@@ -1485,6 +1773,8 @@ export function ResultsWorkspace({
                         : null
                     }
                     isLayerIsolated={Boolean(layerState.isolatedLayerId)}
+                    focusedRoomId={effectiveFocusedRoomId}
+                    onFocusRoom={onFocusRoom}
                     onClose={() => setCtxMenuTarget(null)}
                     onInspectDevice={(devId) => onSelect({ kind: 'device', deviceId: devId })}
                     onMoveDevice={(devId) => {
@@ -1621,6 +1911,9 @@ export function ResultsWorkspace({
                             selection={selection}
                             roomTypeOverrides={overrides.roomTypeOverrides}
                             overrides={overrides}
+                            focusedRoomId={activeFocusedRoomId}
+                            reviewedRoomIds={reviewedRoomIds}
+                            onFocusRoom={onFocusRoom}
                             onSelect={onSelect}
                             onJumpToDrawings={() => onActiveTabChange('drawings')}
                             onJumpToSld={() => onActiveTabChange('sld')}

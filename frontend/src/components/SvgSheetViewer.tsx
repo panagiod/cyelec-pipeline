@@ -126,6 +126,9 @@ interface SvgSheetViewerProps {
   onRelocateClick?: (xMm: number, yMm: number) => void
   onCursorMm?: (coords: CursorCoords | null) => void
   onContextMenuTarget?: (target: CadContextMenuTarget) => void
+  focusedRoomId?: string | null
+  roomContextMode?: 'dim' | 'hide'
+  onFocusRoom?: (roomId: string | null) => void
   onOpenFullscreen: (title: string, svgMarkup: string) => void
 }
 
@@ -182,6 +185,9 @@ function SvgSheetViewerImpl({
   onRelocateClick,
   onCursorMm,
   onContextMenuTarget,
+  focusedRoomId = null,
+  roomContextMode = 'dim',
+  onFocusRoom,
   onOpenFullscreen,
 }: SvgSheetViewerProps) {
   const isEl = uiLang === 'el'
@@ -191,6 +197,7 @@ function SvgSheetViewerImpl({
     fitToViewport,
     setSheetViewMode,
     hasPlanFocus,
+    isRoomFocused,
     effectiveViewMode,
     activeVb,
     svgGeom,
@@ -212,7 +219,7 @@ function SvgSheetViewerImpl({
     mmRadiusToPct,
     zoomByDelta,
     resetFit,
-  } = useSvgViewport(svgMarkup, isFloorplan)
+  } = useSvgViewport(svgMarkup, isFloorplan, focusedRoomId)
 
   // Monotonic integer key per svgMarkup so transient tool states never retain raw SVG strings
   const [prevSvgMarkup, setPrevSvgMarkup] = useState(svgMarkup)
@@ -685,8 +692,20 @@ function SvgSheetViewerImpl({
       activeTool === 'copy' ||
       activeTool === 'measure')
 
+  const isDeviceOutsideFocusedRoom = useCallback(
+    (devId: string): boolean => {
+      if (!focusedRoomId) return false
+      const dev = placedById.get(devId)
+      if (dev?.room_id) return dev.room_id !== focusedRoomId
+      const cust = customById.get(devId)
+      if (cust?.room_id) return cust.room_id !== focusedRoomId
+      return false
+    },
+    [customById, focusedRoomId, placedById],
+  )
+
   const findRoomIdAtClient = (targetEl: Element | null): string =>
-    targetEl?.closest('.room-poly')?.getAttribute('data-room-id') ?? ''
+    targetEl?.closest('.room-poly')?.getAttribute('data-room-id') ?? focusedRoomId ?? ''
 
   const handleViewportClick = (e: React.MouseEvent<HTMLDivElement>) => {
     invalidateSvgRect()
@@ -697,7 +716,9 @@ function SvgSheetViewerImpl({
     if (activeTool === 'pan' || spaceHeld) return
     const targetEl = e.target as Element | null
     const clickedDev = targetEl?.closest('[data-device-id]')
-    const rawDevId = clickedDev?.getAttribute('data-device-id') ?? null
+    const rawDevIdRaw = clickedDev?.getAttribute('data-device-id') ?? null
+    const rawDevId =
+      rawDevIdRaw && !isDeviceOutsideFocusedRoom(rawDevIdRaw) ? rawDevIdRaw : null
     const clickedDevLocked = Boolean(rawDevId && checkDeviceLocked(rawDevId))
     if (
       clickedDevLocked &&
@@ -857,13 +878,13 @@ function SvgSheetViewerImpl({
     const roomEl = targetEl.closest('.room-poly[data-room-id]')
     if (roomEl) {
       const roomId = roomEl.getAttribute('data-room-id')
-      if (roomId) {
+      if (roomId && (!focusedRoomId || roomId === focusedRoomId)) {
         onSelectEntity({ kind: 'room', roomId })
       }
     }
   }
 
-  const handleViewportDoubleClick = () => {
+  const handleViewportDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (
       isFloorplan &&
       activeTool === 'measure' &&
@@ -879,6 +900,17 @@ function SvgSheetViewerImpl({
             }
           : prev,
       )
+      return
+    }
+    if (isFloorplan && activeTool === 'select' && !relocateActive && onFocusRoom) {
+      const targetEl = e.target as Element | null
+      if (!targetEl?.closest('[data-device-id]') && !targetEl?.closest('[data-board-id]')) {
+        const roomEl = targetEl?.closest('.room-poly[data-room-id]')
+        const roomId = roomEl?.getAttribute('data-room-id')
+        if (roomId) {
+          onFocusRoom(roomId)
+        }
+      }
     }
   }
 
@@ -891,7 +923,10 @@ function SvgSheetViewerImpl({
     const targetEl = e.target as Element | null
     const devEl = targetEl?.closest('[data-device-id]')
     const rawDevId = devEl?.getAttribute('data-device-id') ?? null
-    const deviceId = rawDevId && !checkDeviceLocked(rawDevId) ? rawDevId : null
+    const deviceId =
+      rawDevId && !isDeviceOutsideFocusedRoom(rawDevId) && !checkDeviceLocked(rawDevId)
+        ? rawDevId
+        : null
     const devObj = deviceId ? placedById.get(deviceId) : undefined
     const customObj = deviceId ? customById.get(deviceId) : undefined
     const dType = devObj?.device_type ?? customObj?.device_type
@@ -1139,7 +1174,7 @@ function SvgSheetViewerImpl({
     ) {
       const devEl = (e.target as Element | null)?.closest('[data-device-id]')
       const devId = devEl?.getAttribute('data-device-id')
-      if (devId && !checkDeviceLocked(devId)) {
+      if (devId && !isDeviceOutsideFocusedRoom(devId) && !checkDeviceLocked(devId)) {
         const origin = getEffectiveDeviceCoord(
           devId,
           placedDevices,
@@ -1214,6 +1249,7 @@ function SvgSheetViewerImpl({
         const hits: string[] = []
         for (const d of placedDevices) {
           if (deletedSet.has(d.device_id)) continue
+          if (isDeviceOutsideFocusedRoom(d.device_id)) continue
           if (checkDeviceLocked(d.device_id)) continue
           const moved = movedDevicesMm[d.device_id]
           const x = moved ? moved[0] : d.location_mm.x_mm
@@ -1221,6 +1257,7 @@ function SvgSheetViewerImpl({
           if (x >= x0Mm && x <= x1Mm && y >= y0Mm && y <= y1Mm) hits.push(d.device_id)
         }
         for (const c of pendingCustomDevices) {
+          if (isDeviceOutsideFocusedRoom(c.device_id)) continue
           if (checkDeviceLocked(c.device_id)) continue
           if (c.x_mm >= x0Mm && c.x_mm <= x1Mm && c.y_mm >= y0Mm && c.y_mm <= y1Mm) {
             hits.push(c.device_id)
@@ -1252,41 +1289,68 @@ function SvgSheetViewerImpl({
         hiddenLayers,
         layerState,
         deviceLayerOverrides,
+        focusedRoomId,
+        roomContextMode,
       }),
     [
       activeTool,
       brushCircuitId,
       deletedDeviceIds,
       deviceLayerOverrides,
+      focusedRoomId,
       hiddenLayers,
       id,
       isFloorplan,
       layerState,
       relocateActive,
+      roomContextMode,
       selectedDeviceIds,
       selection,
     ],
+  )
+
+  const visiblePendingCustomDevices = useMemo(
+    () =>
+      focusedRoomId
+        ? pendingCustomDevices.filter((d) => !d.room_id || d.room_id === focusedRoomId)
+        : pendingCustomDevices,
+    [focusedRoomId, pendingCustomDevices],
+  )
+
+  const visibleDeletedDeviceIds = useMemo(
+    () =>
+      focusedRoomId
+        ? deletedDeviceIds.filter((delId) => !isDeviceOutsideFocusedRoom(delId))
+        : deletedDeviceIds,
+    [deletedDeviceIds, focusedRoomId, isDeviceOutsideFocusedRoom],
   )
 
   const movedEntries = useMemo(
     () =>
       Object.entries(movedDevicesMm).filter(([devId, [nx, ny]]) => {
         if (deletedSet.has(devId)) return false
+        if (isDeviceOutsideFocusedRoom(devId)) return false
         const orig = placedById.get(devId)
         if (!orig) return false
         return Math.hypot(orig.location_mm.x_mm - nx, orig.location_mm.y_mm - ny) >= 2
       }),
-    [deletedSet, movedDevicesMm, placedById],
+    [deletedSet, isDeviceOutsideFocusedRoom, movedDevicesMm, placedById],
   )
   const reassignedEntries = useMemo(
-    () => Object.entries(deviceCircuitOverrides),
-    [deviceCircuitOverrides],
+    () =>
+      focusedRoomId
+        ? Object.entries(deviceCircuitOverrides).filter(
+            ([devId]) => !isDeviceOutsideFocusedRoom(devId),
+          )
+        : Object.entries(deviceCircuitOverrides),
+    [deviceCircuitOverrides, focusedRoomId, isDeviceOutsideFocusedRoom],
   )
 
   const switchLinkArcs = useMemo(() => {
     const groups = new Map<string, Array<{ id: string; isSw: boolean; pt: PointMm }>>()
     for (const [devId, grp] of Object.entries(switchGroupOverrides)) {
       if (!grp) continue
+      if (isDeviceOutsideFocusedRoom(devId)) continue
       const pt = getEffectiveDeviceCoord(devId, placedDevices, pendingCustomDevices, movedDevicesMm)
       if (!pt) continue
       const dev = placedById.get(devId)
@@ -1313,6 +1377,7 @@ function SvgSheetViewerImpl({
     return arcs
   }, [
     customById,
+    isDeviceOutsideFocusedRoom,
     movedDevicesMm,
     pendingCustomDevices,
     placedById,
@@ -1342,6 +1407,7 @@ function SvgSheetViewerImpl({
   }, [
     safeSvgMarkup,
     effectiveViewMode,
+    focusedRoomId,
     isFloorplan,
     zoomPct,
     fitToViewport,
@@ -1707,8 +1773,10 @@ function SvgSheetViewerImpl({
       <div
         id={id}
         ref={containerRef}
-        className={`svg-viewport ${isFloorplan ? 'is-floorplan-vp' : ''} ${fitToViewport ? 'is-fit' : ''} ${effectiveViewMode === 'sheet' ? 'is-iso-sheet' : 'is-plan-focus'}`}
+        className={`svg-viewport ${isFloorplan ? 'is-floorplan-vp' : ''} ${fitToViewport ? 'is-fit' : ''} ${effectiveViewMode === 'sheet' ? 'is-iso-sheet' : 'is-plan-focus'} ${isRoomFocused && effectiveViewMode === 'plan' ? 'is-room-focus' : ''}`}
         data-view-mode={effectiveViewMode}
+        data-focused-room={isRoomFocused && focusedRoomId ? focusedRoomId : undefined}
+        data-room-context={isRoomFocused && focusedRoomId ? roomContextMode : undefined}
         style={{ cursor: viewportCursor }}
         onClick={handleViewportClick}
         onDoubleClick={handleViewportDoubleClick}
@@ -1801,8 +1869,8 @@ function SvgSheetViewerImpl({
             selection={selection}
             selectedSet={selectedSet}
             deletedSet={deletedSet}
-            deletedDeviceIds={deletedDeviceIds}
-            pendingCustomDevices={pendingCustomDevices}
+            deletedDeviceIds={visibleDeletedDeviceIds}
+            pendingCustomDevices={visiblePendingCustomDevices}
             placedDevices={placedDevices}
             placedById={placedById}
             customById={customById}

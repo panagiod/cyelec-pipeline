@@ -34,7 +34,7 @@ class _FloorplanCanvas:
     canvas_bounds: tuple[float, float, float, float]
     layout: LabelLayoutEngine
     parts: list[str]
-    deferred_tags: list[tuple[float, float, str, str, str]] = field(default_factory=list)
+    deferred_tags: list[tuple[float, float, str, str, str, str]] = field(default_factory=list)
     floor_filter: str | None = None
     visible_rooms: list[Room] | None = None
     visible_room_ids: set[str] | None = None
@@ -245,21 +245,22 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
     if discipline in ("combined", "power"):
         s0 = len(parts)
         for wz in wet_zones:
+            wz_rid = f' data-room-id="{_esc(wz.room_id)}"' if wz.room_id else ""
             for ring in wz.socket_exclusion_polygons_mm:
                 parts.append(
-                    f'    <polygon points="{poly_points(ring)}" '
+                    f'    <polygon{wz_rid} points="{poly_points(ring)}" '
                     'fill="#fbb6ce" fill-opacity="0.26" stroke="#be185d" '
                     'stroke-width="1.1" stroke-dasharray="5,3" style="pointer-events:none;" />'
                 )
             for ring in wz.zone_2_polygons_mm:
                 parts.append(
-                    f'    <polygon points="{poly_points(ring)}" '
+                    f'    <polygon{wz_rid} points="{poly_points(ring)}" '
                     'fill="#fed7aa" fill-opacity="0.45" stroke="#c2410c" '
                     'stroke-width="1" style="pointer-events:none;" />'
                 )
             for ring in wz.zone_0_polygons_mm:
                 parts.append(
-                    f'    <polygon points="{poly_points(ring)}" '
+                    f'    <polygon{wz_rid} points="{poly_points(ring)}" '
                     'fill="#fecaca" fill-opacity="0.72" stroke="#dc2626" '
                     'stroke-width="1.3" style="pointer-events:none;" />'
                 )
@@ -270,16 +271,17 @@ def _render_rooms_wet_zones_and_furniture(ctx: _FloorplanCanvas) -> None:
     # 3. Plumbing fixtures & auto-detected architectural furniture outlines
     s0 = len(parts)
     for room in rooms:
+        rm_rid = f' data-room-id="{_esc(room.id)}"' if room.id else ""
         for fixt in room.fixtures:
             parts.append(
-                f'    <polygon points="{poly_points(fixt.polygon_mm)}" '
+                f'    <polygon{rm_rid} points="{poly_points(fixt.polygon_mm)}" '
                 'fill="#e0f2fe" fill-opacity="0.6" stroke="#0284c7" '
                 'stroke-width="0.9" style="pointer-events:none;" />'
             )
         for furn in room.furniture:
             if len(furn.polygon_mm) >= 3:
                 parts.append(
-                    f'    <polygon points="{poly_points(furn.polygon_mm)}" '
+                    f'    <polygon{rm_rid} points="{poly_points(furn.polygon_mm)}" '
                     'fill="#f1f5f9" fill-opacity="0.5" stroke="#94a3b8" '
                     'stroke-width="0.85" stroke-dasharray="3,2" style="pointer-events:none;" />'
                 )

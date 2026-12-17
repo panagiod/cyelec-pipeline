@@ -18,13 +18,16 @@ export interface ScopedCadCssOptions {
   hiddenLayers: Partial<Record<CadLayerKey, boolean>>
   layerState?: CadLayerManagerState
   deviceLayerOverrides?: Record<string, string>
+  focusedRoomId?: string | null
+  roomContextMode?: 'dim' | 'hide'
 }
 
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/
 
 /**
  * Generates deterministic, container-scoped CSS for instant 0ms layer visibility,
- * locking, opacity/fade, custom color overrides, tool hover feedback, and selection halos.
+ * locking, opacity/fade, custom color overrides, per-room isolation, tool hover feedback,
+ * and selection halos.
  */
 export function buildScopedCadCss({
   id,
@@ -38,6 +41,8 @@ export function buildScopedCadCss({
   hiddenLayers,
   layerState,
   deviceLayerOverrides,
+  focusedRoomId = null,
+  roomContextMode = 'dim',
 }: ScopedCadCssOptions): string {
   const rules: string[] = []
 
@@ -53,7 +58,7 @@ export function buildScopedCadCss({
     ) {
       if (activeTool === 'select') {
         rules.push(
-          `#${id} .room-poly:hover { stroke: #2563eb !important; stroke-width: 1.8 !important; cursor: pointer; }`,
+          `#${id} .room-poly:hover { stroke: #0f4c81 !important; stroke-width: 1.8 !important; cursor: pointer; }`,
         )
       }
       const hoverColor =
@@ -63,7 +68,7 @@ export function buildScopedCadCss({
             ? '#d97706'
             : activeTool === 'switch_link'
               ? '#059669'
-              : '#0284c7'
+              : '#0f4c81'
       rules.push(
         `#${id} [data-device-id]:hover { stroke: ${hoverColor} !important; stroke-width: 2.2 !important; cursor: pointer; }`,
       )
@@ -166,9 +171,15 @@ export function buildScopedCadCss({
 
   if (selection.kind === 'room' && isFloorplan) {
     const rid = escapeCssAttrValue(selection.roomId)
-    rules.push(
-      `#${id} .room-poly[data-room-id="${rid}"] { fill: #dbeafe !important; stroke: #1d4ed8 !important; stroke-width: 2.8 !important; }`,
-    )
+    if (focusedRoomId && selection.roomId === focusedRoomId) {
+      rules.push(
+        `#${id} .room-poly[data-room-id="${rid}"] { stroke: #0f4c81 !important; stroke-width: 2.2 !important; }`,
+      )
+    } else {
+      rules.push(
+        `#${id} .room-poly[data-room-id="${rid}"] { fill: #dbeafe !important; stroke: #1d4ed8 !important; stroke-width: 2.8 !important; }`,
+      )
+    }
   } else if (selection.kind === 'device' && isFloorplan) {
     const did = escapeCssAttrValue(selection.deviceId)
     rules.push(
@@ -209,6 +220,36 @@ export function buildScopedCadCss({
         `#${id} g[data-board-id="${bid}"]:not(.e204-board-card):not(.e204-slot):not(.e204-legend-row) > rect:first-of-type { stroke: #0284c7 !important; stroke-width: 2.8 !important; }`,
       )
     }
+  }
+
+  // Per-room isolation & edit protection (applied last so neighboring rooms stay dimmed/hidden
+  // and unclickable even during circuit highlighting or hover states)
+  if (isFloorplan && focusedRoomId) {
+    const frid = escapeCssAttrValue(focusedRoomId)
+    if (roomContextMode === 'hide') {
+      rules.push(
+        `#${id} [data-room-id]:not([data-room-id="${frid}"]):not(.room-poly) { display: none !important; }`,
+      )
+      rules.push(
+        `#${id} [data-layer="conduits"]:not([data-room-id="${frid}"]) { display: none !important; }`,
+      )
+      rules.push(
+        `#${id} .room-poly:not([data-room-id="${frid}"]) { fill: #f8fafc !important; fill-opacity: 0.45 !important; stroke: #e2e8f0 !important; pointer-events: none !important; }`,
+      )
+    } else {
+      rules.push(
+        `#${id} [data-room-id]:not([data-room-id="${frid}"]):not(.room-poly) { opacity: 0.14 !important; pointer-events: none !important; }`,
+      )
+      rules.push(
+        `#${id} [data-layer="conduits"]:not([data-room-id="${frid}"]) { opacity: 0.12 !important; pointer-events: none !important; }`,
+      )
+      rules.push(
+        `#${id} .room-poly:not([data-room-id="${frid}"]) { fill: #f4f5f7 !important; opacity: 0.38 !important; pointer-events: none !important; }`,
+      )
+    }
+    rules.push(
+      `#${id} .room-poly[data-room-id="${frid}"] { stroke: #0f4c81 !important; stroke-width: 2.2 !important; }`,
+    )
   }
 
   return rules.join('\n')

@@ -158,9 +158,11 @@ def _render_placed_devices_and_tags(
             )
             if is_cyprus_clean_power and cid_attr:
                 if dt == DeviceType.EXTERIOR_SOCKET_IP65:
-                    deferred_tags.append((fx_b, fy_b, f"WP {cid_short}", "#0369a1", cid_attr))
+                    deferred_tags.append(
+                        (fx_b, fy_b, f"WP {cid_short}", "#0369a1", cid_attr, dev.room_id)
+                    )
                 elif dt in _power_direct_tag_types:
-                    deferred_tags.append((fx_b, fy_b, cid, b_fg, cid_attr))
+                    deferred_tags.append((fx_b, fy_b, cid, b_fg, cid_attr, dev.room_id))
         elif dt == DeviceType.DOORBELL_PUSHBUTTON:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
@@ -172,7 +174,7 @@ def _render_placed_devices_and_tags(
                 'style="fill:#92400e;font-size:6.8px;font-weight:700;pointer-events:none;">B</text>'
             )
             if discipline == "lighting" and cid_attr:
-                deferred_tags.append((dx, dy, cid_short, "#92400e", cid_attr))
+                deferred_tags.append((dx, dy, cid_short, "#92400e", cid_attr, dev.room_id))
         elif dt == DeviceType.LUMINAIRE:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             lum_rot = wall_rot_attr if dev.rotation_is_manual else ""
@@ -190,7 +192,7 @@ def _render_placed_devices_and_tags(
             )
             if discipline == "lighting" and dev.switch_group:
                 deferred_tags.append(
-                    (dx, dy, f"{cid_short}({dev.switch_group})", "#78350f", cid_attr)
+                    (dx, dy, f"{cid_short}({dev.switch_group})", "#78350f", cid_attr, dev.room_id)
                 )
         elif dt == DeviceType.PENDANT_LIGHT:
             layout.register_obstacle((dx - 8.0, dy - 8.0, dx + 8.0, dy + 8.0))
@@ -204,7 +206,7 @@ def _render_placed_devices_and_tags(
             )
             if discipline == "lighting":
                 pd_tag = f"PD({dev.switch_group})" if dev.switch_group else "PD"
-                deferred_tags.append((dx, dy, pd_tag, "#78350f", cid_attr))
+                deferred_tags.append((dx, dy, pd_tag, "#78350f", cid_attr, dev.room_id))
         elif dt == DeviceType.GARDEN_BOLLARD:
             layout.register_obstacle((dx - 6.0, dy - 6.0, dx + 6.0, dy + 6.0))
             parts.append(
@@ -212,7 +214,14 @@ def _render_placed_devices_and_tags(
                 'fill="#fde68a" stroke="#b45309" stroke-width="1.4" />'
             )
             deferred_tags.append(
-                (dx, dy, f"BOL/{cid_short}" if cid_attr else "BOL", "#92400e", cid_attr)
+                (
+                    dx,
+                    dy,
+                    f"BOL/{cid_short}" if cid_attr else "BOL",
+                    "#92400e",
+                    cid_attr,
+                    dev.room_id,
+                )
             )
         elif dt == DeviceType.MIRROR_LIGHT:
             layout.register_obstacle((dx - 7.0, dy - 7.0, dx + 7.0, dy + 7.0))
@@ -225,7 +234,7 @@ def _render_placed_devices_and_tags(
                 f'  <line{wall_rot_attr} x1="{dx - 5.2:.1f}" y1="{dy + 3.2:.1f}" '
                 f'x2="{dx + 5.2:.1f}" y2="{dy + 3.2:.1f}" stroke="#92400e" stroke-width="2.0" />'
             )
-            deferred_tags.append((dx, dy, "ML(b)", "#92400e", cid_attr))
+            deferred_tags.append((dx, dy, "ML(b)", "#92400e", cid_attr, dev.room_id))
         elif dt == DeviceType.WALL_SCONCE:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
@@ -246,7 +255,7 @@ def _render_placed_devices_and_tags(
             )
             if discipline == "lighting":
                 deferred_tags.append(
-                    (dx, dy, f"WS({dev.switch_group or 'b'})", "#92400e", cid_attr)
+                    (dx, dy, f"WS({dev.switch_group or 'b'})", "#92400e", cid_attr, dev.room_id)
                 )
         elif dt in (DeviceType.SWITCH, DeviceType.DIMMER_SWITCH):
             layout.register_obstacle((dx - 7.0, dy - 8.5, dx + 8.5, dy + 7.5))
@@ -262,7 +271,7 @@ def _render_placed_devices_and_tags(
             )
             if discipline == "lighting":
                 grp = dev.switch_group or "a"
-                deferred_tags.append((dx, dy, f"{st}({grp})", "#166534", cid_attr))
+                deferred_tags.append((dx, dy, f"{st}({grp})", "#166534", cid_attr, dev.room_id))
         elif dt == DeviceType.FAN_ISOLATOR_3P:
             layout.register_obstacle((dx - 6.0, dy - 6.0, dx + 6.0, dy + 6.0))
             parts.append(
@@ -274,7 +283,7 @@ def _render_placed_devices_and_tags(
                 f'  <line{wall_rot_attr} x1="{dx - 3.2:.1f}" y1="{dy + 3.2:.1f}" '
                 f'x2="{dx + 3.2:.1f}" y2="{dy - 3.2:.1f}" stroke="#166534" stroke-width="1.15" />'
             )
-            deferred_tags.append((dx, dy, "3P-FAN", "#166534", cid_attr))
+            deferred_tags.append((dx, dy, "3P-FAN", "#166534", cid_attr, dev.room_id))
         elif dt == DeviceType.SOCKET_TWIN:
             layout.register_obstacle((dx - 7.0, dy - 7.0, dx + 7.0, dy + 7.0))
             parts.extend(_render_iec_twin_socket(dx, dy, dev.wall_angle_deg))
@@ -282,7 +291,7 @@ def _render_placed_devices_and_tags(
                 prev_pts = tagged_socket_pts.setdefault(cid_attr, [])
                 min_gap_px = 38.0 if len(active_devices) > 85 else 24.0
                 if all(math.hypot(dx - px, dy - py) >= min_gap_px for px, py in prev_pts):
-                    deferred_tags.append((dx, dy, cid_short, "#0f766e", cid_attr))
+                    deferred_tags.append((dx, dy, cid_short, "#0f766e", cid_attr, dev.room_id))
                     prev_pts.append((dx, dy))
         elif dt == DeviceType.SPLIT_AC:
             fx, fy = _badge(
@@ -295,7 +304,7 @@ def _render_placed_devices_and_tags(
                 w=18.0,
                 rotate_deg=rot_manual_deg,
             )
-            deferred_tags.append((fx, fy, cid, "#1d4ed8", cid_attr))
+            deferred_tags.append((fx, fy, cid, "#1d4ed8", cid_attr, dev.room_id))
         else:
             layout.register_obstacle((dx - 6.5, dy - 6.5, dx + 6.5, dy + 6.5))
             parts.append(
@@ -303,7 +312,7 @@ def _render_placed_devices_and_tags(
                 'width="11" height="11" '
                 'fill="#faf5ff" stroke="#6b46c1" stroke-width="1.5" />'
             )
-            deferred_tags.append((dx, dy, cid, "#6b46c1", cid_attr))
+            deferred_tags.append((dx, dy, cid, "#6b46c1", cid_attr, dev.room_id))
 
         dev_attrs = {
             "data-layer": _device_layer_name(dt),
@@ -387,7 +396,7 @@ def _render_placed_devices_and_tags(
         )
 
     # 8c. Emit all deferred device & home-run tags via strict zero-overlap LabelLayoutEngine
-    for tx0, ty0, t_str, t_col, t_cid in deferred_tags:
+    for tx0, ty0, t_str, t_col, t_cid, t_rid in deferred_tags:
         placed = layout.place_point_tag(tx0, ty0, t_str, font_px=6.6, bold=True)
         s_tag = len(parts)
         if placed.needs_leader:
@@ -406,8 +415,11 @@ def _render_placed_devices_and_tags(
             f'  <text x="{placed.text_x:.1f}" y="{placed.text_y:.1f}" '
             f'class="dev-tag"{style_attr}>{_esc(t_str)}</text>'
         )
-        _tag_svg_lines(
-            parts,
-            s_tag,
-            {"data-layer": "labels", "data-cad-layer": "labels_circuits", "data-circuit-id": t_cid},
-        )
+        tag_attrs: dict[str, str] = {
+            "data-layer": "labels",
+            "data-cad-layer": "labels_circuits",
+            "data-circuit-id": t_cid,
+        }
+        if t_rid:
+            tag_attrs["data-room-id"] = t_rid
+        _tag_svg_lines(parts, s_tag, tag_attrs)

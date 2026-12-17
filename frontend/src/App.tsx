@@ -60,6 +60,7 @@ import {
   formatCadTool,
   formatDeviceType,
   formatProjectTitle,
+  formatRoomLabel,
 } from './i18n/labels'
 import {
   buildFloorsFromAutoDetect,
@@ -286,6 +287,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('drawings')
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [activeFloor, setActiveFloor] = useState<string>('ALL')
+  const [focusedRoomId, setFocusedRoomId] = useState<string | null>(null)
+  const [roomContextMode, setRoomContextMode] = useState<'dim' | 'hide'>('dim')
+  const [reviewedRoomIds, setReviewedRoomIds] = useState<string[]>([])
   const [ribbonTab, setRibbonTab] = useState<RibbonTabKey>('tools')
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false)
   const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
@@ -555,6 +559,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     cad.resetAll()
     setAppliedOverridesKey(EMPTY_CAD_OVERRIDES_KEY)
     setSelection({ kind: 'none' })
+    setFocusedRoomId(null)
+    setReviewedRoomIds([])
     setActiveTool('select')
   }, [cad])
 
@@ -806,9 +812,78 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     [getDeviceLockedLayer, handleBlockedLockedLayer, isEl],
   )
 
+  const handleFocusRoom = useCallback(
+    (roomId: string | null) => {
+      if (!roomId) {
+        const exitingId = focusedRoomId
+        setFocusedRoomId(null)
+        if (exitingId) {
+          setSelection((prev) =>
+            prev.kind === 'room' && prev.roomId === exitingId ? { kind: 'none' } : prev,
+          )
+        }
+        setStatus({
+          msg: isEl
+            ? 'Πλήρης κάτοψη όλων των χώρων.'
+            : 'Showing full floorplan (All Rooms).',
+          tone: '',
+        })
+        return
+      }
+      const rooms = result?.result.design.building.rooms ?? []
+      const room = rooms.find((r) => r.id === roomId)
+      setFocusedRoomId(roomId)
+      setSelectedDeviceIds([])
+      setSelection({ kind: 'room', roomId })
+      setActiveTab('drawings')
+      setPlanSheet((cur) => (cur === 'paired_lp' || cur === 'roof_solar' ? 'combined' : cur))
+      if (result && room?.floor) {
+        const floorKeys = result.floors?.length
+          ? result.floors
+          : Object.keys(result.floor_sheets ?? {})
+        if (floorKeys.length >= 2) {
+          const floorAvailable =
+            Boolean(result.floor_sheets?.[room.floor]) ||
+            (Boolean(result.preview_token) && Boolean(result.floors?.includes(room.floor)))
+          if (floorAvailable) {
+            setActiveFloor(room.floor)
+          }
+        }
+      }
+      if (room) {
+        setStatus({
+          msg: isEl
+            ? `Εστίαση χώρου: ${formatRoomLabel(room.raw_label, true)} (${room.area_m2.toFixed(1)} m²) — Alt+←/→ για πλοήγηση.`
+            : `Room Focus: ${formatRoomLabel(room.raw_label, false)} (${room.area_m2.toFixed(1)} m²) — Alt+←/→ to step rooms.`,
+          tone: 'ok',
+        })
+      }
+    },
+    [focusedRoomId, isEl, result],
+  )
+
+  const handleActiveFloorChange = useCallback(
+    (nextFloor: string) => {
+      setActiveFloor(nextFloor)
+      if (focusedRoomId && nextFloor !== 'ALL' && result) {
+        const curRoom = result.result.design.building.rooms.find((r) => r.id === focusedRoomId)
+        if (curRoom && curRoom.floor !== nextFloor) {
+          setFocusedRoomId(null)
+        }
+      }
+    },
+    [focusedRoomId, result],
+  )
+
+  const handleToggleRoomReviewed = useCallback((roomId: string) => {
+    setReviewedRoomIds((prev) =>
+      prev.includes(roomId) ? prev.filter((id) => id !== roomId) : [...prev, roomId],
+    )
+  }, [])
+
   // Keyboard shortcuts: single mount listener backed by ref (P2-F10) so window listener never churns.
   // Escape cancels active CAD mode, Ctrl+Z/Y undo/redo, V/H/A/G/M/C/X/K/L/R tools,
-  // F3/F7/F8/F9 drafting aids, Delete, Arrow nudge (300 ms coalesced), [/] array count.
+  // F3/F7/F8/F9 drafting aids, Delete, Arrow nudge (300 ms coalesced), Alt+Arrow room step, [/] array count.
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {})
   useLayoutEffect(() => {
     keyHandlerRef.current = (e: KeyboardEvent) => {
@@ -842,6 +917,38 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         return
       }
       if (isTyping || activeTab !== 'drawings') return
+
+      // Alt+ArrowLeft / Alt+ArrowRight steps rooms when in Per-Room Focus Mode
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        focusedRoomId &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        const rooms = result?.result.design.building.rooms ?? []
+        if (rooms.length > 0) {
+          const flrs = result?.floors?.length
+            ? result.floors
+            : Object.keys(result?.floor_sheets ?? {})
+          const ordered =
+            flrs.length >= 2
+              ? [...rooms].sort((a, b) => {
+                  const fa = flrs.indexOf(a.floor)
+                  const fb = flrs.indexOf(b.floor)
+                  return (fa < 0 ? 99 : fa) - (fb < 0 ? 99 : fb)
+                })
+              : rooms
+          const curIdx = ordered.findIndex((r) => r.id === focusedRoomId)
+          if (curIdx >= 0) {
+            e.preventDefault()
+            const delta = e.key === 'ArrowRight' ? 1 : -1
+            const next = ordered[(curIdx + delta + ordered.length) % ordered.length]
+            if (next) handleFocusRoom(next.id)
+          }
+        }
+        return
+      }
 
       // AutoCAD standard function keys: F3 OSNAP, F7 Grid, F8 Ortho, F9 Snap
       if (e.key === 'F3') {
@@ -2935,7 +3042,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           planSheet={planSheet}
           onPlanSheetChange={handlePlanSheetChange}
           activeFloor={activeFloor}
-          onActiveFloorChange={setActiveFloor}
+          onActiveFloorChange={handleActiveFloorChange}
+          focusedRoomId={focusedRoomId}
+          roomContextMode={roomContextMode}
+          reviewedRoomIds={reviewedRoomIds}
+          onFocusRoom={handleFocusRoom}
+          onRoomContextModeChange={setRoomContextMode}
+          onToggleRoomReviewed={handleToggleRoomReviewed}
           blueprintCrossCheck={blueprintCrossCheck}
           overrides={cad.overrides}
           pendingEditsCount={unappliedPendingCount}
@@ -3246,6 +3359,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                   overrides={cad.overrides}
                   layerState={layerState}
                   pendingEditsCount={unappliedPendingCount}
+                  focusedRoomId={focusedRoomId}
+                  reviewedRoomIds={reviewedRoomIds}
+                  onFocusRoom={handleFocusRoom}
+                  onToggleRoomReviewed={handleToggleRoomReviewed}
                   onSelect={handleSelectEntity}
                   onSetRoomType={cad.setRoomType}
                   onSetRoomCeiling={cad.setRoomCeiling}

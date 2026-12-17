@@ -555,6 +555,23 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         layers_el_txt = page.locator("#cadLayersSidePanel").inner_text()
         assert "Αυτόματο ανά σύμβολο" in layers_el_txt and "Auto by Symbol" not in layers_el_txt
         page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
+
+        # Verify Greek Per-Room Floorplan Mode localization & instant room isolation
+        assert "Όλοι οι Χώροι" in (page.locator("#floorplanRoomSel").inner_text() or "")
+        el_room_val = page.evaluate("""() => {
+            const sel = document.getElementById('floorplanRoomSel');
+            return sel && sel.options.length > 1 ? sel.options[1].value : '';
+        }""")
+        assert el_room_val, "Expected at least 1 room option in Greek #floorplanRoomSel"
+        page.select_option("#floorplanRoomSel", el_room_val)
+        page.wait_for_selector("#roomFocusBar", timeout=10000)
+        rfb_el_txt = page.locator("#roomFocusBar").inner_text()
+        assert "Αχνό" in rfb_el_txt and "Απόκρυψη" in rfb_el_txt and "Όλοι οι Χώροι" in rfb_el_txt
+        assert "All Rooms" not in rfb_el_txt and "Mark Done" not in rfb_el_txt
+        page.screenshot(path=str(shot_dir / "18_per_room_focus_el.png"), full_page=False)
+        page.click("#btnExitRoomFocus")
+        assert page.locator("#roomFocusBar").count() == 0
+
         page.click("#btnToggleInspector")
         page.wait_for_selector("#propertyInspector", timeout=10000)
         insp_txt = page.locator(".wb-right-inspector").inner_text()
@@ -794,6 +811,84 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         kb_room_txt = page.locator("#inspRoomKnowledgeCard").inner_text()
         assert "Target:" in kb_room_txt
         page.screenshot(path=str(shot_dir / "08_v2_model_tree_room_cad.png"), full_page=False)
+
+        # 3b. Per-Room Floorplan Workspace: vector zoom, dim/hide isolation, stepping & Auto-Sync
+        full_vb_w = page.evaluate("""() => {
+            const svg = document.querySelector('#floorplanSvg svg');
+            const vb = svg ? (svg.getAttribute('viewBox') || '').split(/\\s+/).map(Number) : [];
+            return vb.length === 4 ? vb[2] : 0;
+        }""")
+        assert full_vb_w > 300
+        page.click("#btnInspFocusRoom")
+        page.wait_for_selector("#roomFocusBar", timeout=10000)
+        focused_rid_1 = page.get_attribute("#floorplanSvg", "data-focused-room")
+        assert focused_rid_1, "Expected data-focused-room attribute when focused on a room"
+        room_vb_w = page.evaluate("""() => {
+            const svg = document.querySelector('#floorplanSvg svg');
+            const vb = svg ? (svg.getAttribute('viewBox') || '').split(/\\s+/).map(Number) : [];
+            return vb.length === 4 ? vb[2] : 9999;
+        }""")
+        assert room_vb_w < full_vb_w * 0.72, (
+            f"Expected room focus viewBox width ({room_vb_w}) < 72% of full ({full_vb_w})"
+        )
+        # Verify neighboring room devices are dimmed and pointer-events protected
+        other_dev_dim = page.evaluate(
+            """(rid) => {
+                const sel = '#floorplanSvg [data-device-id][data-room-id]';
+                const devs = Array.from(document.querySelectorAll(sel));
+                const other = devs.find(el => el.getAttribute('data-room-id') !== rid);
+                if (!other) return { found: false };
+                const cs = getComputedStyle(other);
+                return { found: true, opacity: parseFloat(cs.opacity), pe: cs.pointerEvents };
+            }""",
+            focused_rid_1,
+        )
+        assert other_dev_dim["found"] and other_dev_dim["opacity"] <= 0.20, (
+            f"Expected dimmed outside-room device, got {other_dev_dim}"
+        )
+        assert other_dev_dim["pe"] == "none", (
+            f"Expected pointer-events:none on outside-room device, got {other_dev_dim}"
+        )
+        page.screenshot(path=str(shot_dir / "16_per_room_focus_dim.png"), full_page=False)
+
+        # Toggle Hide context mode -> neighboring room devices hidden completely
+        page.click("#btnRoomCtxHide")
+        assert page.get_attribute("#floorplanSvg", "data-room-context") == "hide"
+        other_dev_hide = page.evaluate(
+            """(rid) => {
+                const sel = '#floorplanSvg [data-device-id][data-room-id]';
+                const devs = Array.from(document.querySelectorAll(sel));
+                const other = devs.find(el => el.getAttribute('data-room-id') !== rid);
+                return other ? getComputedStyle(other).display : 'missing';
+            }""",
+            focused_rid_1,
+        )
+        assert other_dev_hide == "none", (
+            f"Expected hidden outside-room device, got {other_dev_hide}"
+        )
+        page.screenshot(path=str(shot_dir / "17_per_room_focus_hide.png"), full_page=False)
+        page.click("#btnRoomCtxDim")
+
+        # Mark room Done + step to Next Room + verify Auto-Sync edit stays locked in focused room
+        page.click("#btnToggleRoomReviewed")
+        assert page.get_attribute("#btnToggleRoomReviewed", "aria-pressed") == "true"
+        assert "1/" in (page.locator("#btnToggleRoomReviewed").inner_text() or "")
+        page.click("#btnNextRoom")
+        focused_rid_2 = page.get_attribute("#floorplanSvg", "data-focused-room")
+        assert focused_rid_2 and focused_rid_2 != focused_rid_1
+        assert (page.locator("#roomFocusIndex").text_content() or "").startswith("2/")
+
+        # Change ceiling height inside focused room -> Auto-Sync runs and stays focused on same room
+        prev_rf_seq = _solve_seq(page)
+        page.fill("#inspRoomCeilingInput", "3200")
+        _wait_for_next_solve(page, prev_rf_seq)
+        assert page.get_attribute("#floorplanSvg", "data-focused-room") == focused_rid_2
+        assert page.locator("#roomFocusBar").is_visible()
+
+        # Exit back to All Rooms cleanly
+        page.click("#btnExitRoomFocus")
+        assert page.locator("#roomFocusBar").count() == 0
+        assert page.get_attribute("#floorplanSvg", "data-focused-room") is None
 
         # 4. CAD Symbols Drawer + Anchor Relocate + Auto-Applied Symbol Place & Rotation
         page.click("#btnDrawerCad")

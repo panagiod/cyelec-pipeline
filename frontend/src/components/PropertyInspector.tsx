@@ -3,7 +3,14 @@ import { knowledgeRoomApi } from '../api/client'
 import { IconIsolate } from '../cad/LayerIcons'
 import { resolveDefaultDeviceLayerId } from '../cad/layers'
 import type { I18nDict } from '../i18n'
-import { IconFlip180, IconRotateCcw, IconRotateCw, IconSnapMagnet } from './CadIcons'
+import {
+  IconCheck,
+  IconFlip180,
+  IconRoomFocus,
+  IconRotateCcw,
+  IconRotateCw,
+  IconSnapMagnet,
+} from './CadIcons'
 import {
   formatCircuitDescription,
   formatDeviceType,
@@ -47,6 +54,10 @@ interface PropertyInspectorProps {
   overrides: CadOverridesState
   layerState?: CadLayerManagerState
   pendingEditsCount: number
+  focusedRoomId?: string | null
+  reviewedRoomIds?: string[]
+  onFocusRoom?: (roomId: string | null) => void
+  onToggleRoomReviewed?: (roomId: string) => void
   onSelect: (sel: CadSelection) => void
   onSetRoomType: (roomId: string, roomType: RoomType | null) => void
   onSetRoomCeiling: (roomId: string, ceilingMm: number | null) => void
@@ -102,6 +113,10 @@ function PropertyInspectorImpl({
   overrides,
   layerState,
   pendingEditsCount,
+  focusedRoomId = null,
+  reviewedRoomIds = [],
+  onFocusRoom,
+  onToggleRoomReviewed,
   onSelect,
   onSetRoomType,
   onSetRoomCeiling,
@@ -228,6 +243,8 @@ function PropertyInspectorImpl({
       (d) => d.room_id === selectedRoom.id && !overrides.deletedDeviceIds.includes(d.device_id),
     )
     const lumen = design.lumen_checks?.find((l) => l.room_id === selectedRoom.id)
+    const isFocusedThisRoom = focusedRoomId === selectedRoom.id
+    const isReviewedThisRoom = reviewedRoomIds.includes(selectedRoom.id)
     return (
       <div className="inspector-body" id="propertyInspector" data-inspector-kind="room">
         <div className="insp-top-row">
@@ -245,6 +262,50 @@ function PropertyInspectorImpl({
             ✕
           </button>
         </div>
+
+        {(onFocusRoom || onToggleRoomReviewed) && (
+          <div className="insp-room-focus-row">
+            {onFocusRoom && (
+              <button
+                id="btnInspFocusRoom"
+                type="button"
+                className={`btn btn-xs ${isFocusedThisRoom ? 'btn-accent' : 'btn-secondary'}`}
+                onClick={() => onFocusRoom(isFocusedThisRoom ? null : selectedRoom.id)}
+              >
+                <IconRoomFocus size={12} />
+                <span>
+                  {isFocusedThisRoom
+                    ? isEl
+                      ? 'Όλοι οι Χώροι'
+                      : 'Exit Room Focus'
+                    : isEl
+                      ? 'Εστίαση Χώρου'
+                      : 'Focus Room'}
+                </span>
+              </button>
+            )}
+            {onToggleRoomReviewed && (
+              <button
+                id="btnInspRoomReviewed"
+                type="button"
+                className={`btn btn-xs ${isReviewedThisRoom ? 'btn-accent' : 'btn-secondary'}`}
+                aria-pressed={isReviewedThisRoom}
+                onClick={() => onToggleRoomReviewed(selectedRoom.id)}
+              >
+                <IconCheck size={11} />
+                <span>
+                  {isReviewedThisRoom
+                    ? isEl
+                      ? 'Ολοκληρώθηκε'
+                      : 'Done'
+                    : isEl
+                      ? 'Σήμανση ΟΚ'
+                      : 'Mark Done'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="insp-kv-grid">
           <div className="insp-kv">

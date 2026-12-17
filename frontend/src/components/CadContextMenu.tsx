@@ -12,6 +12,7 @@ import {
   IconLayers,
   IconMoveAxes,
   IconRestore,
+  IconRoomFocus,
   IconRotateCcw,
   IconRotateCw,
   IconRuler,
@@ -42,6 +43,8 @@ interface CadContextMenuProps {
   activeLayerCode?: string | null
   activeLayerId?: string
   isLayerIsolated?: boolean
+  focusedRoomId?: string | null
+  onFocusRoom?: (roomId: string | null) => void
   onClose: () => void
   onInspectDevice: (deviceId: string) => void
   onMoveDevice: (deviceId: string) => void
@@ -77,6 +80,8 @@ export function CadContextMenu({
   activeLayerCode = null,
   activeLayerId = 'auto',
   isLayerIsolated = false,
+  focusedRoomId = null,
+  onFocusRoom,
   onClose,
   onInspectDevice,
   onMoveDevice,
@@ -385,6 +390,32 @@ export function CadContextMenu({
         </>
       ) : (
         <>
+          {onFocusRoom && (target.roomId || focusedRoomId) && (
+            <>
+              {focusedRoomId && (!target.roomId || target.roomId === focusedRoomId) ? (
+                <button
+                  type="button"
+                  className="cad-ctx-item"
+                  role="menuitem"
+                  onClick={() => run(() => onFocusRoom(null))}
+                >
+                  <IconRoomFocus size={13} />
+                  <span>{isEl ? 'Έξοδος από Χώρο (Όλοι οι Χώροι)' : 'Exit Room Focus (All Rooms)'}</span>
+                </button>
+              ) : target.roomId ? (
+                <button
+                  type="button"
+                  className="cad-ctx-item"
+                  role="menuitem"
+                  onClick={() => run(() => onFocusRoom(target.roomId))}
+                >
+                  <IconRoomFocus size={13} />
+                  <span>{isEl ? 'Εστίαση σε αυτόν τον Χώρο' : 'Focus This Room'}</span>
+                </button>
+              ) : null}
+              <div className="cad-ctx-sep" />
+            </>
+          )}
           <button
             type="button"
             className="cad-ctx-item"

@@ -800,4 +800,33 @@ export function IconCyElecMark({ size = 18, className, ...rest }: CadIconProps) 
   )
 }
 
+/** Room focus viewfinder crop frame */
+export function IconRoomFocus(props: CadIconProps) {
+  return (
+    <SvgBase size={13} {...props}>
+      <path d="M2.25 5.25V3a.75.75 0 0 1 .75-.75h2.25" />
+      <path d="M10.75 2.25H13a.75.75 0 0 1 .75.75v2.25" />
+      <path d="M13.75 10.75V13a.75.75 0 0 1-.75.75h-2.25" />
+      <path d="M5.25 13.75H3a.75.75 0 0 1-.75-.75v-2.25" />
+      <rect x="5.25" y="5.25" width="5.5" height="5.5" rx="0.5" />
+    </SvgBase>
+  )
+}
 
+/** Compact left chevron for room stepping */
+export function IconChevronLeft(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <path d="M9.75 3.5L5.25 8l4.5 4.5" />
+    </SvgBase>
+  )
+}
+
+/** Clean engineering sign-off check mark */
+export function IconCheck(props: CadIconProps) {
+  return (
+    <SvgBase size={12} {...props}>
+      <path d="M3.25 8.5L6.5 11.75 12.75 4.75" />
+    </SvgBase>
+  )
+}

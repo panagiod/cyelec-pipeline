@@ -37,13 +37,105 @@ export function findRootSvg(host: HTMLDivElement | null): SVGSVGElement | null {
   return null
 }
 
-export function useSvgViewport(svgMarkup: string, isFloorplan: boolean) {
+/**
+ * Computes a crisp SVG viewBox tightly framing a single room polygon (+ architectural
+ * wall/door margin) directly from the floorplan SVG markup.
+ */
+export function extractRoomFocusBox(
+  svgMarkup: string,
+  roomId: string | null | undefined,
+  geom: ParsedSvgGeom,
+): SvgViewBox | null {
+  if (!roomId || !svgMarkup) return null
+  const polyRe = /<polygon\b[^>]*>/g
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  let found = false
+
+  let match: RegExpExecArray | null = polyRe.exec(svgMarkup)
+  while (match !== null) {
+    const tag = match[0]
+    if (tag.includes('room-poly')) {
+      const idMatch = tag.match(/\bdata-room-id="([^"]+)"/)
+      if (idMatch && idMatch[1] === roomId) {
+        const ptsMatch = tag.match(/\bpoints="([^"]+)"/)
+        if (ptsMatch) {
+          const tokens = ptsMatch[1].trim().split(/[\s,]+/)
+          const count = Math.floor(tokens.length / 2)
+          for (let i = 0; i < count; i += 1) {
+            const x = Number.parseFloat(tokens[i * 2])
+            const y = Number.parseFloat(tokens[i * 2 + 1])
+            if (Number.isFinite(x) && Number.isFinite(y)) {
+              if (x < minX) minX = x
+              if (y < minY) minY = y
+              if (x > maxX) maxX = x
+              if (y > maxY) maxY = y
+              found = true
+            }
+          }
+        }
+      }
+    }
+    match = polyRe.exec(svgMarkup)
+  }
+
+  if (!found || !Number.isFinite(minX) || maxX - minX < 1 || maxY - minY < 1) {
+    return null
+  }
+
+  const scale = geom.archMeta?.scale ?? 0
+  const rawW = maxX - minX
+  const rawH = maxY - minY
+  const padPx =
+    scale > 0
+      ? Math.max(28, Math.min(88, 850 * scale))
+      : Math.max(26, Math.min(rawW, rawH) * 0.24)
+  const minSpan = scale > 0 ? Math.max(88, 2400 * scale) : 96
+
+  const cx = (minX + maxX) * 0.5
+  const cy = (minY + maxY) * 0.5
+  const halfW = Math.max(rawW * 0.5 + padPx, minSpan * 0.5)
+  const halfH = Math.max(rawH * 0.5 + padPx, minSpan * 0.5)
+
+  const vb = geom.fullVb
+  const maxRight = vb.x + vb.w
+  const maxBottom = vb.y + vb.h
+  const x0 = Math.max(vb.x, cx - halfW)
+  const y0 = Math.max(vb.y, cy - halfH)
+  const x1 = Math.min(maxRight, cx + halfW)
+  const y1 = Math.min(maxBottom, cy + halfH)
+  const w = x1 - x0
+  const h = y1 - y0
+  if (w < 20 || h < 20) return null
+  return { x: x0, y: y0, w, h }
+}
+
+export function useSvgViewport(
+  svgMarkup: string,
+  isFloorplan: boolean,
+  focusedRoomId?: string | null,
+) {
+  const normFocusRoom = isFloorplan ? (focusedRoomId ?? null) : null
   const [zoomPct, setZoomPct] = useState<number>(100)
   const [fitToViewport, setFitToViewport] = useState<boolean>(isFloorplan)
   const [sheetViewMode, setSheetViewMode] = useState<'plan' | 'sheet'>(
     isFloorplan ? 'plan' : 'sheet',
   )
   const [vpSize, setVpSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
+  const [prevFocusRoom, setPrevFocusRoom] = useState<string | null>(normFocusRoom)
+
+  // When switching between rooms (or entering/exiting Room Focus), cleanly re-fit to the new frame
+  // without resetting zoom/pan when Auto-Sync refreshes svgMarkup inside the same room.
+  if (normFocusRoom !== prevFocusRoom) {
+    setPrevFocusRoom(normFocusRoom)
+    setZoomPct(100)
+    setFitToViewport(true)
+    if (normFocusRoom) {
+      setSheetViewMode('plan')
+    }
+  }
 
   const shellRef = useRef<HTMLDivElement | null>(null)
   const toolbarRef = useRef<HTMLDivElement | null>(null)
@@ -161,17 +253,32 @@ export function useSvgViewport(svgMarkup: string, isFloorplan: boolean) {
     return { fullVb, planBox, archMeta }
   }, [svgMarkup])
 
-  const hasPlanFocus = isFloorplan && svgGeom.planBox !== null
+  const roomFocusBox = useMemo<SvgViewBox | null>(
+    () => (normFocusRoom ? extractRoomFocusBox(svgMarkup, normFocusRoom, svgGeom) : null),
+    [normFocusRoom, svgGeom, svgMarkup],
+  )
+
+  const hasPlanFocus = isFloorplan && (roomFocusBox !== null || svgGeom.planBox !== null)
   const effectiveViewMode: 'plan' | 'sheet' =
     hasPlanFocus && sheetViewMode === 'plan' ? 'plan' : 'sheet'
-  const activeVb =
-    effectiveViewMode === 'plan' && svgGeom.planBox ? svgGeom.planBox : svgGeom.fullVb
+  const planCropBox = roomFocusBox ?? svgGeom.planBox
+  const activeVb = effectiveViewMode === 'plan' && planCropBox ? planCropBox : svgGeom.fullVb
 
   const safeSvgMarkup = useMemo(() => sanitizeSvgMarkup(svgMarkup), [svgMarkup])
   const svgInnerHtml = useMemo(() => ({ __html: safeSvgMarkup }), [safeSvgMarkup])
 
-  // Mutate root <svg> viewBox/width/height in place for Plan Focus vs ISO Sheet without
-  // re-running DOMPurify or tearing down the mounted SVG DOM (declared before applyZoomAnchor).
+  // Reset scroll position strictly when switching rooms (not on in-room Auto-Sync updates)
+  useLayoutEffect(() => {
+    pendingAnchorRef.current = null
+    if (containerRef.current) {
+      containerRef.current.scrollLeft = 0
+      containerRef.current.scrollTop = 0
+    }
+    invalidateSvgRect()
+  }, [normFocusRoom, invalidateSvgRect])
+
+  // Mutate root <svg> viewBox/width/height in place for Room Focus / Plan Focus vs ISO Sheet
+  // without re-running DOMPurify or tearing down mounted SVG DOM (declared before applyZoomAnchor).
   useLayoutEffect(() => {
     const svgEl = findRootSvg(hostRef.current)
     svgElRef.current = svgEl
@@ -197,8 +304,8 @@ export function useSvgViewport(svgMarkup: string, isFloorplan: boolean) {
         svgEl.setAttribute(name, target)
       }
     }
-    if (effectiveViewMode === 'plan' && svgGeom.planBox) {
-      const { x, y, w, h } = svgGeom.planBox
+    if (effectiveViewMode === 'plan' && planCropBox) {
+      const { x, y, w, h } = planCropBox
       const vbVal = `${x.toFixed(2)} ${y.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)}`
       syncAttr('viewBox', vbVal)
       syncAttr('width', String(Math.round(w)))
@@ -208,7 +315,7 @@ export function useSvgViewport(svgMarkup: string, isFloorplan: boolean) {
       syncAttr('width', orig.width)
       syncAttr('height', orig.height)
     }
-  }, [safeSvgMarkup, effectiveViewMode, svgGeom.planBox])
+  }, [safeSvgMarkup, effectiveViewMode, planCropBox])
 
   // Observe stage, root <svg>, toolbar, shell, and enclosing layout ancestors so both
   // direct resizes and non-resizing vertical shifts invalidate cached DOMRect.
@@ -388,6 +495,8 @@ export function useSvgViewport(svgMarkup: string, isFloorplan: boolean) {
     sheetViewMode,
     setSheetViewMode,
     hasPlanFocus,
+    roomFocusBox,
+    isRoomFocused: roomFocusBox !== null,
     effectiveViewMode,
     activeVb,
     svgGeom,
