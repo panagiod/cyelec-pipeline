@@ -2,19 +2,19 @@
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: #edf0f4;
+  background: var(--bg-page);
 }
 
-/* Row 1: AutoCAD / Revit Graphite Application Title & Menu Bar */
+/* Row 1: Matte Carbon Architectural Application Bar */
 .app-menubar {
   position: sticky;
   top: 0;
   z-index: 60;
   background: var(--cad-titlebar-bg);
   border-bottom: 1px solid var(--cad-titlebar-border);
-  color: #e6edf3;
+  color: #e4e6eb;
   padding: 0 10px;
-  min-height: 32px;
+  min-height: 34px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -33,13 +33,13 @@
 .menubar-brand {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   background: transparent;
   border: none;
-  color: #f8fafc;
-  font-size: 12.5px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  color: #f7f8fa;
+  font-size: 12.8px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   padding: 4px 6px 4px 2px;
   cursor: pointer;
   white-space: nowrap;
@@ -54,11 +54,11 @@
 
 .menubar-brand-tag {
   font-size: 9px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.08em;
-  color: #7dd3fc;
-  background: rgba(56, 189, 248, 0.14);
-  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #a1a8b5;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 2px;
   padding: 0 4px;
   line-height: 1.45;
@@ -66,8 +66,8 @@
 
 .menubar-sep {
   width: 1px;
-  height: 16px;
-  background: rgba(255, 255, 255, 0.14);
+  height: 15px;
+  background: rgba(255, 255, 255, 0.12);
   margin: 0 4px;
   flex-shrink: 0;
 }
@@ -102,7 +102,7 @@
 }
 
 .wb-cad-shell.has-right {
-  grid-template-columns: minmax(0, 1fr) 276px;
+  grid-template-columns: minmax(0, 1fr) 280px;
 }
 
 .wb-cad-shell.no-right {
@@ -113,8 +113,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 4px 6px;
+  gap: 6px;
+  padding: 6px 8px;
 }
 
 .wb-right-inspector {
@@ -122,9 +122,9 @@
   border-left: 1px solid var(--cad-ribbon-border);
   border-radius: 0;
   position: sticky;
-  top: 124px;
-  height: calc(100vh - 147px);
-  max-height: calc(100vh - 147px);
+  top: 126px;
+  height: calc(100vh - 151px);
+  max-height: calc(100vh - 151px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -132,19 +132,19 @@
 }
 
 .wb-app-frame.is-ribbon-min .wb-right-inspector {
-  top: 56px;
-  height: calc(100vh - 79px);
-  max-height: calc(100vh - 79px);
+  top: 58px;
+  height: calc(100vh - 83px);
+  max-height: calc(100vh - 83px);
 }
 
 .wb-statusbar {
   position: sticky;
   bottom: 0;
   z-index: 30;
-  background: #f2f4f7;
+  background: #f6f7f9;
   border-top: 1px solid var(--cad-ribbon-border);
   padding: 2px 10px;
-  min-height: 23px;
+  min-height: 25px;
   display: flex;
   align-items: center;
   justify-content: space-between;

@@ -1,56 +1,73 @@
 :root {
-  --navy-950: #0d1f3a;
-  --navy-900: #13294b;
-  --navy-800: #1b365d;
-  --navy-700: #274c7f;
-  --navy-600: #3362a1;
-  --slate-900: #0f172a;
-  --slate-700: #334155;
-  --slate-600: #475569;
-  --slate-500: #64748b;
-  --slate-300: #cbd5e1;
-  --slate-200: #e2e8f0;
-  --slate-100: #f1f5f9;
-  --bg-page: #f5f7fa;
+  /* Architectural Monochrome Scale — Swiss Graphite & Drafting Vellum */
+  --navy-950: #111317;
+  --navy-900: #181b20;
+  --navy-800: #22262e;
+  --navy-700: #343a46;
+  --navy-600: #4c5463;
+  --slate-900: #111317;
+  --slate-700: #3a3f4a;
+  --slate-600: #525866;
+  --slate-500: #717784;
+  --slate-400: #9399a6;
+  --slate-300: #d4d6dc;
+  --slate-200: #e5e6ea;
+  --slate-100: #f3f4f6;
+  --bg-page: #f2f3f5;
   --bg-surface: #ffffff;
-  --accent: #0c5ca8;
-  --accent-hover: #094985;
-  --cad-titlebar-bg: #161b22;
-  --cad-titlebar-border: #2b3440;
-  --cad-titlebar-hover: #242c37;
-  --cad-titlebar-open: #2d3745;
-  --cad-ribbon-top: #fbfcfd;
-  --cad-ribbon-bot: #eef2f6;
-  --cad-ribbon-border: #c9d2dd;
-  --cad-browser-bg: #f5f7fa;
-  --cad-browser-hdr: #e9edf3;
-  --cad-browser-line: #d4dce6;
-  --cad-active-bg: #e3eefb;
-  --cad-active-text: #0b2545;
+  --bg-subtle: #f7f7f9;
+
+  /* Single Restrained Drafting Accent (Prussian Ink — zero neon Tailwind blue) */
+  --accent: #0f4c81;
+  --accent-hover: #0a3861;
+  --accent-soft: #eef4fa;
+  --accent-border: #bfd4ea;
+
+  /* Carbon Chrome & Matte Architectural Ribbon */
+  --cad-titlebar-bg: #111214;
+  --cad-titlebar-border: #23262d;
+  --cad-titlebar-hover: #1e2128;
+  --cad-titlebar-open: #252932;
+  --cad-ribbon-top: #fafafa;
+  --cad-ribbon-bot: #fafafa;
+  --cad-ribbon-border: #e1e3e8;
+  --cad-browser-bg: #ffffff;
+  --cad-browser-hdr: #f7f7f9;
+  --cad-browser-line: #e4e5e9;
+  --cad-active-bg: #eef4fa;
+  --cad-active-text: #111317;
   --cad-radius: 4px;
-  --ok-bg: #ecfdf5;
-  --ok-border: #10b981;
-  --ok-text: #065f46;
-  --warn-bg: #fffbeb;
-  --warn-border: #f59e0b;
-  --warn-text: #92400e;
-  --err-bg: #fef2f2;
-  --err-border: #ef4444;
-  --err-text: #991b1b;
-  --info-bg: #eff6ff;
-  --info-border: #3b82f6;
-  --info-text: #1e3a8a;
-  --l1-brown: #7c3f1d;
-  --l2-black: #1e293b;
-  --l3-grey: #64748b;
+
+  /* Restrained Architectural Semantic Tones */
+  --ok-bg: #f2f9f6;
+  --ok-border: #b8dfce;
+  --ok-text: #136345;
+  --warn-bg: #fdf8ef;
+  --warn-border: #ead19c;
+  --warn-text: #8c520a;
+  --err-bg: #fdf3f3;
+  --err-border: #ecc1c1;
+  --err-text: #9b1c1c;
+  --info-bg: #f4f6f9;
+  --info-border: #d7dce4;
+  --info-text: #273447;
+
+  /* IEC 60446 Three-Phase Conductors */
+  --l1-brown: #7c4322;
+  --l2-black: #1e222a;
+  --l3-grey: #6b7280;
+
+  /* Precision Geometry & Subtle Elevation */
   --radius-sm: 4px;
   --radius-md: 6px;
-  --radius-lg: 8px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
-  --shadow-lg: 0 16px 36px rgba(15, 23, 42, 0.22);
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius-lg: 7px;
+  --shadow-sm: 0 1px 2px rgba(17, 19, 23, 0.04);
+  --shadow-md: 0 4px 14px rgba(17, 19, 23, 0.07), 0 1px 2px rgba(17, 19, 23, 0.04);
+  --shadow-lg: 0 20px 44px rgba(17, 19, 23, 0.2), 0 2px 8px rgba(17, 19, 23, 0.08);
+
+  /* Self-Hosted Swiss Engineering Typography (Native Greek + Latin) */
+  --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 *,
@@ -69,11 +86,86 @@ body {
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   overflow-x: clip;
 }
 
 button,
 input,
-select {
+select,
+textarea {
   font-family: inherit;
+}
+
+/* Custom Precision Architectural Checkboxes (Kills generic browser blue boxes) */
+input[type='checkbox'] {
+  accent-color: #14161a;
+  cursor: pointer;
+}
+
+/* Custom Hairline Precision Range Sliders */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: #d8dbe2;
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #14161a;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(17, 19, 23, 0.35);
+  transition: transform 0.1s ease, background-color 0.1s ease;
+}
+
+input[type='range']::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+  background: var(--accent);
+}
+
+input[type='range']::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: #d8dbe2;
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #14161a;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(17, 19, 23, 0.35);
+}
+
+/* Subtle Architectural Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 119, 132, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 119, 132, 0.48);
 }

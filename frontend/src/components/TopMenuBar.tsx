@@ -23,6 +23,7 @@ import {
   IconCircuitTable,
   IconCopyClone,
   IconCursorSelect,
+  IconCyElecMark,
   IconDataElv,
   IconDetails,
   IconDinBoard,
@@ -350,7 +351,7 @@ function TopMenuBarImpl({
             title={dict.appTitle}
             onClick={() => onNavigate('setup')}
           >
-            <img src="/logo.png" alt="CyElec" width={17} height={17} />
+            <IconCyElecMark size={18} />
             <strong>CyElec</strong>
           </button>
 

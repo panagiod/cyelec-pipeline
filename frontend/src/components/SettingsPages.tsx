@@ -61,7 +61,7 @@ export function SupplyStandardsPage({
               onClick={onApply}
             >
               {awaitingUploadGenerate
-                ? `⚡ ${primaryActionLabel || dict.generatePlansBtn}`
+                ? `${primaryActionLabel || dict.generatePlansBtn}`
                 : `✓ ${dict.runSolveBtn}`}
             </button>
           )}
@@ -628,7 +628,7 @@ export function SupplyStandardsPage({
             onClick={onApply}
           >
             {awaitingUploadGenerate
-              ? `⚡ ${primaryActionLabel || dict.generatePlansBtn} →`
+              ? `${primaryActionLabel || dict.generatePlansBtn} →`
               : `✓ ${dict.runSolveBtn}`}
           </button>
           <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('systems')}>
@@ -935,7 +935,7 @@ export function BuildingSystemsPage({
               onClick={onApply}
             >
               {awaitingUploadGenerate
-                ? `⚡ ${primaryActionLabel || dict.generatePlansBtn} →`
+                ? `${primaryActionLabel || dict.generatePlansBtn} →`
                 : `✓ ${dict.runSolveBtn}`}
             </button>
           )}
@@ -1289,7 +1289,7 @@ export function BuildingSystemsPage({
             onClick={onApply}
           >
             {awaitingUploadGenerate
-              ? `⚡ ${primaryActionLabel || dict.generatePlansBtn} →`
+              ? `${primaryActionLabel || dict.generatePlansBtn} →`
               : `✓ ${dict.runSolveBtn}`}
           </button>
           {!awaitingUploadGenerate && (

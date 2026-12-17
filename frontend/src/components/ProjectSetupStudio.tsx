@@ -335,15 +335,15 @@ export function ProjectSetupStudio({
           {stage.kind === 'agent_reconstructing' && (
             <div id="cadPreflightAlert" className="alert-card alert-info">
               <strong>
-                ✨ {dict.agentReconstructingBtn} ({stage.progressPct}%)
+                {dict.agentReconstructingBtn} ({stage.progressPct}%)
               </strong>
               <span>{stage.stepMessage}</span>
               <div
                 style={{
                   width: '100%',
-                  height: '7px',
+                  height: '5px',
                   borderRadius: '999px',
-                  background: '#dbeafe',
+                  background: '#e5e7eb',
                   overflow: 'hidden',
                   marginTop: '6px',
                 }}
@@ -352,7 +352,7 @@ export function ProjectSetupStudio({
                   style={{
                     width: `${Math.max(5, Math.min(100, stage.progressPct))}%`,
                     height: '100%',
-                    background: '#2563eb',
+                    background: 'var(--accent)',
                     transition: 'width 0.25s ease',
                   }}
                 />
@@ -366,7 +366,6 @@ export function ProjectSetupStudio({
               className={`alert-card ${stage.result.needs_review ? 'alert-warn' : 'alert-ok'}`}
             >
               <strong>
-                ✨{' '}
                 {isEl
                   ? `Ανακατασκευή AI Ολοκληρώθηκε (${stage.result.overlays.length} όροφ. · ${stage.result.building.rooms?.length ?? 0} χώροι · ${(stage.result.building.total_floor_area_m2 ?? 0).toFixed(1)} m²)`
                   : `AI Plan-to-CAD Ready (${stage.result.overlays.length} floor(s) · ${stage.result.building.rooms?.length ?? 0} rooms · ${(stage.result.building.total_floor_area_m2 ?? 0).toFixed(1)} m²)`}
@@ -384,7 +383,7 @@ export function ProjectSetupStudio({
                     className="btn btn-secondary btn-sm"
                     onClick={onOpenAgentReview}
                   >
-                    🔍 {dict.aiReconstructReviewBtn}
+                    {dict.aiReconstructReviewBtn}
                   </button>
                 )}
                 {onDownloadCleanDxf && stage.result.recreated_dxf_text && (
@@ -394,7 +393,7 @@ export function ProjectSetupStudio({
                     className="btn btn-secondary btn-sm"
                     onClick={onDownloadCleanDxf}
                   >
-                    ⬇ {dict.downloadCleanDxfBtn}
+                    {dict.downloadCleanDxfBtn}
                   </button>
                 )}
                 {onPrimaryAction && (
@@ -406,7 +405,7 @@ export function ProjectSetupStudio({
                     disabled={primaryDisabled || isBusyStage}
                     onClick={onPrimaryAction}
                   >
-                    ⚡ {dict.approveAgentPlanBtn} →
+                    {dict.approveAgentPlanBtn} →
                   </button>
                 )}
               </div>
@@ -481,7 +480,7 @@ export function ProjectSetupStudio({
                   disabled={primaryDisabled || isBusyStage}
                   onClick={onExtractVectorFloors}
                 >
-                  ⚡ {dict.extractFloorsSolveBtn}
+                  {dict.extractFloorsSolveBtn}
                 </button>
                 <button
                   id="btnOpenPdfTracer"
@@ -522,7 +521,7 @@ export function ProjectSetupStudio({
                     disabled={isBusyStage}
                     onClick={onRunAgentReconstruct}
                   >
-                    ✨ {dict.aiReconstructBtn}
+                    {dict.aiReconstructBtn}
                   </button>
                 )}
                 {countTracedRooms(stage.floors) > 0 && onPrimaryAction && (
@@ -534,7 +533,7 @@ export function ProjectSetupStudio({
                     disabled={primaryDisabled || isBusyStage}
                     onClick={onPrimaryAction}
                   >
-                    ⚡ {primaryButtonText || dict.solveBlueprintBtn}
+                    {primaryButtonText || dict.solveBlueprintBtn}
                   </button>
                 )}
                 <button
@@ -717,14 +716,14 @@ export function ProjectSetupStudio({
                 className="btn btn-secondary btn-xs"
                 onClick={() => onNavigate('supply')}
               >
-                ⚡ {isEl ? '1Β. Παροχή & Γείωση (TT / Φ/Β)' : '1B. Supply & Earthing (TT / PV)'}
+                {isEl ? '1Β. Παροχή & Γείωση (TT / Φ/Β)' : '1B. Supply & Earthing (TT / PV)'}
               </button>
               <button
                 type="button"
                 className="btn btn-secondary btn-xs"
                 onClick={() => onNavigate('systems')}
               >
-                🏠 {isEl ? '1Γ. Συστήματα (A/C, EV, Πισίνα, KNX)' : '1C. Building Systems (HVAC, EV, Pool)'}
+                {isEl ? '1Γ. Συστήματα (A/C, EV, Πισίνα, KNX)' : '1C. Building Systems (HVAC, EV, Pool)'}
               </button>
             </div>
           </div>
@@ -764,7 +763,7 @@ export function ProjectSetupStudio({
                         disabled={isBusyStage}
                         onClick={onRunAgentReconstruct}
                       >
-                        ✨ {dict.aiReconstructBtn}
+                        {dict.aiReconstructBtn}
                       </button>
                     )}
                   {onPrimaryAction && (
@@ -772,13 +771,13 @@ export function ProjectSetupStudio({
                       id="btnGenerateUploadedPlan"
                       type="button"
                       className="btn btn-primary"
-                      style={{ width: 'auto', padding: '10px 20px', fontSize: '13.5px' }}
+                      style={{ width: 'auto', padding: '10px 20px', fontSize: '13px' }}
                       disabled={primaryDisabled || isBusyStage}
                       onClick={onPrimaryAction}
                     >
                       {isBusyStage
                         ? dict.solvingBtn
-                        : `⚡ ${primaryButtonText || dict.generatePlansBtn} →`}
+                        : `${primaryButtonText || dict.generatePlansBtn} →`}
                     </button>
                   )}
                 </div>

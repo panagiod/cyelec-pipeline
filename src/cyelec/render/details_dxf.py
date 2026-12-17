@@ -673,7 +673,7 @@ def render_details_notes_svg(result: Phase2DesignResult | ElectricalDesignResult
         lang,
     )
     d2_hdr = t_pair(
-        "DETAIL 2 — CYPRUS EAC METER CABINET (ΕΡΜΑΡΙΟ ΜΕΤΡΗΤΗ ΑΗΚ · EAC-MC) & INCOMING DUCT",
+        "DETAIL 2 — CYPRUS EAC METER CABINET (EAC-MC) & INCOMING DUCT",
         "ΛΕΠΤΟΜΕΡΕΙΑ 2 — ΕΡΜΑΡΙΟ ΜΕΤΡΗΤΗ ΑΗΚ (EAC-MC) & ΥΠΟΓΕΙΑ ΣΩΛΗΝΑ ΠΑΡΟΧΗΣ",
         lang,
     )

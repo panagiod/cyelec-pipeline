@@ -389,7 +389,6 @@ export function AgentOverlayReviewModal({
             disabled={isSolving || isPatching}
             onClick={onApproveAndSolve}
           >
-            ⚡{' '}
             {isSolving
               ? isEl
                 ? 'Εκτέλεση Ηλεκτρολογικού Υπολογισμού…'

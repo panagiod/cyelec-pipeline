@@ -995,7 +995,7 @@ export function ResultsWorkspace({
                 disabled={primaryDisabled || isSolving}
                 onClick={onApplyOverrides}
               >
-                {isSolving ? dict.solvingBtn : `⚡ ${primaryButtonText || dict.generatePlansBtn}`}
+                {isSolving ? dict.solvingBtn : primaryButtonText || dict.generatePlansBtn}
               </button>
             ) : isStage2Page ? (
               <button
@@ -1194,7 +1194,7 @@ export function ResultsWorkspace({
               >
                 {isSolving
                   ? dict.solvingBtn
-                  : `⚡ ${primaryButtonText || dict.generatePlansBtn} →`}
+                  : `${primaryButtonText || dict.generatePlansBtn} →`}
               </button>
               <button
                 type="button"
@@ -1597,11 +1597,11 @@ export function ResultsWorkspace({
                         <strong>
                           {cadDrawer === 'tree'
                             ? isEl
-                              ? '◫ Δέντρο Χώρων & Κυκλωμάτων'
-                              : '◫ Model Tree & Circuits'
+                              ? 'Δέντρο Χώρων & Κυκλωμάτων'
+                              : 'Model Tree & Circuits'
                             : isEl
-                              ? '❖ Σύμβολα IEC & Κύρια Σημεία'
-                              : '❖ IEC Symbols & Anchors'}
+                              ? 'Σύμβολα IEC & Κύρια Σημεία'
+                              : 'IEC Symbols & Anchors'}
                         </strong>
                         <button
                           type="button"

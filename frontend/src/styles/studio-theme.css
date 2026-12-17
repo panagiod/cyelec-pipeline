@@ -1,0 +1,1534 @@
+/* ==========================================================================
+   CyElec Architectural Design System — Swiss Graphite & Precision Drafting
+   Restrained monochrome studio chrome so vector CAD drawings take center stage.
+   ========================================================================== */
+
+/* ---- Typography & Tabular Engineering Figures ---- */
+body {
+  font-feature-settings: 'cv02', 'cv03', 'cv04';
+}
+
+.mono,
+.telem-chip strong,
+.data-table td.mono,
+.phase-row span:last-child,
+.demo-meta,
+.layer-row-cnt,
+.sb-aid-btn,
+.paper-spec-chip,
+.settings-card-tag,
+.fmt-chip,
+.deliv-code {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Global Controls: Buttons, Inputs, Selects ---- */
+.input,
+.select {
+  background: #ffffff;
+  border: 1px solid #d5d8e0;
+  border-radius: 4px;
+  color: var(--slate-900);
+  font-size: 12px;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.input:hover:not(:disabled),
+.select:hover:not(:disabled) {
+  border-color: #b7bcc8;
+}
+
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: #14161a;
+  box-shadow: 0 0 0 2px rgba(17, 19, 23, 0.09);
+}
+
+.btn {
+  border-radius: 4px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.btn-primary {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #282c34;
+  border-color: #282c34;
+}
+
+.btn-accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.btn-accent:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.btn-secondary {
+  background: #ffffff;
+  color: #1f232b;
+  border: 1px solid #d5d8e0;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: #f5f6f8;
+  border-color: #b9beca;
+  color: #111317;
+}
+
+.btn-danger,
+.btn-danger-outline {
+  background: #ffffff;
+  color: #9b1c1c;
+  border: 1px solid #e5c1c1;
+}
+
+.btn-danger:hover:not(:disabled),
+.btn-danger-outline:hover:not(:disabled) {
+  background: #fdf3f3;
+  border-color: #d69898;
+}
+
+/* ---- Row 1: Matte Carbon Titlebar ---- */
+.cad-top-chrome {
+  background: var(--cad-titlebar-bg);
+  box-shadow: none;
+}
+
+.cad-top-chrome .app-menubar {
+  min-height: 34px;
+  padding: 0 10px;
+  background: var(--cad-titlebar-bg);
+}
+
+.cad-top-chrome .menubar-brand strong {
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: #f7f8fa;
+}
+
+.qat-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  color: rgba(228, 230, 235, 0.78);
+}
+
+.qat-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.qat-btn.is-on {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+}
+
+/* Connected Architectural Ribbon Tabs */
+.cad-top-chrome .menubar-menus {
+  gap: 2px;
+  padding-top: 5px;
+}
+
+.cad-top-chrome .menubar-trigger {
+  padding: 5px 11px 6px;
+  font-size: 11.4px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: #9ca2af;
+  border-radius: 4px 4px 0 0;
+  border: 1px solid transparent;
+  border-bottom: none;
+}
+
+.cad-top-chrome .menubar-trigger:hover:not(.open) {
+  background: rgba(255, 255, 255, 0.07);
+  color: #f3f4f6;
+}
+
+.cad-top-chrome .menubar-trigger.open {
+  background: #fafafa;
+  color: #111317;
+  font-weight: 600;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.cad-top-chrome .menubar-trigger.open::after {
+  top: 0;
+  bottom: auto;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 3px 3px 0 0;
+}
+
+/* Titlebar Right Actions */
+.menubar-project-chip {
+  height: 24px;
+  background: #1a1d23;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #d0d4dd;
+  border-radius: 4px;
+  padding: 0 8px;
+  font-size: 10.2px;
+}
+
+.menubar-project-chip:hover {
+  background: #232730;
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+.menubar-doc-dot {
+  width: 5px;
+  height: 5px;
+  background: #8b93a3;
+}
+
+.menubar-project-chip.is-user-plan {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.3);
+  color: #d1fae5;
+}
+
+.menubar-project-chip.is-user-plan .menubar-doc-dot {
+  background: #34d399;
+}
+
+/* Crisp High-Contrast Inverted Primary Action on Dark Bar (No Neon Royal Blue) */
+.menubar-cta {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid #e6e8ec;
+  background: #f5f6f8;
+  color: #111317;
+  font-size: 10.8px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  transition: none;
+}
+
+.menubar-cta:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+}
+
+.menubar-cta.has-pending {
+  background: var(--accent);
+  border-color: #2b6cb0;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(15, 76, 129, 0.45);
+}
+
+.menubar-cta.has-pending:hover:not(:disabled) {
+  background: #145ea0;
+  border-color: #3b82c4;
+  color: #ffffff;
+}
+
+.menubar-util-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #dcdfe6;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.menubar-util-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.lang-switch {
+  height: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  align-items: stretch;
+}
+
+.lang-switch a {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #9ca2af;
+}
+
+.lang-switch a.active {
+  background: #f5f6f8;
+  color: #111317;
+}
+
+.acct-pill {
+  height: 24px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 4px;
+  padding: 0 9px;
+  font-size: 10.6px;
+  color: #dcdfe6;
+}
+
+.acct-pill:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+/* ---- Row 2: Flat Matte Architectural CAD Ribbon ---- */
+.cad-ribbon-deck {
+  background: #fafafa;
+  border-bottom: 1px solid #e1e3e8;
+  padding: 3px 10px 3px;
+  min-height: 66px;
+}
+
+.rb-sep {
+  width: 1px;
+  margin: 4px 6px 5px;
+  background: #e6e7ec;
+}
+
+.rb-panel {
+  padding: 0 2px;
+}
+
+.rb-panel-body {
+  gap: 2px;
+}
+
+.rb-panel-cap {
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  color: #8b919f;
+}
+
+.rb-tile {
+  min-width: 48px;
+  height: 49px;
+  padding: 3px 7px 2px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #2c313c;
+}
+
+.rb-tile-ico {
+  color: #3f4654;
+}
+
+.rb-tile-lbl {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.rb-tile-sub {
+  font-size: 8.3px;
+  font-weight: 500;
+  color: #7c8290;
+}
+
+.rb-tile:hover:not(:disabled) {
+  background: #eff0f3;
+  border-color: #dcdfe6;
+  color: #111317;
+}
+
+.rb-tile:hover:not(:disabled) .rb-tile-ico {
+  color: #111317;
+}
+
+/* Elevated Matte White Active Tile + Precision Accent Underline (Zero Baby-Blue Fill) */
+.rb-tile.is-active {
+  background: #ffffff;
+  border-color: #cfd4dd;
+  color: #111317;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.06), inset 0 -2px 0 var(--accent);
+}
+
+.rb-tile.is-active .rb-tile-lbl {
+  font-weight: 600;
+}
+
+.rb-tile.is-active .rb-tile-ico,
+.rb-tile.is-active .rb-tile-sub {
+  color: var(--accent);
+}
+
+.rb-tile.tone-accent:not(:disabled) {
+  background: #ffffff;
+  border-color: #d6d9e0;
+  color: #111317;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.04);
+}
+
+.rb-tile.tone-accent:not(:disabled) .rb-tile-ico {
+  color: var(--accent);
+}
+
+.rb-tile.tone-accent:hover:not(:disabled) {
+  background: #f2f4f8;
+  border-color: #b7bcc8;
+}
+
+.rb-tile.tone-danger.is-active {
+  background: #ffffff;
+  border-color: #e2b4b4;
+  color: #9b1c1c;
+  box-shadow: 0 1px 2px rgba(155, 28, 28, 0.08), inset 0 -2px 0 #b91c1c;
+}
+
+.rb-tile.tone-danger.is-active .rb-tile-ico {
+  color: #b91c1c;
+}
+
+.rb-mini-lbl {
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #8b919f;
+}
+
+.rb-anchor-sel {
+  border-color: #d5d8e0 !important;
+  border-radius: 4px !important;
+  color: #1c2028;
+}
+
+.rb-mini-btn {
+  border-color: #d5d8e0;
+  border-radius: 4px;
+  color: #343a46;
+  font-weight: 500;
+}
+
+.rb-mini-btn:hover {
+  background: #f3f4f6;
+  border-color: #b7bcc8;
+  color: #111317;
+}
+
+.rb-mini-btn.is-active {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffffff;
+}
+
+/* ---- Row 3: Razor-Thin Architectural Live Telemetry Strip ---- */
+.wb-telemetry-bar {
+  min-height: 26px;
+  padding: 2px 10px;
+  background: #ffffff;
+  border-bottom: 1px solid #e4e5e9;
+  font-size: 10.5px;
+}
+
+.telem-chip {
+  padding: 1px 9px;
+  border-right: 1px solid #eceef2;
+  color: #343a46;
+}
+
+.telem-k {
+  font-size: 8.6px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #8b919f;
+}
+
+.telem-chip strong,
+.telem-chip.telem-navy strong {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #14161a;
+}
+
+.telem-chip-btn:hover {
+  background: #f4f5f7;
+}
+
+.telem-chip.tone-ok strong {
+  color: #136345;
+}
+
+.telem-chip.tone-warn strong {
+  color: #9a5b0c;
+}
+
+.telem-chip.tone-err strong {
+  color: #9b1c1c;
+}
+
+.wb-demo-inline {
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+.wb-demo-upload-btn {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid #14161a;
+  background: #14161a;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.wb-demo-upload-btn:hover {
+  background: #2b303a;
+  border-color: #2b303a;
+}
+
+/* Contextual CAD Options Bar */
+.wb-top-options-host .cad-ctx-bar {
+  background: #f6f7f9;
+  border-bottom: 1px solid #dfe2e8;
+  color: #1f232b;
+}
+
+.cad-ctx-pill {
+  background: #ffffff;
+  border-color: #d5d8e0;
+  color: #14161a;
+}
+
+.cad-seg-mini {
+  background: #e8eaef;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+/* ---- Floorplan Studio Card, Unified Segmented Controls & Drafting Canvas ---- */
+.surface-card {
+  background: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.03);
+}
+
+.cad-studio-card {
+  padding: 4px 6px 6px !important;
+  border-color: #dfe2e8;
+}
+
+.cad-studio-card .svg-toolbar {
+  padding: 1px 2px 4px !important;
+  min-height: 29px !important;
+  gap: 5px !important;
+  border-bottom: 1px solid #f0f1f4;
+  margin-bottom: 4px;
+}
+
+/* Unified Segmented Sheet Switcher (Kills Clashing Navy vs Royal-Blue Buttons) */
+.sheet-tabs-inline {
+  background: #f1f2f5;
+  border: 1px solid #e4e6eb;
+  border-radius: 5px;
+  padding: 2px;
+  gap: 1px;
+}
+
+.sheet-tabs-inline .tab-btn.sheet-tab-sm {
+  padding: 2px 7px !important;
+  font-size: 10px !important;
+  font-weight: 500;
+  color: #525866;
+  background: transparent;
+  border: none;
+  border-radius: 3px !important;
+  transition: background-color 0.1s ease, color 0.1s ease, box-shadow 0.1s ease;
+}
+
+.sheet-tabs-inline .tab-btn.sheet-tab-sm:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.65);
+  color: #111317;
+}
+
+.sheet-tabs-inline .tab-btn.sheet-tab-sm.active {
+  background: #ffffff;
+  color: #111317;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.1);
+}
+
+/* Matching Segmented Plan / Sheet Toggle */
+.view-mode-seg {
+  background: #f1f2f5;
+  border: 1px solid #e4e6eb;
+  border-radius: 5px;
+  padding: 2px;
+  gap: 1px;
+}
+
+.view-mode-seg .btn {
+  border: none !important;
+  background: transparent;
+  color: #525866;
+  border-radius: 3px;
+  font-weight: 500;
+}
+
+.view-mode-seg .btn:hover {
+  color: #111317;
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.view-mode-seg .btn-accent {
+  background: #ffffff !important;
+  color: #111317 !important;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.1);
+}
+
+/* Calm Monochrome Zoom / Fit / Export Controls in Toolbar */
+.svg-toolbar .btn-xs.btn-accent {
+  background: #eceef2;
+  border-color: #cfd3dc;
+  color: #111317;
+  font-weight: 600;
+}
+
+.svg-toolbar .btn-xs.btn-accent:hover:not(:disabled) {
+  background: #e2e5eb;
+  border-color: #b7bcc8;
+}
+
+.svg-toolbar .btn-xs.btn-secondary {
+  background: #ffffff;
+  border-color: #dcdfe6;
+  color: #3a3f4a;
+}
+
+.svg-toolbar .btn-xs.btn-secondary:hover:not(:disabled) {
+  background: #f4f5f7;
+  border-color: #b9beca;
+  color: #111317;
+}
+
+.paper-spec-chip {
+  background: #f6f7f9;
+  border: 1px solid #e2e4e9;
+  color: #4b505a;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.paper-spec-chip:hover {
+  background: #eceef2;
+  border-color: #c7cbd4;
+  color: #111317;
+}
+
+/* Drafting Viewport Surface */
+.svg-viewport {
+  border: 1px solid #e4e6eb;
+  border-radius: 4px;
+  background: #ffffff;
+}
+
+.svg-viewport.is-floorplan-vp {
+  height: calc(100vh - 184px) !important;
+}
+
+.wb-app-frame.is-ribbon-min .svg-viewport.is-floorplan-vp {
+  height: calc(100vh - 116px) !important;
+}
+
+.svg-viewport.is-iso-sheet {
+  background: #eceef2;
+  padding: 10px;
+}
+
+.svg-viewport.is-iso-sheet .svg-canvas-stage .svg-markup-host > svg {
+  box-shadow: 0 2px 12px rgba(17, 19, 23, 0.08), 0 0 0 1px rgba(17, 19, 23, 0.07);
+}
+
+/* Multi-Floor Switcher Bar */
+.floor-plan-bar {
+  background: #fafafa;
+  border: 1px solid #e4e6eb;
+  border-radius: 5px;
+}
+
+.floor-pill {
+  border-radius: 4px;
+  border: 1px solid #dcdfe6;
+  color: #4b505a;
+  font-weight: 500;
+}
+
+.floor-pill:hover {
+  border-color: #b7bcc8;
+  background: #f4f5f7;
+  color: #111317;
+}
+
+.floor-pill.active {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+/* ---- Docked Right CAD Sidebar (Figma / Forma Precision) ---- */
+.right-dock-hdr {
+  background: #fafafa;
+  border-bottom: 1px solid #e4e6eb;
+  min-height: 32px;
+}
+
+.right-dock-tab {
+  color: #717784;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.065em;
+}
+
+.right-dock-tab:hover {
+  background: rgba(17, 19, 23, 0.03);
+  color: #111317;
+}
+
+.right-dock-tab.is-active {
+  background: #ffffff;
+  color: #111317;
+  border-bottom-color: #111317;
+}
+
+.right-dock-cnt {
+  background: #eff0f3;
+  color: #525866;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.right-dock-tab.is-active .right-dock-cnt {
+  background: #e8eaef;
+  color: #111317;
+}
+
+.right-dock-close {
+  border-left-color: #e4e6eb;
+  color: #8b919f;
+}
+
+.right-dock-close:hover {
+  background: #f2f3f5;
+  color: #111317;
+}
+
+.side-layers-panel {
+  background: #ffffff;
+}
+
+.side-active-bar {
+  background: #ffffff;
+  border-bottom: 1px solid #eceef2;
+  padding: 6px 9px;
+}
+
+.side-active-swatch {
+  border-radius: 2px;
+  border: 1px solid rgba(17, 19, 23, 0.18);
+}
+
+.side-quick-bar {
+  background: #fafafa;
+  border-bottom: 1px solid #eceef2;
+  padding: 5px 8px;
+}
+
+.side-act-btn {
+  border-color: #dcdfe6;
+  border-radius: 4px;
+  color: #3a3f4a;
+  font-weight: 500;
+}
+
+.side-act-btn:hover {
+  border-color: #b7bcc8;
+  background: #f3f4f6;
+  color: #111317;
+}
+
+.side-act-btn.is-on {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffffff;
+}
+
+.side-new-layer-form {
+  background: #f7f8fa;
+  border-bottom: 1px solid #dfe2e8;
+}
+
+.side-layers-controls {
+  background: #ffffff;
+  border-bottom: 1px solid #eceef2;
+  padding: 6px 8px;
+}
+
+.side-layers-controls .cad-sym-search {
+  background: #f6f7f9;
+  border-color: #e2e4e9;
+  border-radius: 4px;
+}
+
+.side-layers-controls .cad-sym-search:focus {
+  background: #ffffff;
+  border-color: #14161a;
+}
+
+.side-preset-sel {
+  border-color: #e2e4e9 !important;
+  background: #f6f7f9 !important;
+  color: #3a3f4a;
+}
+
+.cad-sym-tabs {
+  background: #f1f2f5;
+  border: 1px solid #e6e7ec;
+  border-radius: 4px;
+  padding: 2px;
+}
+
+.cad-sym-tab {
+  color: #646b77;
+  font-weight: 500;
+}
+
+.cad-sym-tab.active {
+  background: #ffffff;
+  color: #111317;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.08);
+}
+
+.side-layer-group-hdr {
+  font-size: 8.6px;
+  font-weight: 600;
+  letter-spacing: 0.085em;
+  color: #8b919f;
+}
+
+.side-layer-item:hover {
+  background: #f5f6f8;
+}
+
+.side-layer-item.is-current {
+  background: #f2f5fa;
+  border-left-color: var(--accent);
+}
+
+.side-layer-item.is-locked {
+  background: #fdf9f0;
+}
+
+.layer-swatch {
+  border-radius: 2.5px;
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 23, 0.14);
+}
+
+.layer-row-code {
+  font-weight: 600;
+  color: #1c2028;
+}
+
+.layer-row-name {
+  color: #525866;
+}
+
+/* Clean Borderless Tabular Entity Counters (No Oval Pill Clutter) */
+.layer-row-cnt {
+  background: transparent;
+  color: #8b919f;
+  padding: 0 2px;
+  font-family: var(--font-mono);
+  font-size: 9.2px;
+  font-weight: 500;
+}
+
+.side-eye-lbl,
+.layer-mini-ico {
+  color: #646b77;
+}
+
+.side-eye-lbl:hover,
+.layer-mini-ico:hover {
+  background: #eceef2;
+  color: #111317;
+}
+
+.side-swatch-btn:hover,
+.side-swatch-btn.is-open {
+  border-color: #14161a;
+  background: #f2f3f5;
+}
+
+.side-layer-props {
+  background: #fafafa;
+  border: 1px solid #e2e4e9;
+  border-radius: 5px;
+}
+
+.side-layers-footer {
+  background: #fafafa;
+  border-top: 1px solid #e4e6eb;
+  padding: 7px 8px;
+}
+
+/* Inspector Panel Polish */
+.insp-kicker {
+  color: #717784;
+  letter-spacing: 0.08em;
+}
+
+.insp-title {
+  color: #111317;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.insp-card,
+.insp-calc-card {
+  background: #fafafa;
+  border: 1px solid #e4e6eb;
+  border-radius: 5px;
+}
+
+.insp-kb-card {
+  background: #f7f8fa;
+  border-color: #dfe2e8;
+}
+
+.insp-card-hdr {
+  color: #4b505a;
+  font-size: 10px;
+  letter-spacing: 0.07em;
+}
+
+.insp-kv {
+  background: #f4f5f7;
+  border: 1px solid #eceef2;
+  border-radius: 4px;
+}
+
+.insp-list-btn:hover,
+.insp-qa-btn:hover,
+.insp-board-row:hover {
+  border-color: #b7bcc8;
+  background: #f5f6f8;
+}
+
+/* Left Collapsible CAD Drawer (Symbols & Tree) */
+.cad-side-drawer {
+  background: #ffffff;
+  border-color: #dfe2e8;
+  border-radius: 6px;
+}
+
+.cad-drawer-hdr {
+  background: #fafafa;
+  border-bottom-color: #e4e6eb;
+  color: #4b505a;
+  letter-spacing: 0.07em;
+}
+
+.symbol-tile {
+  border-color: #e4e6eb;
+  border-radius: 4px;
+}
+
+.symbol-tile:hover {
+  border-color: #b7bcc8;
+  background: #fafafa;
+}
+
+.symbol-tile.active {
+  border-color: #14161a;
+  background: #f5f6f8;
+  box-shadow: inset 0 0 0 1px #14161a;
+}
+
+/* ---- Swiss Architectural Engineering Tables (Circuits & BOQ) ---- */
+.phase-bars {
+  gap: 6px;
+  padding: 8px 10px;
+  background: #fafafa;
+  border: 1px solid #eceef2;
+  border-radius: 5px;
+  margin-bottom: 10px;
+}
+
+.phase-row {
+  font-size: 11px;
+  color: #3a3f4a;
+}
+
+.phase-track {
+  height: 5px;
+  background: #e8eaef;
+  border-radius: 999px;
+}
+
+.phase-fill {
+  border-radius: 999px;
+}
+
+/* Kill Dated Heavy Dark-Navy Table Headers -> Crisp Swiss Light Header */
+.data-table {
+  font-size: 12px;
+}
+
+.data-table th {
+  background: #f6f7f9;
+  color: #525866;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.055em;
+  padding: 8px 9px;
+  border-top: 1px solid #e4e6eb;
+  border-bottom: 1px solid #d5d8e0;
+}
+
+.data-table td {
+  padding: 7px 9px;
+  border-bottom: 1px solid #eff0f3;
+  color: #1c2028;
+}
+
+.data-table tr:hover td {
+  background: #fafafa;
+}
+
+.data-table tr.row-selected td {
+  background: #f2f5fa;
+  border-bottom-color: #cdd9ea;
+}
+
+.boq-sec-row td {
+  background: #f4f5f7;
+  color: #111317;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  border-top: 1px solid #dfe2e8;
+  border-bottom: 1px solid #dfe2e8;
+}
+
+/* Restrained Precision Badges (No Screaming Neon Mint Capsules) */
+.badge {
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+}
+
+.b-pass {
+  background: #f3faf6;
+  color: #146346;
+  border: 1px solid #c5e3d3;
+}
+
+.b-warn {
+  background: #fdf8ee;
+  color: #8c520a;
+  border: 1px solid #ebd39f;
+}
+
+.b-fail {
+  background: #fdf3f3;
+  color: #9b1c1c;
+  border: 1px solid #ebc4c4;
+}
+
+.b-info {
+  background: #f4f5f8;
+  color: #343a46;
+  border: 1px solid #dcdfe6;
+}
+
+/* Stage 5 Engineering Summary Strip — Neutral Architectural Spec Chips */
+#stage5EngSummary .badge {
+  background: #fafafa;
+  border: 1px solid #e2e4e9;
+  color: #2c313c;
+  font-weight: 500;
+  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#stage5EngSummary .badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #8b919f;
+}
+
+#stage5EngSummary .badge.b-pass::before {
+  background: #15803d;
+}
+
+#stage5EngSummary .badge.b-warn::before {
+  background: #d97706;
+}
+
+#stage5EngSummary .badge.b-info::before {
+  background: var(--accent);
+}
+
+.collapsible-box {
+  background: #fafafa;
+  border: 1px solid #e4e6eb;
+  border-radius: 5px;
+}
+
+.collapsible-box summary {
+  color: #2c313c;
+  font-weight: 600;
+}
+
+/* ---- Settings, Setup, Supply, Systems, EAC Form & Export Pages ---- */
+.page-hdr-card {
+  background: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 6px;
+  padding: 18px 20px;
+  box-shadow: none;
+}
+
+.page-step-kicker {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.085em;
+  color: #717784;
+  margin-bottom: 4px;
+}
+
+.page-hdr-card h2 {
+  font-size: 18px;
+  font-weight: 600;
+  color: #111317;
+  letter-spacing: -0.022em;
+}
+
+.page-hdr-card p {
+  color: #525866;
+  font-size: 12.5px;
+}
+
+.settings-card {
+  background: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 6px;
+  padding: 16px 18px;
+  box-shadow: none;
+}
+
+.settings-card-hdr {
+  border-bottom-color: #eceef2;
+  padding-bottom: 9px;
+}
+
+.settings-card-hdr h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111317;
+  letter-spacing: -0.01em;
+}
+
+/* Unified Neutral Monospace Technical Spec Stamps (No Baby-Blue Tag Pills) */
+.settings-card-tag,
+.demo-badge,
+.export-iso-pill,
+.fmt-chip {
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  font-weight: 600;
+  color: #4b505a;
+  background: #f4f5f7;
+  border: 1px solid #e2e4e9;
+  border-radius: 3px;
+  padding: 2px 6px;
+  letter-spacing: 0.02em;
+}
+
+.deliv-code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: #717784;
+  letter-spacing: 0.04em;
+}
+
+/* Subtle Monochrome Info Dot (Kills Bright Cyan Circles on Every Label) */
+.info-badge-dot {
+  width: 14px;
+  height: 14px;
+  background: #f3f4f6;
+  color: #717784;
+  border: 1px solid #dcdfe6;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-style: normal;
+}
+
+.info-badge-dot:hover,
+.info-badge-dot:focus {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffffff;
+}
+
+/* Architectural Upload Dropzone & Sample Building Cards */
+.setup-dropzone {
+  background: #fafafa;
+  border: 1.5px dashed #cfd3dc;
+  border-radius: 6px;
+  padding: 20px 22px;
+}
+
+.setup-dropzone:hover,
+.setup-dropzone.is-dragging {
+  border-color: var(--accent);
+  background: #f4f7fb;
+}
+
+.setup-drop-icon {
+  background: #ffffff;
+  border: 1px solid #dfe2e8;
+  border-radius: 6px;
+  color: #14161a;
+}
+
+.demo-card {
+  background: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 6px;
+  padding: 13px 15px;
+}
+
+.demo-card:hover {
+  border-color: #b7bcc8;
+  background: #fafafa;
+  box-shadow: none;
+}
+
+.demo-card.active {
+  background: #ffffff;
+  border: 1.5px solid #14161a;
+  box-shadow: 0 2px 8px rgba(17, 19, 23, 0.06);
+}
+
+.demo-card.active .demo-badge {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffffff;
+}
+
+.demo-card strong {
+  font-weight: 600;
+  color: #111317;
+  letter-spacing: -0.01em;
+}
+
+.demo-card p {
+  color: #525866;
+}
+
+.toggle-card {
+  background: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 5px;
+}
+
+.toggle-card:hover {
+  border-color: #b7bcc8;
+  background: #fafafa;
+}
+
+.toggle-card:has(input:checked) {
+  border-color: #c4c9d4;
+  background: #fafafa;
+}
+
+.toggle-card strong {
+  font-weight: 600;
+  color: #111317;
+}
+
+.deliverable-tile,
+.export-pack-hdr,
+.export-print-bar,
+.page-flow-footer {
+  background: #ffffff;
+  border: 1px solid #e2e4e9;
+  border-radius: 6px;
+}
+
+.export-pack-hdr {
+  background: #fafafa;
+}
+
+.upload-generate-bar {
+  background: #fafafa;
+  border: 1px solid #d5d8e0;
+}
+
+/* Interactive Boards Studio Bar (E-204) */
+.boards-studio-bar {
+  background: #fafafa;
+  border: 1px solid #e4e6eb;
+  border-radius: 5px;
+}
+
+.board-chip {
+  border-radius: 4px;
+  border-color: #d5d8e0;
+  color: #1c2028;
+  font-weight: 500;
+}
+
+.board-chip:hover {
+  border-color: #b7bcc8;
+  background: #f4f5f7;
+}
+
+.board-chip.is-active {
+  background: #14161a;
+  border-color: #14161a;
+  color: #ffffff;
+}
+
+.board-chip.is-active .board-chip-name,
+.board-chip.is-active .board-chip-meta {
+  color: #cbd0da;
+}
+
+/* ---- Bottom AutoCAD Precision Instrument Status Bar ---- */
+.sb-aid-btn {
+  position: relative;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #646b77;
+  font-size: 9.6px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+}
+
+.sb-aid-btn:hover {
+  background: #e8eaef;
+  border-color: transparent;
+  color: #111317;
+}
+
+/* Sleek Instrument Active State (Crisp Icon Accent + Precision Bottom Bar; Dot only on iconless toggles) */
+.sb-aid-btn.is-on,
+.sb-aid-btn.is-auto-on {
+  background: #ffffff;
+  border-color: #cfd3dc;
+  color: #111317;
+  box-shadow: 0 1px 1px rgba(17, 19, 23, 0.04), inset 0 -1.5px 0 var(--accent);
+}
+
+.sb-aid-btn.is-on svg {
+  color: var(--accent);
+}
+
+.sb-aid-btn.is-auto-on {
+  box-shadow: 0 1px 1px rgba(17, 19, 23, 0.04), inset 0 -1.5px 0 #0d9488;
+}
+
+.sb-aid-btn.is-auto-on svg {
+  color: #0d9488;
+}
+
+.sb-aid-btn.is-on:not(:has(svg))::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+
+.sb-aid-btn.is-step {
+  background: #eceef2;
+  border-color: #dcdfe6;
+  color: #343a46;
+}
+
+.sb-pill {
+  background: #ffffff;
+  border: 1px solid #dcdfe6;
+  border-radius: 3px;
+  color: #3a3f4a;
+  font-weight: 500;
+}
+
+/* ---- Modals, Layer Manager Table & Rich Tooltips ---- */
+.modal-backdrop {
+  background: rgba(17, 19, 23, 0.56);
+  backdrop-filter: blur(4px);
+}
+
+.modal-card {
+  border: 1px solid #dfe2e8;
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+}
+
+.fs-hdr {
+  background: #111214;
+  border-bottom: 1px solid #23262d;
+}
+
+.fs-body {
+  background: #eceef2;
+}
+
+.cad-lm-tabs {
+  background: #f1f2f5;
+  border-color: #e2e4e9;
+  border-radius: 5px;
+}
+
+.cad-lm-tab.active {
+  color: #111317;
+  box-shadow: 0 1px 2px rgba(17, 19, 23, 0.1);
+}
+
+.cad-lm-presets-bar,
+.cad-lm-new-form {
+  background: #fafafa;
+  border: 1px solid #e2e4e9;
+  border-radius: 5px;
+}
+
+.cad-lm-new-lbl {
+  color: #343a46;
+}
+
+.cad-lm-table-wrap {
+  border-color: #dfe2e8;
+  border-radius: 5px;
+}
+
+.cad-lm-table thead th {
+  background: #f6f7f9;
+  color: #525866;
+  border-bottom-color: #d5d8e0;
+}
+
+.cad-lm-grp-badge,
+.cad-lm-grp-badge.grp-devices,
+.cad-lm-grp-badge.grp-wiring,
+.cad-lm-grp-badge.grp-arch,
+.cad-lm-grp-badge.grp-sheet,
+.cad-lm-grp-badge.grp-custom {
+  background: #f3f4f6;
+  border: 1px solid #e2e4e9;
+  color: #4b505a;
+  border-radius: 3px;
+  font-weight: 500;
+}
+
+.cad-lm-ico-btn {
+  border-color: #dcdfe6;
+  color: #4b505a;
+}
+
+.cad-lm-ico-btn.is-vis {
+  color: #136345;
+  border-color: #c5e3d3;
+  background: #f3faf6;
+}
+
+.cad-lm-ico-btn.is-locked {
+  color: #8c520a;
+  border-color: #e6cb91;
+  background: #fdf8ee;
+}
+
+.cad-lm-table tbody tr.is-active-row {
+  background: #f2f5fa;
+}
+
+.cad-lm-table tbody tr.is-locked-row {
+  background: #fdfaf2;
+}
+
+.rtip-popover {
+  background: #14161a;
+  color: #e4e6eb;
+  border: 1px solid #2b2f38;
+  border-top: 1px solid #3c424f;
+  border-radius: 5px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
+}
+
+.rtip-badge {
+  background: rgba(255, 255, 255, 0.08);
+  color: #d0d4dd;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.rtip-desc {
+  color: #a7adb9;
+}
+
+.rtip-impact {
+  color: #d1fae5;
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+
+/* Right-click CAD Context Menu */
+.cad-ctx-menu {
+  border-color: #d5d8e0;
+  border-radius: 6px;
+  box-shadow: 0 14px 34px rgba(17, 19, 23, 0.16), 0 2px 6px rgba(17, 19, 23, 0.06);
+}
+
+.cad-ctx-item:hover {
+  background: #f3f4f6;
+  color: #111317;
+}

@@ -197,7 +197,7 @@ function PropertyInspectorImpl({
             disabled={primaryDisabled || isSolving}
             onClick={onApplyOverrides}
           >
-            {isSolving ? dict.solvingBtn : `⚡ ${primaryButtonText || dict.generatePlansBtn}`}
+            {isSolving ? dict.solvingBtn : primaryButtonText || dict.generatePlansBtn}
           </button>
           {onNavigateToSetup && (
             <button

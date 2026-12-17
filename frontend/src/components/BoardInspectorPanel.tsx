@@ -249,7 +249,7 @@ export function BoardInspectorPanel({
             className="btn btn-secondary btn-xs"
             onClick={() => onOpenBoardSld(boardId)}
           >
-            ⚡ SLD
+            SLD
           </button>
         )}
         {hasBoardOverride && onResetBoard && (

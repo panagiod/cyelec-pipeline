@@ -769,3 +769,35 @@ export function IconAutoSync(props: CadIconProps) {
   )
 }
 
+/** Precision architectural geometric CyElec brand monogram (drafting frame + circuit bus) */
+export function IconCyElecMark({ size = 18, className, ...rest }: CadIconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+      className={className ? `cad-ico ${className}` : 'cad-ico'}
+      {...rest}
+    >
+      <rect
+        x="1.5"
+        y="1.5"
+        width="17"
+        height="17"
+        rx="3.5"
+        fill="#1b1f26"
+        stroke="rgba(255,255,255,0.22)"
+        strokeWidth="1.2"
+      />
+      <path
+        d="M11.6 4.4L6.7 10.6h3.5l-1.1 5 4.9-6.2h-3.5l1.1-5z"
+        fill="#f4f5f7"
+      />
+    </svg>
+  )
+}
+
+
