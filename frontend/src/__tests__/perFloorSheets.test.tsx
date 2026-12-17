@@ -156,7 +156,7 @@ describe('Dedicated Per-Floor Electrical Sheets & Stairwell Indicator', () => {
     fireEvent.click(document.getElementById('floorBtn_ALL') as HTMLButtonElement)
     await waitFor(() => {
       expect(document.getElementById('floorBtn_ALL')?.getAttribute('aria-selected')).toBe('true')
-      expect(document.getElementById('btnSheetLighting')?.textContent).toBe('E-101 Lighting')
+      expect(document.getElementById('btnSheetLighting')?.textContent).toBe('E-101 Light')
       expect(document.getElementById('floorplanSvg')?.innerHTML).toContain('data-sheet="ALL-LIGHTING"')
     })
   })

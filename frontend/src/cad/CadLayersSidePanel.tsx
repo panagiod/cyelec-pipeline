@@ -145,28 +145,23 @@ export function CadLayersSidePanel({
 
   return (
     <div className="side-layers-panel" id="cadLayersSidePanel">
-      {/* 1. Active Working Layer Strip */}
+      {/* 1. Compact Active Working Layer Line */}
       <div className="side-active-bar" data-active-layer-id={layerState.activeLayerId}>
         <span
           className="side-active-swatch"
           style={{ background: activeLayer ? activeLayer.color : '#0c5ca8' }}
         />
-        <div className="side-active-meta">
-          <span className="side-active-kicker">
-            {isEl ? 'ΕΝΕΡΓΟ ΕΠΙΠΕΔΟ' : 'CURRENT LAYER'}
+        <div className="side-active-val">
+          <strong className="mono">{activeLayer ? activeLayer.code : 'AUTO'}</strong>
+          <span>
+            {activeLayer
+              ? isEl
+                ? activeLayer.labelEl
+                : activeLayer.labelEn
+              : isEl
+                ? 'Αυτόματο ανά σύμβολο'
+                : 'Auto by Symbol'}
           </span>
-          <div className="side-active-val">
-            <strong className="mono">{activeLayer ? activeLayer.code : 'AUTO'}</strong>
-            <span>
-              {activeLayer
-                ? isEl
-                  ? activeLayer.labelEl
-                  : activeLayer.labelEn
-                : isEl
-                  ? 'Αυτόματο ανά σύμβολο'
-                  : 'Auto by Symbol'}
-            </span>
-          </div>
         </div>
         {activeLayer && (
           <button
@@ -300,35 +295,41 @@ export function CadLayersSidePanel({
         </form>
       )}
 
-      {/* 3. Discipline Presets & Filter Controls */}
+      {/* 3. Single-Row Search + Discipline Preset + Group Filter */}
       <div className="side-layers-controls">
-        <div className="cad-layer-presets" role="group" aria-label={isEl ? 'Προεπιλογές επιπέδων' : 'Layer presets'}>
-          {CAD_LAYER_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="cad-preset-chip"
-              data-layer-preset={preset.id}
-              onClick={() => onDispatchLayer({ type: 'APPLY_PRESET', presetId: preset.id })}
-            >
-              {isEl ? preset.labelEl : preset.labelEn}
-            </button>
-          ))}
-        </div>
-
-        <div className="cad-sym-search-wrap">
-          <IconSearch size={11} className="cad-sym-search-ico" />
-          <input
-            id="cadSideLayerSearch"
-            type="search"
-            className="cad-sym-search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={
-              isEl ? 'Φίλτρο επιπέδων (E-LITE, A-WALL)…' : 'Filter layers (E-LITE, A-WALL)…'
-            }
-            aria-label={isEl ? 'Αναζήτηση επιπέδων CAD' : 'Filter CAD layers'}
-          />
+        <div className="side-search-preset-row">
+          <div className="cad-sym-search-wrap">
+            <IconSearch size={11} className="cad-sym-search-ico" />
+            <input
+              id="cadSideLayerSearch"
+              type="search"
+              className="cad-sym-search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={isEl ? 'Φίλτρο (E-LITE)…' : 'Filter (E-LITE)…'}
+              aria-label={isEl ? 'Αναζήτηση επιπέδων CAD' : 'Filter CAD layers'}
+            />
+          </div>
+          <select
+            id="cadLayerPresetSel"
+            className="select side-preset-sel"
+            defaultValue=""
+            aria-label={isEl ? 'Προεπιλογή κλάδου' : 'Discipline layer preset'}
+            title={isEl ? 'Εφαρμογή προεπιλογής επιπέδων' : 'Apply discipline layer preset'}
+            onChange={(e) => {
+              const id = e.target.value
+              if (!id) return
+              onDispatchLayer({ type: 'APPLY_PRESET', presetId: id })
+              e.currentTarget.value = ''
+            }}
+          >
+            <option value="">{isEl ? 'Προεπιλ. ▾' : 'Presets ▾'}</option>
+            {CAD_LAYER_PRESETS.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {isEl ? preset.labelEl : preset.labelEn}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="cad-sym-tabs" role="tablist">

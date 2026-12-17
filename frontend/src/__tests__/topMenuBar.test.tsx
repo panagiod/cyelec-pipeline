@@ -1,6 +1,5 @@
 import { fireEvent, render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { AppNavSidebar } from '../components/AppNavSidebar'
 import { TopMenuBar } from '../components/TopMenuBar'
 import { getDict } from '../i18n'
 import type { AuthSession, CyElecBootstrapConfig } from '../types/cyelec'
@@ -57,91 +56,65 @@ function renderBar() {
   )
 }
 
-describe('TopMenuBar AutoCAD/Revit tabbed top ribbon (zero dropdowns)', () => {
-  it('opens CAD Tools by default as vertical icon-over-label tiles, switches tabs with zero dropdown overlays, and supports minimize/expand', () => {
+describe('TopMenuBar lean 4-tab CAD ribbon (zero dropdowns, zero duplicates)', () => {
+  it('opens CAD by default with 4 lean top tabs, zero dropdown overlays, and supports minimize/expand', () => {
     renderBar()
-    const fileBtn = document.getElementById('topMenu_file') as HTMLButtonElement
-    const drawingsBtn = document.getElementById('topMenu_drawings') as HTMLButtonElement
+    const projectBtn = document.getElementById('topMenu_project') as HTMLButtonElement
     const toolsBtn = document.getElementById('topMenu_tools') as HTMLButtonElement
+    const sheetsBtn = document.getElementById('topMenu_sheets') as HTMLButtonElement
+    const calcsBtn = document.getElementById('topMenu_calcs') as HTMLButtonElement
     const collapseBtn = document.getElementById('btnToggleRibbon') as HTMLButtonElement
-    expect(fileBtn).not.toBeNull()
-    expect(drawingsBtn).not.toBeNull()
+
+    expect(projectBtn).not.toBeNull()
+    expect(toolsBtn).not.toBeNull()
+    expect(sheetsBtn).not.toBeNull()
+    expect(calcsBtn).not.toBeNull()
+    expect(document.querySelectorAll('.menubar-trigger')).toHaveLength(4)
     expect(toolsBtn.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelectorAll('.menu-dropdown').length).toBe(0)
     expect(document.getElementById('cadToolStrip')).not.toBeNull()
     expect(document.querySelectorAll('#cadRibbonDeck .rb-tile').length).toBeGreaterThanOrEqual(12)
 
-    // Switch to File ribbon tab -> displays vertical tiles in top deck with NO dropdown popup
-    fireEvent.click(fileBtn)
-    expect(fileBtn.getAttribute('aria-selected')).toBe('true')
+    // Switch to Project ribbon tab -> upload, files, compact sample selector, specs & cloud
+    fireEvent.click(projectBtn)
+    expect(projectBtn.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelectorAll('.menu-dropdown').length).toBe(0)
     expect(document.getElementById('menuUploadPlan')).not.toBeNull()
+    expect(document.getElementById('rbSampleSel')).not.toBeNull()
+    expect(document.getElementById('rbNav_supply')).not.toBeNull()
+    expect(document.getElementById('rbNav_systems')).not.toBeNull()
 
-    // Switch to Drawings ribbon tab -> shows sectioned panels & crisp vector icons across the top
-    fireEvent.click(drawingsBtn)
-    expect(drawingsBtn.getAttribute('aria-selected')).toBe('true')
+    // Switch to Sheets ribbon tab -> all 13 floorplans & schematics cleanly organized
+    fireEvent.click(sheetsBtn)
+    expect(sheetsBtn.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelectorAll('.menu-dropdown').length).toBe(0)
-    expect(document.querySelectorAll('#cadRibbonDeck .rb-panel-cap').length).toBeGreaterThanOrEqual(2)
-    expect(document.querySelectorAll('#cadRibbonDeck .rb-tile-ico svg').length).toBeGreaterThanOrEqual(12)
+    expect(document.querySelectorAll('#cadRibbonDeck .rb-panel-cap')).toHaveLength(2)
+    expect(document.querySelectorAll('#cadRibbonDeck .rb-tile-ico svg')).toHaveLength(13)
+
+    // Switch to Calcs & Export ribbon tab -> circuits, audit, deliverables & reference
+    fireEvent.click(calcsBtn)
+    expect(calcsBtn.getAttribute('aria-selected')).toBe('true')
+    expect(document.getElementById('rbNav_circuits')).not.toBeNull()
+    expect(document.getElementById('rbNav_boq')).not.toBeNull()
+    expect(document.getElementById('rbNav_eac_form')).not.toBeNull()
+    expect(document.getElementById('rbNav_export')).not.toBeNull()
+    expect(document.getElementById('rbNav_knowledge')).not.toBeNull()
 
     // Minimize & re-expand ribbon deck
     fireEvent.click(collapseBtn)
     expect(document.getElementById('cadRibbonDeck')).toBeNull()
-    fireEvent.click(drawingsBtn)
+    fireEvent.click(sheetsBtn)
     expect(document.getElementById('cadRibbonDeck')).not.toBeNull()
   })
 
-  it('returns to CAD Tools ribbon tab on Escape when browsing another tab', () => {
+  it('returns to CAD ribbon tab on Escape when browsing another tab', () => {
     renderBar()
-    const drawingsBtn = document.getElementById('topMenu_drawings') as HTMLButtonElement
+    const sheetsBtn = document.getElementById('topMenu_sheets') as HTMLButtonElement
     const toolsBtn = document.getElementById('topMenu_tools') as HTMLButtonElement
-    fireEvent.click(drawingsBtn)
-    expect(drawingsBtn.getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(sheetsBtn)
+    expect(sheetsBtn.getAttribute('aria-selected')).toBe('true')
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(toolsBtn.getAttribute('aria-selected')).toBe('true')
     expect(document.getElementById('cadToolStrip')).not.toBeNull()
-  })
-})
-
-describe('AppNavSidebar Revit Project Browser', () => {
-  it('renders crisp SVG symbols, collapses tree branches, updates hover hint, and supports icon-rail collapse', () => {
-    const onNavigate = vi.fn()
-    const onToggleCollapse = vi.fn()
-    render(
-      <AppNavSidebar
-        uiLang="en"
-        collapsed={false}
-        activeTab="drawings"
-        cadDrawer="none"
-        roomCount={11}
-        circuitCount={21}
-        blockers={0}
-        warnings={1}
-        hasUploadedFile={false}
-        onNavigate={onNavigate}
-        onToggleCollapse={onToggleCollapse}
-      />,
-    )
-
-    // Vector SVG icons on every navigation button
-    expect(document.querySelectorAll('.nav-item-icon svg').length).toBeGreaterThanOrEqual(14)
-
-    // Hovering updates the bottom quiet 1-line explanation hint
-    const supplyBtn = document.getElementById('nav_supply') as HTMLButtonElement
-    fireEvent.mouseEnter(supplyBtn)
-    expect(document.querySelector('.nav-browser-hint')?.textContent).toContain('earthing')
-
-    // Collapsing a Revit discipline group hides its child items and re-expanding restores them
-    const firstGroupHdr = document.querySelector('.nav-group-hdr') as HTMLButtonElement
-    expect(firstGroupHdr.getAttribute('aria-expanded')).toBe('true')
-    fireEvent.click(firstGroupHdr)
-    expect(firstGroupHdr.getAttribute('aria-expanded')).toBe('false')
-    expect(document.getElementById('nav_supply')).toBeNull()
-    fireEvent.click(firstGroupHdr)
-    expect(document.getElementById('nav_supply')).not.toBeNull()
-
-    // Collapse dock toggle button calls callback
-    fireEvent.click(document.getElementById('btnCollapseNav') as HTMLButtonElement)
-    expect(onToggleCollapse).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { countModifiedLayers } from '../cad/layers'
 import type { I18nDict } from '../i18n'
 import type {
@@ -10,14 +10,12 @@ import type {
   CadLayerManagerState,
   CadTool,
   CyElecBootstrapConfig,
-  DraftingAids,
   PlanSheet,
   WorkbenchTabId,
 } from '../types/cyelec'
 import {
   IconAnchorPin,
   IconArrayGrid,
-  IconAutoSync,
   IconBoq,
   IconBuilding,
   IconChevronDown,
@@ -36,7 +34,6 @@ import {
   IconFloorplan,
   IconFolderPlan,
   IconFormStamp,
-  IconGridDots,
   IconHandPan,
   IconHelpCircle,
   IconInspector,
@@ -45,7 +42,6 @@ import {
   IconLuxHeatmap,
   IconModelTree,
   IconMoveAxes,
-  IconOrthoAngle,
   IconPairedSheet,
   IconPowerSocket,
   IconRecalc,
@@ -73,18 +69,21 @@ import {
 } from './CadIcons'
 import { RichTooltip } from './RichTooltip'
 
-export type RibbonTabKey = 'file' | 'design' | 'drawings' | 'tools' | 'verify' | 'help'
+export type RibbonTabKey = 'project' | 'tools' | 'sheets' | 'calcs'
 
 interface TopMenuBarProps {
   config: CyElecBootstrapConfig
   dict: I18nDict
   session: AuthSession
   activeProjectLabel: string
+  benchmark?: BenchmarkId
   hasUploadedFile: boolean
   hasSolvedUpload?: boolean
   canUndo: boolean
   canRedo: boolean
   pendingCount: number
+  blockers?: number
+  warnings?: number
   isDownloading: boolean
   downloadDisabled: boolean
   primaryButtonText?: string
@@ -107,10 +106,6 @@ interface TopMenuBarProps {
   placeAngleDeg?: number | null
   selectedDeviceAngleDeg?: number | null
   selectedDeviceAngleManual?: boolean
-  draftingAids?: DraftingAids
-  onToggleDraftingAid?: (key: 'gridVisible' | 'snapEnabled' | 'orthoEnabled' | 'osnapEnabled') => void
-  autoSyncEnabled?: boolean
-  onToggleAutoSync?: () => void
   layerState?: CadLayerManagerState
   layersDockOpen?: boolean
   onToggleLayersDock?: () => void
@@ -204,11 +199,14 @@ function TopMenuBarImpl({
   dict,
   session,
   activeProjectLabel,
+  benchmark = 'apartment_3bed',
   hasUploadedFile,
   hasSolvedUpload = false,
   canUndo,
   canRedo,
   pendingCount,
+  blockers = 0,
+  warnings = 0,
   isDownloading,
   downloadDisabled,
   primaryButtonText,
@@ -231,10 +229,6 @@ function TopMenuBarImpl({
   placeAngleDeg = null,
   selectedDeviceAngleDeg = null,
   selectedDeviceAngleManual = false,
-  draftingAids,
-  onToggleDraftingAid,
-  autoSyncEnabled = true,
-  onToggleAutoSync,
   layerState,
   layersDockOpen = false,
   onToggleLayersDock,
@@ -263,7 +257,7 @@ function TopMenuBarImpl({
   onOpenAuth,
   onLogout,
 }: TopMenuBarProps) {
-  const isEl = uiLangIsEl(config.uiLang)
+  const isEl = config.uiLang === 'el'
   const [internalTab, setInternalTab] = useState<RibbonTabKey>('tools')
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(false)
 
@@ -284,7 +278,13 @@ function TopMenuBarImpl({
     else setInternalCollapsed((v) => !v)
   }
 
-  // Pressing Escape on a secondary ribbon tab snaps cleanly back to CAD Tools
+  // Pressing Escape on a secondary ribbon tab snaps cleanly back to CAD tools.
+  // Keep callback in a ref so sibling keydown re-renders never tear down the listener mid-dispatch.
+  const onRibbonTabChangeRef = useRef(onRibbonTabChange)
+  useLayoutEffect(() => {
+    onRibbonTabChangeRef.current = onRibbonTabChange
+  }, [onRibbonTabChange])
+
   useEffect(() => {
     if (currentTab === 'tools') return
     const onKey = (e: KeyboardEvent) => {
@@ -292,12 +292,12 @@ function TopMenuBarImpl({
       const tag = (document.activeElement?.tagName || '').toLowerCase()
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return
       if (document.querySelector('.modal-backdrop, #howToUseModal, #authModal')) return
-      if (onRibbonTabChange) onRibbonTabChange('tools')
+      if (onRibbonTabChangeRef.current) onRibbonTabChangeRef.current('tools')
       else setInternalTab('tools')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [currentTab, onRibbonTabChange])
+  }, [currentTab])
 
   const resolvedAnchorLabels: Record<AnchorTarget, string> = anchorLabelMap ?? {
     db: dict.anchorDb,
@@ -308,7 +308,7 @@ function TopMenuBarImpl({
 
   const needsFirstSolve = hasUploadedFile && !hasSolvedUpload && !primaryDisabled
   const resolvedPrimaryText =
-    primaryButtonText ?? (isEl ? 'Επανυπολογισμός' : 'Recalculate Plan')
+    primaryButtonText ?? (isEl ? 'Επανυπολογισμός' : 'Recalculate')
 
   const isOrientAuto = hasDeviceSelection ? !selectedDeviceAngleManual : placeAngleDeg === null
   const activeOrientSub = hasDeviceSelection
@@ -327,18 +327,22 @@ function TopMenuBarImpl({
   }
 
   const tabs: Array<{ key: RibbonTabKey; label: string }> = [
-    { key: 'file', label: isEl ? 'Αρχείο' : 'File' },
-    { key: 'design', label: isEl ? 'Μελέτη' : 'Design' },
-    { key: 'drawings', label: isEl ? 'Σχέδια' : 'Drawings' },
-    { key: 'tools', label: isEl ? 'Εργαλεία CAD' : 'CAD Tools' },
-    { key: 'verify', label: isEl ? 'Έλεγχος & BOQ' : 'Verify & Export' },
-    { key: 'help', label: isEl ? 'Βοήθεια' : 'Help' },
+    { key: 'project', label: isEl ? 'Έργο' : 'Project' },
+    { key: 'tools', label: 'CAD' },
+    { key: 'sheets', label: isEl ? 'Σχέδια' : 'Sheets' },
+    { key: 'calcs', label: isEl ? 'Μελέτη & Εξαγωγή' : 'Calcs & Export' },
   ]
+
+  const auditBadge = isEl ? `${blockers}Κ/${warnings}Π` : `${blockers}B/${warnings}W`
 
   return (
     <div className={`cad-top-chrome ${isCollapsed ? 'is-collapsed' : ''}`}>
-      {/* Row 1: AutoCAD / Revit Graphite Title, QAT, Connected Ribbon Tabs & Quick Actions */}
-      <div className="app-menubar" role="banner" aria-label={isEl ? 'Κύρια Γραμμή Εφαρμογής' : 'Application Bar'}>
+      {/* Row 1: Lean Graphite Titlebar, QAT, 4 Zero-Duplicate Ribbon Tabs & Essential Actions */}
+      <div
+        className="app-menubar"
+        role="banner"
+        aria-label={isEl ? 'Κύρια Γραμμή Εφαρμογής' : 'Application Bar'}
+      >
         <div className="menubar-left">
           <button
             type="button"
@@ -348,15 +352,22 @@ function TopMenuBarImpl({
           >
             <img src="/logo.png" alt="CyElec" width={17} height={17} />
             <strong>CyElec</strong>
-            <span className="menubar-brand-tag">CAD</span>
           </button>
 
           {/* Quick Access Toolbar (Undo / Redo always 1 click away) */}
-          <div className="qat-group" role="group" aria-label={isEl ? 'Γρήγορη Πρόσβαση' : 'Quick Access'}>
+          <div
+            className="qat-group"
+            role="group"
+            aria-label={isEl ? 'Γρήγορη Πρόσβαση' : 'Quick Access'}
+          >
             <RichTooltip
               title={dict.undoBtn}
               badge="Ctrl+Z"
-              description={isEl ? 'Αναίρεση τελευταίας αλλαγής CAD ή κυκλώματος.' : 'Revert the last CAD or circuit edit.'}
+              description={
+                isEl
+                  ? 'Αναίρεση τελευταίας αλλαγής CAD ή κυκλώματος.'
+                  : 'Revert the last CAD or circuit edit.'
+              }
               side="bottom"
             >
               <button
@@ -373,7 +384,9 @@ function TopMenuBarImpl({
             <RichTooltip
               title={dict.redoBtn}
               badge="Ctrl+Y"
-              description={isEl ? 'Επανάληψη αναιρεμένης αλλαγής.' : 'Re-apply the last undone edit.'}
+              description={
+                isEl ? 'Επανάληψη αναιρεμένης αλλαγής.' : 'Re-apply the last undone edit.'
+              }
               side="bottom"
             >
               <button
@@ -391,8 +404,12 @@ function TopMenuBarImpl({
 
           <span className="menubar-sep" aria-hidden="true" />
 
-          {/* Connected AutoCAD / Revit Ribbon Tabs (ZERO dropdown overlays) */}
-          <nav className="menubar-menus" role="tablist" aria-label={isEl ? 'Καρτέλες Κορδέλας CAD' : 'CAD Ribbon Tabs'}>
+          {/* 4 Zero-Duplicate Top Ribbon Tabs */}
+          <nav
+            className="menubar-menus"
+            role="tablist"
+            aria-label={isEl ? 'Καρτέλες Κορδέλας CAD' : 'CAD Ribbon Tabs'}
+          >
             {tabs.map((t) => {
               const isActive = currentTab === t.key && !isCollapsed
               return (
@@ -495,20 +512,20 @@ function TopMenuBarImpl({
               title={isEl ? 'Πάνελ Ιδιοτήτων' : 'Properties Inspector'}
               description={
                 isEl
-                  ? 'Εμφάνιση ή απόκρυψη ιδιοτήτων χώρου, συσκευής & κυκλώματος.'
-                  : 'Show or hide the right-hand contextual Properties panel.'
+                  ? 'Εμφάνιση ή απόκρυψη ιδιοτήτων χώρου, συσκευής, πίνακα & κυκλώματος.'
+                  : 'Show or hide the right-hand Properties panel.'
               }
               side="bottom"
             >
               <button
                 id="btnToggleInspector"
                 type="button"
-                className={`menubar-util-btn ${showInspector ? 'is-on' : ''}`}
+                className={`qat-btn ${showInspector ? 'is-on' : ''}`}
                 aria-pressed={showInspector}
+                aria-label={dict.toggleInspector}
                 onClick={onToggleInspector}
               >
-                <IconInspector size={12} />
-                <span className="menubar-util-lbl">{dict.toggleInspector}</span>
+                <IconInspector size={13} />
               </button>
             </RichTooltip>
           )}
@@ -584,7 +601,7 @@ function TopMenuBarImpl({
         </div>
       </div>
 
-      {/* Row 2: Docked AutoCAD / Revit Horizontal Ribbon Deck with Vertical Icon-Over-Label Tiles */}
+      {/* Row 2: Docked Vertical-Tile CAD Ribbon (Zero Duplicate Controls) */}
       {!isCollapsed && (
         <div
           id="cadRibbonDeck"
@@ -593,8 +610,154 @@ function TopMenuBarImpl({
           aria-labelledby={`topMenu_${currentTab}`}
           data-ribbon-tab={currentTab}
         >
+          {currentTab === 'project' && (
+            <div className="rb-deck-row">
+              <RibbonPanel title={isEl ? 'Κάτοψη & Δείγματα' : 'Plan & Input'}>
+                <RibbonTile
+                  id="menuUploadPlan"
+                  icon={<IconUpload size={18} />}
+                  label={isEl ? 'Άνοιγμα' : 'Upload'}
+                  sub="DWG·IFC·PDF"
+                  tone="accent"
+                  tipTitle={isEl ? 'Άνοιγμα Κάτοψης...' : 'Upload Architectural Plan...'}
+                  tipDesc={
+                    isEl
+                      ? 'Εισαγωγή .dwg, .dxf, .ifc, διανυσματικού ή σαρωμένου .pdf (OCR).'
+                      : 'Import .dwg, .dxf, .ifc, vector or scanned .pdf (OCR).'
+                  }
+                  onClick={onTriggerUpload}
+                />
+                <RibbonTile
+                  id="rbNav_setup"
+                  icon={<IconFolderPlan size={18} />}
+                  label={isEl ? 'Αρχεία' : 'Files'}
+                  active={activeTab === 'setup'}
+                  tipTitle={isEl ? 'Αρχεία, Όροφοι & Δείγματα' : 'Files, Floors & Samples'}
+                  tipDesc={
+                    isEl
+                      ? 'Πολυώροφα αρχεία, αντιστοίχιση επιπέδων CAD και κάρτες δειγμάτων.'
+                      : 'Multi-floor uploads, CAD layer mapping & sample building cards.'
+                  }
+                  onClick={() => onNavigate('setup')}
+                />
+                {hasUploadedFile && (
+                  <RibbonTile
+                    id="rbClearPlan"
+                    icon={<IconDiscard size={18} />}
+                    label={isEl ? 'Καθαρ.' : 'Clear'}
+                    tone="warn"
+                    tipTitle={isEl ? 'Καθαρισμός Αρχείου' : 'Clear Uploaded Plan'}
+                    tipDesc={
+                      isEl ? 'Επιστροφή σε δείγμα έργου.' : 'Return to sample demo building.'
+                    }
+                    onClick={onClearUpload}
+                  />
+                )}
+                <div className="rb-stack rb-sample-stack">
+                  <label htmlFor="rbSampleSel" className="rb-mini-lbl">
+                    {isEl ? 'Δείγμα Κύπρου' : 'Cyprus Sample'}
+                  </label>
+                  <select
+                    id="rbSampleSel"
+                    className="select rb-anchor-sel"
+                    value={benchmark}
+                    aria-label={isEl ? 'Επιλογή δείγματος κτιρίου Κύπρου' : 'Select Cyprus sample building'}
+                    onChange={(e) => onSelectDemo(e.target.value as BenchmarkId)}
+                  >
+                    <option value="apartment_3bed">
+                      {isEl ? 'Διαμ. 3 Υ/Δ (120 m²)' : '3-Bed Apt (120 m²)'}
+                    </option>
+                    <option value="villa_pv_ev">
+                      {isEl ? 'Βίλα + Φ/Β & EV (216 m²)' : 'Villa + PV & EV (216 m²)'}
+                    </option>
+                    <option value="villa_2storey">
+                      {isEl ? 'Διώροφη Βίλα (228 m²)' : '2-Storey Villa (228 m²)'}
+                    </option>
+                    <option value="apartment_block_cyprus">
+                      {isEl ? 'Πολυκατοικία (336 m²)' : 'Apt Block (336 m²)'}
+                    </option>
+                    <option value="commercial_office">
+                      {isEl ? 'Γραφείο 200A (450 m²)' : 'Office 200A (450 m²)'}
+                    </option>
+                  </select>
+                </div>
+              </RibbonPanel>
+
+              <span className="rb-sep" aria-hidden="true" />
+
+              <RibbonPanel title={isEl ? 'Προδιαγραφές' : 'Design Specs'}>
+                <RibbonTile
+                  id="rbNav_supply"
+                  icon={<IconSupply size={18} />}
+                  label={isEl ? 'Παροχή' : 'Supply'}
+                  sub="BS 7671"
+                  active={activeTab === 'supply'}
+                  tipTitle={isEl ? 'Παροχή & Κανονισμοί' : 'Supply & Standards'}
+                  tipDesc={
+                    isEl
+                      ? 'Προφίλ ΑΗΚ 17ης/BS 7671 18ης, γείωση TT/TN-S, Φ/Β, Cg & κλίμακα.'
+                      : 'Cyprus EAC / BS 7671 profile, TT/TN-S earthing, PV kVA, Cg & scale.'
+                  }
+                  onClick={() => onNavigate('supply')}
+                />
+                <RibbonTile
+                  id="rbNav_systems"
+                  icon={<IconSystems size={18} />}
+                  label={isEl ? 'Συστήματα' : 'Systems'}
+                  sub="MEP"
+                  active={activeTab === 'systems'}
+                  tipTitle={isEl ? 'Συστήματα Κτιρίου & Πίνακες' : 'Building Systems & Boards'}
+                  tipDesc={
+                    isEl
+                      ? 'RCBO vs RCCB+MCB, HVAC, φορτιστής EV, BESS, KNX & πυρανίχνευση.'
+                      : 'RCBO vs RCCB+MCB, HVAC, EV charger, BESS, KNX & fire safety.'
+                  }
+                  onClick={() => onNavigate('systems')}
+                />
+              </RibbonPanel>
+
+              <span className="rb-sep" aria-hidden="true" />
+
+              <RibbonPanel title={isEl ? 'Αναθεωρήσεις & Αλλαγές' : 'Workspace'}>
+                <RibbonTile
+                  id="rbNav_workspace"
+                  icon={<IconRevision size={18} />}
+                  label={isEl ? 'Cloud' : 'Revisions'}
+                  active={activeTab === 'workspace'}
+                  tipTitle={isEl ? 'Αναθεωρήσεις Cloud' : 'Saved Cloud Revisions'}
+                  tipDesc={
+                    isEl
+                      ? 'Αποθήκευση στιγμιοτύπων έργου & σύγκριση εκδόσεων στο Cloud.'
+                      : 'Save project snapshots, reload, and diff revisions in Cloud.'
+                  }
+                  onClick={() => onNavigate('workspace')}
+                />
+                {pendingCount > 0 && (
+                  <RibbonTile
+                    id="rbDiscardEdits"
+                    icon={<IconDiscard size={18} />}
+                    label={isEl ? 'Απόρριψη' : 'Discard'}
+                    tone="warn"
+                    tipTitle={isEl ? 'Απόρριψη Εκκρεμών Αλλαγών' : 'Discard Pending Edits'}
+                    tipDesc={
+                      isEl
+                        ? 'Επαναφορά μη εφαρμοσμένων αλλαγών CAD.'
+                        : 'Revert unapplied CAD device & circuit overrides.'
+                    }
+                    onClick={onResetOverrides}
+                  />
+                )}
+              </RibbonPanel>
+            </div>
+          )}
+
           {currentTab === 'tools' && (
-            <div className="rb-deck-row" id="cadToolStrip" role="toolbar" aria-label={isEl ? 'Εργαλεία CAD' : 'CAD Drafting Tools'}>
+            <div
+              className="rb-deck-row"
+              id="cadToolStrip"
+              role="toolbar"
+              aria-label={isEl ? 'Εργαλεία CAD' : 'CAD Drafting Tools'}
+            >
               <RibbonPanel title={isEl ? 'Επιλογή' : 'Select'}>
                 <RibbonTile
                   id="cadToolSelect"
@@ -605,8 +768,8 @@ function TopMenuBarImpl({
                   tipBadge="V"
                   tipDesc={
                     isEl
-                      ? 'Κλικ για ιδιότητες, Shift+κλικ ή Shift+πλαίσιο για πολλαπλή επιλογή, βελάκια για μετατόπιση.'
-                      : 'Click to inspect, Shift+click or Shift+drag box to multi-select, arrow keys to nudge.'
+                      ? 'Κλικ για ιδιότητες, Shift+κλικ ή πλαίσιο για πολλαπλή επιλογή, βελάκια για μετατόπιση.'
+                      : 'Click to inspect, Shift+click or drag box to multi-select, arrows to nudge.'
                   }
                   onClick={() => activateTool('select')}
                 />
@@ -620,7 +783,7 @@ function TopMenuBarImpl({
                   tipDesc={
                     isEl
                       ? 'Κύλιση τροχού για ζουμ (50%–600%) και σύρσιμο για μετατόπιση.'
-                      : 'Scroll mouse wheel to zoom (50%–600%); drag to pan (or hold Space in any tool).'
+                      : 'Scroll wheel to zoom (50%–600%); drag to pan (or hold Space).'
                   }
                   onClick={() => activateTool('pan')}
                 />
@@ -639,7 +802,7 @@ function TopMenuBarImpl({
                   tipDesc={
                     isEl
                       ? 'Παλέτα 42 συμβόλων IEC 60617 με έλξη σε τοίχους (OSNAP) & αυτόματο προσανατολισμό.'
-                      : '42-symbol IEC 60617 palette with wall OSNAP & automatic inward wall orientation.'
+                      : '42-symbol IEC 60617 palette with wall OSNAP & automatic inward orientation.'
                   }
                   onClick={() => activateTool('place', true)}
                 />
@@ -659,15 +822,15 @@ function TopMenuBarImpl({
                 />
                 <RibbonTile
                   id="btnDrawerCad"
-                  icon={<IconLayers size={18} />}
+                  icon={<IconSystems size={18} />}
                   label={isEl ? 'Σύμβολα' : 'Symbols'}
                   active={activeTab === 'drawings' && cadDrawer === 'cad'}
-                  tipTitle={isEl ? 'Παλέτα 42 Συμβόλων IEC & Επίπεδα' : '42 IEC Symbols & Layers Palette'}
-                  tipBadge="21+ · 42"
+                  tipTitle={isEl ? 'Παλέτα 42 Συμβόλων IEC 60617' : '42 IEC 60617 Symbols Library'}
+                  tipBadge="IEC 60617"
                   tipDesc={
                     isEl
-                      ? 'Άνοιγμα/κλείσιμο παλέτας 42 συμβόλων IEC 60617 και γρήγορων επιπέδων CAD.'
-                      : 'Toggle searchable 42 IEC 60617 symbol library & quick CAD layer toggles.'
+                      ? 'Άνοιγμα/κλείσιμο βιβλιοθήκης 42 συμβόλων IEC 60617 και κύριων σημείων.'
+                      : 'Toggle searchable 42 IEC 60617 electrical symbols & key anchors drawer.'
                   }
                   onClick={() => onOpenCadDrawer(cadDrawer === 'cad' ? 'none' : 'cad')}
                 />
@@ -801,7 +964,7 @@ function TopMenuBarImpl({
                   tipDesc={
                     isEl
                       ? 'Κλικ σε συσκευές για γρήγορη ανάθεση στο επιλεγμένο κύκλωμα (Alt+κλικ δειγματοληψία).'
-                      : 'Click devices to assign to target circuit (Alt+click any device to sample its circuit).'
+                      : 'Click devices to assign to target circuit (Alt+click any device to sample).'
                   }
                   onClick={() => activateTool('circuit_brush')}
                 />
@@ -815,7 +978,7 @@ function TopMenuBarImpl({
                   tipDesc={
                     isEl
                       ? 'Κλικ σε διακόπτες & φωτιστικά για ομαδοποίηση (a, b, c…) και σχεδίαση τόξων.'
-                      : 'Click switches & luminaires to bind them into lighting group a, b, c… with switch arcs.'
+                      : 'Click switches & luminaires to bind into lighting group a, b, c… with arcs.'
                   }
                   onClick={() => activateTool('switch_link')}
                 />
@@ -910,57 +1073,6 @@ function TopMenuBarImpl({
 
               <span className="rb-sep" aria-hidden="true" />
 
-              <RibbonPanel title={isEl ? 'Ακρίβεια' : 'Precision'}>
-                <div className="rb-prec-grid">
-                  <button
-                    type="button"
-                    className={`rb-mini-btn ${autoSyncEnabled ? 'is-auto-on' : ''}`}
-                    aria-pressed={autoSyncEnabled}
-                    title={
-                      isEl
-                        ? 'Αυτόματος ζωντανός επανυπολογισμός μετά από κάθε αλλαγή CAD'
-                        : 'Automatic live recalculation on every CAD edit'
-                    }
-                    onClick={() => onToggleAutoSync?.()}
-                  >
-                    <IconAutoSync size={11} />
-                    <span>{isEl ? 'ΑΥΤ.' : 'AUTO'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`rb-mini-btn ${draftingAids?.osnapEnabled ? 'is-active' : ''}`}
-                    aria-pressed={Boolean(draftingAids?.osnapEnabled)}
-                    title={isEl ? 'Έλξη σε τοίχους & γωνίες (F3)' : 'Wall & corner OSNAP (F3)'}
-                    onClick={() => onToggleDraftingAid?.('osnapEnabled')}
-                  >
-                    <IconSnapMagnet size={11} />
-                    <span>OSNAP</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`rb-mini-btn ${draftingAids?.orthoEnabled ? 'is-active' : ''}`}
-                    aria-pressed={Boolean(draftingAids?.orthoEnabled)}
-                    title={isEl ? 'Ορθογωνικό κλείδωμα 0°/90° (F8)' : 'Ortho 0°/90° lock (F8)'}
-                    onClick={() => onToggleDraftingAid?.('orthoEnabled')}
-                  >
-                    <IconOrthoAngle size={11} />
-                    <span>ORTHO</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`rb-mini-btn ${draftingAids?.gridVisible ? 'is-active' : ''}`}
-                    aria-pressed={Boolean(draftingAids?.gridVisible)}
-                    title={isEl ? 'Μετρικό πλέγμα σχεδίασης (F7)' : 'Metric drafting grid (F7)'}
-                    onClick={() => onToggleDraftingAid?.('gridVisible')}
-                  >
-                    <IconGridDots size={11} />
-                    <span>GRID</span>
-                  </button>
-                </div>
-              </RibbonPanel>
-
-              <span className="rb-sep" aria-hidden="true" />
-
               <RibbonPanel title={isEl ? 'Προβολή' : 'Panels'}>
                 <RibbonTile
                   id="btnToggleLayersSide"
@@ -979,8 +1091,8 @@ function TopMenuBarImpl({
                   tipBadge="ISO 13567"
                   tipDesc={
                     isEl
-                      ? 'Άνοιγμα ή κλείσιμο του πλαϊνού πάνελ επιπέδων (ορατότητα, κλείδωμα, απομόνωση, διαφάνεια, προσαρμοσμένα επίπεδα).'
-                      : 'Show or hide the docked side Layers panel (visibility, lock, isolate, opacity, colors & custom layers).'
+                      ? 'Άνοιγμα/κλείσιμο πλαϊνού πάνελ επιπέδων (ορατότητα, κλείδωμα, απομόνωση, διαφάνεια, προσαρμοσμένα επίπεδα).'
+                      : 'Show/hide the docked side Layers panel (visibility, lock, isolate, opacity, colors & custom layers).'
                   }
                   onClick={() => {
                     if (onToggleLayersDock) onToggleLayersDock()
@@ -1022,28 +1134,39 @@ function TopMenuBarImpl({
             </div>
           )}
 
-          {currentTab === 'drawings' && (
+          {currentTab === 'sheets' && (
             <div className="rb-deck-row">
-              <RibbonPanel title={isEl ? 'Κατόψεις (E-100 – E-106)' : 'Plans (E-100 – E-106)'}>
+              <RibbonPanel title={isEl ? 'Κατόψεις (E-100 – E-106)' : 'Floorplans (E-100 – E-106)'}>
                 <RibbonTile
+                  id="rbSheet_combined"
                   icon={<IconFloorplan size={18} />}
                   label={isEl ? 'Συνδυασμ.' : 'Combined'}
                   sub="E-100"
                   active={activeTab === 'drawings' && planSheet === 'combined'}
                   tipTitle={isEl ? 'E-100 Συνδυασμένη Κάτοψη' : 'E-100 Combined Layout'}
-                  tipDesc={isEl ? 'Φωτισμός, ισχύς, HVAC, ασθενή & υγρές ζώνες.' : 'Lighting, power, HVAC, ELV & wet zones.'}
+                  tipDesc={
+                    isEl
+                      ? 'Φωτισμός, ισχύς, HVAC, ασθενή & υγρές ζώνες.'
+                      : 'Lighting, power, HVAC, ELV & wet zones.'
+                  }
                   onClick={() => onOpenPlanSheet('combined')}
                 />
                 <RibbonTile
+                  id="rbSheet_lighting"
                   icon={<IconLuminaire size={18} />}
                   label={isEl ? 'Φωτισμός' : 'Lighting'}
                   sub="E-101"
                   active={activeTab === 'drawings' && planSheet === 'lighting'}
                   tipTitle={isEl ? 'E-101 Φωτισμός & Διακόπτες' : 'E-101 Lighting & Switching'}
-                  tipDesc={isEl ? 'Φωτιστικά, τόξα διακοπτών & βρόχοι φωτισμού.' : 'Luminaires, switch arcs & lighting loops.'}
+                  tipDesc={
+                    isEl
+                      ? 'Φωτιστικά, τόξα διακοπτών & βρόχοι φωτισμού.'
+                      : 'Luminaires, switch arcs & lighting loops.'
+                  }
                   onClick={() => onOpenPlanSheet('lighting')}
                 />
                 <RibbonTile
+                  id="rbSheet_heatmap"
                   icon={<IconLuxHeatmap size={18} />}
                   label={isEl ? 'Χάρτης Lux' : 'Lux Map'}
                   sub="E-101 2D"
@@ -1055,90 +1178,133 @@ function TopMenuBarImpl({
                     isEl ? 'E-101 Χάρτης Φωτισμού 2D (Lux)' : 'E-101 2D Photometric Lux Heatmap'
                   }
                   tipDesc={
-                    isEl ? 'Κατανομή φωτεινότητας EN 12464-1 (50–500+ lx).' : 'EN 12464-1 illuminance grid (50–500+ lx).'
+                    isEl
+                      ? 'Κατανομή φωτεινότητας EN 12464-1 (50–500+ lx).'
+                      : 'EN 12464-1 illuminance grid (50–500+ lx).'
                   }
                   onClick={() => onOpenPlanSheet('heatmap')}
                 />
                 <RibbonTile
+                  id="rbSheet_power"
                   icon={<IconPowerSocket size={18} />}
                   label={isEl ? 'Ισχύς' : 'Power'}
                   sub="E-102"
                   active={activeTab === 'drawings' && planSheet === 'power'}
                   tipTitle={isEl ? 'E-102 Ισχύς & Κλιματισμός' : 'E-102 Power & HVAC Layout'}
                   tipDesc={
-                    isEl ? 'Ρευματοδότες 13A, συσκευές & αποζεύκτες A/C.' : '13A sockets, appliances & A/C isolators.'
+                    isEl
+                      ? 'Ρευματοδότες 13A, συσκευές & αποζεύκτες A/C.'
+                      : '13A sockets, appliances & A/C isolators.'
                   }
                   onClick={() => onOpenPlanSheet('power')}
                 />
                 <RibbonTile
+                  id="rbSheet_elv"
                   icon={<IconDataElv size={18} />}
                   label={isEl ? 'Ασθενή' : 'ELV / Fire'}
                   sub="E-103"
                   active={activeTab === 'drawings' && planSheet === 'elv'}
                   tipTitle={isEl ? 'E-103 Ασθενή & Πυρανίχνευση' : 'E-103 ELV, Data & Fire Safety'}
-                  tipDesc={isEl ? 'RJ45 Cat6, Wi-Fi, ανιχνευτές καπνού & θυροτηλ.' : 'Data, Wi-Fi APs, BS 5839 fire & intercom.'}
+                  tipDesc={
+                    isEl
+                      ? 'RJ45 Cat6, Wi-Fi, ανιχνευτές καπνού & θυροτηλ.'
+                      : 'Data, Wi-Fi APs, BS 5839 fire & intercom.'
+                  }
                   onClick={() => onOpenPlanSheet('elv')}
                 />
                 <RibbonTile
+                  id="rbSheet_site"
                   icon={<IconSiteEarth size={18} />}
                   label={isEl ? 'Χωροταξ.' : 'Site Plan'}
                   sub="E-104"
                   active={activeTab === 'site'}
                   tipTitle={isEl ? 'E-104 Χωροταξικό & Γείωση' : 'E-104 Site & Earthing Plan'}
-                  tipDesc={isEl ? 'Υπόγεια παροχή ΑΗΚ, φρεάτιο TT & εξωτερικά.' : 'Incoming trench, TT earth pit & externals.'}
+                  tipDesc={
+                    isEl
+                      ? 'Υπόγεια παροχή ΑΗΚ, φρεάτιο TT & εξωτερικά.'
+                      : 'Incoming trench, TT earth pit & externals.'
+                  }
                   onClick={() => onNavigate('site')}
                 />
                 <RibbonTile
+                  id="rbSheet_paired_lp"
                   icon={<IconPairedSheet size={18} />}
                   label={isEl ? 'Διπλό Φ+Ι' : 'Pair L+P'}
                   sub="E-105"
                   active={activeTab === 'drawings' && planSheet === 'paired_lp'}
-                  tipTitle={isEl ? 'E-105 Διπλό A3 (Φωτισμός + Ισχύς)' : 'E-105 Paired A3 (Lighting + Power)'}
-                  tipDesc={isEl ? 'E-101 & E-102 δίπλα-δίπλα σε ένα φύλλο A3.' : 'Side-by-side full-colour E-101 & E-102 A3.'}
+                  tipTitle={
+                    isEl ? 'E-105 Διπλό A3 (Φωτισμός + Ισχύς)' : 'E-105 Paired A3 (Lighting + Power)'
+                  }
+                  tipDesc={
+                    isEl
+                      ? 'E-101 & E-102 δίπλα-δίπλα σε ένα φύλλο A3.'
+                      : 'Side-by-side full-colour E-101 & E-102 A3.'
+                  }
                   onClick={() => onOpenPlanSheet('paired_lp')}
                 />
                 <RibbonTile
+                  id="rbSheet_roof_solar"
                   icon={<IconRoofSolar size={18} />}
                   label={isEl ? 'Δώμα/ΦΒ' : 'Roof / PV'}
                   sub="E-106"
                   active={activeTab === 'drawings' && planSheet === 'roof_solar'}
-                  tipTitle={isEl ? 'E-106 Δώμα, Ηλιακά & Ντεπόζιτα' : 'E-106 Roof, Solar Tanks & PV Plan'}
-                  tipDesc={isEl ? 'Ηλιακά ανά διαμέρισμα (P/WH, P/PP) & DB-ROOF.' : 'Solar tanks (P/WH, P/PP), PV & DB-ROOF.'}
+                  tipTitle={isEl ? 'E-106 Δώμα, Ηλιακά & Ντεπόζιτα' : 'E-106 Roof, Solar Tanks & PV'}
+                  tipDesc={
+                    isEl
+                      ? 'Ηλιακά ανά διαμέρισμα (P/WH, P/PP) & DB-ROOF.'
+                      : 'Solar tanks (P/WH, P/PP), PV & DB-ROOF.'
+                  }
                   onClick={() => onOpenPlanSheet('roof_solar')}
                 />
               </RibbonPanel>
 
               <span className="rb-sep" aria-hidden="true" />
 
-              <RibbonPanel title={isEl ? 'Διαγράμματα (E-201 – E-301)' : 'Schematics (E-201 – E-301)'}>
+              <RibbonPanel title={isEl ? 'Διαγράμματα & Πίνακες (E-201 – E-301)' : 'Schematics & Boards (E-201 – E-301)'}>
                 <RibbonTile
+                  id="rbNav_sld"
                   icon={<IconSld size={18} />}
                   label={isEl ? 'Μονογραμμ.' : 'SLD'}
                   sub="E-201"
                   active={activeTab === 'sld'}
-                  tipTitle={isEl ? 'E-201 Μονογραμμικό Διάγραμμα' : 'E-201 Single-Line Diagram (SLD)'}
-                  tipDesc={isEl ? 'Παροχή ΑΗΚ, SPD, ΔΔΕ/RCBO & αναχωρήσεις.' : 'Incoming supply, SPD, RCDs & feeders.'}
+                  tipTitle={isEl ? 'E-201 Μονογραμμικό Διάγραμμα' : 'E-201 Single-Line Diagram'}
+                  tipDesc={
+                    isEl
+                      ? 'Παροχή ΑΗΚ, SPD, ΔΔΕ/RCBO & αναχωρήσεις.'
+                      : 'Incoming supply, SPD, RCDs & feeders.'
+                  }
                   onClick={() => onNavigate('sld')}
                 />
                 <RibbonTile
+                  id="rbNav_riser"
                   icon={<IconRiser size={18} />}
                   label={isEl ? 'Στήλη' : 'Riser'}
                   sub="E-202"
                   active={activeTab === 'riser'}
                   tipTitle={isEl ? 'E-202 Κατακόρυφη Στήλη' : 'E-202 Riser & DB Schedule'}
-                  tipDesc={isEl ? 'Κεντρική διανομή & γραμμές υποπινάκων.' : 'Vertical riser & sub-main feeder cables.'}
+                  tipDesc={
+                    isEl
+                      ? 'Κεντρική διανομή & γραμμές υποπινάκων.'
+                      : 'Vertical riser & sub-main feeder cables.'
+                  }
                   onClick={() => onNavigate('riser')}
                 />
                 <RibbonTile
+                  id="rbNav_selectivity"
                   icon={<IconSelectivity size={18} />}
                   label={isEl ? 'Επιλεκτ. I-t' : 'Curves I-t'}
                   sub="E-203"
                   active={activeTab === 'selectivity'}
                   tipTitle={isEl ? 'E-203 Επιλεκτικότητα I-t' : 'E-203 I-t Selectivity Curves'}
-                  tipDesc={isEl ? 'Συντονισμός ασφαλειών & καμπύλες ΔΔΕ.' : 'Breaker & RCD time-current coordination.'}
+                  tipDesc={
+                    isEl
+                      ? 'Συντονισμός ασφαλειών & καμπύλες ΔΔΕ.'
+                      : 'Breaker & RCD time-current coordination.'
+                  }
                   onClick={() => onNavigate('selectivity')}
                 />
                 <RibbonTile
+                  id="rbNav_boards"
                   icon={<IconDinBoard size={18} />}
                   label={isEl ? 'Πίνακες DIN' : 'DIN Boards'}
                   sub="E-204"
@@ -1149,310 +1315,61 @@ function TopMenuBarImpl({
                   tipTitle={
                     isEl ? 'E-204 Όψεις Πινάκων DIN 18mm' : 'E-204 DIN-Rail Board Elevations'
                   }
-                  tipDesc={isEl ? 'Κλίμακα 18 mm & ευρετήριο θύρας πίνακα.' : '18 mm DIN layouts & circuit directory.'}
+                  tipDesc={
+                    isEl
+                      ? 'Διαδραστική επεξεργασία πινάκων DIN, ράγες & ευρετήριο.'
+                      : 'Interactive DIN-rail board editor, rails & circuit directory.'
+                  }
                   onClick={() => onNavigate('boards')}
                 />
                 <RibbonTile
+                  id="rbNav_details"
                   icon={<IconDetails size={18} />}
                   label={isEl ? 'Λεπτομ.' : 'Details'}
                   sub="E-301"
                   active={activeTab === 'details'}
-                  tipTitle={isEl ? 'E-301 Λεπτομέρειες Κατασκευής' : 'E-301 Construction Details & Notes'}
-                  tipDesc={isEl ? 'Τυπικές λεπτομέρειες γείωσης & σημειώσεις ΑΗΚ.' : 'Earthing details & Cyprus EAC notes.'}
+                  tipTitle={isEl ? 'E-301 Λεπτομέρειες Κατασκευής' : 'E-301 Construction Details'}
+                  tipDesc={
+                    isEl
+                      ? 'Τυπικές λεπτομέρειες γείωσης & σημειώσεις ΑΗΚ.'
+                      : 'Earthing details & Cyprus EAC notes.'
+                  }
                   onClick={() => onNavigate('details')}
                 />
               </RibbonPanel>
-
-              <span className="rb-sep" aria-hidden="true" />
-
-              <RibbonPanel title={isEl ? 'Παράθυρα' : 'Panels'}>
-                <RibbonTile
-                  icon={<IconModelTree size={18} />}
-                  label={dict.railTree}
-                  active={cadDrawer === 'tree'}
-                  tipTitle={isEl ? 'Δέντρο Χώρων & Κυκλωμάτων' : 'Model Tree Drawer'}
-                  tipDesc={isEl ? 'Όροφοι, χώροι, πίνακες & κυκλώματα.' : 'Floors, rooms, boards & circuits tree.'}
-                  onClick={() => onOpenCadDrawer(cadDrawer === 'tree' ? 'none' : 'tree')}
-                />
-                <RibbonTile
-                  icon={<IconLayers size={18} />}
-                  label={isEl ? 'Επίπεδα' : 'Layers'}
-                  sub="ISO"
-                  active={activeTab === 'drawings' && layersDockOpen}
-                  tipTitle={isEl ? 'Πλαϊνό Πάνελ Επιπέδων CAD' : 'CAD Layers Side Panel'}
-                  tipDesc={
-                    isEl
-                      ? 'Άνοιγμα/κλείσιμο πλαϊνού πάνελ 21+ επιπέδων ISO, κλείδωμα, απομόνωση, διαφάνεια & εξαγωγή.'
-                      : 'Show/hide docked side panel with 21+ ISO layers, lock, isolate, opacity & PDF/SVG/DXF export.'
-                  }
-                  onClick={() =>
-                    onToggleLayersDock
-                      ? onToggleLayersDock()
-                      : onOpenLayerManager
-                        ? onOpenLayerManager()
-                        : onOpenCadDrawer(cadDrawer === 'cad' ? 'none' : 'cad')
-                  }
-                />
-                <RibbonTile
-                  icon={<IconSplitView size={18} />}
-                  label={isEl ? 'Διπλή SLD' : 'Split SLD'}
-                  active={splitPlanSld}
-                  tipTitle={isEl ? 'Κάτοψη + Μονογραμμικό' : 'Split Plan + E-201 SLD'}
-                  tipDesc={isEl ? 'Ταυτόχρονη προβολή με διασύνδεση.' : 'Side-by-side linked view.'}
-                  onClick={() => {
-                    if (activeTab !== 'drawings') onNavigate('drawings')
-                    onToggleSplitPlanSld?.()
-                  }}
-                />
-              </RibbonPanel>
             </div>
           )}
 
-          {currentTab === 'file' && (
+          {currentTab === 'calcs' && (
             <div className="rb-deck-row">
-              <RibbonPanel title={isEl ? 'Εισαγωγή' : 'Import'}>
+              <RibbonPanel title={isEl ? 'Υπολογισμοί & Έλεγχος' : 'Engineering'}>
                 <RibbonTile
-                  id="menuUploadPlan"
-                  icon={<IconUpload size={18} />}
-                  label={isEl ? 'Άνοιγμα' : 'Upload Plan'}
-                  sub="DWG·IFC·PDF"
-                  tone="accent"
-                  tipTitle={isEl ? 'Άνοιγμα Κάτοψης...' : 'Upload Architectural Plan...'}
-                  tipDesc={isEl ? 'Εισαγωγή .dwg, .dxf, .ifc, διανυσματικού ή σαρωμένου .pdf (OCR).' : 'Import .dwg, .dxf, .ifc, vector or scanned .pdf (OCR).'}
-                  onClick={onTriggerUpload}
-                />
-                <RibbonTile
-                  icon={<IconFolderPlan size={18} />}
-                  label={isEl ? 'Αρχεία' : 'Files'}
-                  active={activeTab === 'setup'}
-                  tipTitle={isEl ? 'Διαχείριση Αρχείων & Ορόφων' : 'Files & Sample Projects'}
-                  tipDesc={isEl ? 'Πολυώροφα αρχεία, επίπεδα CAD και δείγματα.' : 'Multi-floor files, CAD layers & sample plans.'}
-                  onClick={() => onNavigate('setup')}
-                />
-                {hasUploadedFile && (
-                  <RibbonTile
-                    icon={<IconDiscard size={18} />}
-                    label={isEl ? 'Καθαρ.' : 'Clear Plan'}
-                    tone="warn"
-                    tipTitle={isEl ? 'Καθαρισμός Αρχείου' : 'Clear Uploaded Plan'}
-                    tipDesc={isEl ? 'Επιστροφή σε δείγμα έργου.' : 'Return to sample demo building.'}
-                    onClick={onClearUpload}
-                  />
-                )}
-              </RibbonPanel>
-
-              <span className="rb-sep" aria-hidden="true" />
-
-              <RibbonPanel title={isEl ? 'Δείγματα Κύπρου' : 'Cyprus Sample Buildings'}>
-                <RibbonTile
-                  icon={<IconBuilding size={18} />}
-                  label={isEl ? 'Διαμ. 3 Υ/Δ' : '3-Bed Apt'}
-                  sub="120 m²"
-                  tipTitle={isEl ? 'Διαμέρισμα 3 Υ/Δ (120 m²)' : '3-Bed Cyprus Apartment (120 m²)'}
-                  tipDesc={isEl ? 'TT · 3×60A · μονός πίνακας DB1.' : 'Residential TT · 3×60A · single DB1.'}
-                  onClick={() => onSelectDemo('apartment_3bed')}
-                />
-                <RibbonTile
-                  icon={<IconBuilding size={18} />}
-                  label={isEl ? 'Βίλα Φ/Β+EV' : 'Villa PV+EV'}
-                  sub="216 m²"
-                  tipTitle={isEl ? 'Μονοκατοικία + Φ/Β & EV (216 m²)' : 'Detached Villa + PV & EV (216 m²)'}
-                  tipDesc={isEl ? 'Φ/Β 7.5 kVA (ιδιοκατανάλωση ΑΠΕ) · EV 7.4 kW.' : '7.5 kVA RES own-consumption PV · 7.4 kW EV wallbox.'}
-                  onClick={() => onSelectDemo('villa_pv_ev')}
-                />
-                <RibbonTile
-                  icon={<IconBuilding size={18} />}
-                  label={isEl ? 'Διώροφη' : '2-Storey'}
-                  sub="228 m²"
-                  tipTitle={isEl ? 'Διώροφη Κατοικία (228 m²)' : '2-Storey Luxury Villa (228 m²)'}
-                  tipDesc={isEl ? 'Πολυώροφη MDB → DB-GF & DB-1F.' : 'Multi-floor MDB → DB-GF & DB-1F.'}
-                  onClick={() => onSelectDemo('villa_2storey')}
-                />
-                <RibbonTile
-                  icon={<IconBuilding size={18} />}
-                  label={isEl ? 'Πολυκατ.' : 'Apt Block'}
-                  sub="336 m²"
-                  tipTitle={isEl ? 'Πολυκατοικία Κύπρου (336 m²)' : 'Cyprus Apartment Block (336 m²)'}
-                  tipDesc={isEl ? 'Πυλωτή, ανελκυστήρας, DB-COM & DB-EV.' : 'Pilotis, lift, meter bank, DB-COM & DB-EV.'}
-                  onClick={() => onSelectDemo('apartment_block_cyprus')}
-                />
-                <RibbonTile
-                  icon={<IconBuilding size={18} />}
-                  label={isEl ? 'Γραφείο' : 'Office 200A'}
-                  sub="450 m²"
-                  tipTitle={isEl ? 'Εμπορικό Γραφείο (450 m²)' : 'Commercial Office (450 m²)'}
-                  tipDesc={isEl ? '3×200A CT · BS 5266 / BS 5839.' : '3×200A CT metering · emergency & fire.'}
-                  onClick={() => onSelectDemo('commercial_office')}
-                />
-              </RibbonPanel>
-
-              <span className="rb-sep" aria-hidden="true" />
-
-              <RibbonPanel title={isEl ? 'Cloud & Εξαγωγή' : 'Cloud & Export'}>
-                <RibbonTile
-                  icon={<IconRevision size={18} />}
-                  label={isEl ? 'Αναθεωρήσεις Cloud' : 'Saved Cloud Revisions'}
-                  active={activeTab === 'workspace'}
-                  tipTitle={isEl ? 'Αναθεωρήσεις Cloud' : 'Saved Cloud Revisions'}
-                  tipDesc={isEl ? 'Αποθήκευση στιγμιοτύπων & σύγκριση εκδόσεων.' : 'Save snapshots and compare revisions.'}
-                  onClick={() => onNavigate('workspace')}
-                />
-                <RibbonTile
-                  icon={<IconExportZip size={18} />}
-                  label={isDownloading ? dict.downloadingZipBtn : isEl ? 'Εξαγωγή ZIP' : 'Export ZIP'}
-                  sub="PDF·DXF"
-                  disabled={downloadDisabled}
-                  tipTitle={isEl ? 'Εξαγωγή Πακέτου ΑΗΚ (.ZIP)' : 'Export EAC Submission Pack (.ZIP)'}
-                  tipDesc={isEl ? 'PDF A3, .dxf, Excel BOQ & έντυπο Η.Μ.Υ. 58.18-1.' : 'A3 PDFs, layered .dxf, BOQ & EAC form.'}
-                  onClick={onDownloadZip}
-                />
-              </RibbonPanel>
-            </div>
-          )}
-
-          {currentTab === 'design' && (
-            <div className="rb-deck-row">
-              <RibbonPanel title={isEl ? 'Προδιαγραφές Μελέτης' : 'Project Parameters'}>
-                <RibbonTile
-                  icon={<IconFolderPlan size={18} />}
-                  label={isEl ? 'Αρχεία' : 'Files & Plans'}
-                  sub="1A"
-                  active={activeTab === 'setup'}
-                  tipTitle={isEl ? 'Αρχεία & Κατόψεις' : 'Files & Architectural Plans'}
-                  tipDesc={isEl ? 'Εισαγωγή σχεδίων, όροφοι & επίπεδα CAD.' : 'Upload CAD/BIM/PDF plans, floors & layer map.'}
-                  onClick={() => onNavigate('setup')}
-                />
-                <RibbonTile
-                  icon={<IconSupply size={18} />}
-                  label={isEl ? 'Παροχή' : 'Supply'}
-                  sub="1B"
-                  active={activeTab === 'supply'}
-                  tipTitle={isEl ? 'Παροχή & Κανονισμοί' : 'Supply & Standards'}
-                  tipDesc={isEl ? 'BS 7671, προφίλ ΑΗΚ, γείωση TT/TN-S, Φ/Β & Cg.' : 'EAC profile, TT/TN-S earthing, PV & Cg.'}
-                  onClick={() => onNavigate('supply')}
-                />
-                <RibbonTile
-                  icon={<IconSystems size={18} />}
-                  label={isEl ? 'Συστήματα' : 'Systems'}
-                  sub="1C"
-                  active={activeTab === 'systems'}
-                  tipTitle={isEl ? 'Συστήματα Κτιρίου' : 'Building Systems & Boards'}
-                  tipDesc={isEl ? 'RCBO/MCB, HVAC, EV, BESS, KNX & ασφάλεια.' : 'RCBO/MCB rails, HVAC, EV, BESS & KNX.'}
-                  onClick={() => onNavigate('systems')}
-                />
-                <RibbonTile
-                  icon={<IconFormStamp size={18} />}
-                  label={isEl ? 'Έντυπο ΑΗΚ' : 'EAC Form'}
-                  sub="HMY 58.18"
-                  active={activeTab === 'eac_form'}
-                  tipTitle={isEl ? 'Έντυπο ΑΗΚ & Σφραγίδα' : 'EAC Form HMY 58.18-1 & Stamp'}
-                  tipDesc={isEl ? 'Στοιχεία ακινήτου, μετρήσεις & πινακίδα ΕΤΕΚ.' : 'Premises metadata, tests & ETEK title block.'}
-                  onClick={() => onNavigate('eac_form')}
-                />
-              </RibbonPanel>
-
-              <span className="rb-sep" aria-hidden="true" />
-
-              <RibbonPanel title={isEl ? 'Επίλυση' : 'Solver'}>
-                <RibbonTile
-                  icon={<IconRecalc size={18} />}
-                  label={isEl ? 'Επίλυση' : 'Recalculate'}
-                  tone="accent"
-                  disabled={primaryDisabled}
-                  tipTitle={isEl ? 'Επανυπολογισμός Μελέτης' : 'Recalculate Design'}
-                  tipDesc={isEl ? 'Εκτελεί τον αλγόριθμο BS 7671 με όλες τις αλλαγές.' : 'Re-run BS 7671 solver with latest edits.'}
-                  onClick={onRecalculate}
-                />
-                <RibbonTile
-                  icon={<IconDiscard size={18} />}
-                  label={isEl ? 'Απόρριψη' : 'Discard'}
-                  disabled={pendingCount === 0}
-                  tone={pendingCount > 0 ? 'warn' : 'default'}
-                  tipTitle={isEl ? 'Απόρριψη Εκκρεμών Αλλαγών' : 'Discard Pending CAD Edits'}
-                  tipDesc={isEl ? 'Επαναφορά μη αποθηκευμένων αλλαγών CAD.' : 'Revert unsaved device & circuit edits.'}
-                  onClick={onResetOverrides}
-                />
-              </RibbonPanel>
-
-              <span className="rb-sep" aria-hidden="true" />
-
-              <RibbonPanel title={isEl ? 'Ιστορικό' : 'History'}>
-                <RibbonTile
-                  icon={<IconUndo size={18} />}
-                  label={dict.undoBtn}
-                  disabled={!canUndo}
-                  tipTitle={dict.undoBtn}
-                  tipBadge="Ctrl+Z"
-                  tipDesc={isEl ? 'Αναίρεση τελευταίας αλλαγής.' : 'Revert last edit.'}
-                  onClick={onUndo}
-                />
-                <RibbonTile
-                  icon={<IconRedo size={18} />}
-                  label={dict.redoBtn}
-                  disabled={!canRedo}
-                  tipTitle={dict.redoBtn}
-                  tipBadge="Ctrl+Y"
-                  tipDesc={isEl ? 'Επανάληψη αναιρεμένης αλλαγής.' : 'Re-apply last undone edit.'}
-                  onClick={onRedo}
-                />
-              </RibbonPanel>
-            </div>
-          )}
-
-          {currentTab === 'verify' && (
-            <div className="rb-deck-row">
-              <RibbonPanel title={isEl ? 'Υπολογισμοί & Έλεγχος' : 'Calculations & Audit'}>
-                <RibbonTile
+                  id="rbNav_circuits"
                   icon={<IconCircuitTable size={18} />}
                   label={isEl ? 'Κυκλώματα' : 'Circuits'}
                   sub="BS 7671"
                   active={activeTab === 'circuits'}
                   tipTitle={dict.tabCircuits}
-                  tipDesc={isEl ? 'Πίνακας κυκλωμάτων, Ib/In, ΔV% & ισορροπία φάσεων.' : 'Circuit schedule, Ib/In, VD% & phase balance.'}
+                  tipDesc={
+                    isEl
+                      ? 'Πίνακας κυκλωμάτων, Ib/In, ΔV%, φωτοτεχνία & ισορροπία φάσεων.'
+                      : 'Circuit schedule, Ib/In, VD%, photometrics & phase balance.'
+                  }
                   onClick={() => onNavigate('circuits')}
                 />
                 <RibbonTile
-                  icon={<IconSld size={18} />}
-                  label={isEl ? 'Μονογραμμ.' : 'SLD'}
-                  sub="E-201"
-                  active={activeTab === 'sld'}
-                  tipTitle={dict.tabSld}
-                  tipDesc={isEl ? 'Μονογραμμικό διάγραμμα παροχής & κυκλωμάτων.' : 'Single-line diagram of incoming supply & circuits.'}
-                  onClick={() => onNavigate('sld')}
-                />
-                <RibbonTile
-                  icon={<IconRiser size={18} />}
-                  label={isEl ? 'Στήλη' : 'Riser'}
-                  sub="E-202"
-                  active={activeTab === 'riser'}
-                  tipTitle={dict.tabRiser}
-                  tipDesc={isEl ? 'Κατακόρυφη στήλη & παροχές υποπινάκων.' : 'Vertical riser & sub-main feeder cables.'}
-                  onClick={() => onNavigate('riser')}
-                />
-                <RibbonTile
-                  icon={<IconSelectivity size={18} />}
-                  label={isEl ? 'Επιλεκτ.' : 'Selectivity'}
-                  sub="E-203"
-                  active={activeTab === 'selectivity'}
-                  tipTitle={dict.tabSelectivity}
-                  tipDesc={isEl ? 'Καμπύλες επιλεκτικότητας I-t.' : 'Breaker & RCD time-current curves.'}
-                  onClick={() => onNavigate('selectivity')}
-                />
-                <RibbonTile
-                  icon={<IconDinBoard size={18} />}
-                  label={isEl ? 'Πίνακες' : 'Boards'}
-                  sub="E-204"
-                  active={activeTab === 'boards'}
-                  tipTitle={dict.tabBoards}
-                  tipDesc={isEl ? 'Όψεις ηλεκτρικών πινάκων DIN 18 mm.' : '18 mm DIN-rail board elevations.'}
-                  onClick={() => onNavigate('boards')}
-                />
-                <RibbonTile
+                  id="rbNav_flags"
                   icon={<IconShieldCheck size={18} />}
-                  label={isEl ? 'Έλεγχος' : 'ETEK Audit'}
+                  label={isEl ? 'Έλεγχος ΕΤΕΚ' : 'ETEK Audit'}
+                  sub={auditBadge}
                   active={activeTab === 'flags'}
+                  tone={blockers > 0 ? 'danger' : warnings > 0 ? 'warn' : 'default'}
                   tipTitle={dict.tabFlags}
-                  tipDesc={isEl ? 'Σφάλματα, προειδοποιήσεις & σημειώσεις BS 7671 / ΑΗΚ.' : 'Blockers, warnings & regulatory audit flags.'}
+                  tipDesc={
+                    isEl
+                      ? 'Σφάλματα, προειδοποιήσεις & σημειώσεις BS 7671 / ΑΗΚ.'
+                      : 'Blockers, warnings & regulatory audit flags.'
+                  }
                   onClick={() => onNavigate('flags')}
                 />
               </RibbonPanel>
@@ -1461,103 +1378,93 @@ function TopMenuBarImpl({
 
               <RibbonPanel title={isEl ? 'Κόστος & Υποβολή' : 'Deliverables'}>
                 <RibbonTile
+                  id="rbNav_boq"
                   icon={<IconBoq size={18} />}
-                  label={isEl ? 'BOQ (EUR)' : 'BOQ (EUR)'}
+                  label="BOQ"
+                  sub="EUR"
                   active={activeTab === 'boq'}
                   tipTitle={dict.tabBoq}
-                  tipDesc={isEl ? 'Προμέτρηση EUR (10 ενότητες).' : 'Cyprus EUR tender schedule (SEC 01–10).'}
+                  tipDesc={
+                    isEl
+                      ? 'Προμέτρηση EUR (Ενότητες 01–10) με ΦΠΑ ή κενές τιμές.'
+                      : 'Cyprus EUR tender schedule (SEC 01–10) with VAT or blank rates.'
+                  }
                   onClick={() => onNavigate('boq')}
                 />
                 <RibbonTile
+                  id="rbNav_eac_form"
                   icon={<IconFormStamp size={18} />}
                   label={isEl ? 'Έντυπο ΑΗΚ' : 'EAC Form'}
+                  sub="58.18-1"
                   active={activeTab === 'eac_form'}
                   tipTitle={isEl ? 'Έντυπο ΑΗΚ Η.Μ.Υ. 58.18-1' : 'EAC Form HMY 58.18-1'}
-                  tipDesc={isEl ? 'Στοιχεία ακινήτου & πιστοποιητικό καταλληλότητας.' : 'Statutory Cyprus EAC submission form.'}
+                  tipDesc={
+                    isEl
+                      ? 'Στοιχεία ακινήτου, μετρήσεις Μέρους 6 & σφραγίδα ΕΤΕΚ.'
+                      : 'Statutory Cyprus EAC submission form & firm title block.'
+                  }
                   onClick={() => onNavigate('eac_form')}
                 />
                 <RibbonTile
+                  id="rbNav_export"
                   icon={<IconFolderPlan size={18} />}
                   label={isEl ? 'Εξαγωγές' : 'Export Pack'}
+                  sub="ISO·PDF"
                   active={activeTab === 'export'}
                   tipTitle={dict.tabExportPack}
-                  tipDesc={isEl ? 'Προεπισκόπηση παραδοτέων & ρυθμίσεις εκτύπωσης.' : 'Inspect deliverables & ISO paper print settings.'}
+                  tipDesc={
+                    isEl
+                      ? 'Ρυθμίσεις χαρτιού/κλίμακας ISO και λήψη φακέλου υποβολής.'
+                      : 'ISO print paper/scale settings & deliverables pack preview.'
+                  }
                   onClick={() => onNavigate('export')}
                 />
-                <RibbonTile
-                  icon={<IconExportZip size={18} />}
-                  label={isEl ? 'Λήψη ZIP' : 'Export ZIP'}
-                  disabled={downloadDisabled}
-                  tone="accent"
-                  tipTitle={isEl ? 'Λήψη Πακέτου ZIP' : 'Download Full ZIP Pack'}
-                  tipDesc={isEl ? 'PDF A3, .dxf, Excel BOQ & έντυπα ΑΗΚ.' : 'All A3 PDFs, .dxf, Excel BOQ & EAC forms.'}
-                  onClick={onDownloadZip}
-                />
-                <RibbonTile
-                  icon={<IconStandardsBook size={18} />}
-                  label={isEl ? 'Πρότυπα' : 'Standards'}
-                  active={activeTab === 'knowledge'}
-                  tipTitle={dict.kbTitle}
-                  tipDesc={isEl ? 'Αναζήτηση σε 12 πρότυπα BS 7671 & EN 12464.' : 'Search 12 cited electrical standards & clauses.'}
-                  onClick={() => onNavigate('knowledge')}
-                />
               </RibbonPanel>
-            </div>
-          )}
-
-          {currentTab === 'help' && (
-            <div className="rb-deck-row">
-              <RibbonPanel title={isEl ? 'Τεκμηρίωση' : 'Guidance'}>
-                <RibbonTile
-                  icon={<IconHelpCircle size={18} />}
-                  label={isEl ? 'Οδηγός' : 'How to Use'}
-                  tipTitle={isEl ? 'Γρήγορος Οδηγός & Συντομεύσεις' : 'Quick Start & How to Use'}
-                  tipDesc={isEl ? 'Ροή 4 βημάτων και συντομεύσεις πληκτρολογίου CAD.' : '4-step workflow tour & CAD keyboard shortcuts.'}
-                  onClick={onOpenHowToUse}
-                />
-                <RibbonTile
-                  icon={<IconStandardsBook size={18} />}
-                  label={isEl ? 'Κανονισμοί' : 'Standards DB'}
-                  active={activeTab === 'knowledge'}
-                  tipTitle={isEl ? 'Βάση Κανονισμών' : 'Standards Knowledge Database'}
-                  tipDesc={isEl ? '12 τεχνικά πρότυπα με άμεση αναζήτηση.' : '12 cited electrical standards & clauses.'}
-                  onClick={() => onNavigate('knowledge')}
-                />
-                <RibbonTile
-                  icon={<IconFormStamp size={18} />}
-                  label={isEl ? 'Οδηγός ΑΗΚ' : 'ETEK Guide'}
-                  active={activeTab === 'guide'}
-                  tipTitle={isEl ? 'Οδηγός Μελέτης ΕΤΕΚ / ΑΗΚ' : 'ETEK / Cyprus EAC Guide'}
-                  tipDesc={isEl ? 'Πτώση τάσης, γείωση TT, ζώνες 701 & ΑΗΚ 2026.' : 'Voltage drop, TT earthing, Sec 701 & EAC 2026.'}
-                  onClick={() => onNavigate('guide')}
-                />
-              </RibbonPanel>
-
-              {config.showApiDocs && (
-                <>
-                  <span className="rb-sep" aria-hidden="true" />
-                  <RibbonPanel title="API">
-                    <RibbonTile
-                      icon={<IconExternal size={18} />}
-                      label="OpenAPI"
-                      sub="/docs"
-                      tipTitle={`${dict.apiDocs} (/docs)`}
-                      tipDesc={isEl ? 'Τεκμηρίωση REST API (OpenAPI).' : 'Open interactive OpenAPI docs.'}
-                      onClick={() => window.open('/docs', '_blank', 'noopener,noreferrer')}
-                    />
-                  </RibbonPanel>
-                </>
-              )}
 
               <span className="rb-sep" aria-hidden="true" />
-              <div className="rb-info-pill mono">
-                <span>BS 7671:2018 · Cyprus EAC · EN 12464-1 · IEC 60617</span>
-                <span>
-                  {isEl
-                    ? 'V Επιλ. · H Χέρι · A Προσθ. · G Σειρά · M Μετακ. · C Αντιγρ. · X Σβήσ. · Q/E/F/O Γωνία · R Μέτρ.'
-                    : 'V Select · H Pan · A Add · G Array · M Move · C Copy · X Erase · Q/E/F/O Orient · R Ruler'}
-                </span>
-              </div>
+
+              <RibbonPanel title={isEl ? 'Αναφορά & Πρότυπα' : 'Reference'}>
+                <RibbonTile
+                  id="rbNav_knowledge"
+                  icon={<IconStandardsBook size={18} />}
+                  label={isEl ? 'Κανονισμοί' : 'Standards'}
+                  sub="KDB"
+                  active={activeTab === 'knowledge'}
+                  tipTitle={dict.kbTitle}
+                  tipDesc={
+                    isEl
+                      ? 'Αναζήτηση σε 12 πρότυπα BS 7671, EN 12464, BS 5266 & BS 5839.'
+                      : 'Search 12 cited electrical standards & regulatory clauses.'
+                  }
+                  onClick={() => onNavigate('knowledge')}
+                />
+                <RibbonTile
+                  id="rbNav_guide"
+                  icon={<IconHelpCircle size={18} />}
+                  label={isEl ? 'Οδηγός ΑΗΚ' : 'Guide'}
+                  active={activeTab === 'guide'}
+                  tipTitle={isEl ? 'Οδηγός Μελέτης ΕΤΕΚ / ΑΗΚ' : 'ETEK / Cyprus EAC Guide'}
+                  tipDesc={
+                    isEl
+                      ? 'Πτώση τάσης, γείωση TT, ζώνες 701 & ονοματολογία DXF.'
+                      : 'Voltage drop, TT earthing, Sec 701 & DXF layer reference.'
+                  }
+                  onClick={() => onNavigate('guide')}
+                />
+                {config.showApiDocs && (
+                  <RibbonTile
+                    id="rbNav_api"
+                    icon={<IconExternal size={18} />}
+                    label="API"
+                    sub="/docs"
+                    tipTitle={`${dict.apiDocs} (/docs)`}
+                    tipDesc={
+                      isEl ? 'Τεκμηρίωση REST API (OpenAPI).' : 'Open interactive OpenAPI docs.'
+                    }
+                    onClick={() => window.open('/docs', '_blank', 'noopener,noreferrer')}
+                  />
+                )}
+              </RibbonPanel>
             </div>
           )}
         </div>
@@ -1567,7 +1474,3 @@ function TopMenuBarImpl({
 }
 
 export const TopMenuBar = memo(TopMenuBarImpl)
-
-function uiLangIsEl(lang: 'en' | 'el'): boolean {
-  return lang === 'el'
-}

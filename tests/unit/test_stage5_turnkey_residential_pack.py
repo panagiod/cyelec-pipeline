@@ -365,7 +365,7 @@ def test_api_preview_stage5_svgs_anchor_relocation_and_workbench_ui() -> None:
     from tests.spa_helpers import fetch_spa_bundle
 
     spa = fetch_spa_bundle(client, "/")
-    for token in ("briefBox", "btnSheetElv", "tabSite", "tabRiser", "anchorTargetSel"):
+    for token in ("briefBox", "btnSheetElv", "tabSite", "rbNav_riser", "anchorTargetSel"):
         assert token in spa.js, f"Missing Stage 5 token in SPA bundle: {token}"
 
     # 2. Preview solve with Brief + Meter/Earth/Telecom relocation overrides

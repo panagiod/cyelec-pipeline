@@ -86,7 +86,7 @@
   flex-wrap: wrap;
 }
 
-/* Main 3-Column Docked Studio Shell: Flush Project Browser + Max Canvas + On-Demand Properties */
+/* Main Full-Width Docked Studio Shell: Max Canvas + Docked Right Layers/Inspector */
 .wb-cad-shell {
   flex: 1;
   display: grid;
@@ -101,20 +101,12 @@
   min-width: 0;
 }
 
-.wb-cad-shell.has-left.has-right {
-  grid-template-columns: 184px minmax(0, 1fr) 276px;
+.wb-cad-shell.has-right {
+  grid-template-columns: minmax(0, 1fr) 276px;
 }
 
-.wb-cad-shell.has-left.no-right {
-  grid-template-columns: 184px minmax(0, 1fr);
-}
-
-.wb-cad-shell.no-left.has-right {
-  grid-template-columns: 40px minmax(0, 1fr) 276px;
-}
-
-.wb-cad-shell.no-left.no-right {
-  grid-template-columns: 40px minmax(0, 1fr);
+.wb-cad-shell.no-right {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .wb-main {
@@ -130,9 +122,9 @@
   border-left: 1px solid var(--cad-ribbon-border);
   border-radius: 0;
   position: sticky;
-  top: 132px;
-  height: calc(100vh - 156px);
-  max-height: calc(100vh - 156px);
+  top: 124px;
+  height: calc(100vh - 147px);
+  max-height: calc(100vh - 147px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -140,9 +132,9 @@
 }
 
 .wb-app-frame.is-ribbon-min .wb-right-inspector {
-  top: 60px;
-  height: calc(100vh - 84px);
-  max-height: calc(100vh - 84px);
+  top: 56px;
+  height: calc(100vh - 79px);
+  max-height: calc(100vh - 79px);
 }
 
 .wb-statusbar {
@@ -191,12 +183,9 @@
   align-items: start;
 }
 
-@media (max-width: 1080px) {
-  .wb-cad-shell.has-left.has-right {
-    grid-template-columns: 184px minmax(0, 1fr);
-  }
-  .wb-cad-shell.no-left.has-right {
-    grid-template-columns: 44px minmax(0, 1fr);
+@media (max-width: 1020px) {
+  .wb-cad-shell.has-right {
+    grid-template-columns: minmax(0, 1fr);
   }
   .wb-right-inspector {
     grid-column: 1 / -1;
@@ -206,9 +195,6 @@
     border-left: none;
     border-top: 1px solid var(--cad-ribbon-border);
   }
-}
-
-@media (max-width: 1080px) {
   .cad-split-grid,
   .cad-workspace-split {
     grid-template-columns: minmax(0, 1fr);
@@ -219,13 +205,6 @@
   .app-menubar {
     position: static;
     padding: 4px 8px;
-  }
-  .wb-cad-shell.has-left.has-right,
-  .wb-cad-shell.has-left.no-right,
-  .wb-cad-shell.no-left.has-right,
-  .wb-cad-shell.no-left.no-right {
-    grid-template-columns: minmax(0, 1fr);
-    align-content: start;
   }
   .wb-main {
     padding: 6px 8px;

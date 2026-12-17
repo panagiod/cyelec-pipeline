@@ -38,7 +38,6 @@ import {
   isDeviceLocked,
   resolveDeviceLayerId,
 } from './cad/layers'
-import { AppNavSidebar } from './components/AppNavSidebar'
 import {
   IconAutoSync,
   IconCrosshair,
@@ -287,11 +286,9 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('drawings')
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [activeFloor, setActiveFloor] = useState<string>('ALL')
-  const [navCollapsed, setNavCollapsed] = useState<boolean>(false)
   const [ribbonTab, setRibbonTab] = useState<RibbonTabKey>('tools')
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false)
   const [splitPlanSld, setSplitPlanSld] = useState<boolean>(false)
-  const [demoBannerDismissed, setDemoBannerDismissed] = useState<boolean>(false)
   const [cadDrawer, setCadDrawer] = useState<CadDrawerMode>('none')
   const [rightDockOpen, setRightDockOpen] = useState<boolean>(() =>
     typeof window === 'undefined' ? true : window.innerWidth >= 1100,
@@ -823,7 +820,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         setLayerManagerOpen(false)
         setRelocateMode(false)
         setCopySourceDeviceId(null)
-        setSelectedDeviceIds([])
+        setSelectedDeviceIds((prev) => (prev.length ? [] : prev))
         setActiveTool('select')
         return
       }
@@ -2351,28 +2348,28 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
 
   const syncRibbonForTab = (tab: WorkbenchTabId) => {
     if (tab === 'drawings') setRibbonTab('tools')
-    else if (tab === 'site') setRibbonTab('drawings')
-    else if (tab === 'setup' || tab === 'supply' || tab === 'systems') setRibbonTab('design')
-    else if (tab === 'workspace') setRibbonTab('file')
-    else if (tab === 'knowledge' || tab === 'guide') setRibbonTab('help')
-    else setRibbonTab('verify')
-  }
-
-  const handleSelectStage = (st: WorkflowStage) => {
-    if (st === 1) {
-      setActiveTab('setup')
-      setRibbonTab('design')
-    } else if (st === 2) {
-      setActiveTab('drawings')
-      setRibbonTab('tools')
-    } else if (st === 3) {
-      setActiveTab('circuits')
-      setRibbonTab('verify')
+    else if (tab === 'setup' || tab === 'supply' || tab === 'systems' || tab === 'workspace') {
+      setRibbonTab('project')
+    } else if (
+      tab === 'site' ||
+      tab === 'sld' ||
+      tab === 'riser' ||
+      tab === 'selectivity' ||
+      tab === 'boards' ||
+      tab === 'details'
+    ) {
+      setRibbonTab('sheets')
     } else {
-      setActiveTab('boq')
-      setRibbonTab('verify')
+      setRibbonTab('calcs')
     }
   }
+
+  const handleRibbonTabChange = useCallback((next: RibbonTabKey) => {
+    setRibbonTab(next)
+    if (next === 'tools') {
+      setActiveTab((prev) => (prev !== 'drawings' ? 'drawings' : prev))
+    }
+  }, [])
 
   const handleNavigate = (tab: WorkbenchTabId, drawer?: CadDrawerMode) => {
     setActiveTab(tab)
@@ -2538,8 +2535,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
     return { blockers: b, warnings: w, infos: i }
   }, [design?.review_flags])
-  const roomCount = design?.building.rooms.length ?? 0
-  const circuitCount = design?.circuits.length ?? 0
   const hasUploadedFile = stage.kind !== 'benchmark'
   const uploadedShortName = (() => {
     switch (stage.kind) {
@@ -2607,11 +2602,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     }
   }
 
-  const shellGridClass = [
-    'wb-cad-shell',
-    navCollapsed ? 'no-left' : 'has-left',
-    showRightDock ? 'has-right' : 'no-right',
-  ].join(' ')
+  const shellGridClass = `wb-cad-shell ${showRightDock ? 'has-right' : 'no-right'}`
 
   const activeStage: WorkflowStage =
     activeTab === 'setup' || activeTab === 'supply' || activeTab === 'systems'
@@ -2637,7 +2628,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       (form.tenderBlankRates && (design?.boq?.grand_total_eur ?? 0) === 0))
   const showDemoStrip =
     stage.kind === 'benchmark' &&
-    !demoBannerDismissed &&
     activeTab !== 'setup' &&
     activeTab !== 'supply' &&
     activeTab !== 'systems' &&
@@ -2720,24 +2710,27 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }}
       />
 
-      {/* Row 1 & 2: Unified AutoCAD / Revit Tabbed Top Ribbon (Zero Dropdowns) */}
+      {/* Row 1 & 2: Lean 4-Tab AutoCAD/Revit Top Ribbon (Zero Duplicate Controls) */}
       <TopMenuBar
         config={config}
         dict={dict}
         session={session}
         activeProjectLabel={activeProjectLabel}
+        benchmark={benchmark}
         hasUploadedFile={hasUploadedFile}
         hasSolvedUpload={hasSolvedUpload}
         canUndo={cad.canUndo}
         canRedo={cad.canRedo}
         pendingCount={unappliedPendingCount}
+        blockers={blockers}
+        warnings={warnings}
         isDownloading={isDownloading}
         downloadDisabled={downloadDisabled}
         primaryButtonText={primaryButtonText}
         primaryDisabled={primaryAction.disabled}
         showInspector={showInspectorInDock}
         activeRibbonTab={ribbonTab}
-        onRibbonTabChange={setRibbonTab}
+        onRibbonTabChange={handleRibbonTabChange}
         ribbonCollapsed={ribbonCollapsed}
         onToggleRibbonCollapsed={() => setRibbonCollapsed((v) => !v)}
         activeTab={activeTab}
@@ -2753,10 +2746,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         placeAngleDeg={placeAngleDeg}
         selectedDeviceAngleDeg={selectedDeviceAngleDeg}
         selectedDeviceAngleManual={selectedDeviceAngleManual}
-        draftingAids={draftingAids}
-        onToggleDraftingAid={handleToggleDraftingAid}
-        autoSyncEnabled={autoSyncEnabled}
-        onToggleAutoSync={() => setAutoSyncEnabled((v) => !v)}
         layerState={layerState}
         layersDockOpen={showLayersInDock}
         onToggleLayersDock={handleToggleLayersDock}
@@ -2764,7 +2753,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         onTriggerUpload={handleTriggerFilePicker}
         onSelectDemo={handleSelectDemo}
         onClearUpload={handleClearFiles}
-        onNavigate={(tab) => setActiveTab(tab)}
+        onNavigate={handleNavigate}
         onOpenPlanSheet={(sh) => {
           setActiveTab('drawings')
           handlePlanSheetChange(sh)
@@ -2805,11 +2794,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }}
       />
 
-      {/* Row 3: Slim 26px Full-Width Workflow, Live Engineering Telemetry & Inline Demo Bar */}
+      {/* Row 3: Razor-Thin 24px Live Engineering Telemetry Strip */}
       <Header
         uiLang={config.uiLang}
         dict={dict}
-        activeStage={activeStage}
         showTelemetry={stage.kind === 'benchmark' || Boolean(design)}
         design={design ?? null}
         spatial={spatial}
@@ -2818,10 +2806,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         warnings={warnings}
         infos={infos}
         showDemoStrip={showDemoStrip}
-        onSelectStage={handleSelectStage}
         onNavigate={handleNavigate}
         onTriggerFilePicker={handleTriggerFilePicker}
-        onDismissDemoBanner={() => setDemoBannerDismissed(true)}
       />
 
       {/* Optional Revit-Style Contextual Tool Options Bar docked flush on the top bar */}
@@ -2917,25 +2903,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         </div>
       )}
 
-      {/* Main 3-Column Studio Shell: Grouped Navigation Menu + Spacious Active Page + Right Inspector */}
+      {/* Main Full-Width Studio Shell: Spacious Active Page + Docked Right Layers/Inspector */}
       <div className={shellGridClass}>
-        <AppNavSidebar
-          uiLang={config.uiLang}
-          collapsed={navCollapsed}
-          activeTab={activeTab}
-          cadDrawer={cadDrawer}
-          layersDockActive={showLayersInDock}
-          layerCount={layerState.layers.length}
-          roomCount={roomCount}
-          circuitCount={circuitCount}
-          blockers={blockers}
-          warnings={warnings}
-          hasUploadedFile={hasUploadedFile}
-          onNavigate={handleNavigate}
-          onToggleLayersDock={handleToggleLayersDock}
-          onToggleCollapse={() => setNavCollapsed((v) => !v)}
-        />
-
         <ResultsWorkspace
           config={config}
           dict={dict}
@@ -3481,9 +3450,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               ✓ {cad.pendingCount} {isEl ? 'εφαρμ.' : 'applied'}
             </span>
           ) : null}
-          <span className="sb-meta mono">
-            v{config.version} · {dict.metaStandard}
-          </span>
         </div>
       </footer>
 

@@ -379,7 +379,7 @@ def test_w5_api_stage4_preview_bundle_and_ui_controls(tmp_path: Path) -> None:
         "btnSheetCombined",
         "btnSheetLighting",
         "btnSheetPower",
-        "tabDetails",
+        "rbNav_details",
     ):
         assert token in spa.js, f"Missing Stage 4 token in SPA bundle: {token}"
 

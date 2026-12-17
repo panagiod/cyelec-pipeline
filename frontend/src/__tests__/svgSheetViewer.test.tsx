@@ -51,11 +51,7 @@ describe('SvgSheetViewer Plan Focus, Scroll-to-Zoom & Drag-Pan', () => {
     expect(Number.parseFloat(pin?.style.top ?? '0')).toBeCloseTo(50.0, 1)
 
     // Opening Fullscreen always passes the untouched full ISO 5457 SVG
-    fireEvent.click(
-      Array.from(document.querySelectorAll('button')).find(
-        (b) => b.textContent === 'Fullscreen',
-      ) as HTMLButtonElement,
-    )
+    fireEvent.click(document.querySelector('button[data-action="fullscreen"]') as HTMLButtonElement)
     expect(onOpenFullscreen).toHaveBeenCalledWith('E-100 Combined Layout', SAMPLE_FLOORPLAN_SVG)
 
     // Toggle to ISO Sheet restores the full 0 0 1260 891 paper viewBox & updates pin projection

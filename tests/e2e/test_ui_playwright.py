@@ -154,14 +154,25 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
             "return el && el.textContent && el.textContent.trim() !== '—'; }",
             timeout=45000,
         )
-        desktop_metrics = page.evaluate("""() => ({
-            overflowX: document.documentElement.scrollWidth > window.innerWidth + 2,
-            hasMenubar: Boolean(document.querySelector('.app-menubar')),
-            hasGroupedNav: Boolean(document.querySelector('.app-nav-sidebar')),
-        })""")
+        desktop_metrics = page.evaluate("""() => {
+            const svgTb = document.querySelector('.svg-toolbar');
+            return {
+                overflowX: document.documentElement.scrollWidth > window.innerWidth + 2,
+                hasMenubar: Boolean(document.querySelector('.app-menubar')),
+                hasLeftSidebar: Boolean(document.querySelector('.app-nav-sidebar')),
+                hasStageRail: Boolean(document.querySelector('.wb-stage-rail')),
+                ribbonTabCount: document.querySelectorAll('.menubar-trigger').length,
+                svgTbHeight: svgTb ? Math.round(svgTb.getBoundingClientRect().height) : 0,
+            };
+        }""")
         assert desktop_metrics["overflowX"] is False
         assert desktop_metrics["hasMenubar"] is True
-        assert desktop_metrics["hasGroupedNav"] is True
+        assert desktop_metrics["hasLeftSidebar"] is False
+        assert desktop_metrics["hasStageRail"] is False
+        assert desktop_metrics["ribbonTabCount"] == 4
+        assert desktop_metrics["svgTbHeight"] <= 42, (
+            f"Expected single-row floorplan toolbar <= 42px, got {desktop_metrics}"
+        )
         assert page.locator("#floorplanSvg svg").is_visible()
         assert page.locator("#demoStrip").is_visible()
         # Right CAD dock opens on the docked Side Layers panel by default on 1440px desktop
@@ -186,8 +197,10 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.click("#btnViewPlanFocus")
         assert page.locator("#floorplanSvg").get_attribute("data-view-mode") == "plan"
 
-        # Open Stage 3 (Calcs & Boards -> Circuit Schedule) & verify Photometrics + Circuits
-        page.click("#stageBtn_3")
+        # Open Calcs & Export -> Circuits & verify Photometrics + zero inner sub-bars
+        page.click("#topMenu_calcs")
+        page.click("#rbNav_circuits")
+        assert page.locator(".sub-bar").count() == 0
         s5_txt = page.locator("#stage5EngSummary").inner_text()
         assert "DIN-Rail DBs" in s5_txt
         assert "Compliant" in s5_txt
@@ -206,12 +219,14 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         cg_inp.fill("2")
         _wait_for_next_solve(page, prev_seq)
 
-        # 3. Villa 2-Storey Turnkey Brief across separated Pages (Files -> Supply -> Systems -> BOQ)
-        page.click("#nav_setup")
+        # 3. Villa 2-Storey Turnkey Brief via lean Project & Calcs top ribbons
+        page.click("#topMenu_project")
+        page.click("#rbNav_setup")
         prev_seq = _solve_seq(page)
         page.select_option("#benchmarkSel", "villa_2storey")
         _wait_for_next_solve(page, prev_seq)
-        page.click("#nav_supply")
+        page.click("#topMenu_project")
+        page.click("#rbNav_supply")
         page.wait_for_selector("#supplyStandardsPage", timeout=10000)
         row2_disp = page.evaluate("""() => {
             const r2 = document.querySelector('#supplyStandardsPage .row2');
@@ -226,7 +241,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.fill("#pvKvaInput", "6")
         page.screenshot(path=str(shot_dir / "v4_03_supply_standards.png"), full_page=False)
 
-        page.click("#nav_systems")
+        page.click("#rbNav_systems")
         page.wait_for_selector("#briefBox", timeout=10000)
         page.select_option("#hvacModeSel", "heat_pump_ufh")
         page.fill("#briefEvKw", "11")
@@ -235,7 +250,8 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.fill("#briefHeightM", "12")
         page.screenshot(path=str(shot_dir / "v4_04_building_systems.png"), full_page=False)
 
-        page.click("#nav_boq")
+        page.click("#topMenu_calcs")
+        page.click("#rbNav_boq")
         page.check("#tenderBlankChk")
         prev_seq = _solve_seq(page)
         page.click("#btnRunSolve")
@@ -258,8 +274,8 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert pp_headers[-1].startswith("SEC 11"), f"Expected SEC 11 BWIC, got: {pp_headers[-3:]}"
         page.select_option("#boqPricingModeSel", "itemized")
 
-        # 4. Floorplan CAD (Stage 2) + Click-to-Relocate DB1 + Zoom + Fullscreen ESC
-        page.click("#stageBtn_2")
+        # 4. Floorplan CAD + Click-to-Relocate DB1 + Zoom + Fullscreen ESC
+        page.click("#topMenu_tools")
         page.click("#btnSheetElv")
         page.screenshot(path=str(shot_dir / "03_sheet_E103_elv.png"), full_page=False)
         page.click("#btnSheetCombined")
@@ -318,7 +334,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         assert sl_after_pan != sl_after_zoom
         page.click("button[data-zoom='fit']")
         assert (page.locator("#zoomLbl_floorplanSvg").text_content() or "") == "100%"
-        page.click("button:has-text('Fullscreen')")
+        page.click("button[data-action='fullscreen']")
         assert page.locator("#fsModal").is_visible()
         assert (page.locator("#fsModal .fs-hdr strong").text_content() or "").strip() == (
             "E-100-GF Combined Layout"
@@ -331,7 +347,7 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.keyboard.press("Escape")
         assert page.locator("#fsModal").count() == 0
         with page.expect_download(timeout=15000) as svg_dl:
-            page.click("#resultsSection button:has-text('Save SVG')")
+            page.click("#resultsSection button[data-action='save-svg']")
         assert svg_dl.value.suggested_filename == "E-100-GF_Combined_Layout.svg"
         # Switch to dedicated First Floor (1F) sheet, then All Floors overview
         page.click("#floorBtn_1F")
@@ -340,17 +356,17 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         page.click("#floorBtn_ALL")
         assert page.locator("#floorBtn_ALL").get_attribute("aria-selected") == "true"
 
-        # 5. E-104 Site (Stage 2) + E-201, E-202, E-204, E-301 (Stage 3) & white header CSS check
+        # 5. E-104 Site + E-201, E-202, E-204, E-301 via top Sheets ribbon & white header CSS check
         page.click("#tabSite")
         page.wait_for_selector("#siteSvg svg", timeout=15000)
-        page.click("#stageBtn_3")
-        for tab_name, svg_sel in (
-            ("SLD (E-201)", "#sldSvg svg"),
-            ("Riser & DB (E-202)", "#riserSvg svg"),
-            ("Boards (E-204)", "#boardsSvg svg"),
-            ("Details (E-301)", "#detailsSvg svg"),
+        page.click("#topMenu_sheets")
+        for btn_id, svg_sel in (
+            ("#rbNav_sld", "#sldSvg svg"),
+            ("#rbNav_riser", "#riserSvg svg"),
+            ("#rbNav_boards", "#boardsSvg svg"),
+            ("#rbNav_details", "#detailsSvg svg"),
         ):
-            page.click(f"button.tab:has-text('{tab_name}')")
+            page.click(btn_id)
             page.wait_for_selector(svg_sel, timeout=15000)
         e301_fills = page.evaluate("""() => {
             const wt = document.querySelector('#detailsSvg .cy-e301 .wtitle');
@@ -449,23 +465,21 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
         time.sleep(0.2)
 
         # 7. Responsive Tablet 768x1024 & Mobile 390x844 (0 overflow/clipping) + /guide
-        page.click("#stageBtn_3")
+        page.click("#topMenu_calcs")
+        page.click("#rbNav_circuits")
         for label, w, h in (("tablet_768", 768, 1024), ("mobile_390", 390, 844)):
             page.set_viewport_size({"width": w, "height": h})
             time.sleep(0.2)
             fit = page.evaluate("""() => {
                 const main = document.getElementById('resultsSection');
-                const nav = document.querySelector('.app-nav-sidebar');
                 return {
                     overflowX: document.documentElement.scrollWidth > window.innerWidth + 2,
                     mainRight: main ? Math.round(main.getBoundingClientRect().right) : 0,
-                    navRight: nav ? Math.round(nav.getBoundingClientRect().right) : 0,
                     vw: window.innerWidth,
                 };
             }""")
             assert fit["overflowX"] is False, f"Horizontal overflow at {label}: {fit}"
             assert fit["mainRight"] <= fit["vw"] + 2, f"Main clipped at {label}: {fit}"
-            assert fit["navRight"] <= fit["vw"] + 2, f"Nav clipped at {label}: {fit}"
             page.screenshot(path=str(shot_dir / f"05_{label}.png"), full_page=False)
 
         page.goto(f"{workbench_url}/guide", wait_until="networkidle", timeout=30000)
@@ -529,18 +543,17 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         assert page.locator("#floorplanSvg svg").is_visible()
 
         # Verify zero English leaks across floorplan sheet pills, SVG toolbar, inspector & footer
-        assert "Συνδυασμένη" in (page.locator("#btnSheetCombined").text_content() or "")
+        assert "E-100" in (page.locator("#btnSheetCombined").text_content() or "")
         assert "Χάρτης Lux" in (page.locator("#btnSheetHeatmap").text_content() or "")
         assert "Ισχύς" in (page.locator("#btnSheetPower").text_content() or "")
         svg_tb = page.locator("#floorplanSvg").locator("..").inner_text()
-        assert "Προσαρμογή" in svg_tb and "Πλήρης Οθόνη" in svg_tb and "Αποθήκευση SVG" in svg_tb
-        assert "Κάτοψη" in svg_tb and "Φύλλο ISO" in svg_tb
+        assert "Προσ." in svg_tb and "Κάτοψη" in svg_tb and "Φύλλο" in svg_tb
         assert "Fullscreen" not in svg_tb and "Save SVG" not in svg_tb
         assert "ISO Sheet" not in svg_tb
         # Right CAD dock opens on the docked Side Layers panel by default in Greek
         page.wait_for_selector("#cadLayersSidePanel", timeout=10000)
         layers_el_txt = page.locator("#cadLayersSidePanel").inner_text()
-        assert "ΕΝΕΡΓΟ ΕΠΙΠΕΔΟ" in layers_el_txt and "CURRENT LAYER" not in layers_el_txt
+        assert "Αυτόματο ανά σύμβολο" in layers_el_txt and "Auto by Symbol" not in layers_el_txt
         page.screenshot(path=str(shot_dir / "06_greek_el_desktop.png"), full_page=False)
         page.click("#btnToggleInspector")
         page.wait_for_selector("#propertyInspector", timeout=10000)
@@ -553,9 +566,9 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         footer_txt = page.locator(".wb-statusbar").inner_text()
         assert "Εργαλείο:" in footer_txt and "Tool:" not in footer_txt
 
-        # Verify top Drawings ribbon tab is docked (no dropdown overlay) & localized in Greek
-        page.click("#topMenu_drawings")
-        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='drawings']", timeout=10000)
+        # Verify top Sheets ribbon tab is docked (no dropdown overlay) & localized in Greek
+        page.click("#topMenu_sheets")
+        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='sheets']", timeout=10000)
         assert page.locator(".menu-dropdown").count() == 0
         dd_el = page.locator("#cadRibbonDeck").inner_text()
         assert "Χάρτης Lux" in dd_el and "Θερμοχάρτης" not in dd_el
@@ -563,16 +576,18 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         page.keyboard.press("Escape")
         page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='tools']", timeout=10000)
 
-        page.click("#nav_supply")
+        page.click("#topMenu_project")
+        page.click("#rbNav_supply")
         assert page.locator("#reportLangSel").input_value() == "el"
 
-        page.click("#stageBtn_3")
+        page.click("#topMenu_calcs")
+        page.click("#rbNav_circuits")
         s5_txt = page.locator("#stage5EngSummary").inner_text()
         assert "Ηλεκτρικοί Πίνακες" in s5_txt
         assert "Συμμόρφωση" in s5_txt
 
         # 2. Greek BOQ sections (ΕΝΟΤΗΤΑ 01..10), localized table headers & zero mistranslations
-        page.click("#stageBtn_4")
+        page.click("#rbNav_boq")
         sec_headers = page.locator("#boqBody tr.boq-sec-row").all_inner_texts()
         assert len(sec_headers) >= 7
         assert sec_headers[0].startswith("ΕΝΟΤΗΤΑ 01"), f"Greek BOQ headers: {sec_headers[:3]}"
@@ -584,33 +599,36 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
             assert bad_el not in boq_table_txt, f"Mistranslation '{bad_el}' shown in /el BOQ"
 
         # 3. Overhead EAC supply (EAC Form page) + Per-Phase RCCB/MCB (Systems page)
-        page.click("#nav_eac_form")
+        page.click("#rbNav_eac_form")
         page.wait_for_selector("#eacMetaBox", timeout=10000)
         page.select_option("#eacSupplyConn", "overhead")
         page.screenshot(path=str(shot_dir / "v4_05_eac_form_branding.png"), full_page=False)
 
-        page.click("#nav_systems")
+        page.click("#topMenu_project")
+        page.click("#rbNav_systems")
         page.wait_for_selector("#briefBox", timeout=10000)
         page.select_option("#boardProtMode", "rccb_mcb")
         assert "●" in (page.locator("#btnRunSolve").text_content() or "")
         prev_seq = _solve_seq(page)
         page.click("#btnRunSolve")
         _wait_for_next_solve(page, prev_seq, expected="Επιτυχής επίλυση")
-        page.click("#stageBtn_3")
+        page.click("#topMenu_calcs")
+        page.click("#rbNav_circuits")
         assert "Type 1+2" in page.locator("#stage5EngSummary").inner_text()
-        page.click("button.tab:has-text('Μονογραμμικό')")
+        page.click("#topMenu_sheets")
+        page.click("#rbNav_sld")
         page.wait_for_selector("#sldSvg svg", timeout=15000)
         sld_html = page.locator("#sldSvg").inner_html() or ""
         assert "SPD ΤΥΠΟΥ 1+2" in sld_html
         assert "Q-L1/L2/L3" in sld_html and "F-L1/L2/L3" in sld_html
-        page.click("button.tab:has-text('Σχέδια Πινάκων')")
+        page.click("#rbNav_boards")
         page.wait_for_selector("#boardsSvg svg", timeout=15000)
         boards_html = page.locator("#boardsSvg").inner_html() or ""
         assert "Q-L1" in boards_html and "Q-L2" in boards_html and "Q-L3" in boards_html
         assert "F-L1" in boards_html and "F-L2" in boards_html and "F-L3" in boards_html
 
         # 4. Anchor selector updates #btnDbMode cleanly in Greek (no broken "Κλικ Ερμάριο")
-        page.click("#stageBtn_2")
+        page.click("#topMenu_tools")
         page.select_option("#anchorTargetSel", "meter")
         btn_db_idle = page.locator("#btnDbMode").text_content() or ""
         assert "Μετακίνηση:" in btn_db_idle and "Ερμάριο Μετρητή" in btn_db_idle
@@ -620,8 +638,8 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         page.click("#btnDbMode")
 
         # 5. Workspace empty #projectSel shows Greek placeholder
-        page.click("#stageBtn_4")
-        page.click("button.tab:has-text('Έργα')")
+        page.click("#topMenu_project")
+        page.click("#rbNav_workspace")
         page.wait_for_function(
             "() => { const s = document.getElementById('projectSel'); "
             "return s && s.options && s.options.length >= 1; }",
@@ -693,9 +711,9 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
 
-        # 0. AutoCAD/Revit Tabbed Top Ribbon (Zero Dropdowns), Rich Hover Tooltip & Collapsible Nav
-        page.click("#topMenu_drawings")
-        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='drawings']", timeout=10000)
+        # 0. Lean 4-Tab CAD Top Ribbon (Zero Dropdowns), Rich Hover Tooltip & Ribbon Minimize
+        page.click("#topMenu_sheets")
+        page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='sheets']", timeout=10000)
         assert page.locator(".menu-dropdown").count() == 0
         dd_txt = page.locator("#cadRibbonDeck").inner_text()
         assert "Lux Map" in dd_txt
@@ -705,7 +723,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.wait_for_selector("#cadRibbonDeck[data-ribbon-tab='tools']", timeout=10000)
         assert page.locator("#cadToolStrip").is_visible()
 
-        page.hover("#nav_systems")
+        page.click("#topMenu_project")
+        page.hover("#rbNav_systems")
         page.wait_for_selector(".rtip-popover", timeout=10000)
         tip_txt = page.locator(".rtip-popover").inner_text()
         assert "RCBO" in tip_txt and "EV" in tip_txt
@@ -716,32 +735,33 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.screenshot(path=str(shot_dir / "v4_02b_hover_tooltip.png"), full_page=False)
         page.mouse.move(720, 450)
 
-        page.click("#btnCollapseNav")
-        assert "is-collapsed" in (page.locator(".app-nav-sidebar").get_attribute("class") or "")
-        page.click("#btnCollapseNav")
-        assert "is-collapsed" not in (page.locator(".app-nav-sidebar").get_attribute("class") or "")
+        page.click("#btnToggleRibbon")
+        assert page.locator("#cadRibbonDeck").count() == 0
+        page.click("#btnToggleRibbon")
+        assert page.locator("#cadRibbonDeck").is_visible()
 
-        # 0b. How to Use guide modal, 1A. Files & Plans Studio & 4C. Export Pack deliverables
+        # 0b. How to Use guide modal, Files & Plans Studio & Export Pack deliverables
         page.click("#btnHowToUse")
         page.wait_for_selector("#howToUseModal", timeout=10000)
         page.screenshot(path=str(shot_dir / "v3_02_how_to_use_modal.png"), full_page=False)
         page.keyboard.press("Escape")
         assert page.locator("#howToUseModal").count() == 0
 
-        page.click("#stageBtn_1")
+        page.click("#topMenu_project")
+        page.click("#rbNav_setup")
         page.wait_for_selector("#projectSetupStudio", timeout=10000)
         assert page.locator("#setupDropzone").is_visible()
         assert page.locator("[data-demo-card]").count() == 5
         assert page.locator('[data-demo-card="apartment_block_cyprus"]').count() == 1
         page.screenshot(path=str(shot_dir / "v3_03_setup_studio.png"), full_page=False)
 
-        page.click("#stageBtn_4")
-        page.click("#tabBtn_export")
+        page.click("#topMenu_calcs")
+        page.click("#rbNav_export")
         page.wait_for_selector("#exportPackView", timeout=10000)
         page.screenshot(path=str(shot_dir / "v3_04_export_pack.png"), full_page=False)
 
-        # 1. Stage 3 -> Click a circuit row -> BS 7671 Calculation Card opens in Right Inspector
-        page.click("#stageBtn_3")
+        # 1. Calcs & Export -> Circuits -> Click a row -> BS 7671 Calc Card in Right Inspector
+        page.click("#rbNav_circuits")
         page.locator("#circuitsBody tr").first.locator("td").first.click()
         page.wait_for_selector("#inspCircuitCalcCard", timeout=10000)
         calc_txt = page.locator("#inspCircuitCalcCard").inner_text()
@@ -766,7 +786,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert page.get_attribute("#btnAidAutoSync", "aria-pressed") == "true"
 
         # 3. Model Tree -> click Room -> Drawing Set + Room Inspector + live Knowledge DB card
-        page.click("#railBtn_tree")
+        page.click("#topMenu_tools")
+        page.click("#btnDrawerTree")
         page.wait_for_selector("#modelTreePanel", timeout=10000)
         page.locator("[data-tree-room]").first.click()
         page.wait_for_selector("#inspRoomKnowledgeCard", timeout=15000)
@@ -774,8 +795,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         assert "Target:" in kb_room_txt
         page.screenshot(path=str(shot_dir / "08_v2_model_tree_room_cad.png"), full_page=False)
 
-        # 4. CAD Layers (0ms toggle) + Anchor Relocate + Auto-Applied Symbol Place & Rotation
-        page.click("#railBtn_cad")
+        # 4. CAD Symbols Drawer + Anchor Relocate + Auto-Applied Symbol Place & Rotation
+        page.click("#btnDrawerCad")
         page.wait_for_selector("#layersPalettePanel", timeout=10000)
         page.locator("#layersPalettePanel .anchor-quick-grid button:has-text('Meter')").click()
         page.wait_for_selector("#cadModeBanner", timeout=10000)
@@ -982,8 +1003,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         )
 
         # 5c. Interactive Distribution Board Studio (E-204) & Editable Board Inspector
-        page.click("#stageBtn_3")
-        page.click("#tabBtn_boards")
+        page.click("#topMenu_sheets")
+        page.click("#rbNav_boards")
         page.wait_for_selector("#boardsManageBar [data-board-chip]", timeout=15000)
         page.wait_for_selector("#boardsSvg svg .e204-board-card[data-board-id]", timeout=15000)
         # Click directly on a board card inside the E-204 SVG to open the Board Inspector
@@ -1036,7 +1057,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.screenshot(path=str(shot_dir / "15_e204_boards_editor.png"), full_page=False)
 
         # 6. Live Knowledge DB Search Drawer
-        page.click("#railBtn_kb")
+        page.click("#topMenu_calcs")
+        page.click("#rbNav_knowledge")
         page.wait_for_selector("#knowledgeDrawerPanel", timeout=10000)
         page.fill("#kbSearchInput", "stairwell emergency")
         page.wait_for_selector("#kbSearchResults .kb-hit-card", timeout=15000)
@@ -1045,8 +1067,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
         page.screenshot(path=str(shot_dir / "11_v2_knowledge_db.png"), full_page=False)
 
         # 7. Self-Serve Forgot Password Flow & SaaS Readiness Strip (Issue #10)
-        page.click("#topMenu_file")
-        page.locator("button:has-text('Saved Cloud Revisions')").click()
+        page.click("#topMenu_project")
+        page.click("#rbNav_workspace")
         page.wait_for_selector("#saasReadinessStrip", timeout=10000)
         readiness_txt = page.locator("#saasReadinessStrip").inner_text()
         assert "Billing" in readiness_txt and "Email" in readiness_txt

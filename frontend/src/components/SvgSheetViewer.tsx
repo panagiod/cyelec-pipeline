@@ -1636,7 +1636,7 @@ function SvgSheetViewerImpl({
                   resetFit()
                 }}
               >
-                <IconIsoSheet size={12} /> {isEl ? 'Φύλλο ISO' : 'ISO Sheet'}
+                <IconIsoSheet size={12} /> {isEl ? 'Φύλλο' : 'Sheet'}
               </button>
             </div>
           )}
@@ -1652,7 +1652,7 @@ function SvgSheetViewerImpl({
           <span
             id={`zoomLbl_${id}`}
             className="mono"
-            style={{ fontSize: '11px', minWidth: '38px', textAlign: 'center' }}
+            style={{ fontSize: '10.5px', minWidth: '34px', textAlign: 'center' }}
             title={
               isEl
                 ? 'Κύλιση τροχού πάνω στο σχέδιο για ζουμ (50%–600%) · Σύρετε για μετακίνηση'
@@ -1677,17 +1677,27 @@ function SvgSheetViewerImpl({
             title={isEl ? 'Προσαρμογή σχεδίου στην οθόνη' : 'Fit drawing to viewport'}
             onClick={resetFit}
           >
-            {isEl ? 'Προσαρμογή' : 'Fit'}
+            {isEl ? 'Προσ.' : 'Fit'}
           </button>
           <button
             type="button"
             className="btn btn-secondary btn-xs"
+            data-action="fullscreen"
+            aria-label={isEl ? 'Πλήρης Οθόνη' : 'Fullscreen'}
+            title={isEl ? 'Πλήρης Οθόνη' : 'Fullscreen'}
             onClick={() => onOpenFullscreen(resolvedTitle, svgMarkup)}
           >
-            {isEl ? 'Πλήρης Οθόνη' : 'Fullscreen'}
+            ⛶
           </button>
-          <button type="button" className="btn btn-secondary btn-xs" onClick={handleDownloadSvg}>
-            {isEl ? 'Αποθήκευση SVG' : 'Save SVG'}
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            data-action="save-svg"
+            aria-label={isEl ? 'Αποθήκευση SVG' : 'Save SVG'}
+            title={isEl ? 'Αποθήκευση αρχείου SVG' : 'Save SVG file'}
+            onClick={handleDownloadSvg}
+          >
+            SVG
           </button>
         </div>
       </div>

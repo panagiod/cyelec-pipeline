@@ -208,8 +208,9 @@ describe('End-to-End Workflow Gap Regression Suite', () => {
     render(<App initialConfig={TEST_CFG} />)
     await waitFor(() => expect(document.getElementById('demoStrip')).toBeInTheDocument())
 
-    // Navigate to Stage 1C Building Systems -> verify Plot Width & Length inputs exist and update
-    fireEvent.click(document.getElementById('nav_systems') as HTMLButtonElement)
+    // Navigate to Building Systems via Project ribbon -> verify Plot Width & Length inputs exist and update
+    fireEvent.click(document.getElementById('topMenu_project') as HTMLButtonElement)
+    fireEvent.click(document.getElementById('rbNav_systems') as HTMLButtonElement)
     await waitFor(() => {
       expect(document.getElementById('briefPlotW')).toBeInTheDocument()
       expect(document.getElementById('briefPlotL')).toBeInTheDocument()
@@ -221,8 +222,9 @@ describe('End-to-End Workflow Gap Regression Suite', () => {
       target: { value: '34' },
     })
 
-    // Navigate to Stage 4B EAC Form & Branding -> verify Owner & Building Permit inputs exist and update
-    fireEvent.click(document.getElementById('nav_eac_form') as HTMLButtonElement)
+    // Navigate to EAC Form via Calcs & Export ribbon -> verify Owner & Building Permit inputs exist and update
+    fireEvent.click(document.getElementById('topMenu_calcs') as HTMLButtonElement)
+    fireEvent.click(document.getElementById('rbNav_eac_form') as HTMLButtonElement)
     await waitFor(() => {
       expect(document.getElementById('eacOwnerName')).toBeInTheDocument()
       expect(document.getElementById('eacPermitNo')).toBeInTheDocument()

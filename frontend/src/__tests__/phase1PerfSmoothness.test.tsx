@@ -405,10 +405,15 @@ describe('Phase 1 Frontend P0 Smoothness (M2)', () => {
       expect(commitsAfterFirstHover - commitsBeforeHover).toBeLessThanOrEqual(1)
 
       // Switching away from drawings tab clears #cursorCoordsReadout even without mouseleave
-      const stage3Btn = document.getElementById('stageBtn_3') as HTMLButtonElement | null
-      expect(stage3Btn).not.toBeNull()
+      const calcsTab = document.getElementById('topMenu_calcs') as HTMLButtonElement | null
+      expect(calcsTab).not.toBeNull()
       act(() => {
-        fireEvent.click(stage3Btn!)
+        fireEvent.click(calcsTab!)
+      })
+      const circuitsBtn = document.getElementById('rbNav_circuits') as HTMLButtonElement | null
+      expect(circuitsBtn).not.toBeNull()
+      act(() => {
+        fireEvent.click(circuitsBtn!)
       })
       await waitFor(() => {
         expect(document.getElementById('cursorCoordsReadout')).toBeNull()
@@ -1470,9 +1475,7 @@ describe('Phase 1 Frontend P0 Smoothness (M2)', () => {
       expect(purifySpy).toHaveBeenCalledTimes(1)
 
       // Fullscreen receives untouched raw svgMarkup
-      const fsBtn = Array.from(document.querySelectorAll('button')).find(
-        (b) => b.textContent === 'Fullscreen',
-      ) as HTMLButtonElement
+      const fsBtn = document.querySelector('button[data-action="fullscreen"]') as HTMLButtonElement
       fireEvent.click(fsBtn)
       expect(onOpenFullscreen).toHaveBeenCalledWith('E-100 Combined Layout', FLOORPLAN_SVG_A)
 

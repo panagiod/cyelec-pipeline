@@ -481,16 +481,6 @@ export function ResultsWorkspace({
   const spatial = data?.result.spatial
   const isEl = uiLang === 'el'
 
-  const { blockers, warnings } = useMemo(() => {
-    let b = 0
-    let w = 0
-    for (const fl of design?.review_flags ?? []) {
-      if (fl.severity === 'blocker') b += 1
-      else if (fl.severity === 'warning') w += 1
-    }
-    return { blockers: b, warnings: w }
-  }, [design?.review_flags])
-
   const phaseA = design?.phase_balance?.phase_currents_a ?? { L1: 0, L2: 0, L3: 0 }
   const maxPhaseA = Math.max(phaseA.L1, phaseA.L2, phaseA.L3, 1)
 
@@ -786,21 +776,6 @@ export function ResultsWorkspace({
     [activeTab, guideTabHtml],
   )
 
-  const tabIdAttr = (id: WorkbenchTabId): string => {
-    switch (id) {
-      case 'flags':
-        return 'tabBtnFlags'
-      case 'site':
-        return 'tabSite'
-      case 'riser':
-        return 'tabRiser'
-      case 'details':
-        return 'tabDetails'
-      default:
-        return `tabBtn_${id}`
-    }
-  }
-
   const activeModeBanner = (() => {
     if (relocateMode) {
       return isEl
@@ -888,141 +863,79 @@ export function ResultsWorkspace({
     return null
   })()
 
-  const stage1Tabs: Array<[WorkbenchTabId, string, string]> = [
-    [
-      'setup',
-      isEl ? '1Α. Αρχεία & Κατόψεις' : '1A. Files & Plans',
-      isEl ? 'Μεταφόρτωση DWG/DXF/IFC/PDF ή επιλογή δείγματος Κύπρου.' : 'Upload DWG/DXF/IFC/PDF floor plans or switch Cyprus demo buildings.',
-    ],
-    [
-      'supply',
-      isEl ? '1Β. Παροχή & Κανονισμοί' : '1B. Supply & Standards',
-      isEl ? 'Προφίλ 17ης/18ης Έκδ., Γείωση TT/TN-S, Φ/Β & περιθώριο.' : 'Cyprus EAC 17th/18th edition, TT/TN-S earthing, Solar PV & derating.',
-    ],
-    [
-      'systems',
-      isEl ? '1Γ. Συστήματα Κτιρίου' : '1C. Building Systems',
-      isEl ? 'Αρχιτεκτονική πίνακα, HVAC, EV, BESS, Πισίνα, KNX & ασθενή.' : 'Board protection mode, HVAC, EV, BESS, Pool, KNX, ELV & safety.',
-    ],
-  ]
-
   const flrCodeSfx = effectiveFloor !== 'ALL' ? `-${effectiveFloor}` : ''
-  const planSheetDefs: Array<[PlanSheet, string, string, string]> = [
+  const planSheetDefs: Array<[PlanSheet, string, string, string, string]> = [
     [
       'combined',
       'btnSheetCombined',
-      isEl ? `E-100${flrCodeSfx} Συνδυασμένη` : `E-100${flrCodeSfx} Combined`,
-      isEl ? 'Όλα τα συστήματα σε 1 κάτοψη: φωτισμός, ισχύς, A/C, ασθενή & ζώνες λουτρού.' : 'All electrical disciplines together: lighting, power, HVAC, ELV & wet zones.',
+      `E-100${flrCodeSfx}`,
+      isEl ? `E-100${flrCodeSfx} Συνδυασμένη Κάτοψη` : `E-100${flrCodeSfx} Combined Layout`,
+      isEl
+        ? 'Όλα τα συστήματα σε 1 κάτοψη: φωτισμός, ισχύς, A/C, ασθενή & ζώνες λουτρού.'
+        : 'All electrical disciplines together: lighting, power, HVAC, ELV & wet zones.',
     ],
     [
       'lighting',
       'btnSheetLighting',
+      isEl ? `E-101${flrCodeSfx} Φωτ.` : `E-101${flrCodeSfx} Light`,
       isEl ? `E-101${flrCodeSfx} Φωτισμός` : `E-101${flrCodeSfx} Lighting`,
-      isEl ? 'Φωτιστικά LED, φωτιστικά ασφαλείας, διακόπτες & τόξα ελέγχου.' : 'LED luminaires, emergency lighting, wall switches & curved switch-drop arcs.',
+      isEl
+        ? 'Φωτιστικά LED, φωτιστικά ασφαλείας, διακόπτες & τόξα ελέγχου.'
+        : 'LED luminaires, emergency lighting, wall switches & curved switch-drop arcs.',
     ],
     [
       'heatmap',
       'btnSheetHeatmap',
+      isEl ? 'Χάρτης Lux' : 'Lux',
       isEl ? `E-101${flrCodeSfx} Χάρτης Lux` : `E-101${flrCodeSfx} Lux Heatmap`,
-      isEl ? 'Χάρτης φωτεινότητας επιπέδου εργασίας (50–500+ lx) με κλίμακα EN 12464-1.' : '2D working-plane illuminance grid (50–500+ lx) verified against EN 12464-1.',
+      isEl
+        ? 'Χάρτης φωτεινότητας επιπέδου εργασίας (50–500+ lx) με κλίμακα EN 12464-1.'
+        : '2D working-plane illuminance grid (50–500+ lx) verified against EN 12464-1.',
     ],
     [
       'power',
       'btnSheetPower',
       isEl ? `E-102${flrCodeSfx} Ισχύς` : `E-102${flrCodeSfx} Power`,
-      isEl ? 'Ρευματοδότες 13A, συσκευές κουζίνας, απομονωτές A/C & ζώνες 3.0m.' : '13A sockets, kitchen FCUs, A/C isolators, EV wallbox & Sec 701 wet zones.',
+      isEl ? `E-102${flrCodeSfx} Ισχύς & Κλιματισμός` : `E-102${flrCodeSfx} Power & HVAC`,
+      isEl
+        ? 'Ρευματοδότες 13A, συσκευές κουζίνας, απομονωτές A/C & ζώνες 3.0m.'
+        : '13A sockets, kitchen FCUs, A/C isolators, EV wallbox & Sec 701 wet zones.',
     ],
     [
       'elv',
       'btnSheetElv',
-      isEl ? `E-103${flrCodeSfx} Ασθενή` : `E-103${flrCodeSfx} ELV`,
-      isEl ? 'Δίκτυο Cat6 RJ45, Wi-Fi AP, TV, θυροτηλεόραση & πυρανίχνευση.' : 'Cat6 RJ45 outlets, PoE Wi-Fi APs, TV, intercom & BS 5839 fire detection.',
+      isEl ? `E-103${flrCodeSfx} Ασθ.` : `E-103${flrCodeSfx} ELV`,
+      isEl ? `E-103${flrCodeSfx} Ασθενή & Πυρανίχνευση` : `E-103${flrCodeSfx} ELV & Fire`,
+      isEl
+        ? 'Δίκτυο Cat6 RJ45, Wi-Fi AP, TV, θυροτηλεόραση & πυρανίχνευση.'
+        : 'Cat6 RJ45 outlets, PoE Wi-Fi APs, TV, intercom & BS 5839 fire detection.',
     ],
     ...(data?.paired_lp_svg || data?.available_sheets?.includes('paired_lp')
       ? ([
           [
             'paired_lp',
             'btnSheetPairedLp',
-            isEl ? 'E-105 Διπλό (Φ+Ι)' : 'E-105 Pair (L+P)',
+            isEl ? 'E-105 Φ+Ι' : 'E-105 L+P',
+            isEl ? 'E-105 Διπλό (Φωτισμός + Ισχύς)' : 'E-105 Paired (Lighting + Power)',
             isEl
               ? 'Διπλή έγχρωμη κάτοψη A3: Φωτισμός (E-101) & Ισχύς (E-102) δίπλα-δίπλα.'
               : 'Side-by-side full-colour A3 sheet combining E-101 Lighting & E-102 Power.',
           ],
-        ] as Array<[PlanSheet, string, string, string]>)
+        ] as Array<[PlanSheet, string, string, string, string]>)
       : []),
     ...(data?.roof_solar_svg || data?.available_sheets?.includes('roof_solar')
       ? ([
           [
             'roof_solar',
             'btnSheetRoofSolar',
-            isEl ? 'E-106 Δώμα & Ηλιακά' : 'E-106 Roof & Solar',
+            isEl ? 'E-106 Δώμα' : 'E-106 Roof',
+            isEl ? 'E-106 Δώμα & Ηλιακά' : 'E-106 Roof, Solar Tanks & PV',
             isEl
               ? 'Ηλιακά πλαίσια & ντεπόζιτα ανά διαμέρισμα (P/WH, P/PP), Φ/Β & Roof Garden DB-ROOF.'
               : 'Per-flat roof solar heaters & water tanks (P/WH, P/PP), PV array & DB-ROOF.',
           ],
-        ] as Array<[PlanSheet, string, string, string]>)
+        ] as Array<[PlanSheet, string, string, string, string]>)
       : []),
-  ]
-
-  const stage3Tabs: Array<[WorkbenchTabId, string, string]> = [
-    [
-      'circuits',
-      dict.tabCircuits,
-      isEl ? 'Τριφασική ισορροπία, φωτοτεχνία EN 12464 & πίνακας κυκλωμάτων BS 7671.' : '3-phase load balance, EN 12464 photometrics & full BS 7671 circuit table.',
-    ],
-    [
-      'sld',
-      dict.tabSld,
-      isEl ? 'Μονογραμμικό διάγραμμα παροχής ΑΗΚ, SPD, ΔΔΕ/RCBO & αναχωρήσεων.' : 'Single-Line Diagram from EAC supply through main isolator, SPD & outgoing circuits.',
-    ],
-    [
-      'riser',
-      dict.tabRiser,
-      isEl ? 'Κατακόρυφη στήλη διανομής και καλώδια υποπινάκων.' : 'Multi-floor vertical riser diagram and sub-main distribution feeders.',
-    ],
-    [
-      'selectivity',
-      dict.tabSelectivity,
-      isEl ? 'Καμπύλες επιλεκτικότητας χρόνου-ρεύματος I-t.' : 'Time-current (I-t) breaker & RCD coordination selectivity curves.',
-    ],
-    [
-      'boards',
-      dict.tabBoards,
-      isEl ? 'Όψεις ηλεκτρικών πινάκων DIN 18mm & εσωτερικός πίνακας κυκλωμάτων.' : 'Physical 18 mm DIN-rail board elevations & inside-door circuit directories.',
-    ],
-    [
-      'flags',
-      `${dict.tabFlags} (${isEl ? `${blockers}Κ/${warnings}Π` : `${blockers}B/${warnings}W`})`,
-      isEl ? 'Αυτόματος έλεγχος συμμόρφωσης BS 7671, IEC 62305 & κανονισμών ΑΗΚ.' : 'Automated BS 7671, IEC 62305 & Cyprus EAC compliance blockers and warnings.',
-    ],
-    [
-      'details',
-      dict.tabDetails,
-      isEl ? 'Τυπικές λεπτομέρειες κατασκευής, γείωσης & τεχνικές σημειώσεις ΑΗΚ.' : 'Standard construction details, TT earthing pit & Cyprus EAC general notes.',
-    ],
-  ]
-
-  const stage4Tabs: Array<[WorkbenchTabId, string, string]> = [
-    [
-      'boq',
-      dict.tabBoq,
-      isEl ? 'Προμέτρηση υλικών & εργασιών σε EUR (Ενότητες 01–10) με ΦΠΑ ή κενές τιμές.' : 'Itemized Cyprus EUR Bill of Quantities (SEC 01–10) with VAT or blank tender rates.',
-    ],
-    [
-      'eac_form',
-      isEl ? 'Έντυπο ΑΗΚ & Εταιρεία' : 'EAC Form & Branding',
-      isEl ? 'Στοιχεία υποστατικού ΑΗΚ Η.Μ.Υ. 58.18-1, μετρήσεις Μέρους 6 & σφραγίδα ΕΤΕΚ.' : 'Cyprus EAC Form HMY 58.18-1 metadata, Part 6 measurements & ETEK firm stamp.',
-    ],
-    [
-      'export',
-      dict.tabExportPack,
-      isEl ? 'Επιθεώρηση και λήψη του πλήρους πακέτου υποβολής ZIP (PDF, DXF, Excel).' : 'Inspect and download the complete 1-click EAC submission ZIP bundle.',
-    ],
-    [
-      'workspace',
-      dict.tabWorkspace,
-      isEl ? 'Αποθήκευση και σύγκριση εκδόσεων μελέτης στο Cloud.' : 'Save, reload, and diff project revisions in your cloud workspace.',
-    ],
   ]
 
   const isStage1Page = activeTab === 'setup' || activeTab === 'supply' || activeTab === 'systems'
@@ -1178,25 +1091,6 @@ export function ResultsWorkspace({
       {/* STAGE 1: Separated Project & Specification Pages (1A Files, 1B Supply, 1C Systems) */}
       {isStage1Page && (
         <div className="stage1-shell">
-          <div className="sub-bar stage1-subbar" role="tablist" aria-label="Project Setup Sections">
-            <div className="sub-bar-group">
-              {stage1Tabs.map(([id, label, desc]) => (
-                <RichTooltip key={id} title={label} description={desc} side="bottom">
-                  <button
-                    id={`subTab_${id}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === id}
-                    className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
-                    onClick={() => onActiveTabChange(id)}
-                  >
-                    {label}
-                  </button>
-                </RichTooltip>
-              ))}
-            </div>
-          </div>
-
           {activeTab === 'setup' && (
             <ProjectSetupStudio
               config={config}
@@ -1400,8 +1294,8 @@ export function ResultsWorkspace({
                 role="tablist"
                 aria-label={isEl ? 'Φύλλα Ηλεκτρολογικών Κατόψεων' : 'Electrical Plan Sheets'}
               >
-                {planSheetDefs.map(([sh, btnId, lbl, tipDesc]) => (
-                  <RichTooltip key={sh} title={lbl} description={tipDesc} side="bottom">
+                {planSheetDefs.map(([sh, btnId, shortLbl, fullTitle, tipDesc]) => (
+                  <RichTooltip key={sh} title={fullTitle} description={tipDesc} side="bottom">
                     <button
                       id={btnId}
                       type="button"
@@ -1413,7 +1307,7 @@ export function ResultsWorkspace({
                         onPlanSheetChange(sh)
                       }}
                     >
-                      {lbl}
+                      {shortLbl}
                     </button>
                   </RichTooltip>
                 ))}
@@ -1435,7 +1329,7 @@ export function ResultsWorkspace({
                     className={`tab-btn tab sheet-tab-sm ${activeTab === 'site' ? 'active' : ''}`}
                     onClick={() => onActiveTabChange('site')}
                   >
-                    {dict.tabSite}
+                    {isEl ? 'E-104 Χωρ.' : 'E-104 Site'}
                   </button>
                 </RichTooltip>
 
@@ -1471,7 +1365,7 @@ export function ResultsWorkspace({
                       className="paper-spec-chip mono"
                       onClick={() => onActiveTabChange('export')}
                     >
-                      <IconPrinter size={11} /> ISO {activeSheetPaper.code} · 1:{activeSheetPaper.scaleDenom}
+                      <IconPrinter size={11} /> {activeSheetPaper.code} · 1:{activeSheetPaper.scaleDenom}
                     </button>
                   </RichTooltip>
                 )}
@@ -1873,32 +1767,6 @@ export function ResultsWorkspace({
       {/* STAGE 3: Engineering Calculations, SLD, Riser, Selectivity, Boards & ETEK Review */}
       {activeStage === 3 && Boolean(data) && (
         <div className="surface-card">
-          <div className="sub-bar" role="tablist" aria-label="Engineering Views">
-            <div className="sub-bar-group">
-              {stage3Tabs.map(([id, label, desc]) => (
-                <RichTooltip key={id} title={label} description={desc} side="bottom">
-                  <button
-                    id={tabIdAttr(id)}
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === id}
-                    className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
-                    onClick={() => onActiveTabChange(id)}
-                  >
-                    {label}
-                  </button>
-                </RichTooltip>
-              ))}
-            </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              onClick={() => onActiveTabChange('boq')}
-            >
-              {isEl ? 'Επόμενο: BOQ & Υποβολή →' : 'Next: BOQ & Export →'}
-            </button>
-          </div>
-
           {activeTab === 'circuits' && design && (
             <div>
               <div className="phase-bars">
@@ -2431,25 +2299,6 @@ export function ResultsWorkspace({
       {/* STAGE 4: BOQ, EAC Form & Firm Branding, Submission Deliverables Pack & Revisions */}
       {isStage4Page && (Boolean(data) || activeTab === 'eac_form' || activeTab === 'workspace') && (
         <div className="surface-card">
-          <div className="sub-bar" role="tablist" aria-label="BOQ and Export Views">
-            <div className="sub-bar-group">
-              {stage4Tabs.map(([id, label, desc]) => (
-                <RichTooltip key={id} title={label} description={desc} side="bottom">
-                  <button
-                    id={tabIdAttr(id)}
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === id}
-                    className={`tab-btn tab ${activeTab === id ? 'active' : ''}`}
-                    onClick={() => onActiveTabChange(id)}
-                  >
-                    {label}
-                  </button>
-                </RichTooltip>
-              ))}
-            </div>
-          </div>
-
           {activeTab === 'boq' && design && (
             <div>
               <div

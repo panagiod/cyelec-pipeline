@@ -391,7 +391,7 @@ def test_bugs14_to_20_workbench_ui_markup_and_invariants() -> None:
         "riserSvg",
         "detailsSvg",
         "pendingEditsBar",
-        "tabBtnFlags",
+        "rbNav_flags",
         "stage5EngSummary",
         "boq-sec-row",
         "SEC 01 — Switchgear",

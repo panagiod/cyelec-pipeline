@@ -311,8 +311,9 @@ describe('Phase 2C Frontend Performance & Lazy Sheets (M5)', () => {
     })
     expect(calledUrls.some((u) => u.includes('sheets=active'))).toBe(true)
 
-    // Switch to SLD tab -> lazy fetch hydrates E-201 SLD
-    fireEvent.click(document.getElementById('nav_sld') as HTMLButtonElement)
+    // Switch to SLD tab via Sheets ribbon -> lazy fetch hydrates E-201 SLD
+    fireEvent.click(document.getElementById('topMenu_sheets') as HTMLButtonElement)
+    fireEvent.click(document.getElementById('rbNav_sld') as HTMLButtonElement)
     await waitFor(() => {
       expect(calledUrls).toContain('/v1/preview/tok_strict_lazy_123456/sheets/sld')
       expect(document.getElementById('sldSvg')?.innerHTML).toContain('data-lazy-sheet="E201-SLD"')

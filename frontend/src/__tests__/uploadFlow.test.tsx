@@ -115,15 +115,16 @@ describe('Clean Guided Upload Path & Default Demo Dismissal', () => {
     expect(document.getElementById('menubarProjectChip')?.textContent).not.toContain('3-Bed Cyprus Apartment')
     expect(document.getElementById('btnRunSolve')?.textContent).toContain('Generate Electrical Plans')
 
-    // Clicking Stage 2 before generating must show the clean Awaiting-Generate card, NEVER the demo apartment!
-    fireEvent.click(document.getElementById('stageBtn_2') as HTMLButtonElement)
+    // Clicking CAD tab before generating must show the clean Awaiting-Generate card, NEVER the demo apartment!
+    fireEvent.click(document.getElementById('topMenu_tools') as HTMLButtonElement)
     await waitFor(() => {
       expect(document.getElementById('awaitingGenerateCard')).toBeInTheDocument()
     })
     expect(document.getElementById('floorplanSvg')).not.toBeInTheDocument()
 
-    // 3. Click Back to Setup -> click prominent Generate Electrical Plans CTA -> auto-opens Floorplan CAD!
-    fireEvent.click(document.getElementById('stageBtn_1') as HTMLButtonElement)
+    // 3. Click Back to Files -> click prominent Generate Electrical Plans CTA -> auto-opens Floorplan CAD!
+    fireEvent.click(document.getElementById('topMenu_project') as HTMLButtonElement)
+    fireEvent.click(document.getElementById('rbNav_setup') as HTMLButtonElement)
     await waitFor(() => {
       expect(document.getElementById('btnGenerateUploadedPlan')).toBeInTheDocument()
     })
