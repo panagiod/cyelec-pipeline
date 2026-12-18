@@ -419,7 +419,9 @@ def _tag_solved_circuits(
         }
         if ct:
             custom_tags = ct
-    return assign_cyprus_circuit_tags(circuits, point_counts=pt_counts, custom_tags=custom_tags)
+    if custom_tags:
+        return assign_cyprus_circuit_tags(circuits, point_counts=pt_counts, custom_tags=custom_tags)
+    return assign_cyprus_circuit_tags(circuits, point_counts=pt_counts)
 
 
 def _maybe_generate_boq(

@@ -89,7 +89,6 @@ def _render_placed_devices_and_tags(
     active_devices: list[PlacedDevice],
 ) -> None:
     """Render Layer 8: IEC 60617 / Cyprus device symbols, room labels & de-collided circuit tags."""
-    building = ctx.result.design.building
     discipline = ctx.discipline
     layout = ctx.layout
     tx = ctx.tx
@@ -346,6 +345,19 @@ def _render_placed_devices_and_tags(
         _tag_svg_lines(parts, s_dev, dev_attrs)
 
     # 8b. Place Room Bilingual Titles + Area via LabelLayoutEngine (avoiding DB1, badges & lights!)
+    _render_room_titles(ctx)
+
+    # 8c. Emit all deferred device & home-run tags via strict zero-overlap LabelLayoutEngine
+    _render_deferred_device_tags(ctx)
+
+
+def _render_room_titles(ctx: _FloorplanCanvas) -> None:
+    """Render room titles and area captions via collision-free LabelLayoutEngine."""
+    building = ctx.result.design.building
+    layout = ctx.layout
+    tx = ctx.tx
+    ty = ctx.ty
+    parts = ctx.parts
     lang = ctx.result.design.report_language
     label_rooms = ctx.visible_rooms if ctx.visible_rooms is not None else building.rooms
     for room in label_rooms:
@@ -414,8 +426,12 @@ def _render_placed_devices_and_tags(
             {"data-layer": "labels", "data-cad-layer": "labels_rooms", "data-room-id": room.id},
         )
 
-    # 8c. Emit all deferred device & home-run tags via strict zero-overlap LabelLayoutEngine
-    for tx0, ty0, t_str, t_col, t_cid, t_rid in deferred_tags:
+
+def _render_deferred_device_tags(ctx: _FloorplanCanvas) -> None:
+    """Emit all deferred device and home-run tags via strict zero-overlap LabelLayoutEngine."""
+    layout = ctx.layout
+    parts = ctx.parts
+    for tx0, ty0, t_str, t_col, t_cid, t_rid in ctx.deferred_tags:
         placed = layout.place_point_tag(tx0, ty0, t_str, font_px=6.6, bold=True)
         s_tag = len(parts)
         if placed.needs_leader:
