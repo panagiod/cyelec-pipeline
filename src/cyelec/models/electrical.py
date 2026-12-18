@@ -113,6 +113,7 @@ class CircuitOverride(BaseModel):
     circuit_id: str
     board_id: str | None = Field(default=None, min_length=1, max_length=32)
     description: str | None = Field(default=None, min_length=1, max_length=160)
+    custom_tag: str | None = Field(default=None, min_length=1, max_length=20)
     connected_load_w: float | None = Field(default=None, gt=0.0, le=500000.0)
     power_factor: float | None = Field(default=None, gt=0.1, le=1.0)
     phase: PhaseAssignment | None = None
@@ -430,11 +431,13 @@ class BoardCircuitLegendRow(BaseModel):
     way_no: int = Field(ge=1)
     rail_no: int = Field(ge=1)
     circuit_id: str
+    display_tag: str | None = None
     way_ref: str = ""
     phase: str
     device_spec: str
     cable_spec: str
     description: str
+    description_is_custom: bool = False
 
 
 class DinRailRow(BaseModel):
@@ -457,6 +460,7 @@ class DinRailBoardLayout(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     board_id: str
+    short_label: str | None = None
     display_name: str | None = None
     floor: str
     board_role: Literal[
@@ -549,6 +553,7 @@ class BoardOverride(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Identity & Hierarchy
+    short_label: str | None = Field(default=None, min_length=1, max_length=20)
     display_name: str | None = Field(default=None, min_length=1, max_length=48)
     floor: str | None = Field(default=None, min_length=1, max_length=16)
     parent_board_id: str | None = Field(default=None, min_length=1, max_length=32)
@@ -677,11 +682,13 @@ class DesignOverrides(BaseModel):
     deleted_circuit_ids: list[str] = Field(default_factory=list)
     circuit_overrides: dict[str, CircuitOverride] = Field(default_factory=dict)
     room_type_overrides: dict[str, RoomType] = Field(default_factory=dict)
+    room_label_overrides: dict[str, str] = Field(default_factory=dict)
     room_ceiling_overrides_mm: dict[str, float] = Field(default_factory=dict)
     custom_devices: list[CustomDeviceSpec] = Field(default_factory=list)
     moved_devices_mm: dict[str, Point2D] = Field(default_factory=dict)
     deleted_device_ids: list[str] = Field(default_factory=list)
     device_circuit_overrides: dict[str, str] = Field(default_factory=dict)
+    device_label_overrides: dict[str, str] = Field(default_factory=dict)
     device_rotation_overrides_deg: dict[str, float] = Field(default_factory=dict)
     switch_group_overrides: dict[str, str] = Field(default_factory=dict)
     db_location_override_mm: Point2D | None = None
@@ -717,6 +724,7 @@ class CircuitSpec(BaseModel):
     circuit_id: str
     board_id: str = "DB1"
     description: str
+    description_is_custom: bool = False
     category: CircuitCategory
     topology: CircuitTopology
     room_ids: list[str] = Field(default_factory=list)
@@ -762,6 +770,7 @@ class SolvedCircuit(BaseModel):
     spec: CircuitSpec
     phase: PhaseAssignment
     board_way_ref: str = ""
+    custom_tag: str | None = None
     cyprus_tag: str = ""
     cyprus_short_tag: str = ""
     point_count: int = Field(default=0, ge=0)

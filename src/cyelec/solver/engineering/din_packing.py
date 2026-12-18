@@ -545,13 +545,14 @@ def _circuit_slot(
         protection_mode == "rccb_mcb" and c.spec.rcd_protected and not is_dedicated_rcbo_circuit(c)
     )
     ph = _phase_literal(c.phase)
+    slot_code = c.custom_tag or c.spec.circuit_id
     if use_mcb:
-        item = f"{c.spec.circuit_id} {c.breaker_in_a}A {c.breaker_curve.value} MCB"
+        item = f"{slot_code} {c.breaker_in_a}A {c.breaker_curve.value} MCB"
         slot = BoardModuleSlot(
             slot_start_m=1,
             width_m=1,
             kind="mcb",
-            code=c.spec.circuit_id,
+            code=slot_code,
             label=f"{c.breaker_in_a}A {c.breaker_curve.value}",
             phase=ph,
             circuit_id=c.spec.circuit_id,
@@ -560,12 +561,12 @@ def _circuit_slot(
         )
         return item, slot
     w = 4 if c.spec.is_three_phase else 2
-    item = f"{c.spec.circuit_id} {c.breaker_in_a}A {c.breaker_curve.value} RCBO"
+    item = f"{slot_code} {c.breaker_in_a}A {c.breaker_curve.value} RCBO"
     slot = BoardModuleSlot(
         slot_start_m=1,
         width_m=w,
         kind="rcbo",
-        code=c.spec.circuit_id,
+        code=slot_code,
         label=f"{c.breaker_in_a}A {c.breaker_curve.value}",
         phase=ph,
         circuit_id=c.spec.circuit_id,

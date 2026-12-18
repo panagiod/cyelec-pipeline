@@ -19,12 +19,14 @@ export const EMPTY_CAD_OVERRIDES: CadOverridesState = {
   deletedCircuitIds: [],
   roomTypeOverrides: {},
   roomCeilingOverridesMm: {},
+  roomLabelOverrides: {},
   anchorOverrides: {},
   customDevices: [],
   movedDevicesMm: {},
   deletedDeviceIds: [],
   deviceCircuitOverrides: {},
   deviceRotationOverridesDeg: {},
+  deviceLabelOverrides: {},
   switchGroupOverrides: {},
   deviceLayerOverrides: {},
 }
@@ -44,8 +46,20 @@ export const INITIAL_CAD_HISTORY: CadOverridesHistory = {
 }
 
 export type CadOverrideAction =
-  | { type: 'PATCH_CIRCUIT'; circuitId: string; patch: Partial<CircuitOverrideDraft> }
-  | { type: 'PATCH_BOARD'; boardId: string; patch: Partial<BoardOverrideDraft> }
+  | {
+      type: 'PATCH_CIRCUIT'
+      circuitId: string
+      patch: Partial<CircuitOverrideDraft>
+      coalesceKey?: string
+      timestampMs?: number
+    }
+  | {
+      type: 'PATCH_BOARD'
+      boardId: string
+      patch: Partial<BoardOverrideDraft>
+      coalesceKey?: string
+      timestampMs?: number
+    }
   | { type: 'RESET_BOARD'; boardId: string }
   | { type: 'REORDER_BOARD_CIRCUITS'; boardId: string; circuitOrder: string[] }
   | { type: 'ADD_CUSTOM_SUB_BOARD'; subBoard: CustomSubBoardDraft }
@@ -54,6 +68,13 @@ export type CadOverrideAction =
   | { type: 'DELETE_CIRCUIT'; circuitId: string }
   | { type: 'SET_ROOM_TYPE'; roomId: string; roomType: RoomType | null }
   | { type: 'SET_ROOM_CEILING'; roomId: string; ceilingMm: number | null }
+  | {
+      type: 'SET_ROOM_LABEL'
+      roomId: string
+      label: string | null
+      coalesceKey?: string
+      timestampMs?: number
+    }
   | { type: 'SET_ANCHOR'; anchor: AnchorTarget; coords: [number, number] }
   | { type: 'ADD_CUSTOM_DEVICE'; device: CustomDeviceDraft; layerId?: string }
   | { type: 'ADD_CUSTOM_DEVICES_BATCH'; devices: CustomDeviceDraft[]; layerId?: string }
@@ -88,6 +109,13 @@ export type CadOverrideAction =
       coalesceKey?: string
       timestampMs?: number
     }
+  | {
+      type: 'SET_DEVICE_LABEL'
+      deviceId: string
+      label: string | null
+      coalesceKey?: string
+      timestampMs?: number
+    }
   | { type: 'SET_SWITCH_GROUP'; deviceId: string; switchGroup: string | null }
   | { type: 'SET_DEVICE_LAYER'; deviceId: string; layerId: string | null }
   | { type: 'SET_DEVICES_LAYER_BATCH'; deviceIds: string[]; layerId: string | null }
@@ -98,6 +126,7 @@ export type CadOverrideAction =
 
 const MAX_HISTORY = 40
 const COALESCE_WINDOW_MS = 300
+const TEXT_COALESCE_WINDOW_MS = 700
 
 function pushHistory(
   state: CadOverridesHistory,
@@ -105,13 +134,14 @@ function pushHistory(
   coalesceKey?: string,
   timestampMs?: number,
 ): CadOverridesHistory {
+  const windowMs = coalesceKey?.startsWith('text:') ? TEXT_COALESCE_WINDOW_MS : COALESCE_WINDOW_MS
   if (
     coalesceKey &&
     timestampMs !== undefined &&
     state.lastCoalesceKey === coalesceKey &&
     state.lastCoalesceAtMs !== undefined &&
     timestampMs - state.lastCoalesceAtMs >= 0 &&
-    timestampMs - state.lastCoalesceAtMs <= COALESCE_WINDOW_MS &&
+    timestampMs - state.lastCoalesceAtMs <= windowMs &&
     state.past.length > 0
   ) {
     return {
@@ -131,10 +161,18 @@ function pushHistory(
   }
 }
 
+function cleanEditableText(raw: string | null | undefined, maxLen: number): string | undefined {
+  if (!raw || !raw.trim()) return undefined
+  return raw.replace(/^\s+/, '').slice(0, maxLen)
+}
+
 function cleanCircuitDraft(draft: CircuitOverrideDraft): CircuitOverrideDraft | null {
   const out: CircuitOverrideDraft = {}
   if (draft.board_id?.trim()) out.board_id = draft.board_id.trim()
-  if (draft.description?.trim()) out.description = draft.description.trim()
+  const cleanTag = cleanEditableText(draft.custom_tag, 20)
+  if (cleanTag) out.custom_tag = cleanTag
+  const cleanDesc = cleanEditableText(draft.description, 160)
+  if (cleanDesc) out.description = cleanDesc
   if (draft.connected_load_w !== undefined && draft.connected_load_w > 0) {
     out.connected_load_w = draft.connected_load_w
   }
@@ -170,7 +208,10 @@ function cleanCircuitDraft(draft: CircuitOverrideDraft): CircuitOverrideDraft | 
 
 function cleanBoardDraft(draft: BoardOverrideDraft): BoardOverrideDraft | null {
   const out: BoardOverrideDraft = {}
-  if (draft.display_name?.trim()) out.display_name = draft.display_name.trim().slice(0, 48)
+  const cleanShort = cleanEditableText(draft.short_label, 20)
+  if (cleanShort) out.short_label = cleanShort
+  const cleanName = cleanEditableText(draft.display_name, 48)
+  if (cleanName) out.display_name = cleanName
   if (draft.floor?.trim()) out.floor = draft.floor.trim().slice(0, 16)
   if (draft.parent_board_id?.trim()) out.parent_board_id = draft.parent_board_id.trim().slice(0, 32)
   if (
@@ -322,7 +363,12 @@ export function cadOverridesReducer(
       const nextMap = { ...cur.circuitOverrides }
       if (cleaned) nextMap[action.circuitId] = cleaned
       else delete nextMap[action.circuitId]
-      return pushHistory(state, { ...cur, circuitOverrides: nextMap })
+      return pushHistory(
+        state,
+        { ...cur, circuitOverrides: nextMap },
+        action.coalesceKey,
+        action.timestampMs,
+      )
     }
     case 'PATCH_BOARD': {
       const bid = action.boardId.trim()
@@ -347,7 +393,12 @@ export function cadOverridesReducer(
       const nextMap = { ...cur.boardOverrides }
       if (cleaned) nextMap[bid] = cleaned
       else delete nextMap[bid]
-      return pushHistory(state, { ...cur, boardOverrides: nextMap })
+      return pushHistory(
+        state,
+        { ...cur, boardOverrides: nextMap },
+        action.coalesceKey,
+        action.timestampMs,
+      )
     }
     case 'RESET_BOARD': {
       const bid = action.boardId.trim()
@@ -463,6 +514,19 @@ export function cadOverridesReducer(
       else nextMap[action.roomId] = nextVal
       return pushHistory(state, { ...cur, roomCeilingOverridesMm: nextMap })
     }
+    case 'SET_ROOM_LABEL': {
+      const clean = cleanEditableText(action.label, 64)
+      if (cur.roomLabelOverrides[action.roomId] === clean) return state
+      const nextMap = { ...cur.roomLabelOverrides }
+      if (!clean) delete nextMap[action.roomId]
+      else nextMap[action.roomId] = clean
+      return pushHistory(
+        state,
+        { ...cur, roomLabelOverrides: nextMap },
+        action.coalesceKey,
+        action.timestampMs,
+      )
+    }
     case 'SET_ANCHOR': {
       const prev = cur.anchorOverrides[action.anchor]
       if (prev && prev[0] === action.coords[0] && prev[1] === action.coords[1]) return state
@@ -577,6 +641,8 @@ export function cadOverridesReducer(
         delete nextSw[action.deviceId]
         const nextRot = { ...cur.deviceRotationOverridesDeg }
         delete nextRot[action.deviceId]
+        const nextLbl = { ...cur.deviceLabelOverrides }
+        delete nextLbl[action.deviceId]
         const nextLyr = { ...cur.deviceLayerOverrides }
         delete nextLyr[action.deviceId]
         return pushHistory(state, {
@@ -584,6 +650,7 @@ export function cadOverridesReducer(
           customDevices: cur.customDevices.filter((d) => d.device_id !== action.deviceId),
           deviceCircuitOverrides: nextReassign,
           deviceRotationOverridesDeg: nextRot,
+          deviceLabelOverrides: nextLbl,
           switchGroupOverrides: nextSw,
           deviceLayerOverrides: nextLyr,
         })
@@ -595,6 +662,8 @@ export function cadOverridesReducer(
       delete nextReassign[action.deviceId]
       const nextRot = { ...cur.deviceRotationOverridesDeg }
       delete nextRot[action.deviceId]
+      const nextLbl = { ...cur.deviceLabelOverrides }
+      delete nextLbl[action.deviceId]
       const nextSw = { ...cur.switchGroupOverrides }
       delete nextSw[action.deviceId]
       const nextLyr = { ...cur.deviceLayerOverrides }
@@ -604,6 +673,7 @@ export function cadOverridesReducer(
         movedDevicesMm: nextMoved,
         deviceCircuitOverrides: nextReassign,
         deviceRotationOverridesDeg: nextRot,
+        deviceLabelOverrides: nextLbl,
         switchGroupOverrides: nextSw,
         deviceLayerOverrides: nextLyr,
         deletedDeviceIds: [...cur.deletedDeviceIds, action.deviceId],
@@ -617,6 +687,7 @@ export function cadOverridesReducer(
       const nextMoved = { ...cur.movedDevicesMm }
       const nextReassign = { ...cur.deviceCircuitOverrides }
       const nextRot = { ...cur.deviceRotationOverridesDeg }
+      const nextLbl = { ...cur.deviceLabelOverrides }
       const nextSw = { ...cur.switchGroupOverrides }
       const nextLyr = { ...cur.deviceLayerOverrides }
       const nextDeleted = [...cur.deletedDeviceIds]
@@ -641,6 +712,10 @@ export function cadOverridesReducer(
           delete nextRot[id]
           changed = true
         }
+        if (id in nextLbl) {
+          delete nextLbl[id]
+          changed = true
+        }
         if (id in nextSw) {
           delete nextSw[id]
           changed = true
@@ -657,6 +732,7 @@ export function cadOverridesReducer(
         movedDevicesMm: nextMoved,
         deviceCircuitOverrides: nextReassign,
         deviceRotationOverridesDeg: nextRot,
+        deviceLabelOverrides: nextLbl,
         switchGroupOverrides: nextSw,
         deviceLayerOverrides: nextLyr,
         deletedDeviceIds: nextDeleted,
@@ -773,6 +849,40 @@ export function cadOverridesReducer(
         action.timestampMs,
       )
     }
+    case 'SET_DEVICE_LABEL': {
+      const clean = cleanEditableText(action.label, 48)
+      const customTarget = cur.customDevices.find((d) => d.device_id === action.deviceId)
+      if (customTarget) {
+        const nextCustomLabel = clean
+        const prevMapVal = cur.deviceLabelOverrides[action.deviceId]
+        if (customTarget.label === nextCustomLabel && prevMapVal === clean) return state
+        const nextMap = { ...cur.deviceLabelOverrides }
+        if (!clean) delete nextMap[action.deviceId]
+        else nextMap[action.deviceId] = clean
+        return pushHistory(
+          state,
+          {
+            ...cur,
+            customDevices: cur.customDevices.map((d) =>
+              d.device_id === action.deviceId ? { ...d, label: nextCustomLabel } : d,
+            ),
+            deviceLabelOverrides: nextMap,
+          },
+          action.coalesceKey,
+          action.timestampMs,
+        )
+      }
+      if (cur.deviceLabelOverrides[action.deviceId] === clean) return state
+      const nextMap = { ...cur.deviceLabelOverrides }
+      if (!clean) delete nextMap[action.deviceId]
+      else nextMap[action.deviceId] = clean
+      return pushHistory(
+        state,
+        { ...cur, deviceLabelOverrides: nextMap },
+        action.coalesceKey,
+        action.timestampMs,
+      )
+    }
     case 'SET_SWITCH_GROUP': {
       const clean = action.switchGroup?.trim() || undefined
       if (cur.switchGroupOverrides[action.deviceId] === clean) return state
@@ -838,12 +948,14 @@ export function countPendingOverrides(ov: CadOverridesState): number {
     ov.deletedCircuitIds.length +
     Object.keys(ov.roomTypeOverrides).length +
     Object.keys(ov.roomCeilingOverridesMm).length +
+    Object.keys(ov.roomLabelOverrides ?? {}).length +
     Object.keys(ov.anchorOverrides).length +
     ov.customDevices.length +
     Object.keys(ov.movedDevicesMm).length +
     ov.deletedDeviceIds.length +
     Object.keys(ov.deviceCircuitOverrides).length +
     Object.keys(ov.deviceRotationOverridesDeg).length +
+    Object.keys(ov.deviceLabelOverrides ?? {}).length +
     Object.keys(ov.switchGroupOverrides).length +
     Object.keys(ov.deviceLayerOverrides).length
   )
@@ -867,13 +979,19 @@ export function useCadOverrides() {
   const [history, dispatch] = useReducer(cadOverridesReducer, INITIAL_CAD_HISTORY)
 
   const patchCircuit = useCallback(
-    (circuitId: string, patch: Partial<CircuitOverrideDraft>) =>
-      dispatch({ type: 'PATCH_CIRCUIT', circuitId, patch }),
+    (
+      circuitId: string,
+      patch: Partial<CircuitOverrideDraft>,
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'PATCH_CIRCUIT', circuitId, patch, ...opts }),
     [],
   )
   const patchBoard = useCallback(
-    (boardId: string, patch: Partial<BoardOverrideDraft>) =>
-      dispatch({ type: 'PATCH_BOARD', boardId, patch }),
+    (
+      boardId: string,
+      patch: Partial<BoardOverrideDraft>,
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'PATCH_BOARD', boardId, patch, ...opts }),
     [],
   )
   const resetBoard = useCallback(
@@ -909,6 +1027,14 @@ export function useCadOverrides() {
   const setRoomCeiling = useCallback(
     (roomId: string, ceilingMm: number | null) =>
       dispatch({ type: 'SET_ROOM_CEILING', roomId, ceilingMm }),
+    [],
+  )
+  const setRoomLabel = useCallback(
+    (
+      roomId: string,
+      label: string | null,
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'SET_ROOM_LABEL', roomId, label, ...opts }),
     [],
   )
   const setAnchor = useCallback(
@@ -978,6 +1104,14 @@ export function useCadOverrides() {
     ) => dispatch({ type: 'SET_DEVICES_ROTATION_BATCH', rotations, ...opts }),
     [],
   )
+  const setDeviceLabel = useCallback(
+    (
+      deviceId: string,
+      label: string | null,
+      opts?: { coalesceKey?: string; timestampMs?: number },
+    ) => dispatch({ type: 'SET_DEVICE_LABEL', deviceId, label, ...opts }),
+    [],
+  )
   const setSwitchGroup = useCallback(
     (deviceId: string, switchGroup: string | null) =>
       dispatch({ type: 'SET_SWITCH_GROUP', deviceId, switchGroup }),
@@ -1024,6 +1158,7 @@ export function useCadOverrides() {
       deleteCircuit,
       setRoomType,
       setRoomCeiling,
+      setRoomLabel,
       setAnchor,
       addCustomDevice,
       addCustomDevicesBatch,
@@ -1036,6 +1171,7 @@ export function useCadOverrides() {
       reassignDevicesCircuitBatch,
       setDeviceRotation,
       setDevicesRotationBatch,
+      setDeviceLabel,
       setSwitchGroup,
       setDeviceLayer,
       setDevicesLayerBatch,
@@ -1059,6 +1195,7 @@ export function useCadOverrides() {
       deleteCircuit,
       setRoomType,
       setRoomCeiling,
+      setRoomLabel,
       setAnchor,
       addCustomDevice,
       addCustomDevicesBatch,
@@ -1071,6 +1208,7 @@ export function useCadOverrides() {
       reassignDevicesCircuitBatch,
       setDeviceRotation,
       setDevicesRotationBatch,
+      setDeviceLabel,
       setSwitchGroup,
       setDeviceLayer,
       setDevicesLayerBatch,

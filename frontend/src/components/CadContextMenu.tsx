@@ -47,6 +47,7 @@ interface CadContextMenuProps {
   onFocusRoom?: (roomId: string | null) => void
   onClose: () => void
   onInspectDevice: (deviceId: string) => void
+  onRenameDevice?: (deviceId: string) => void
   onMoveDevice: (deviceId: string) => void
   onRotateDevice?: (deviceId: string, deltaDeg: number) => void
   onAutoOrientDevice?: (deviceId: string) => void
@@ -84,6 +85,7 @@ export function CadContextMenu({
   onFocusRoom,
   onClose,
   onInspectDevice,
+  onRenameDevice,
   onMoveDevice,
   onRotateDevice,
   onAutoOrientDevice,
@@ -180,6 +182,18 @@ export function CadContextMenu({
             <span>{isEl ? 'Επιθεώρηση Ιδιοτήτων' : 'Inspect Properties'}</span>
             <kbd>V</kbd>
           </button>
+          {onRenameDevice && (
+            <button
+              type="button"
+              className="cad-ctx-item"
+              role="menuitem"
+              data-ctx-action="rename-device"
+              onClick={() => run(() => onRenameDevice(target.deviceId!))}
+            >
+              <span style={{ width: 13, textAlign: 'center', fontSize: '11px' }}>✎</span>
+              <span>{isEl ? 'Μετονομασία Στοιχείου…' : 'Rename Item…'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="cad-ctx-item"

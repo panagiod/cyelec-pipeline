@@ -7,7 +7,7 @@ from pathlib import Path
 
 from cyelec.assets import get_logo_svg_data_uri
 from cyelec.models.electrical import ElectricalDesignResult, ReviewSeverity
-from cyelec.render.i18n import format_branding_line, t, t_pair
+from cyelec.render.i18n import board_display_code, format_branding_line, t, t_pair
 from cyelec.render.templates import load_indented_css, render_template
 
 
@@ -94,8 +94,10 @@ def _append_md_pv_balance_submains(lines: list[str], result: ElectricalDesignRes
         )
         for sm in result.sub_mains:
             st = "PASS" if sm.overall_pass else "FAIL"
+            b_code = board_display_code(result, sm.board_id)
+            p_code = board_display_code(result, sm.parent_board_id)
             lines.append(
-                f"| `{sm.board_id}` | `{sm.parent_board_id}` | {sm.floor} | "
+                f"| `{b_code}` | `{p_code}` | {sm.floor} | "
                 f"{sm.diversified_kva:.2f} | {sm.design_current_ib_a:.2f} | "
                 f"{sm.device_label} | `{sm.cable_mm2:g}/{sm.cpc_mm2:g}` | {sm.length_m:.1f} | "
                 f"{sm.voltage_drop_pct:.2f}% | {sm.cumulative_lighting_vd_pct:.2f}% | "
@@ -160,8 +162,9 @@ def _append_md_circuits_and_studies(lines: list[str], result: ElectricalDesignRe
             if (c.ik1_min_a is not None and c.magnetic_trip_max_a is not None)
             else "-"
         )
+        c_tag = c.custom_tag or s.circuit_id
         lines.append(
-            f"| {s.circuit_id} | {s.description} | {c.phase.value} | {s.topology.value} | "
+            f"| {c_tag} | {s.description} | {c.phase.value} | {s.topology.value} | "
             f"{s.design_current_ib_a:.2f} | {dev_str} | "
             f"{c.cable_mm2:g}/{c.cpc_mm2:g} | {s.length_m:.1f} / {l_elec:.1f} | "
             f"{c.effective_derating:.3f} | {c.iz_derated_a:.1f}/{c.required_iz_a:.1f} | "
@@ -182,7 +185,7 @@ def _append_md_circuits_and_studies(lines: list[str], result: ElectricalDesignRe
         )
         for b in sel.boards:
             lines.append(
-                f"| `{b.board_id}` | {b.upstream_device_label} | "
+                f"| `{board_display_code(result, b.board_id)}` | {b.upstream_device_label} | "
                 f"{b.downstream_max_device_label} | "
                 f"{b.ik3_max_ka:.2f} / {b.ik1_min_ka:.2f} | "
                 f"{b.device_icu_ka:g} ({'PASS' if b.breaking_capacity_pass else '**FAIL**'}) | "
@@ -202,9 +205,15 @@ def _append_md_circuits_and_studies(lines: list[str], result: ElectricalDesignRe
             ]
         )
         for bd in result.din_rail_boards:
+            bd_code = bd.short_label or bd.board_id
+            parent_code = (
+                board_display_code(result, bd.parent_board_id)
+                if bd.parent_board_id
+                else "EAC Origin"
+            )
             lines.append(
-                f"| `{bd.board_id}` ({bd.floor}) | {bd.board_role} | "
-                f"{bd.parent_board_id or 'EAC Origin'} | {bd.standard_ref} | "
+                f"| `{bd_code}` ({bd.floor}) | {bd.board_role} | "
+                f"{parent_code} | {bd.standard_ref} | "
                 f"{bd.enclosure_dims_mm} | {bd.ip_rating} | {bd.busbar_rating_a} A | "
                 f"{bd.total_modules_used}/{bd.total_modules_capacity}M ({bd.spare_pct:.0f}% sp) | "
                 f"{bd.power_dissipation_w:.1f}/{bd.max_enclosure_dissipation_w:.0f} "
@@ -434,7 +443,7 @@ def _render_html_circuit_and_flag_rows(
         )
         circuit_rows_html.append(
             "<tr>"
-            f"<td><strong>{_esc(s.circuit_id)}</strong></td>"
+            f"<td><strong>{_esc(c.custom_tag or s.circuit_id)}</strong></td>"
             f"<td>{_esc(s.description)}</td>"
             f"<td class='c'>{_esc(c.phase.value)}</td>"
             f"<td>{_esc(s.topology.value)}</td>"
@@ -527,8 +536,8 @@ def _render_html_balance_submains_pv(
             s_lbl = "PASS" if sm.overall_pass else "FAIL"
             sm_rows.append(
                 "<tr>"
-                f"<td><strong>{_esc(sm.board_id)}</strong></td>"
-                f"<td>{_esc(sm.parent_board_id)}</td>"
+                f"<td><strong>{_esc(board_display_code(result, sm.board_id))}</strong></td>"
+                f"<td>{_esc(board_display_code(result, sm.parent_board_id))}</td>"
                 f'<td class="c">{_esc(sm.floor)}</td>'
                 f'<td class="r">{sm.diversified_kva:.2f}</td>'
                 f'<td class="r">{sm.design_current_ib_a:.2f}</td>'
@@ -638,7 +647,7 @@ def _render_html_studies_and_boq(
         '<th class="r">Is Limit (kA)</th><th>Vendor Ref</th><th class="c">Selectivity</th>'
         "</tr></thead><tbody>"
         + "".join(
-            f"<tr><td><strong>{_esc(b.board_id)}</strong></td>"
+            f"<tr><td><strong>{_esc(board_display_code(result, b.board_id))}</strong></td>"
             f"<td>{_esc(b.upstream_device_label)}</td>"
             f"<td>{_esc(b.downstream_max_device_label)}</td>"
             f'<td class="r">{b.ik3_max_ka:.2f} / {b.ik1_min_ka:.2f}</td>'
@@ -655,15 +664,19 @@ def _render_html_studies_and_boq(
         else ""
     )
 
+    def _parent_lbl(pid: str | None) -> str:
+        return board_display_code(result, pid) if pid else "EAC Origin"
+
     boards_section = (
         "<section><h2>4d. Main &amp; Secondary Distribution Board Designs (IEC 61439 / E-204)</h2>"
         "<table><thead><tr><th>Board</th><th>Role</th><th>Parent</th><th>Standard</th>"
         '<th>Dimensions</th><th class="c">IP</th><th class="r">Busbar</th>'
         '<th class="c">Modules (Spare)</th><th class="c">Thermal (W)</th></tr></thead><tbody>'
         + "".join(
-            f"<tr><td><strong>{_esc(bd.board_id)}</strong> <small>({_esc(bd.floor)})</small></td>"
+            f"<tr><td><strong>{_esc(bd.short_label or bd.board_id)}</strong> "
+            f"<small>({_esc(bd.floor)})</small></td>"
             f"<td>{_esc(bd.board_role)}</td>"
-            f"<td>{_esc(bd.parent_board_id or 'EAC Origin')}</td>"
+            f"<td>{_esc(_parent_lbl(bd.parent_board_id))}</td>"
             f"<td><small>{_esc(bd.standard_ref)}</small></td>"
             f"<td><small>{_esc(bd.enclosure_dims_mm)}</small></td>"
             f'<td class="c">{_esc(bd.ip_rating)}</td>'

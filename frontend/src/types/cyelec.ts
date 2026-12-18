@@ -267,6 +267,7 @@ export interface VectorPagePick {
 export interface BuildingRoom {
   id: string
   raw_label: string
+  label_is_custom?: boolean
   normalized_type: RoomType
   floor: string
   area_m2: number
@@ -285,6 +286,7 @@ export interface PlacedDeviceModel {
   room_id: string
   device_type: string
   label: string
+  label_is_custom?: boolean
   location_mm: { x_mm: number; y_mm: number }
   mounting_height_mm: number
   wall_angle_deg?: number
@@ -303,6 +305,7 @@ export interface CircuitResult {
     circuit_id: string
     board_id?: string
     description: string
+    description_is_custom?: boolean
     category?: string
     topology?: 'radial' | 'ring_final'
     room_ids?: string[]
@@ -327,6 +330,7 @@ export interface CircuitResult {
   }
   phase: 'L1' | 'L2' | 'L3' | '3P'
   board_way_ref?: string
+  custom_tag?: string | null
   cyprus_tag?: string
   cyprus_short_tag?: string
   point_count?: number
@@ -411,6 +415,7 @@ export interface DinRailRowSummary {
 
 export interface DinRailBoardSummary {
   board_id: string
+  short_label?: string | null
   display_name?: string | null
   floor: string
   board_role?: string
@@ -586,6 +591,7 @@ export type AnchorOverrides = Partial<Record<AnchorTarget, [number, number]>>
 
 export interface CircuitOverrideDraft {
   board_id?: string
+  custom_tag?: string
   description?: string
   connected_load_w?: number
   power_factor?: number
@@ -608,6 +614,7 @@ export type BoardMountingMode = 'flush' | 'surface' | 'floor_standing'
 export type BoardSpdMode = 'auto' | 'type_1_2' | 'type_2' | 'none'
 
 export interface BoardOverrideDraft {
+  short_label?: string
   display_name?: string
   floor?: string
   parent_board_id?: string
@@ -684,12 +691,14 @@ export interface CadOverridesState {
   deletedCircuitIds: string[]
   roomTypeOverrides: Record<string, RoomType>
   roomCeilingOverridesMm: Record<string, number>
+  roomLabelOverrides: Record<string, string>
   anchorOverrides: AnchorOverrides
   customDevices: CustomDeviceDraft[]
   movedDevicesMm: Record<string, [number, number]>
   deletedDeviceIds: string[]
   deviceCircuitOverrides: Record<string, string>
   deviceRotationOverridesDeg: Record<string, number>
+  deviceLabelOverrides: Record<string, string>
   switchGroupOverrides: Record<string, string>
   deviceLayerOverrides: Record<string, string>
 }

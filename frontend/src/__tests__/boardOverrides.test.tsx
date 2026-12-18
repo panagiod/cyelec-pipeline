@@ -311,10 +311,14 @@ describe('BoardInspectorPanel interactive controls', () => {
     )
 
     // Display name edit
-    fireEvent.change(screen.getByLabelText('Board Display Label'), {
+    fireEvent.change(screen.getByLabelText('Board Display Name'), {
       target: { value: 'Upper Floor Panel' },
     })
-    expect(onPatchBoard).toHaveBeenCalledWith('DB-1F', { display_name: 'Upper Floor Panel' })
+    expect(onPatchBoard).toHaveBeenCalledWith(
+      'DB-1F',
+      { display_name: 'Upper Floor Panel' },
+      expect.objectContaining({ coalesceKey: 'text:board-name:DB-1F' }),
+    )
 
     // Enclosure Modules/Row & Mounting
     fireEvent.change(screen.getByLabelText('Modules / Row'), { target: { value: '24' } })

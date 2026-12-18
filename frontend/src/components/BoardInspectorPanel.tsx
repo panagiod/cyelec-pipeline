@@ -1,5 +1,11 @@
 import { useState } from 'react'
-import { formatCircuitDescription, formatFloorName } from '../i18n/labels'
+import {
+  formatFloorName,
+  getEffectiveBoardCode,
+  getEffectiveBoardName,
+  getEffectiveCircuitDesc,
+  getEffectiveCircuitTag,
+} from '../i18n/labels'
 import type {
   BoardIpRating,
   BoardMountingMode,
@@ -7,6 +13,7 @@ import type {
   BoardSpdMode,
   CadOverridesState,
   CadSelection,
+  CircuitOverrideDraft,
   ConductorMaterial,
   CustomCircuitDraft,
   InstallationMethod,
@@ -34,7 +41,16 @@ export interface BoardInspectorPanelProps {
   design: SolvePreviewEnvelope['result']['design']
   overrides: CadOverridesState
   onSelect: (sel: CadSelection) => void
-  onPatchBoard?: (boardId: string, patch: Partial<BoardOverrideDraft>) => void
+  onPatchBoard?: (
+    boardId: string,
+    patch: Partial<BoardOverrideDraft>,
+    opts?: { coalesceKey?: string; timestampMs?: number },
+  ) => void
+  onPatchCircuit?: (
+    circuitId: string,
+    patch: Partial<CircuitOverrideDraft>,
+    opts?: { coalesceKey?: string; timestampMs?: number },
+  ) => void
   onResetBoard?: (boardId: string) => void
   onReorderBoardCircuits?: (boardId: string, circuitOrder: string[]) => void
   onDeleteSubBoard?: (boardId: string) => void
@@ -51,6 +67,7 @@ export function BoardInspectorPanel({
   overrides,
   onSelect,
   onPatchBoard,
+  onPatchCircuit,
   onResetBoard,
   onReorderBoardCircuits,
   onDeleteSubBoard,
@@ -60,6 +77,7 @@ export function BoardInspectorPanel({
   onOpenBoardSld,
 }: BoardInspectorPanelProps) {
   const [addCktOpen, setAddCktOpen] = useState(false)
+  const [editingCktId, setEditingCktId] = useState<string | null>(null)
   const [cktId, setCktId] = useState('')
   const [cktDesc, setCktDesc] = useState('')
   const [cktLoadW, setCktLoadW] = useState('2000')
@@ -160,9 +178,13 @@ export function BoardInspectorPanel({
     setAddCktOpen(false)
   }
 
-  const patch = (p: Partial<BoardOverrideDraft>) => onPatchBoard?.(boardId, p)
+  const patch = (
+    p: Partial<BoardOverrideDraft>,
+    opts?: { coalesceKey?: string; timestampMs?: number },
+  ) => (opts ? onPatchBoard?.(boardId, p, opts) : onPatchBoard?.(boardId, p))
 
-  const effDisplayName = bOv.display_name ?? board?.display_name ?? ''
+  const effShortLabel = getEffectiveBoardCode(boardId, design.din_rail_boards, overrides)
+  const effDisplayName = getEffectiveBoardName(boardId, design.din_rail_boards, overrides)
   const effFloor = bOv.floor ?? subBoardSpec?.floor ?? customSubSpec?.floor ?? board?.floor ?? 'GF'
   const effParent =
     bOv.parent_board_id ??
@@ -209,10 +231,11 @@ export function BoardInspectorPanel({
         <div>
           <div className="insp-kicker">
             {roleLabel.toUpperCase()} · {formatFloorName(effFloor, isEl)}
+            {effShortLabel !== boardId ? ` · ${boardId}` : ''}
           </div>
           <h3 className="insp-title">
-            {boardId}
-            {effDisplayName ? ` — ${effDisplayName}` : ''}
+            {effShortLabel}
+            {effDisplayName && effDisplayName !== effShortLabel ? ` — ${effDisplayName}` : ''}
           </h3>
         </div>
         <button
@@ -239,7 +262,7 @@ export function BoardInspectorPanel({
                 : 'Relocate board on floorplan with automatic conduit re-routing'
             }
           >
-            📍 {isEl ? 'Μετακίνηση' : 'Relocate'}
+            {isEl ? 'Μετακίνηση' : 'Relocate'}
           </button>
         )}
         {onOpenBoardSld && (
@@ -273,7 +296,7 @@ export function BoardInspectorPanel({
               onSelect({ kind: 'none' })
             }}
           >
-            🗑 {isEl ? 'Διαγραφή' : 'Delete'}
+            {isEl ? 'Διαγραφή' : 'Delete'}
           </button>
         )}
       </div>
@@ -349,18 +372,65 @@ export function BoardInspectorPanel({
           )}
         </div>
 
-        <label className="field-label" htmlFor="inspBoardDisplayName">
-          {isEl ? 'Όνομα / Ετικέτα Πίνακα' : 'Board Display Label'}
+        <label className="field-label" htmlFor="inspBoardShortLabel">
+          {isEl ? 'Κωδικός / Ετικέτα Πίνακα' : 'Board Tag / Code'}
         </label>
-        <input
-          id="inspBoardDisplayName"
-          type="text"
-          className="input"
-          maxLength={48}
-          placeholder={isEl ? 'π.χ. Πίνακας Κουζίνας & Ισογείου' : 'e.g. Ground Floor Main Panel'}
-          value={bOv.display_name ?? ''}
-          onChange={(e) => patch({ display_name: e.target.value || undefined })}
-        />
+        <div className="insp-label-input-row">
+          <input
+            id="inspBoardShortLabel"
+            type="text"
+            className="input mono"
+            maxLength={20}
+            placeholder={boardId}
+            value={bOv.short_label ?? ''}
+            onChange={(e) =>
+              patch(
+                { short_label: e.target.value || undefined },
+                { coalesceKey: `text:board-short:${boardId}`, timestampMs: Date.now() },
+              )
+            }
+          />
+          {bOv.short_label && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              title={isEl ? 'Επαναφορά κωδικού' : 'Reset board tag'}
+              onClick={() => patch({ short_label: undefined })}
+            >
+              ↺
+            </button>
+          )}
+        </div>
+
+        <label className="field-label" htmlFor="inspBoardDisplayName">
+          {isEl ? 'Όνομα / Περιγραφή Πίνακα' : 'Board Display Name'}
+        </label>
+        <div className="insp-label-input-row">
+          <input
+            id="inspBoardDisplayName"
+            type="text"
+            className="input"
+            maxLength={48}
+            placeholder={isEl ? 'π.χ. Κύριος Πίνακας Ισογείου' : 'e.g. Ground Floor Main Panel'}
+            value={bOv.display_name ?? ''}
+            onChange={(e) =>
+              patch(
+                { display_name: e.target.value || undefined },
+                { coalesceKey: `text:board-name:${boardId}`, timestampMs: Date.now() },
+              )
+            }
+          />
+          {bOv.display_name && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              title={isEl ? 'Επαναφορά ονόματος' : 'Reset display name'}
+              onClick={() => patch({ display_name: undefined })}
+            >
+              ↺
+            </button>
+          )}
+        </div>
 
         <div className="insp-two-col">
           <div>
@@ -389,7 +459,7 @@ export function BoardInspectorPanel({
               >
                 {parentCandidates.map((pid) => (
                   <option key={pid} value={pid}>
-                    {pid}
+                    {getEffectiveBoardCode(pid, design.din_rail_boards, overrides)}
                   </option>
                 ))}
               </select>
@@ -826,53 +896,146 @@ export function BoardInspectorPanel({
         <div className="insp-device-list">
           {orderedCircuits.map((c, idx) => {
             const cid = c.spec.circuit_id
+            const cDraft = overrides.circuitOverrides[cid]
+            const effTag = getEffectiveCircuitTag(c, overrides)
+            const effDesc = getEffectiveCircuitDesc(c, overrides, isEl)
+            const isEditing = editingCktId === cid
+            const hasLabelOverride = Boolean(cDraft?.custom_tag || cDraft?.description)
             return (
-              <div key={cid} className="insp-circ-order-row" data-board-circuit-row={cid}>
-                {onReorderBoardCircuits && (
-                  <div className="insp-ord-btns">
-                    <button
-                      type="button"
-                      className="insp-ord-btn"
-                      data-move-up={cid}
-                      disabled={idx === 0}
-                      onClick={() => handleMoveCircuit(idx, -1)}
-                      title={isEl ? 'Μετακίνηση επάνω στη ράγα DIN' : 'Move up on DIN rail'}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="insp-ord-btn"
-                      data-move-down={cid}
-                      disabled={idx === orderedCircuits.length - 1}
-                      onClick={() => handleMoveCircuit(idx, 1)}
-                      title={isEl ? 'Μετακίνηση κάτω στη ράγα DIN' : 'Move down on DIN rail'}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                )}
-                <button
-                  type="button"
-                  className="insp-list-btn insp-circ-order-main"
-                  onClick={() => onSelect({ kind: 'circuit', circuitId: cid })}
-                >
-                  <span>
-                    <strong>{cid}</strong>{' '}
-                    <span className="insp-phase-mini">{c.phase}</span>{' '}
-                    {formatCircuitDescription(c.spec.description, isEl)}
-                  </span>
-                  <span className="mono">{c.breaker_in_a}A</span>
-                </button>
-                {onDeleteCircuit && (
+              <div key={cid} className="insp-circ-order-wrap" data-board-circuit-row={cid}>
+                <div className="insp-circ-order-row">
+                  {onReorderBoardCircuits && (
+                    <div className="insp-ord-btns">
+                      <button
+                        type="button"
+                        className="insp-ord-btn"
+                        data-move-up={cid}
+                        disabled={idx === 0}
+                        onClick={() => handleMoveCircuit(idx, -1)}
+                        title={isEl ? 'Μετακίνηση επάνω στη ράγα DIN' : 'Move up on DIN rail'}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="insp-ord-btn"
+                        data-move-down={cid}
+                        disabled={idx === orderedCircuits.length - 1}
+                        onClick={() => handleMoveCircuit(idx, 1)}
+                        title={isEl ? 'Μετακίνηση κάτω στη ράγα DIN' : 'Move down on DIN rail'}
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
-                    className="insp-ord-del"
-                    onClick={() => onDeleteCircuit(cid)}
-                    title={isEl ? `Διαγραφή ${cid}` : `Delete ${cid}`}
+                    className="insp-list-btn insp-circ-order-main"
+                    onClick={() => onSelect({ kind: 'circuit', circuitId: cid })}
                   >
-                    ✕
+                    <span>
+                      <strong>{effTag}</strong>{' '}
+                      <span className="insp-phase-mini">{c.phase}</span> {effDesc}
+                    </span>
+                    <span className="mono">{c.breaker_in_a}A</span>
                   </button>
+                  {onPatchCircuit && (
+                    <button
+                      type="button"
+                      className={`insp-ord-edit ${isEditing || hasLabelOverride ? 'is-active' : ''}`}
+                      data-edit-circuit-label={cid}
+                      onClick={() => setEditingCktId(isEditing ? null : cid)}
+                      title={
+                        isEl
+                          ? 'Μετονομασία κωδικού & περιγραφής κυκλώματος'
+                          : 'Rename circuit tag & description'
+                      }
+                      aria-label={
+                        isEl ? `Μετονομασία ${cid}` : `Rename circuit ${cid}`
+                      }
+                    >
+                      ✎
+                    </button>
+                  )}
+                  {onDeleteCircuit && (
+                    <button
+                      type="button"
+                      className="insp-ord-del"
+                      onClick={() => onDeleteCircuit(cid)}
+                      title={isEl ? `Διαγραφή ${cid}` : `Delete ${cid}`}
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                {isEditing && onPatchCircuit && (
+                  <div className="insp-circ-edit-box" data-board-circuit-editor={cid}>
+                    <div className="insp-circ-edit-grid">
+                      <div>
+                        <label className="field-label" htmlFor={`boardCktTag_${cid}`}>
+                          {isEl ? 'Κωδικός Θέσης' : 'Way Tag'}
+                        </label>
+                        <input
+                          id={`boardCktTag_${cid}`}
+                          data-board-circuit-tag={cid}
+                          type="text"
+                          className="input mono"
+                          maxLength={20}
+                          placeholder={c.cyprus_short_tag || cid}
+                          value={cDraft?.custom_tag ?? ''}
+                          onChange={(e) =>
+                            onPatchCircuit(
+                              cid,
+                              { custom_tag: e.target.value || undefined },
+                              { coalesceKey: `text:ckt-tag:${cid}`, timestampMs: Date.now() },
+                            )
+                          }
+                        />
+                      </div>
+                      <div>
+                        <label className="field-label" htmlFor={`boardCktDesc_${cid}`}>
+                          {isEl ? 'Όνομα / Περιγραφή' : 'Circuit Name / Desc'}
+                        </label>
+                        <input
+                          id={`boardCktDesc_${cid}`}
+                          data-board-circuit-desc={cid}
+                          type="text"
+                          className="input"
+                          maxLength={160}
+                          placeholder={effDesc}
+                          value={cDraft?.description ?? ''}
+                          onChange={(e) =>
+                            onPatchCircuit(
+                              cid,
+                              { description: e.target.value || undefined },
+                              { coalesceKey: `text:ckt-desc:${cid}`, timestampMs: Date.now() },
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="insp-circ-edit-actions">
+                      {hasLabelOverride && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          data-board-circuit-reset={cid}
+                          onClick={() =>
+                            onPatchCircuit(cid, { custom_tag: undefined, description: undefined })
+                          }
+                        >
+                          ↺ {isEl ? 'Επαναφορά' : 'Reset'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => setEditingCktId(null)}
+                      >
+                        ✓ {isEl ? 'ΟΚ' : 'Done'}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             )

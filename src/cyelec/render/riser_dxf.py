@@ -36,8 +36,14 @@ def _dxf_box_text(
 
 
 def _dxf_card_lines(brd: DinRailBoardLayout) -> _CardText:
+    brd_code = brd.short_label or brd.board_id
+    brd_title = (
+        f"{brd_code} — {brd.display_name}"
+        if (brd.display_name and brd.display_name != brd_code)
+        else brd_code
+    )
     head = wrap_text_chars(
-        f"{brd.board_id} ({brd.floor}) — {brd.total_modules_used}M / "
+        f"{brd_title} ({brd.floor}) — {brd.total_modules_used}M / "
         f"{brd.total_modules_capacity}M ({brd.spare_pct:.0f}% spare)",
         dxf_char_budget(190.0, 2.4),
     )
@@ -118,10 +124,13 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
         dxfattribs={"layer": "E-RISER-PWR", "height": 2.9},
     ).set_placement((10.0, h_tot - 22.0))
 
+    from cyelec.render.i18n import board_display_code
+
+    main_code = board_display_code(design, b.db_anchor.id)
     has_multi_boards = len(boards) > 1
     floors = [sb.floor for sb in b.sub_boards] if b.sub_boards else ["GF"]
     levels = (
-        ["SITE / STREET", f"MAIN ({b.db_anchor.id})", *floors, "ROOF"]
+        ["SITE / STREET", f"MAIN ({main_code})", *floors, "ROOF"]
         if has_multi_boards
         else ["SITE / STREET", *floors, "ROOF"]
     )
@@ -184,7 +193,7 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
             mdb_lbl = (
                 f"EAC BUSBAR ({mb.incoming_busbar_rating_a}A) | M-COM {mb.communal_breaker_in_a}A"
                 if mb is not None
-                else f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A MAIN)"
+                else f"{main_code} ({eac.recommended_main_breaker_a}A MAIN)"
             )
             msp.add_lwpolyline(
                 [
@@ -198,7 +207,7 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
             )
             _dxf_box_text(msp, mdb_lbl, pwr_x - 22.0, ly + 6.5, 50.0, 2.0, "E-RISER-PWR")
             if aux_boards:
-                aux_lbl = "AUX: " + ", ".join(bd.board_id for bd in aux_boards)
+                aux_lbl = "AUX: " + ", ".join(bd.short_label or bd.board_id for bd in aux_boards)
                 _dxf_box_text(msp, aux_lbl, elv_x - 18.0, ly + 6.5, 50.0, 1.8, "E-RISER-PV")
             msp.add_text(
                 "MET / 16mm2 MEC", dxfattribs={"layer": "E-RISER-EARTHING", "height": 1.9}
@@ -230,6 +239,8 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
                     "10mm2 MAST BOND", dxfattribs={"layer": "E-RISER-EARTHING", "height": 1.9}
                 ).set_placement((earth_x - 20.0, ly + 3.0))
         else:
+            from cyelec.render.i18n import board_display_code
+
             sm = sm_by_floor.get(lvl)
             if sm:
                 m_pfx = (
@@ -237,11 +248,13 @@ def render_riser_and_db_dxf(result: Phase2DesignResult | ElectricalDesignResult)
                     if sm.independent_eac_meter and sm.eac_meter_id
                     else ""
                 )
-                lbl = f"{m_pfx}{sm.board_id} ({sm.cable_mm2:g}mm2, {sm.breaker_in_a}A)"
+                sm_code = board_display_code(design, sm.board_id)
+                lbl = f"{m_pfx}{sm_code} ({sm.cable_mm2:g}mm2, {sm.breaker_in_a}A)"
             elif has_multi_boards and aux_boards:
-                lbl = ", ".join(bd.board_id for bd in aux_boards)
+                lbl = ", ".join(bd.short_label or bd.board_id for bd in aux_boards)
             else:
-                lbl = f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A)"
+                main_code = board_display_code(design, b.db_anchor.id)
+                lbl = f"{main_code} ({eac.recommended_main_breaker_a}A)"
             msp.add_lwpolyline(
                 [
                     (pwr_x - 22, ly + 2),
@@ -389,8 +402,14 @@ _CardText = tuple[list[str], list[str], list[str], list[list[str]]]
 
 def _card_layout(brd: DinRailBoardLayout) -> _CardText:
     parent_tag = f" <- {brd.parent_board_id}" if brd.parent_board_id else " [MAIN]"
+    brd_code = brd.short_label or brd.board_id
+    brd_hdr = (
+        f"{brd_code} — {brd.display_name}"
+        if (brd.display_name and brd.display_name != brd_code)
+        else brd_code
+    )
     head = (
-        f"{brd.board_id} ({brd.floor}){parent_tag} — {brd.total_modules_used}M / "
+        f"{brd_hdr} ({brd.floor}){parent_tag} — {brd.total_modules_used}M / "
         f"{brd.total_modules_capacity}M ({brd.spare_pct:.0f}% spare)"
     )
     head_lines = wrap_text_to_width(head, _CARD_TXT_W, 11.5, bold=True)
@@ -595,17 +614,26 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             parts.append(box(ear_x, ly, 96, 24, "#2f855a", "", 0))
             parts += _svg_box_text(ear_x, mid, t("e202_earth_pit", lang), 96, "wlbl")
         elif lvl.startswith("MAIN ("):
+            from cyelec.render.i18n import board_display_code, board_display_name
+
+            main_code = board_display_code(design, b.db_anchor.id)
+            main_disp = board_display_name(design, b.db_anchor.id)
+            main_title = (
+                f"{main_code} · {main_disp}"
+                if (main_disp and main_disp != main_code)
+                else main_code
+            )
             mb = eac.eac_meter_bank
             mdb_lbl = (
                 f"EAC BUSBAR ({mb.incoming_busbar_rating_a}A) | M-COM {mb.communal_breaker_in_a}A"
                 if mb is not None
-                else f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A MAIN)"
+                else f"{main_title} ({eac.recommended_main_breaker_a}A MAIN)"
             )
             mb_w = 156 if mb is not None else 144
             parts.append(box(pwr_x, ly, mb_w, 24, "#1b365d", "#0f172a", 1.6))
             parts += _svg_box_text(pwr_x, mid, mdb_lbl, mb_w, "wlbl")
             if aux_boards:
-                aux_lbl = " / ".join(bd.board_id for bd in aux_boards)
+                aux_lbl = " / ".join(bd.short_label or bd.board_id for bd in aux_boards)
                 parts.append(
                     f'  <line x1="{pwr_x + mb_w / 2:g}" y1="{ly - 14}" '
                     f'x2="{elv_x - 66}" y2="{ly - 14}" '
@@ -647,6 +675,8 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
             parts.append(box(ear_x, ly, 96, 22, "#2f855a", "", 0))
             parts += _svg_box_text(ear_x, ly - 13.0, lps_s, 96, "wlbl")
         else:
+            from cyelec.render.i18n import board_display_code
+
             sm = sm_by_floor.get(lvl)
             if sm:
                 m_pfx = (
@@ -654,11 +684,13 @@ def render_riser_and_db_svg(result: Phase2DesignResult | ElectricalDesignResult)
                     if sm.independent_eac_meter and sm.eac_meter_id
                     else ""
                 )
-                p_lbl = f"{m_pfx}{sm.board_id} ({sm.cable_mm2:g}mm² {sm.breaker_in_a}A)"
+                sm_code = board_display_code(design, sm.board_id)
+                p_lbl = f"{m_pfx}{sm_code} ({sm.cable_mm2:g}mm² {sm.breaker_in_a}A)"
             elif has_multi_boards and aux_boards:
-                p_lbl = " + ".join(bd.board_id for bd in aux_boards)
+                p_lbl = " + ".join(bd.short_label or bd.board_id for bd in aux_boards)
             else:
-                p_lbl = f"{b.db_anchor.id} ({eac.recommended_main_breaker_a}A)"
+                main_code = board_display_code(design, b.db_anchor.id)
+                p_lbl = f"{main_code} ({eac.recommended_main_breaker_a}A)"
             p_box_w = 160 if (sm and sm.independent_eac_meter) else 144
             parts.append(box(pwr_x, ly, p_box_w, 24, "#fff5f5", "#c53030", 1.6))
             parts += _svg_box_text(pwr_x, mid, p_lbl, p_box_w, "lbl", "fill:#9b2c2c;")

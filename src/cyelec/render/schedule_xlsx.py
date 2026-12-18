@@ -12,6 +12,7 @@ from openpyxl.utils import get_column_letter
 from cyelec.models.electrical import ElectricalDesignResult, ReviewSeverity
 from cyelec.models.spatial import DeviceType, PlacedDevice, SpatialLayoutResult
 from cyelec.render._fast_xlsx import create_workbook
+from cyelec.render.i18n import board_display_code
 from cyelec.solver.eac_compliance import suggested_eac_tariff
 from cyelec.standards_loader import load_standards
 
@@ -177,7 +178,7 @@ def _write_load_schedule_sheet(wb: Any, result: ElectricalDesignResult) -> None:
         r2_ohm = _compute_circuit_r2_ohm(circ.r1_plus_r2_ohm, circ.cable_mm2, circ.cpc_mm2)
 
         row_values: list[str | int | float] = [
-            _safe_xlsx_text(s.circuit_id),
+            _safe_xlsx_text(circ.custom_tag or s.circuit_id),
             _safe_xlsx_text(s.description),
             s.category.value,
             s.topology.value,
@@ -435,8 +436,8 @@ def _write_eac_flags_sheet(wb: Any, result: ElectricalDesignResult) -> None:
         for sm_idx, sm in enumerate(result.sub_mains, start=1):
             r = sm_hdr_row + sm_idx
             sm_vals: list[str | int | float] = [
-                sm.board_id,
-                sm.parent_board_id,
+                _safe_xlsx_text(board_display_code(result, sm.board_id)),
+                _safe_xlsx_text(board_display_code(result, sm.parent_board_id)),
                 sm.floor,
                 sm.diversified_kva,
                 sm.design_current_ib_a,
@@ -786,9 +787,9 @@ def _write_hmy58_test_sheet(wb: Any, result: ElectricalDesignResult) -> None:
 
     for t_idx, circ in enumerate(result.circuits, start=5):
         hmy_row: list[str | float | int | None] = [
-            circ.spec.board_id,
-            circ.board_way_ref or circ.spec.circuit_id,
-            circ.spec.circuit_id,
+            board_display_code(result, circ.spec.board_id),
+            circ.board_way_ref or circ.custom_tag or circ.spec.circuit_id,
+            circ.custom_tag or circ.spec.circuit_id,
             circ.phase.value,
             circ.spec.description,
             f"{circ.cable_mm2:g}/{circ.cpc_mm2:g}",
@@ -1113,7 +1114,7 @@ def export_load_schedule_csv(result: ElectricalDesignResult, out_path: Path) -> 
             writer.writerow(
                 _safe_csv_row(
                     [
-                        s.circuit_id,
+                        circ.custom_tag or s.circuit_id,
                         s.description,
                         s.category.value,
                         s.topology.value,

@@ -851,15 +851,18 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
       }
       if (room) {
+        const roomDisp =
+          cad.overrides.roomLabelOverrides?.[room.id]?.trim() ||
+          formatRoomLabel(room.raw_label, isEl, Boolean(room.label_is_custom))
         setStatus({
           msg: isEl
-            ? `Εστίαση χώρου: ${formatRoomLabel(room.raw_label, true)} (${room.area_m2.toFixed(1)} m²) — Alt+←/→ για πλοήγηση.`
-            : `Room Focus: ${formatRoomLabel(room.raw_label, false)} (${room.area_m2.toFixed(1)} m²) — Alt+←/→ to step rooms.`,
+            ? `Εστίαση χώρου: ${roomDisp} (${room.area_m2.toFixed(1)} m²) — Alt+←/→ για πλοήγηση.`
+            : `Room Focus: ${roomDisp} (${room.area_m2.toFixed(1)} m²) — Alt+←/→ to step rooms.`,
           tone: 'ok',
         })
       }
     },
-    [focusedRoomId, isEl, result],
+    [cad.overrides.roomLabelOverrides, focusedRoomId, isEl, result],
   )
 
   const handleActiveFloorChange = useCallback(
@@ -3077,6 +3080,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           layerEntityCounts={layerEntityCounts}
           isDownloading={isDownloading}
           onSelect={handleSelectEntity}
+          onRenameDevice={(devId) => {
+            handleSelectEntity({ kind: 'device', deviceId: devId })
+            window.requestAnimationFrame(() => {
+              const inp = document.getElementById('inspDeviceLabelInput') as HTMLInputElement | null
+              inp?.focus()
+              inp?.select()
+            })
+          }}
           onToggleMultiSelect={handleToggleMultiSelect}
           onMarqueeSelect={(ids) => {
             setSelectedDeviceIds(ids)
@@ -3366,6 +3377,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                   onSelect={handleSelectEntity}
                   onSetRoomType={cad.setRoomType}
                   onSetRoomCeiling={cad.setRoomCeiling}
+                  onSetRoomLabel={cad.setRoomLabel}
                   onPatchCircuit={cad.patchCircuit}
                   onPatchBoard={cad.patchBoard}
                   onResetBoard={cad.resetBoard}
@@ -3376,6 +3388,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                   onOpenBoardSld={() => setActiveTab('sld')}
                   onDeleteCircuit={cad.deleteCircuit}
                   onReassignDeviceCircuit={cad.reassignDeviceCircuit}
+                  onSetDeviceLabel={cad.setDeviceLabel}
                   onSetDeviceLayer={cad.setDeviceLayer}
                   onIsolateLayer={(layerId) =>
                     dispatchLayer({ type: 'ISOLATE_LAYER', layerId, mode: 'fade' })

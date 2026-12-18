@@ -14,13 +14,17 @@ import {
 } from './CadIcons'
 import {
   formatBoqUnit,
-  formatCircuitDescription,
   formatDeviceProtection,
   formatDeviceType,
   formatReviewFlagMessage,
   formatRoomLabel,
   formatSeverity,
   formatSpdRequirement,
+  getEffectiveBoardCode,
+  getEffectiveCircuitDesc,
+  getEffectiveCircuitTag,
+  getEffectiveDeviceLabel,
+  getEffectiveRoomLabel,
 } from '../i18n/labels'
 import type { InputStage } from '../state/inputPipeline'
 import type {
@@ -153,6 +157,7 @@ interface ResultsWorkspaceProps {
   layerEntityCounts: Record<string, number>
   isDownloading: boolean
   onSelect: (sel: CadSelection) => void
+  onRenameDevice?: (deviceId: string) => void
   onToggleMultiSelect?: (deviceId: string) => void
   onMarqueeSelect?: (deviceIds: string[]) => void
   onSelectSameType?: (deviceType: string) => void
@@ -380,6 +385,7 @@ export function ResultsWorkspace({
   layerState,
   isDownloading,
   onSelect,
+  onRenameDevice,
   onToggleMultiSelect,
   onMarqueeSelect,
   onSelectSameType,
@@ -1481,7 +1487,7 @@ export function ResultsWorkspace({
                               {flrRooms.map((r) => (
                                 <option key={r.id} value={r.id}>
                                   {reviewedRoomSet.has(r.id) ? '✓ ' : ''}
-                                  {formatRoomLabel(r.raw_label, isEl)} ({r.area_m2.toFixed(1)} m²)
+                                  {getEffectiveRoomLabel(r, overrides, isEl)} ({r.area_m2.toFixed(1)} m²)
                                 </option>
                               ))}
                             </optgroup>
@@ -1489,7 +1495,7 @@ export function ResultsWorkspace({
                         : orderedRooms.map((r) => (
                             <option key={r.id} value={r.id}>
                               {reviewedRoomSet.has(r.id) ? '✓ ' : ''}
-                              {formatRoomLabel(r.raw_label, isEl)} ({r.area_m2.toFixed(1)} m²)
+                              {getEffectiveRoomLabel(r, overrides, isEl)} ({r.area_m2.toFixed(1)} m²)
                             </option>
                           ))}
                     </select>
@@ -1580,7 +1586,7 @@ export function ResultsWorkspace({
                       </div>
 
                       <strong className="rfb-room-name" id="roomFocusTitle">
-                        {formatRoomLabel(focusedRoomObj.raw_label, isEl)}
+                        {getEffectiveRoomLabel(focusedRoomObj, overrides, isEl)}
                       </strong>
                       {availableFloors.length >= 2 && (
                         <span className="rfb-meta-chip mono">{focusedRoomObj.floor}</span>
@@ -1758,7 +1764,22 @@ export function ResultsWorkspace({
                     contextBar={roomFocusContextBar}
                   />
                   <CadContextMenu
-                    target={ctxMenuTarget}
+                    target={
+                      ctxMenuTarget?.deviceId
+                        ? (() => {
+                            const dev = spatial?.devices.find(
+                              (d) => d.device_id === ctxMenuTarget.deviceId,
+                            )
+                            const ovLbl = overrides.deviceLabelOverrides?.[ctxMenuTarget.deviceId]
+                            const dispLbl = ovLbl?.trim()
+                              ? ovLbl.trim()
+                              : dev?.label_is_custom
+                                ? getEffectiveDeviceLabel(dev, overrides, isEl)
+                                : ctxMenuTarget.deviceLabel
+                            return { ...ctxMenuTarget, deviceLabel: dispLbl }
+                          })()
+                        : ctxMenuTarget
+                    }
                     uiLang={uiLang}
                     selectedCount={selectedDeviceIds.length}
                     targetInSelection={Boolean(
@@ -1777,6 +1798,7 @@ export function ResultsWorkspace({
                     onFocusRoom={onFocusRoom}
                     onClose={() => setCtxMenuTarget(null)}
                     onInspectDevice={(devId) => onSelect({ kind: 'device', deviceId: devId })}
+                    onRenameDevice={onRenameDevice}
                     onMoveDevice={(devId) => {
                       onSelect({ kind: 'device', deviceId: devId })
                       onToggleRelocateMode(false)
@@ -2115,7 +2137,10 @@ export function ResultsWorkspace({
                     <span className="badge b-info">
                       {dict.dinBoardsLabel} ({design.din_rail_boards.length}):{' '}
                       {design.din_rail_boards
-                        .map((b) => `${b.board_id} ${b.total_modules_used}/${b.total_modules_capacity}M`)
+                        .map(
+                          (b) =>
+                            `${getEffectiveBoardCode(b.board_id, design.din_rail_boards, overrides)} ${b.total_modules_used}/${b.total_modules_capacity}M`,
+                        )
                         .join(' · ')}
                     </span>
                   )}
@@ -2164,7 +2189,17 @@ export function ResultsWorkspace({
                                 }
                                 onClick={() => onSelect({ kind: 'room', roomId: pc.room_id })}
                               >
-                                <td>{formatRoomLabel(pc.room_label || pc.room_id, isEl)}</td>
+                                <td>
+                                  {overrides.roomLabelOverrides?.[pc.room_id]?.trim() ||
+                                    formatRoomLabel(
+                                      pc.room_label || pc.room_id,
+                                      isEl,
+                                      Boolean(
+                                        design.building.rooms.find((r) => r.id === pc.room_id)
+                                          ?.label_is_custom,
+                                      ),
+                                    )}
+                                </td>
                                 <td className="mono">{pc.luminaire_count}</td>
                                 <td className="mono">{pc.target_lux}</td>
                                 <td className="mono">{pc.achieved_lux.toFixed(0)}</td>
@@ -2254,7 +2289,15 @@ export function ResultsWorkspace({
                               onClick={() => onSelect({ kind: 'circuit', circuitId: cid })}
                             >
                               <td>
-                                {c.cyprus_tag && form.circuitTagStyle !== 'sequential' ? (
+                                {draft?.custom_tag?.trim() || c.custom_tag ? (
+                                  <>
+                                    <strong>{getEffectiveCircuitTag(c, overrides)}</strong>
+                                    <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
+                                      {cid}
+                                      {c.board_way_ref ? ` · ${c.board_way_ref}` : ''}
+                                    </div>
+                                  </>
+                                ) : c.cyprus_tag && form.circuitTagStyle !== 'sequential' ? (
                                   <>
                                     <strong>{c.cyprus_tag}</strong>
                                     <div style={{ fontSize: '10px', color: 'var(--slate-500)' }}>
@@ -2273,9 +2316,15 @@ export function ResultsWorkspace({
                                   </>
                                 )}
                               </td>
-                              <td>{c.spec.board_id ?? 'DB1'}</td>
                               <td>
-                                {formatCircuitDescription(c.spec.description, isEl)}
+                                {getEffectiveBoardCode(
+                                  draft?.board_id ?? c.spec.board_id ?? 'DB1',
+                                  design.din_rail_boards,
+                                  overrides,
+                                )}
+                              </td>
+                              <td>
+                                {getEffectiveCircuitDesc(c, overrides, isEl)}
                                 {typeof c.point_count === 'number' && c.point_count > 0 && (
                                   <span
                                     style={{
@@ -2381,14 +2430,18 @@ export function ResultsWorkspace({
               const boardIds = availableBoardIds
               const effBoard = effSldBoard
               const activeSldSvg = effBoard === 'ALL' ? data.sld_svg : (boardMap[effBoard] ?? '')
+              const effBoardCode =
+                effBoard === 'ALL'
+                  ? 'ALL'
+                  : getEffectiveBoardCode(effBoard, design?.din_rail_boards, overrides)
               const activeTitle =
                 effBoard === 'ALL'
                   ? isEl
                     ? 'E-201 Μονογραμμικό Διάγραμμα (Όλοι οι Πίνακες)'
                     : 'E-201 Single-Line Diagram (Master)'
                   : isEl
-                    ? `E-201 Μονογραμμικό Πίνακα — ${effBoard}`
-                    : `E-201 Single-Line Diagram — ${effBoard}`
+                    ? `E-201 Μονογραμμικό Πίνακα — ${effBoardCode}`
+                    : `E-201 Single-Line Diagram — ${effBoardCode}`
               return (
                 <div>
                   {boardIds.length >= 2 && (
@@ -2425,7 +2478,7 @@ export function ResultsWorkspace({
                           style={{ width: 'auto' }}
                           onClick={() => setSelectedSldBoard(bid)}
                         >
-                          {bid}
+                          {getEffectiveBoardCode(bid, design?.din_rail_boards, overrides)}
                         </button>
                       ))}
                     </div>

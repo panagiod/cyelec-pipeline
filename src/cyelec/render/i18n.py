@@ -242,9 +242,15 @@ def greek_upper(text: str) -> str:
     return text.upper().translate(_GREEK_TONOS_MAP)
 
 
-def localize_room_label(raw_label: str, room_type: RoomType, lang: ReportLanguage) -> str:
-    """Return Greek room label when EL mode is active (stripping redundant English half)."""
-    if lang != ReportLanguage.EL:
+def localize_room_label(
+    raw_label: str,
+    room_type: RoomType,
+    lang: ReportLanguage,
+    *,
+    is_custom: bool = False,
+) -> str:
+    """Return Greek room label when EL mode is active (preserving manual custom labels)."""
+    if is_custom or lang != ReportLanguage.EL:
         return raw_label
 
     def _has_greek(txt: str) -> bool:
@@ -550,9 +556,14 @@ def localize_building_type(building_type_val: str, lang: ReportLanguage) -> str:
     return _BUILDING_TYPE_EL.get(building_type_val, building_type_val)
 
 
-def localize_circuit_description(desc: str, lang: ReportLanguage) -> str:
+def localize_circuit_description(
+    desc: str,
+    lang: ReportLanguage,
+    *,
+    is_custom: bool = False,
+) -> str:
     """Translate deterministic solver circuit & board-door descriptions into Cyprus Greek."""
-    if lang != ReportLanguage.EL or not desc:
+    if is_custom or lang != ReportLanguage.EL or not desc:
         return desc
     out = desc
     for en_pre, el_pre in _FLOOR_PREFIX_EL:
@@ -613,6 +624,44 @@ def localize_project_name(project_name: str, lang: ReportLanguage) -> str:
         if prefix.lower() in project_name.lower():
             return el_name
     return project_name
+
+
+def board_display_code(design: object, board_id: str) -> str:
+    """Return custom short board tag/code override if configured, else canonical board_id."""
+    boards = getattr(design, "din_rail_boards", None) or ()
+    for brd in boards:
+        if getattr(brd, "board_id", None) == board_id:
+            short = getattr(brd, "short_label", None)
+            if short and str(short).strip():
+                return str(short).strip()
+            break
+    return board_id
+
+
+def board_display_name(design: object, board_id: str) -> str | None:
+    """Return custom full board display title override if configured, else None."""
+    boards = getattr(design, "din_rail_boards", None) or ()
+    for brd in boards:
+        if getattr(brd, "board_id", None) == board_id:
+            disp = getattr(brd, "display_name", None)
+            if disp and str(disp).strip():
+                return str(disp).strip()
+            break
+    return None
+
+
+def board_title_text(
+    board_code: str,
+    display_name: str | None = None,
+    floor: str | None = None,
+) -> str:
+    """Format concise board heading `CODE — Name (Floor)` across E-201/E-202/E-204."""
+    base = (
+        f"{board_code} — {display_name}"
+        if (display_name and display_name != board_code)
+        else board_code
+    )
+    return f"{base} ({floor})" if floor else base
 
 
 def format_branding_line(branding: TenantBranding | None) -> str:

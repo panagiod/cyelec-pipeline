@@ -90,7 +90,8 @@ export function buildOverridesPayload(
     }
     if (draft.breaker_curve) entry.breaker_curve = draft.breaker_curve
     if (draft.board_id?.trim()) entry.board_id = draft.board_id.trim()
-    if (draft.description?.trim()) entry.description = draft.description.trim()
+    if (draft.custom_tag?.trim()) entry.custom_tag = draft.custom_tag.trim().slice(0, 20)
+    if (draft.description?.trim()) entry.description = draft.description.trim().slice(0, 160)
     if (draft.connected_load_w !== undefined && draft.connected_load_w > 0) {
       entry.connected_load_w = draft.connected_load_w
     }
@@ -121,7 +122,8 @@ export function buildOverridesPayload(
   const boardOverrides: Record<string, Record<string, unknown>> = {}
   for (const [bid, draft] of Object.entries(cadOverrides.boardOverrides ?? {})) {
     const entry: Record<string, unknown> = {}
-    if (draft.display_name?.trim()) entry.display_name = draft.display_name.trim()
+    if (draft.short_label?.trim()) entry.short_label = draft.short_label.trim().slice(0, 20)
+    if (draft.display_name?.trim()) entry.display_name = draft.display_name.trim().slice(0, 48)
     if (draft.floor?.trim()) entry.floor = draft.floor.trim()
     if (draft.parent_board_id?.trim()) entry.parent_board_id = draft.parent_board_id.trim()
     if (draft.modules_per_row !== undefined) entry.modules_per_row = draft.modules_per_row
@@ -163,6 +165,17 @@ export function buildOverridesPayload(
     movedDevicesMm[did] = { x_mm: pt[0], y_mm: pt[1] }
   }
 
+  const roomLabelOverrides: Record<string, string> = {}
+  for (const [rid, lbl] of Object.entries(cadOverrides.roomLabelOverrides ?? {})) {
+    const clean = lbl.trim().slice(0, 64)
+    if (clean) roomLabelOverrides[rid] = clean
+  }
+  const deviceLabelOverrides: Record<string, string> = {}
+  for (const [did, lbl] of Object.entries(cadOverrides.deviceLabelOverrides ?? {})) {
+    const clean = lbl.trim().slice(0, 48)
+    if (clean) deviceLabelOverrides[did] = clean
+  }
+
   const vrvKw = numOrUndef(form.vrvOutdoorKw)
   const evKw = numOrUndef(form.evChargerKw)
   const bessKwh = numOrUndef(form.batteryStorageKwh)
@@ -192,11 +205,13 @@ export function buildOverridesPayload(
     circuit_overrides: circuitOverrides,
     room_type_overrides: cadOverrides.roomTypeOverrides,
     room_ceiling_overrides_mm: cadOverrides.roomCeilingOverridesMm,
+    room_label_overrides: roomLabelOverrides,
     custom_devices: cadOverrides.customDevices,
     moved_devices_mm: movedDevicesMm,
     deleted_device_ids: cadOverrides.deletedDeviceIds,
     device_circuit_overrides: cadOverrides.deviceCircuitOverrides,
     device_rotation_overrides_deg: cadOverrides.deviceRotationOverridesDeg,
+    device_label_overrides: deviceLabelOverrides,
     switch_group_overrides: cadOverrides.switchGroupOverrides,
     boq_rate_overrides: {
       vat_rate: form.vatRate,

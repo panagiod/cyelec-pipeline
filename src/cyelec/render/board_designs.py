@@ -151,20 +151,25 @@ def _compute_board_card_layout(
     svg_w: int,
     left_w: float,
     lang: ReportLanguage = ReportLanguage.EN,
+    board_code_map: dict[str, str] | None = None,
 ) -> _CardLayout:
     """Pre-compute collision-free E-204 board card layout with full unwrapped text."""
     role_key, role_col = _ROLE_META.get(brd.board_role, ("e204_role_main", "#1b365d"))
     role_lbl = t(role_key, lang)
+    code_map = board_code_map or {}
+    parent_disp = (
+        code_map.get(brd.parent_board_id, brd.parent_board_id) if brd.parent_board_id else None
+    )
     if brd.eac_meter_id:
         parent_txt = t_pair(
-            f"Direct from EAC Meter {brd.eac_meter_id} ({brd.parent_board_id or 'EAC-MB'})",
-            f"Απευθείας από Μετρητή ΑΗΚ {brd.eac_meter_id} ({brd.parent_board_id or 'EAC-MB'})",
+            f"Direct from EAC Meter {brd.eac_meter_id} ({parent_disp or 'EAC-MB'})",
+            f"Απευθείας από Μετρητή ΑΗΚ {brd.eac_meter_id} ({parent_disp or 'EAC-MB'})",
             lang,
         )
-    elif brd.parent_board_id:
+    elif parent_disp:
         parent_txt = t_pair(
-            f"Fed from {brd.parent_board_id}",
-            f"Τροφοδοσία από {brd.parent_board_id}",
+            f"Fed from {parent_disp}",
+            f"Τροφοδοσία από {parent_disp}",
             lang,
         )
     else:
@@ -179,10 +184,11 @@ def _compute_board_card_layout(
     )
     av1 = (svg_w - 30) - text_width_px(r1, 11.0, bold=True) - 16.0 - 30.0
     av2 = (svg_w - 30) - text_width_px(r2, 8.5) - 16.0 - 30.0
+    brd_code = brd.short_label or brd.board_id
     title_prefix = (
-        f"{brd.board_id} — {brd.display_name} ({brd.floor})"
-        if brd.display_name
-        else f"{brd.board_id} ({brd.floor})"
+        f"{brd_code} — {brd.display_name} ({brd.floor})"
+        if (brd.display_name and brd.display_name != brd_code)
+        else f"{brd_code} ({brd.floor})"
     )
     h1, h1_fs = _wrapped(
         f"{title_prefix} — {role_lbl} | {brd.standard_ref}",
@@ -261,14 +267,17 @@ def _compute_board_card_layout(
 
     rows_cells: list[tuple[list[tuple[list[str], float]], float]] = []
     for lr in brd.door_legend:
-        id_txt = f"{lr.way_ref}·{lr.circuit_id}" if lr.way_ref else lr.circuit_id
+        ref_code = lr.display_tag or lr.circuit_id
+        id_txt = f"{lr.way_ref}·{ref_code}" if lr.way_ref else ref_code
         vals = (
             f"R{lr.rail_no}.{lr.way_no}",
             id_txt,
             lr.phase,
             localize_device_spec(lr.device_spec, lang),
             localize_device_spec(lr.cable_spec, lang),
-            localize_circuit_description(lr.description, lang),
+            localize_circuit_description(
+                lr.description, lang, is_custom=lr.description_is_custom
+            ),
         )
         cells = [
             fit_text_lines(v, cw, 7.4, max_lines=2, min_font_px=6.4)
@@ -611,8 +620,12 @@ def render_board_designs_svg(
     sub_y0 = 34.0 + (len(title_lines) - 1) * title_lh + 17.0
     hdr_line_y = sub_y0 + (len(sub_lines) - 1) * sub_lh + 11.0
 
+    board_code_map = {b.board_id: (b.short_label or b.board_id) for b in boards}
     cards = [
-        _compute_board_card_layout(brd, svg_w=svg_w, left_w=left_w, lang=lang) for brd in boards
+        _compute_board_card_layout(
+            brd, svg_w=svg_w, left_w=left_w, lang=lang, board_code_map=board_code_map
+        )
+        for brd in boards
     ]
     y_first = hdr_line_y + 12.0
     svg_h = int(max(760.0, y_first + 22.0 + sum(c.h + 18.0 for c in cards) + 34.0))
@@ -784,10 +797,11 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
     blocks: list[tuple[list[str], list[str], list[list[str]], float, float]] = []
     for brd in boards:
         role_lbl = _ROLE_META.get(brd.board_role, ("BOARD", "#1b365d"))[0]
+        dxf_code = brd.short_label or brd.board_id
         dxf_b_title = (
-            f"{brd.board_id} — {brd.display_name} ({brd.floor})"
-            if brd.display_name
-            else f"{brd.board_id} ({brd.floor})"
+            f"{dxf_code} — {brd.display_name} ({brd.floor})"
+            if (brd.display_name and brd.display_name != dxf_code)
+            else f"{dxf_code} ({brd.floor})"
         )
         l1 = wrap_text_chars(
             f"{dxf_b_title} [{role_lbl}] | {brd.standard_ref} | "
@@ -805,7 +819,7 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
             _cols_lines(
                 (
                     f"R{lr.rail_no}.{lr.way_no:02d}",
-                    lr.circuit_id,
+                    lr.display_tag or lr.circuit_id,
                     lr.phase,
                     lr.device_spec,
                     lr.cable_spec,

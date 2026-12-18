@@ -232,6 +232,8 @@ def _build_door_legend(
             if sl.kind == "spare":
                 continue
             way_ref = ""
+            display_tag: str | None = None
+            desc_is_custom = False
             if sl.circuit_id and sl.circuit_id in circuits_by_id:
                 c = circuits_by_id[sl.circuit_id]
                 if sl.kind == "mcb":
@@ -252,6 +254,8 @@ def _build_door_legend(
                 cable_spec = f"{run_pfx}{c.cable_mm2:g}/{c.cpc_mm2:g} mm² {mat_lbl}{ins_lbl}"
                 desc = c.spec.description
                 way_ref = c.board_way_ref
+                display_tag = c.custom_tag or None
+                desc_is_custom = c.spec.description_is_custom
             elif sl.code in extra_entries:
                 dev_spec, cable_spec, desc = extra_entries[sl.code]
             else:
@@ -263,11 +267,13 @@ def _build_door_legend(
                     way_no=way,
                     rail_no=row.row_no,
                     circuit_id=sl.circuit_id or sl.code,
+                    display_tag=display_tag,
                     way_ref=way_ref,
                     phase=sl.phase,
                     device_spec=dev_spec,
                     cable_spec=cable_spec,
                     description=desc,
+                    description_is_custom=desc_is_custom,
                 )
             )
             way += 1
@@ -326,6 +332,15 @@ def _finalize_board(
         board_override.floor.strip()
         if (board_override is not None and board_override.floor and board_override.floor.strip())
         else floor
+    )
+    eff_short_label = (
+        board_override.short_label.strip()
+        if (
+            board_override is not None
+            and board_override.short_label
+            and board_override.short_label.strip()
+        )
+        else None
     )
     eff_display_name = (
         board_override.display_name.strip()
@@ -487,6 +502,7 @@ def _finalize_board(
     door_legend = _build_door_legend(rows, c_by_id, legend_copy)
     return DinRailBoardLayout(
         board_id=board_id,
+        short_label=eff_short_label,
         display_name=eff_display_name,
         floor=eff_floor,
         board_role=board_role,

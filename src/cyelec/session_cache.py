@@ -138,6 +138,8 @@ S5_OVERRIDE_FIELDS: frozenset[str] = frozenset(
 
 S6_OVERRIDE_FIELDS: frozenset[str] = frozenset(
     {
+        "room_label_overrides",
+        "device_label_overrides",
         "device_rotation_overrides_deg",
         "report_language",
         "paper_size",

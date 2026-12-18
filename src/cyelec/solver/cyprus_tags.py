@@ -130,6 +130,7 @@ def assign_cyprus_circuit_tags(
     circuits: list[SolvedCircuit],
     *,
     point_counts: dict[str, int] | None = None,
+    custom_tags: dict[str, str] | None = None,
 ) -> list[SolvedCircuit]:
     """Assign per-board Cyprus `L{n}` / `S{n}` / `P{n}/SUFFIX` functional tags & point counts."""
     l_idx: dict[str, int] = defaultdict(int)
@@ -158,6 +159,16 @@ def assign_cyprus_circuit_tags(
             suffix = _dedicated_power_suffix(circ)
             full_t = f"{short_t}/{suffix}"
 
+        raw_custom = (
+            custom_tags.get(circ.spec.circuit_id, "").strip()
+            if custom_tags is not None
+            else (circ.custom_tag or "").strip()
+        )
+        eff_custom = raw_custom[:20] if raw_custom else None
+        if eff_custom:
+            full_t = eff_custom
+            short_t = eff_custom
+
         pts = (
             point_counts.get(circ.spec.circuit_id, circ.point_count)
             if point_counts is not None
@@ -166,6 +177,7 @@ def assign_cyprus_circuit_tags(
         out.append(
             circ.model_copy(
                 update={
+                    "custom_tag": eff_custom,
                     "cyprus_tag": full_t,
                     "cyprus_short_tag": short_t,
                     "point_count": max(0, pts),
@@ -181,7 +193,9 @@ def circuit_display_tag(
     *,
     short: bool = False,
 ) -> str:
-    """Return display label for a circuit (`L1`, `S1`, `P1/COOKER` or sequential `C1`)."""
+    """Return display label for a circuit (custom tag if set, else `L1`/`S1`/`P1` or `C1`)."""
+    if circ.custom_tag:
+        return circ.custom_tag
     if style == "sequential":
         return circ.spec.circuit_id
     if short and circ.cyprus_short_tag:

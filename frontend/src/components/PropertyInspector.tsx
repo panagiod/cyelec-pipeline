@@ -12,14 +12,17 @@ import {
   IconSnapMagnet,
 } from './CadIcons'
 import {
-  formatCircuitDescription,
   formatDeviceType,
   formatFloorName,
   formatReviewFlagMessage,
-  formatRoomLabel,
   formatRoomType,
   formatSeverity,
   formatSpatialDeviceLabel,
+  getEffectiveBoardCode,
+  getEffectiveCircuitDesc,
+  getEffectiveCircuitTag,
+  getEffectiveDeviceLabel,
+  getEffectiveRoomLabel,
 } from '../i18n/labels'
 import {
   ALL_ROOM_TYPES,
@@ -61,8 +64,21 @@ interface PropertyInspectorProps {
   onSelect: (sel: CadSelection) => void
   onSetRoomType: (roomId: string, roomType: RoomType | null) => void
   onSetRoomCeiling: (roomId: string, ceilingMm: number | null) => void
-  onPatchCircuit: (circuitId: string, patch: Partial<CircuitOverrideDraft>) => void
-  onPatchBoard?: (boardId: string, patch: Partial<BoardOverrideDraft>) => void
+  onSetRoomLabel?: (
+    roomId: string,
+    label: string | null,
+    opts?: { coalesceKey?: string; timestampMs?: number },
+  ) => void
+  onPatchCircuit: (
+    circuitId: string,
+    patch: Partial<CircuitOverrideDraft>,
+    opts?: { coalesceKey?: string; timestampMs?: number },
+  ) => void
+  onPatchBoard?: (
+    boardId: string,
+    patch: Partial<BoardOverrideDraft>,
+    opts?: { coalesceKey?: string; timestampMs?: number },
+  ) => void
   onResetBoard?: (boardId: string) => void
   onReorderBoardCircuits?: (boardId: string, circuitOrder: string[]) => void
   onDeleteSubBoard?: (boardId: string) => void
@@ -71,6 +87,11 @@ interface PropertyInspectorProps {
   onOpenBoardSld?: (boardId: string) => void
   onDeleteCircuit?: (circuitId: string) => void
   onReassignDeviceCircuit: (deviceId: string, circuitId: string | null) => void
+  onSetDeviceLabel?: (
+    deviceId: string,
+    label: string | null,
+    opts?: { coalesceKey?: string; timestampMs?: number },
+  ) => void
   onSetDeviceLayer?: (deviceId: string, layerId: string | null) => void
   onIsolateLayer?: (layerId: string) => void
   onSetDeviceRotation?: (deviceId: string, angleDeg: number | null) => void
@@ -120,6 +141,7 @@ function PropertyInspectorImpl({
   onSelect,
   onSetRoomType,
   onSetRoomCeiling,
+  onSetRoomLabel,
   onPatchCircuit,
   onPatchBoard,
   onResetBoard,
@@ -130,6 +152,7 @@ function PropertyInspectorImpl({
   onOpenBoardSld,
   onDeleteCircuit,
   onReassignDeviceCircuit,
+  onSetDeviceLabel,
   onSetDeviceLayer,
   onIsolateLayer,
   onSetDeviceRotation,
@@ -239,6 +262,8 @@ function PropertyInspectorImpl({
     const effType = overrides.roomTypeOverrides[selectedRoom.id] ?? selectedRoom.normalized_type
     const effCeiling =
       overrides.roomCeilingOverridesMm[selectedRoom.id] ?? selectedRoom.ceiling_height_mm
+    const effRoomName = getEffectiveRoomLabel(selectedRoom, overrides, isEl)
+    const roomLabelDraft = overrides.roomLabelOverrides?.[selectedRoom.id] ?? ''
     const roomDevices = spatial.devices.filter(
       (d) => d.room_id === selectedRoom.id && !overrides.deletedDeviceIds.includes(d.device_id),
     )
@@ -252,7 +277,7 @@ function PropertyInspectorImpl({
             <div className="insp-kicker">
               {isEl ? 'ΧΩΡΟΣ' : 'ROOM'} · {selectedRoom.id} · {formatFloorName(selectedRoom.floor, isEl)}
             </div>
-            <h3 className="insp-title">{formatRoomLabel(selectedRoom.raw_label, isEl)}</h3>
+            <h3 className="insp-title">{effRoomName}</h3>
           </div>
           <button
             type="button"
@@ -337,6 +362,41 @@ function PropertyInspectorImpl({
         </div>
 
         <div className="insp-card">
+          {onSetRoomLabel && (
+            <>
+              <label className="field-label" htmlFor="inspRoomLabelInput">
+                {isEl ? 'Όνομα / Ετικέτα Χώρου' : 'Room Name / Label'}
+              </label>
+              <div className="insp-label-input-row">
+                <input
+                  id="inspRoomLabelInput"
+                  type="text"
+                  className="input"
+                  maxLength={64}
+                  placeholder={effRoomName}
+                  value={roomLabelDraft}
+                  onChange={(e) =>
+                    onSetRoomLabel(selectedRoom.id, e.target.value || null, {
+                      coalesceKey: `text:room-lbl:${selectedRoom.id}`,
+                      timestampMs: Date.now(),
+                    })
+                  }
+                />
+                {roomLabelDraft && (
+                  <button
+                    id="btnInspRoomLabelReset"
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    title={isEl ? 'Επαναφορά ονόματος χώρου' : 'Reset room label'}
+                    onClick={() => onSetRoomLabel(selectedRoom.id, null)}
+                  >
+                    ↺
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
           <label className="field-label" htmlFor="inspRoomTypeSel">
             {dict.roomReclassifyLabel}
           </label>
@@ -471,20 +531,27 @@ function PropertyInspectorImpl({
             </span>
           </div>
           <div className="insp-device-list">
-            {roomDevices.map((d) => (
-              <button
-                key={d.device_id}
-                type="button"
-                className="insp-list-btn"
-                onClick={() => onSelect({ kind: 'device', deviceId: d.device_id })}
-              >
-                <span>
-                  <strong>{formatSpatialDeviceLabel(d.label, isEl)}</strong>
-                  <small>{formatDeviceType(d.device_type, isEl)}</small>
-                </span>
-                <span className="mono">{d.circuit_id ?? (isEl ? 'ΑΣΘ.' : 'ELV')}</span>
-              </button>
-            ))}
+            {roomDevices.map((d) => {
+              const cktObj = d.circuit_id
+                ? design.circuits.find((c) => c.spec.circuit_id === d.circuit_id)
+                : undefined
+              return (
+                <button
+                  key={d.device_id}
+                  type="button"
+                  className="insp-list-btn"
+                  onClick={() => onSelect({ kind: 'device', deviceId: d.device_id })}
+                >
+                  <span>
+                    <strong>{getEffectiveDeviceLabel(d, overrides, isEl)}</strong>
+                    <small>{formatDeviceType(d.device_type, isEl)}</small>
+                  </span>
+                  <span className="mono">
+                    {cktObj ? getEffectiveCircuitTag(cktObj, overrides) : (d.circuit_id ?? (isEl ? 'ΑΣΘ.' : 'ELV'))}
+                  </span>
+                </button>
+              )
+            })}
           </div>
         </div>
       </div>
@@ -507,13 +574,23 @@ function PropertyInspectorImpl({
     }
     const devId = placed?.device_id ?? custom?.device_id ?? ''
     const devType = placed?.device_type ?? custom?.device_type ?? ''
-    const devLabel = placed?.label ?? custom?.label ?? devType
+    const devLabelRaw = placed?.label ?? custom?.label ?? devType
+    const devLabelDraft = overrides.deviceLabelOverrides?.[devId] ?? ''
+    const effDevLabel =
+      devLabelDraft.trim() ||
+      formatSpatialDeviceLabel(devLabelRaw, isEl, Boolean(placed?.label_is_custom))
     const roomId = placed?.room_id ?? custom?.room_id ?? ''
     const movedPt = overrides.movedDevicesMm[devId]
     const xMm = movedPt ? movedPt[0] : (placed?.location_mm.x_mm ?? custom?.x_mm ?? 0)
     const yMm = movedPt ? movedPt[1] : (placed?.location_mm.y_mm ?? custom?.y_mm ?? 0)
     const effCircuit =
       overrides.deviceCircuitOverrides[devId] ?? placed?.circuit_id ?? custom?.circuit_id ?? ''
+    const effCircuitObj = effCircuit
+      ? design.circuits.find((c) => c.spec.circuit_id === effCircuit)
+      : undefined
+    const effCircuitLabel = effCircuitObj
+      ? getEffectiveCircuitTag(effCircuitObj, overrides)
+      : effCircuit
     const roomObj = design.building.rooms.find((r) => r.id === roomId)
 
     return (
@@ -524,7 +601,7 @@ function PropertyInspectorImpl({
               {isEl ? 'ΣΥΣΚΕΥΗ' : 'DEVICE'} · {devId}{' '}
               {custom ? (isEl ? '(ΠΡΟΣΘΗΚΗ)' : '(CUSTOM)') : ''}
             </div>
-            <h3 className="insp-title">{formatSpatialDeviceLabel(devLabel, isEl)}</h3>
+            <h3 className="insp-title">{effDevLabel}</h3>
           </div>
           <button
             type="button"
@@ -565,7 +642,8 @@ function PropertyInspectorImpl({
             onClick={() => onSelect({ kind: 'room', roomId: roomObj.id })}
           >
             <span>
-              {isEl ? 'Χώρος:' : 'Room:'} <strong>{formatRoomLabel(roomObj.raw_label, isEl)}</strong> (
+              {isEl ? 'Χώρος:' : 'Room:'}{' '}
+              <strong>{getEffectiveRoomLabel(roomObj, overrides, isEl)}</strong> (
               {formatFloorName(roomObj.floor, isEl)})
             </span>
             <span>→</span>
@@ -573,6 +651,41 @@ function PropertyInspectorImpl({
         )}
 
         <div className="insp-card">
+          {onSetDeviceLabel && (
+            <>
+              <label className="field-label" htmlFor="inspDeviceLabelInput">
+                {isEl ? 'Όνομα / Ετικέτα Στοιχείου' : 'Item Label / Name'}
+              </label>
+              <div className="insp-label-input-row">
+                <input
+                  id="inspDeviceLabelInput"
+                  type="text"
+                  className="input"
+                  maxLength={48}
+                  placeholder={effDevLabel}
+                  value={devLabelDraft}
+                  onChange={(e) =>
+                    onSetDeviceLabel(devId, e.target.value || null, {
+                      coalesceKey: `text:dev-lbl:${devId}`,
+                      timestampMs: Date.now(),
+                    })
+                  }
+                />
+                {devLabelDraft && (
+                  <button
+                    id="btnInspDeviceLabelReset"
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    title={isEl ? 'Επαναφορά ετικέτας' : 'Reset item label'}
+                    onClick={() => onSetDeviceLabel(devId, null)}
+                  >
+                    ↺
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
           <label className="field-label" htmlFor="inspDeviceCircuitSel">
             {dict.deviceCircuitLabel}
           </label>
@@ -588,7 +701,8 @@ function PropertyInspectorImpl({
             <option value="">{isEl ? 'Αυτόματη ανάθεση' : 'Auto-assign'}</option>
             {design.circuits.map((c) => (
               <option key={c.spec.circuit_id} value={c.spec.circuit_id}>
-                {c.spec.circuit_id} ({c.phase}) — {formatCircuitDescription(c.spec.description, isEl)}
+                {getEffectiveCircuitTag(c, overrides)} ({c.phase}) —{' '}
+                {getEffectiveCircuitDesc(c, overrides, isEl)}
               </option>
             ))}
           </select>
@@ -820,7 +934,9 @@ function PropertyInspectorImpl({
             className="btn btn-secondary btn-xs"
             onClick={() => onSelect({ kind: 'circuit', circuitId: effCircuit })}
           >
-            {isEl ? `Έλεγχος Κυκλώματος ${effCircuit} →` : `Inspect Circuit ${effCircuit} →`}
+            {isEl
+              ? `Έλεγχος Κυκλώματος ${effCircuitLabel} →`
+              : `Inspect Circuit ${effCircuitLabel} →`}
           </button>
         )}
       </div>
@@ -844,6 +960,13 @@ function PropertyInspectorImpl({
     }
     const cid = circ.spec.circuit_id
     const draft = overrides.circuitOverrides[cid] ?? {}
+    const effCircTag = getEffectiveCircuitTag(circ, overrides)
+    const effCircDesc = getEffectiveCircuitDesc(circ, overrides, isEl)
+    const effBoardCode = getEffectiveBoardCode(
+      draft.board_id ?? circ.spec.board_id ?? design.building.db_anchor?.id ?? 'DB1',
+      design.din_rail_boards,
+      overrides,
+    )
     const boundDevices = spatial.devices.filter((d) => d.circuit_id === cid)
     const topoLabel = isEl
       ? circ.spec.topology === 'ring_final'
@@ -856,10 +979,10 @@ function PropertyInspectorImpl({
         <div className="insp-top-row">
           <div>
             <div className="insp-kicker">
-              {circ.spec.board_id ?? 'DB1'} · {circ.board_way_ref || cid} · {topoLabel}
+              {effBoardCode} · {circ.board_way_ref || cid} · {topoLabel}
             </div>
             <h3 className="insp-title">
-              {cid} — {formatCircuitDescription(circ.spec.description, isEl)}
+              {effCircTag} — {effCircDesc}
             </h3>
           </div>
           <button
@@ -950,6 +1073,68 @@ function PropertyInspectorImpl({
         <div className="insp-card">
           <div className="insp-card-hdr">
             <span>{dict.circuitOverridesHdr}</span>
+          </div>
+
+          <label className="field-label" htmlFor="inspCircTagInput">
+            {isEl ? 'Κωδικός / Ετικέτα Κυκλώματος' : 'Circuit Tag / Code'}
+          </label>
+          <div className="insp-label-input-row">
+            <input
+              id="inspCircTagInput"
+              type="text"
+              className="input mono"
+              maxLength={20}
+              placeholder={circ.cyprus_short_tag || cid}
+              value={draft.custom_tag ?? ''}
+              onChange={(e) =>
+                onPatchCircuit(
+                  cid,
+                  { custom_tag: e.target.value || undefined },
+                  { coalesceKey: `text:ckt-tag:${cid}`, timestampMs: Date.now() },
+                )
+              }
+            />
+            {draft.custom_tag && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                title={isEl ? 'Επαναφορά κωδικού κυκλώματος' : 'Reset circuit tag'}
+                onClick={() => onPatchCircuit(cid, { custom_tag: undefined })}
+              >
+                ↺
+              </button>
+            )}
+          </div>
+
+          <label className="field-label" htmlFor="inspCircDescInput">
+            {isEl ? 'Όνομα / Περιγραφή Κυκλώματος' : 'Circuit Name / Description'}
+          </label>
+          <div className="insp-label-input-row" style={{ marginBottom: '6px' }}>
+            <input
+              id="inspCircDescInput"
+              type="text"
+              className="input"
+              maxLength={160}
+              placeholder={effCircDesc}
+              value={draft.description ?? ''}
+              onChange={(e) =>
+                onPatchCircuit(
+                  cid,
+                  { description: e.target.value || undefined },
+                  { coalesceKey: `text:ckt-desc:${cid}`, timestampMs: Date.now() },
+                )
+              }
+            />
+            {draft.description && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                title={isEl ? 'Επαναφορά περιγραφής' : 'Reset circuit description'}
+                onClick={() => onPatchCircuit(cid, { description: undefined })}
+              >
+                ↺
+              </button>
+            )}
           </div>
 
           <div className="row2">
@@ -1123,7 +1308,7 @@ function PropertyInspectorImpl({
                   ]),
                 ).map((bid) => (
                   <option key={bid} value={bid}>
-                    {bid}
+                    {getEffectiveBoardCode(bid, design.din_rail_boards, overrides)}
                   </option>
                 ))}
               </select>
@@ -1363,7 +1548,7 @@ function PropertyInspectorImpl({
                   className="insp-list-btn"
                   onClick={() => onSelect({ kind: 'device', deviceId: d.device_id })}
                 >
-                  <span>{formatSpatialDeviceLabel(d.label, isEl)}</span>
+                  <span>{getEffectiveDeviceLabel(d, overrides, isEl)}</span>
                   <span className="mono">{d.room_id}</span>
                 </button>
               ))}
@@ -1384,6 +1569,7 @@ function PropertyInspectorImpl({
         overrides={overrides}
         onSelect={onSelect}
         onPatchBoard={onPatchBoard}
+        onPatchCircuit={onPatchCircuit}
         onResetBoard={onResetBoard}
         onReorderBoardCircuits={onReorderBoardCircuits}
         onDeleteSubBoard={onDeleteSubBoard}

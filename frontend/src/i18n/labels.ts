@@ -357,8 +357,12 @@ export function formatReviewFlagMessage(code: string, message: string, isEl: boo
 
 const HAS_GREEK_RE = /[\u0370-\u03ff\u1f00-\u1fff]/
 
-export function formatRoomLabel(rawLabel: string, isEl: boolean): string {
-  if (!isEl || !rawLabel) return rawLabel
+export function formatRoomLabel(
+  rawLabel: string,
+  isEl: boolean,
+  isCustom = false,
+): string {
+  if (isCustom || !isEl || !rawLabel) return rawLabel
   if (rawLabel.includes(' / ') && HAS_GREEK_RE.test(rawLabel)) {
     const greekParts = rawLabel
       .split(' / ')
@@ -525,8 +529,12 @@ const CIRCUIT_DESC_EL: Array<[string, string]> = [
   ['Stairwell Lighting', 'Φωτισμός Κλιμακοστασίου'],
 ]
 
-export function formatCircuitDescription(desc: string, isEl: boolean): string {
-  if (!isEl || !desc) return desc
+export function formatCircuitDescription(
+  desc: string,
+  isEl: boolean,
+  isCustom = false,
+): string {
+  if (isCustom || !isEl || !desc) return desc
   let out = desc
   for (const [enPre, elPre] of FLOOR_PREFIX_EL) {
     if (out.startsWith(enPre)) {
@@ -606,8 +614,12 @@ const SPATIAL_LABEL_EL: Array<[RegExp, string]> = [
   [/^Fan Isolator\b/, 'Απομονωτής Εξαεριστήρα'],
 ]
 
-export function formatSpatialDeviceLabel(label: string, isEl: boolean): string {
-  if (!isEl || !label) return label
+export function formatSpatialDeviceLabel(
+  label: string,
+  isEl: boolean,
+  isCustom = false,
+): string {
+  if (isCustom || !isEl || !label) return label
   let out = label
   for (const [re, elHead] of SPATIAL_LABEL_EL) {
     if (re.test(out)) {
@@ -616,4 +628,77 @@ export function formatSpatialDeviceLabel(label: string, isEl: boolean): string {
     }
   }
   return stripBilingualEnglish(out)
+}
+
+export function getEffectiveBoardCode(
+  boardId: string,
+  boards?: ReadonlyArray<{ board_id: string; short_label?: string | null }>,
+  overrides?: { boardOverrides?: Record<string, { short_label?: string }> },
+): string {
+  const ov = overrides?.boardOverrides?.[boardId]?.short_label?.trim()
+  if (ov) return ov
+  const brd = boards?.find((b) => b.board_id === boardId)
+  if (brd?.short_label?.trim()) return brd.short_label.trim()
+  return boardId
+}
+
+export function getEffectiveBoardName(
+  boardId: string,
+  boards?: ReadonlyArray<{ board_id: string; display_name?: string | null }>,
+  overrides?: { boardOverrides?: Record<string, { display_name?: string }> },
+): string {
+  const ov = overrides?.boardOverrides?.[boardId]?.display_name?.trim()
+  if (ov) return ov
+  const brd = boards?.find((b) => b.board_id === boardId)
+  return brd?.display_name?.trim() ?? ''
+}
+
+export function getEffectiveCircuitTag(
+  circ: {
+    spec: { circuit_id: string }
+    custom_tag?: string | null
+    cyprus_short_tag?: string
+  },
+  overrides?: { circuitOverrides?: Record<string, { custom_tag?: string }> },
+): string {
+  const ov = overrides?.circuitOverrides?.[circ.spec.circuit_id]?.custom_tag?.trim()
+  if (ov) return ov
+  if (circ.custom_tag?.trim()) return circ.custom_tag.trim()
+  return circ.spec.circuit_id
+}
+
+export function getEffectiveCircuitDesc(
+  circ: {
+    spec: { circuit_id: string; description: string; description_is_custom?: boolean }
+  },
+  overrides: { circuitOverrides?: Record<string, { description?: string }> } | undefined,
+  isEl: boolean,
+): string {
+  const ov = overrides?.circuitOverrides?.[circ.spec.circuit_id]?.description?.trim()
+  if (ov) return ov
+  return formatCircuitDescription(
+    circ.spec.description,
+    isEl,
+    Boolean(circ.spec.description_is_custom),
+  )
+}
+
+export function getEffectiveRoomLabel(
+  room: { id: string; raw_label: string; label_is_custom?: boolean },
+  overrides: { roomLabelOverrides?: Record<string, string> } | undefined,
+  isEl: boolean,
+): string {
+  const ov = overrides?.roomLabelOverrides?.[room.id]?.trim()
+  if (ov) return ov
+  return formatRoomLabel(room.raw_label, isEl, Boolean(room.label_is_custom))
+}
+
+export function getEffectiveDeviceLabel(
+  dev: { device_id: string; label: string; label_is_custom?: boolean },
+  overrides: { deviceLabelOverrides?: Record<string, string> } | undefined,
+  isEl: boolean,
+): string {
+  const ov = overrides?.deviceLabelOverrides?.[dev.device_id]?.trim()
+  if (ov) return ov
+  return formatSpatialDeviceLabel(dev.label, isEl, Boolean(dev.label_is_custom))
 }

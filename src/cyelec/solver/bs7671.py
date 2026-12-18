@@ -374,7 +374,10 @@ def _apply_circuit_override(
     if override.board_id is not None:
         updates["board_id"] = override.board_id.strip()
     if override.description is not None:
-        updates["description"] = override.description.strip()
+        cleaned_desc = override.description.strip()
+        if cleaned_desc:
+            updates["description"] = cleaned_desc
+            updates["description_is_custom"] = True
     if override.phase is not None:
         updates["fixed_phase"] = override.phase
     if override.breaker_curve is not None:

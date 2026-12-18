@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { getEffectiveBoardCode, getEffectiveBoardName } from '../i18n/labels'
 import type {
   CadOverridesState,
   CadSelection,
@@ -78,6 +79,7 @@ export function BoardsManageBar({
     selection.kind === 'board'
       ? selection.boardId
       : solvedBoards[0]?.board_id ?? mainDbId
+  const activeBoardCode = getEffectiveBoardCode(activeBoardId, solvedBoards, overrides)
 
   return (
     <div className="boards-studio-bar" id="boardsManageBar">
@@ -91,7 +93,8 @@ export function BoardsManageBar({
             const isSel = selection.kind === 'board' && selection.boardId === b.board_id
             const bOv = overrides.boardOverrides?.[b.board_id]
             const isMod = Boolean(bOv && Object.keys(bOv).length > 0)
-            const dispName = bOv?.display_name ?? b.display_name
+            const effCode = getEffectiveBoardCode(b.board_id, solvedBoards, overrides)
+            const dispName = getEffectiveBoardName(b.board_id, solvedBoards, overrides)
             return (
               <button
                 key={b.board_id}
@@ -101,12 +104,14 @@ export function BoardsManageBar({
                 onClick={() => onSelect({ kind: 'board', boardId: b.board_id })}
                 title={
                   isEl
-                    ? `Επεξεργασία ${b.board_id} (${b.total_modules_used}/${b.total_modules_capacity}M)`
-                    : `Inspect & edit ${b.board_id} (${b.total_modules_used}/${b.total_modules_capacity}M)`
+                    ? `Επεξεργασία ${effCode} (${b.total_modules_used}/${b.total_modules_capacity}M)`
+                    : `Inspect & edit ${effCode} (${b.total_modules_used}/${b.total_modules_capacity}M)`
                 }
               >
-                <strong>{b.board_id}</strong>
-                {dispName && <span className="board-chip-name">{dispName}</span>}
+                <strong>{effCode}</strong>
+                {dispName && dispName !== effCode && (
+                  <span className="board-chip-name">{dispName}</span>
+                )}
                 <span className="board-chip-meta mono">
                   {b.total_modules_used}/{b.total_modules_capacity}M
                 </span>
@@ -117,6 +122,7 @@ export function BoardsManageBar({
 
           {pendingCustomBoards.map((sb) => {
             const isSel = selection.kind === 'board' && selection.boardId === sb.board_id
+            const effCode = getEffectiveBoardCode(sb.board_id, solvedBoards, overrides)
             return (
               <button
                 key={sb.board_id}
@@ -125,7 +131,7 @@ export function BoardsManageBar({
                 className={`board-chip is-modified ${isSel ? 'is-active' : ''}`}
                 onClick={() => onSelect({ kind: 'board', boardId: sb.board_id })}
               >
-                <strong>{sb.board_id}</strong>
+                <strong>{effCode}</strong>
                 <span className="board-chip-meta">{isEl ? 'Νέος' : 'New'}</span>
               </button>
             )
@@ -139,7 +145,7 @@ export function BoardsManageBar({
             className="btn btn-secondary btn-xs"
             onClick={() => onSelect({ kind: 'board', boardId: activeBoardId })}
           >
-            ✎ {isEl ? `Επεξεργασία ${activeBoardId}` : `Edit ${activeBoardId}`}
+            ✎ {isEl ? `Επεξεργασία ${activeBoardCode}` : `Edit ${activeBoardCode}`}
           </button>
           {onAddCustomSubBoard && (
             <button
@@ -200,7 +206,7 @@ export function BoardsManageBar({
             >
               {parentOptions.map((pid) => (
                 <option key={pid} value={pid}>
-                  {pid}
+                  {getEffectiveBoardCode(pid, solvedBoards, overrides)}
                 </option>
               ))}
             </select>

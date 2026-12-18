@@ -18,6 +18,9 @@ from cyelec.models.electrical import (
     SolvedSubMain,
 )
 from cyelec.render.i18n import (
+    board_display_code,
+    board_display_name,
+    board_title_text,
     format_branding_line,
     greek_upper,
     localize_building_type,
@@ -593,10 +596,14 @@ def _render_sld_busbar_and_submains(
             box_w = min(360, max(220, sx1 - sx0 - 12))
             sm_color = "#155724" if sm.overall_pass else "#721c24"
             sm_bg = "#f0fff4" if sm.overall_pass else "#fff5f5"
+            sb_code = board_display_code(result, sm.board_id)
+            sb_disp = board_display_name(result, sm.board_id)
+            sb_lbl = f"{sb_code} — {sb_disp}" if (sb_disp and sb_disp != sb_code) else sb_code
+            parent_code = board_display_code(result, sm.parent_board_id)
             sm_hdr = (
-                f"EAC METER {sm.eac_meter_id} -> {sm.board_id} ({sm.floor}) — {sm.breaker_in_a}A"
+                f"EAC METER {sm.eac_meter_id} -> {sb_lbl} ({sm.floor}) — {sm.breaker_in_a}A"
                 if (sm.independent_eac_meter and sm.eac_meter_id)
-                else f"{sm.parent_board_id} -> {sm.board_id} ({sm.floor}) — {sm.breaker_in_a}A"
+                else f"{parent_code} -> {sb_lbl} ({sm.floor}) — {sm.breaker_in_a}A"
             )
             parts.extend(
                 [
@@ -1064,13 +1071,16 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
         if "18th" in eac.eac_profile.value
         else "BS 7671 17η Έκδ. (Κ.Δ.Π. 168/2017)"
     )
+    main_code = board_display_code(result, result.building.db_anchor.id)
+    main_disp = board_display_name(result, result.building.db_anchor.id)
+    main_db_txt = board_title_text(main_code, main_disp)
     sub_txt = t_pair(
         (
             f"Standard: {eac.eac_profile.value} | "
             f"Supply: {eac.recommended_supply_tier} | "
             f"Earthing: {result.earthing_system.value} "
             f"(Ze/Ra={result.ze_or_ra_ohm:.1f} Ω) | "
-            f"DB: {result.building.db_anchor.id}"
+            f"DB: {main_db_txt}"
             f"{' | ' + branding_line if branding_line else ''}"
         ),
         (
@@ -1078,7 +1088,7 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
             f"Παροχή: {eac.recommended_supply_tier} | "
             f"Γείωση: {result.earthing_system.value} "
             f"(Ze/Ra={result.ze_or_ra_ohm:.1f} Ω) | "
-            f"Πίνακας: {result.building.db_anchor.id}"
+            f"Πίνακας: {main_db_txt}"
             f"{' | ' + branding_line if branding_line else ''}"
         ),
         lang,
@@ -1195,7 +1205,9 @@ def _sld_circuit_desc(c: SolvedCircuit, lang: object) -> str:
     from cyelec.models.electrical import ReportLanguage
 
     rl = lang if isinstance(lang, ReportLanguage) else ReportLanguage.EN
-    base = localize_circuit_description(c.spec.description, rl)
+    base = localize_circuit_description(
+        c.spec.description, rl, is_custom=c.spec.description_is_custom
+    )
     if c.point_count > 0 and c.spec.category in _POINT_COUNT_CATS:
         return f"{base} (×{c.point_count})"
     return base
@@ -1239,6 +1251,7 @@ def _render_subboard_incomer(
     spd_y = 258
     spd_x = cx_incomer - 310
     bkp_x = cx_incomer - 152
+    parent_code = board_display_code(result, sm.parent_board_id)
     fed_hdr = (
         t_pair(
             f"EAC METER {sm.eac_meter_id} · RISER",
@@ -1247,8 +1260,8 @@ def _render_subboard_incomer(
         )
         if sm.independent_eac_meter and sm.eac_meter_id
         else t_pair(
-            f"FED FROM {sm.parent_board_id}",
-            f"ΤΡΟΦΟΔΟΣΙΑ ΑΠΟ {sm.parent_board_id}",
+            f"FED FROM {parent_code}",
+            f"ΤΡΟΦΟΔΟΣΙΑ ΑΠΟ {parent_code}",
             lang,
         )
     )
@@ -1299,7 +1312,7 @@ def _render_subboard_incomer(
             ),
             (
                 f'  <text x="{cx_incomer + 98}" y="{iso_y + 12}" class="xs">'
-                f"DB: {_esc(sm.board_id)} ({_esc(sm.floor)}) | "
+                f"DB: {_esc(board_display_code(result, sm.board_id))} ({_esc(sm.floor)}) | "
                 f"Div: {sm.diversified_kva:.2f} kVA | Ipf: {ipf_ka:.1f} kA{ief_txt}</text>"
             ),
             (
@@ -1357,7 +1370,8 @@ def _render_subboard_incomer(
             ),
             (
                 f'  <text x="{margin_x + 134}" y="175" text-anchor="middle" class="xs">'
-                f"CPC {sm.cpc_mm2:g} mm² {mat} ← {_esc(sm.parent_board_id)} MET</text>"
+                f"CPC {sm.cpc_mm2:g} mm² {mat} ← "
+                f"{_esc(board_display_code(result, sm.parent_board_id))} MET</text>"
             ),
             (
                 f'  <text x="{margin_x + 134}" y="191" text-anchor="middle" class="xs">'
@@ -1394,7 +1408,10 @@ def render_board_sld_svg(result: ElectricalDesignResult, board_id: str) -> str:
         # Main board sheet: render standard incomer with only main-board final circuits
         svg_txt = render_sld_svg(scoped)
         if result.sub_mains:
-            note = ", ".join(f"{s.board_id} ({s.breaker_in_a}A)" for s in result.sub_mains)
+            note = ", ".join(
+                f"{board_display_code(result, s.board_id)} ({s.breaker_in_a}A)"
+                for s in result.sub_mains
+            )
             lbl = t_pair(
                 f"Outgoing Sub-Mains (see dedicated board SLDs): {note}",
                 f"Εξερχόμενες Υποπαροχές (βλ. επιμέρους διαγράμματα): {note}",
@@ -1423,10 +1440,14 @@ def render_board_sld_svg(result: ElectricalDesignResult, board_id: str) -> str:
     cx_incomer = width // 2
 
     hdr_w = float(width - 68)
+    sb_code = board_display_code(result, board_id)
+    sb_disp = board_display_name(result, board_id)
+    sb_title = board_title_text(sb_code, sb_disp, sm.floor)
+    parent_code = board_display_code(result, sm.parent_board_id)
     title_txt = t_pair(
-        f"SINGLE-LINE DIAGRAM — {board_id} ({sm.floor}) — "
+        f"SINGLE-LINE DIAGRAM — {sb_title} — "
         f"{localize_project_name(result.building.project_name, lang)}",
-        f"ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ — {board_id} ({sm.floor}) — "
+        f"ΜΟΝΟΓΡΑΜΜΙΚΟ ΔΙΑΓΡΑΜΜΑ — {sb_title} — "
         f"{localize_project_name(result.building.project_name, lang)}",
         lang,
     )
@@ -1434,12 +1455,12 @@ def render_board_sld_svg(result: ElectricalDesignResult, board_id: str) -> str:
         title_txt, hdr_w, 16.0, max_lines=1, min_font_px=11.0, bold=True
     )
     sub_txt = t_pair(
-        f"Board: {board_id} | Parent: {sm.parent_board_id} | "
+        f"Board: {board_title_text(sb_code, sb_disp)} | Parent: {parent_code} | "
         f"Sub-Main: {sm.breaker_in_a}A · {sm.cable_mm2:g}/{sm.cpc_mm2:g}mm² ({sm.length_m:g}m) | "
         f"Earthing: {result.earthing_system.value} ({result.ze_or_ra_ohm:.1f} Ω) | "
         f"Standard: {eac.eac_profile.value}"
         f"{' | ' + branding_line if branding_line else ''}",
-        f"Πίνακας: {board_id} | Τροφοδοσία: {sm.parent_board_id} | "
+        f"Πίνακας: {board_title_text(sb_code, sb_disp)} | Τροφοδοσία: {parent_code} | "
         f"Υποπαροχή: {sm.breaker_in_a}A · {sm.cable_mm2:g}/{sm.cpc_mm2:g}mm² ({sm.length_m:g}m) | "
         f"Γείωση: {result.earthing_system.value} ({result.ze_or_ra_ohm:.1f} Ω)"
         f"{' | ' + branding_line if branding_line else ''}",
@@ -1793,8 +1814,10 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
                 dxfattribs={"layer": "E-SLD-DEV"},
             )
             rcd_s = " + 100mA TYPE S" if sm.rcd_selective_type_s else ""
+            p_code = board_display_code(result, sm.parent_board_id)
+            b_code = board_display_code(result, sm.board_id)
             msp.add_text(
-                f"{sm.parent_board_id}->{sm.board_id} ({sm.floor}) {sm.breaker_in_a}A{rcd_s}",
+                f"{p_code}->{b_code} ({sm.floor}) {sm.breaker_in_a}A{rcd_s}",
                 dxfattribs={"layer": "E-SLD-TEXT", "height": 190.0},
             ).set_placement((scx - half_w + 180.0, sub_box_top - 480.0))
             msp.add_text(
@@ -1826,8 +1849,9 @@ def render_sld_dxf(result: ElectricalDesignResult) -> Drawing:
             close=True,
             dxfattribs={"layer": "E-SLD-DEV"},
         )
+        c_tag = circ.custom_tag or s.circuit_id
         msp.add_text(
-            f"{s.circuit_id} ({circ.phase.value})",
+            f"{c_tag} ({circ.phase.value})",
             dxfattribs={"layer": "E-SLD-TEXT", "height": 220.0},
         ).set_placement((cx - 620.0, 11_750.0))
         msp.add_text(

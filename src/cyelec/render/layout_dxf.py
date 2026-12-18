@@ -241,12 +241,17 @@ def render_electrical_layout_dxf(
     # Seeded with existing architectural TEXT/MTEXT; spatial-hash indexed for O(1) probes.
     occupied_boxes = OccupiedBoxIndex(_s(_LABEL_GRID_CELL_MM), text_boxes)
 
+    from cyelec.render.i18n import board_display_code
+
     for db_id, db_pt in db_anchors:
         dx, dy = _s(db_pt.x_mm), _s(db_pt.y_mm)
+        db_disp = board_display_code(result.design, db_id)
         msp.add_blockref("CYELEC_DB", (dx, dy), dxfattribs={"layer": "E-TITLE"})
         occupied_boxes.append((dx - _s(240.0), dy - _s(130.0), dx + _s(240.0), dy + _s(130.0)))
-        lbl_x, lbl_y = _place_decollided_label(dx, dy, db_id, _s(110.0), occupied_boxes, inv_scale)
-        msp.add_text(db_id, dxfattribs={"layer": "E-TITLE", "height": _s(110.0)}).set_placement(
+        lbl_x, lbl_y = _place_decollided_label(
+            dx, dy, db_disp, _s(110.0), occupied_boxes, inv_scale
+        )
+        msp.add_text(db_disp, dxfattribs={"layer": "E-TITLE", "height": _s(110.0)}).set_placement(
             (lbl_x, lbl_y)
         )
 

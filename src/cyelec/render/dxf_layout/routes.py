@@ -248,6 +248,12 @@ def _add_dxf_conduit_routes(
 
     active_routes = [rc for rc in spatial.routed_circuits if _route_included(rc.circuit_id)]
     devs_by_id_all = {d.device_id: d for d in spatial.devices}
+    from cyelec.render.i18n import board_display_code
+    from cyelec.solver.cyprus_tags import build_circuit_tag_map
+
+    short_tag_map = build_circuit_tag_map(
+        result.design.circuits, result.design.circuit_tag_style, short=True
+    )
     board_locs: dict[str, tuple[float, float]] = {
         db_anchor.id: (db_anchor.location_mm.x_mm, db_anchor.location_mm.y_mm)
     }
@@ -317,7 +323,8 @@ def _add_dxf_conduit_routes(
                     if solved_c is not None and discipline != "combined":
                         cores = 5 if solved_c.spec.is_three_phase else 3
                         conduit_d = "25mm" if solved_c.cable_mm2 >= 4.0 else "20mm"
-                        callout = f"{rc.circuit_id}:{conduit_d} {cores}x{solved_c.cable_mm2:g}"
+                        disp_cid = short_tag_map.get(rc.circuit_id, rc.circuit_id)
+                        callout = f"{disp_cid}:{conduit_d} {cores}x{solved_c.cable_mm2:g}"
                         trunk_callout_anchors.append((hx, hy, callout, cond_layer))
 
         # Cyprus Consultant Home-Run Drafting: strict per-floor daisy-chain arcs + Home-Run Arrow
@@ -333,7 +340,11 @@ def _add_dxf_conduit_routes(
                     devs_by_flr_room[(room_floor.get(cd.room_id, "GF"), cd.room_id)].append(cd)
                 for (flr, _rid), f_devs in devs_by_flr_room.items():
                     true_bid = solved_c.spec.board_id if solved_c else db_anchor.id
-                    local_bid = board_id_by_floor.get(flr) or true_bid
+                    local_bid = (
+                        true_bid
+                        if true_bid in board_locs
+                        else (board_id_by_floor.get(flr) or true_bid)
+                    )
                     db_xy = board_locs.get(
                         local_bid,
                         (db_anchor.location_mm.x_mm, db_anchor.location_mm.y_mm),
@@ -382,8 +393,10 @@ def _add_dxf_conduit_routes(
                     if solved_c is not None and discipline != "combined":
                         cores = 5 if solved_c.spec.is_three_phase else 3
                         conduit_d = "25mm" if solved_c.cable_mm2 >= 4.0 else "20mm"
+                        true_bid_disp = board_display_code(result.design, true_bid)
+                        disp_cid = short_tag_map.get(rc.circuit_id, rc.circuit_id)
                         callout = (
-                            f"->{true_bid} {rc.circuit_id}:{conduit_d} "
+                            f"->{true_bid_disp} {disp_cid}:{conduit_d} "
                             f"{cores}x{solved_c.cable_mm2:g}"
                         )
                         trunk_callout_anchors.append((hx, hy, callout, cond_layer))
@@ -553,6 +566,11 @@ _DXF_LAYER_GROUPS: tuple[tuple[frozenset[DeviceType], str, bool], ...] = (
 
 def _format_dxf_device_tag(dev: PlacedDevice) -> str:
     """Format canonical DXF callout tag for an electrical/ELV placed device."""
+    if dev.label_is_custom and dev.label.strip():
+        custom = dev.label.strip()[:32]
+        if dev.circuit_id and ":" not in custom and not custom.startswith(dev.circuit_id):
+            return f"{dev.circuit_id}:{custom}"
+        return custom
     dt = dev.device_type
     if dt in _DXF_STATIC_DEVICE_TAGS:
         return _DXF_STATIC_DEVICE_TAGS[dt]

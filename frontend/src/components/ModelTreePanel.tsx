@@ -1,10 +1,13 @@
 import { memo, useMemo, useState } from 'react'
 import type { I18nDict } from '../i18n'
 import {
-  formatCircuitDescription,
   formatFloorName,
-  formatRoomLabel,
   formatRoomType,
+  getEffectiveBoardCode,
+  getEffectiveBoardName,
+  getEffectiveCircuitDesc,
+  getEffectiveCircuitTag,
+  getEffectiveRoomLabel,
 } from '../i18n/labels'
 import type {
   CadOverridesState,
@@ -237,9 +240,11 @@ function ModelTreePanelImpl({
     for (const r of design?.building.rooms ?? []) {
       const effType = roomTypeOverrides[r.id] ?? r.normalized_type
       const effTypeEl = formatRoomType(effType, true).toLowerCase()
+      const effRoomLbl = getEffectiveRoomLabel(r, overrides, isEl).toLowerCase()
       if (
         q &&
         !r.raw_label.toLowerCase().includes(q) &&
+        !effRoomLbl.includes(q) &&
         !r.id.toLowerCase().includes(q) &&
         !effType.toLowerCase().includes(q) &&
         !effTypeEl.includes(q) &&
@@ -252,7 +257,7 @@ function ModelTreePanelImpl({
       map.set(r.floor, list)
     }
     return Array.from(map.entries())
-  }, [design, q, roomTypeOverrides])
+  }, [design, isEl, overrides, q, roomTypeOverrides])
 
   const deviceCountByRoom = useMemo(() => {
     const counts = new Map<string, number>()
@@ -284,11 +289,17 @@ function ModelTreePanelImpl({
       if (deletedCircuits.has(cid)) continue
       const bid = overrides?.circuitOverrides[cid]?.board_id ?? c.spec.board_id ?? mainBoardId
       if (deletedBoards.has(bid)) continue
+      const effTag = getEffectiveCircuitTag(c, overrides).toLowerCase()
+      const effDesc = getEffectiveCircuitDesc(c, overrides, isEl).toLowerCase()
+      const effBoardCode = getEffectiveBoardCode(bid, design?.din_rail_boards, overrides).toLowerCase()
       if (
         q &&
         !cid.toLowerCase().includes(q) &&
+        !effTag.includes(q) &&
         !c.spec.description.toLowerCase().includes(q) &&
+        !effDesc.includes(q) &&
         !bid.toLowerCase().includes(q) &&
+        !effBoardCode.includes(q) &&
         !(c.board_way_ref ?? '').toLowerCase().includes(q)
       ) {
         continue
@@ -298,7 +309,7 @@ function ModelTreePanelImpl({
       map.set(bid, list)
     }
     return Array.from(map.entries())
-  }, [design, q, mainBoardId, deletedBoards, deletedCircuits, customSubBoards, overrides])
+  }, [design, isEl, q, mainBoardId, deletedBoards, deletedCircuits, customSubBoards, overrides])
 
   const applyPreset = (presetKey: string) => {
     setCPreset(presetKey)
@@ -420,9 +431,12 @@ function ModelTreePanelImpl({
                     const isFocused = focusedRoomId === room.id
                     const isReviewed = reviewedRoomIds.includes(room.id)
                     const effType = roomTypeOverrides[room.id] ?? room.normalized_type
+                    const effRoomName = getEffectiveRoomLabel(room, overrides, isEl)
                     const devCount = deviceCountByRoom.get(room.id) ?? 0
                     const lux = lumenByRoom.get(room.id)
-                    const isOverridden = Boolean(roomTypeOverrides[room.id])
+                    const isOverridden = Boolean(
+                      roomTypeOverrides[room.id] || overrides?.roomLabelOverrides?.[room.id],
+                    )
                     return (
                       <div
                         key={room.id}
@@ -459,7 +473,7 @@ function ModelTreePanelImpl({
                                   ✓
                                 </span>
                               )}
-                              {formatRoomLabel(room.raw_label, isEl)}
+                              {effRoomName}
                               {isOverridden && (
                                 <em className="tree-edited-tag">{isEl ? 'τροπ.' : 'edited'}</em>
                               )}
@@ -481,11 +495,11 @@ function ModelTreePanelImpl({
                             aria-label={
                               isFocused
                                 ? isEl
-                                  ? `Έξοδος εστίασης: ${formatRoomLabel(room.raw_label, true)}`
-                                  : `Exit focus: ${formatRoomLabel(room.raw_label, false)}`
+                                  ? `Έξοδος εστίασης: ${effRoomName}`
+                                  : `Exit focus: ${effRoomName}`
                                 : isEl
-                                  ? `Εστίαση χώρου: ${formatRoomLabel(room.raw_label, true)}`
-                                  : `Focus room: ${formatRoomLabel(room.raw_label, false)}`
+                                  ? `Εστίαση χώρου: ${effRoomName}`
+                                  : `Focus room: ${effRoomName}`
                             }
                             title={
                               isFocused
@@ -834,6 +848,8 @@ function ModelTreePanelImpl({
           const isCustomBoard = customSubBoards.some((b) => b.board_id === boardId)
           const pendingBoardCircuits = customCircuits.filter((cc) => cc.board_id === boardId)
           const canDeleteBoard = Boolean(onDeleteSubBoard && boardId !== mainBoardId)
+          const effBoardCode = getEffectiveBoardCode(boardId, design.din_rail_boards, overrides)
+          const effBoardName = getEffectiveBoardName(boardId, design.din_rail_boards, overrides)
           return (
             <div key={boardId} className="tree-group">
               <div className={`tree-board-bar ${boardActive ? 'active' : ''}`}>
@@ -846,7 +862,12 @@ function ModelTreePanelImpl({
                   }
                 >
                   <span className="tree-caret">{isCollapsed ? '▸' : '▾'}</span>
-                  <strong>{boardId}</strong>
+                  <strong>{effBoardCode}</strong>
+                  {effBoardName && effBoardName !== effBoardCode && (
+                    <span className="tree-meta" style={{ marginLeft: 4 }}>
+                      {effBoardName}
+                    </span>
+                  )}
                   {isCustomBoard && (
                     <em className="tree-edited-tag">{isEl ? 'νέο' : 'new'}</em>
                   )}
@@ -857,7 +878,7 @@ function ModelTreePanelImpl({
                 <button
                   type="button"
                   className="tree-inspect-mini"
-                  title={isEl ? `Επιθεώρηση ${boardId}` : `Inspect ${boardId}`}
+                  title={isEl ? `Επιθεώρηση ${effBoardCode}` : `Inspect ${effBoardCode}`}
                   onClick={() => onSelect({ kind: 'board', boardId })}
                 >
                   ⚙
@@ -866,7 +887,7 @@ function ModelTreePanelImpl({
                   <button
                     type="button"
                     className="tree-inspect-mini"
-                    title={isEl ? `Διαγραφή ${boardId}` : `Delete ${boardId}`}
+                    title={isEl ? `Διαγραφή ${effBoardCode}` : `Delete ${effBoardCode}`}
                     onClick={() => onDeleteSubBoard?.(boardId)}
                   >
                     ✕
@@ -878,6 +899,8 @@ function ModelTreePanelImpl({
                   {circuits.map((c) => {
                     const cid = c.spec.circuit_id
                     const active = selection.kind === 'circuit' && selection.circuitId === cid
+                    const effTag = getEffectiveCircuitTag(c, overrides)
+                    const effDesc = getEffectiveCircuitDesc(c, overrides, isEl)
                     return (
                       <div key={cid} style={{ display: 'flex', alignItems: 'stretch', gap: '2px' }}>
                         <button
@@ -900,9 +923,8 @@ function ModelTreePanelImpl({
                           />
                           <span className="tree-row-main">
                             <span className="tree-row-title">
-                              <strong>{cid}</strong>{' '}
-                              {c.board_way_ref ? `(${c.board_way_ref})` : ''} ·{' '}
-                              {formatCircuitDescription(c.spec.description, isEl)}
+                              <strong>{effTag}</strong>{' '}
+                              {c.board_way_ref ? `(${c.board_way_ref})` : ''} · {effDesc}
                             </span>
                             <span className="tree-row-sub mono">
                               {c.breaker_in_a}A {c.breaker_curve} · {c.cable_mm2}mm² · ΔV{' '}

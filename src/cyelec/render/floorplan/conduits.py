@@ -353,7 +353,11 @@ def _render_homerun_conduits(
     for (cid, rid, is_ext), r_devs in by_cid_room.items():
         flr = room_floor.get(rid, "GF")
         true_bid = board_map.get(cid, building.db_anchor.id)
-        local_bid = board_id_by_floor.get(flr) or true_bid
+        true_bid_floor = board_floor_by_id.get(true_bid)
+        if true_bid in board_mm_by_id and (true_bid_floor is None or true_bid_floor == flr):
+            local_bid = true_bid
+        else:
+            local_bid = board_id_by_floor.get(flr) or true_bid
         db_mm = board_mm_by_id.get(local_bid, board_mm_by_id[building.db_anchor.id])
         d_min = min(
             math.hypot(d.location_mm.x_mm - db_mm[0], d.location_mm.y_mm - db_mm[1]) for d in r_devs
@@ -388,7 +392,10 @@ def _render_homerun_conduits(
         true_bid_floor = board_floor_by_id.get(true_bid)
         is_cross_floor_feed = true_bid_floor is not None and true_bid_floor != flr
 
-        local_bid = board_id_by_floor.get(flr) or true_bid
+        if true_bid in board_mm_by_id and not is_cross_floor_feed:
+            local_bid = true_bid
+        else:
+            local_bid = board_id_by_floor.get(flr) or true_bid
         db_mm = board_mm_by_id.get(local_bid, board_mm_by_id[building.db_anchor.id])
         db_x, db_y = board_pts.get(local_bid, board_pts[building.db_anchor.id])
 
@@ -440,15 +447,20 @@ def _render_homerun_conduits(
                 parts.append(
                     f'  <polygon points="{pts_a}" fill="{c_stroke}" style="pointer-events:none;" />'
                 )
+                from cyelec.render.i18n import board_display_code
+
                 arrow = "↓" if goes_down else "↑"
+                true_bid_disp = board_display_code(ctx.result.design, true_bid)
                 tag_txt = (
-                    f"{disp_cid}{arrow}{true_bid}" if is_primary_room else f"{disp_cid}{arrow}"
+                    f"{disp_cid}{arrow}{true_bid_disp}" if is_primary_room else f"{disp_cid}{arrow}"
                 )
                 deferred_tags.append((hx, hy, tag_txt, c_stroke, cid, rid))
             else:
                 ddx, ddy = db_x - fx, db_y - fy
                 dist = math.hypot(ddx, ddy)
                 if dist > 8.0:
+                    from cyelec.render.i18n import board_display_code
+
                     ux, uy = ddx / dist, ddy / dist
                     hr_len = min(24.0 if is_primary_room else 18.0, dist * 0.45)
                     hx, hy = fx + ux * hr_len, fy + uy * hr_len
@@ -464,8 +476,11 @@ def _render_homerun_conduits(
                         f'  <polygon points="{pts_a}" fill="{c_stroke}" '
                         'style="pointer-events:none;" />'
                     )
-                    hr_target = local_bid if local_bid else building.db_anchor.id
-                    tag_txt = f"{disp_cid}→{hr_target}" if is_primary_room else f"{disp_cid}→"
+                    hr_target = true_bid or local_bid or building.db_anchor.id
+                    hr_target_disp = board_display_code(ctx.result.design, hr_target)
+                    tag_txt = (
+                        f"{disp_cid}→{hr_target_disp}" if is_primary_room else f"{disp_cid}→"
+                    )
                     deferred_tags.append((hx, hy, tag_txt, c_stroke, cid, rid))
 
         if (not is_ext) and len(ordered) >= 2:
@@ -819,7 +834,10 @@ def _iec_diagonal_db_symbol(
 
 def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
     """Render Layer 7: Main DB / MDB, Sub-DB badges & vertical inter-floor riser callouts."""
-    building = ctx.result.design.building
+    from cyelec.render.i18n import board_display_code, board_display_name
+
+    design = ctx.result.design
+    building = design.building
     layout = ctx.layout
     tx = ctx.tx
     ty = ctx.ty
@@ -829,6 +847,8 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
     all_floors = ordered_building_floors(building)
     is_multifloor = len(all_floors) >= 2
     mdb_floor = _resolve_db_anchor_floor(ctx)
+    main_code = board_display_code(design, building.db_anchor.id)
+    main_disp = board_display_name(design, building.db_anchor.id)
 
     # 7. Distribution Board Anchor (DB1 / MDB) & Sub-Boards (IEC 60617 diagonal colour emblem)
     if visible_bids is None or building.db_anchor.id in visible_bids:
@@ -837,7 +857,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
         db_w, db_lines = _iec_diagonal_db_symbol(
             dbx,
             dby,
-            building.db_anchor.id,
+            main_code,
             fill="#c53030",
             stroke="#742a2a",
             font_px=7.8,
@@ -846,6 +866,8 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
         layout.register_badge(dbx, dby, db_w, 16.0)
         s_db = len(parts)
         parts.extend(db_lines)
+        if main_disp and main_disp != main_code:
+            ctx.deferred_tags.append((dbx, dby + 11.0, main_disp[:28], "#9b2c2c", "", ""))
         _tag_svg_lines(
             parts,
             s_db,
@@ -871,7 +893,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
                 has_up = any(floor_sort_key(s.floor) > floor_sort_key(mdb_floor) for s in other_sbs)
                 has_dn = any(floor_sort_key(s.floor) < floor_sort_key(mdb_floor) for s in other_sbs)
                 arrow = "↕" if (has_up and has_dn) else ("↑" if has_up else "↓")
-                tgts = "/".join(s.board_id for s in other_sbs[:2])
+                tgts = "/".join(board_display_code(design, s.board_id) for s in other_sbs[:2])
                 s_rm = len(parts)
                 ctx.badge(
                     dbx,
@@ -900,7 +922,9 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
             continue
         sbx = tx(sb.location_mm.x_mm)
         sby = ty(sb.location_mm.y_mm)
-        est_w = 13.0 + max(24.0, estimate_text_size(sb.board_id, 7.2, bold=True)[0] + 8.0)
+        sb_code = board_display_code(design, sb.board_id)
+        sb_disp = board_display_name(design, sb.board_id)
+        est_w = 13.0 + max(24.0, estimate_text_size(sb_code, 7.2, bold=True)[0] + 8.0)
         fx, fy, shifted = _find_free_badge_center(sbx, sby, est_w, 16.0)
         is_roof_or_pool = sb.board_id.upper() in ("DB-ROOF", "DB-POOL")
         sb_fill = "#0f766e" if is_roof_or_pool else "#dd6b20"
@@ -908,7 +932,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
         sb_w, sb_lines = _iec_diagonal_db_symbol(
             fx,
             fy,
-            sb.board_id,
+            sb_code,
             fill=sb_fill,
             stroke=sb_stroke,
             font_px=7.2,
@@ -922,6 +946,8 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
                 f'stroke="{sb_stroke}" stroke-width="0.75" style="pointer-events:none;" />'
             )
         parts.extend(sb_lines)
+        if sb_disp and sb_disp != sb_code:
+            ctx.deferred_tags.append((fx, fy + 11.0, sb_disp[:28], sb_stroke, "", ""))
         _tag_svg_lines(
             parts,
             s_sb,
@@ -939,7 +965,7 @@ def _render_db_and_subboard_badges(ctx: _FloorplanCanvas) -> None:
             ctx.badge(
                 fx,
                 fy - 16.0,
-                f"{arrow} SUB-MAIN←{building.db_anchor.id} (E-202)",
+                f"{arrow} SUB-MAIN←{main_code} (E-202)",
                 fill="#fff7ed",
                 stroke="#c2410c",
                 fg="#9a3412",

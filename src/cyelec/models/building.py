@@ -150,6 +150,7 @@ class Room(BaseModel):
 
     id: str
     raw_label: str
+    label_is_custom: bool = False
     normalized_type: RoomType
     floor: str = Field(default="GF")
     polygon_mm: list[Point2D] = Field(min_length=3)

@@ -568,9 +568,32 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
         rfb_el_txt = page.locator("#roomFocusBar").inner_text()
         assert "Αχνό" in rfb_el_txt and "Απόκρυψη" in rfb_el_txt and "Όλοι οι Χώροι" in rfb_el_txt
         assert "All Rooms" not in rfb_el_txt and "Mark Done" not in rfb_el_txt
+        page.click("#rightDockTab_inspector")
+        page.wait_for_selector("#inspRoomLabelInput", timeout=10000)
+        page.fill("#inspRoomLabelInput", "Σαλόνι Κύριο Custom")
+        page.wait_for_function(
+            """() => {
+                const svgTxt = document.querySelector('#floorplanSvg svg')?.textContent || '';
+                const rfbTxt = document.querySelector('#roomFocusTitle')?.textContent || '';
+                return (
+                    svgTxt.includes('Σαλόνι Κύριο Custom') &&
+                    rfbTxt.includes('Σαλόνι Κύριο Custom')
+                );
+            }""",
+            timeout=45000,
+        )
         page.screenshot(path=str(shot_dir / "18_per_room_focus_el.png"), full_page=False)
+        page.click("#btnInspRoomLabelReset")
+        page.wait_for_function(
+            """() => {
+                const svgTxt = document.querySelector('#floorplanSvg svg')?.textContent || '';
+                return !svgTxt.includes('Σαλόνι Κύριο Custom');
+            }""",
+            timeout=45000,
+        )
         page.click("#btnExitRoomFocus")
         assert page.locator("#roomFocusBar").count() == 0
+        page.click("#rightDockTab_layers")
 
         page.click("#btnToggleInspector")
         page.wait_for_selector("#propertyInspector", timeout=10000)
@@ -1110,19 +1133,31 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             "#propertyInspector[data-inspector-kind='board']",
             timeout=10000,
         )
-        # Modify identity, enclosure IP rating, protection topology & isolator rating (Auto-Sync)
+        # Modify Board Tag + Display Name, IP rating, protection & isolator (Auto-Sync)
+        page.fill("#inspBoardShortLabel", "MDB-GF")
         page.fill("#inspBoardDisplayName", "Villa Main Panel")
         page.select_option("#inspBoardIp", "IP55")
         page.select_option("#inspBoardProtMode", "rccb_mcb")
         page.select_option("#inspBoardIsolator", "100")
+        # Inline-rename first circuit way directly inside Board Inspector Section 5
+        page.locator("#propertyInspector [data-edit-circuit-label]").first.click()
+        page.locator("#propertyInspector [data-board-circuit-tag]").first.fill("L1-DAY")
+        page.locator("#propertyInspector [data-board-circuit-desc]").first.fill(
+            "Living Feature Lights"
+        )
         page.wait_for_function(
             """() => {
                 const svg = document.querySelector('#boardsSvg svg');
                 const txt = svg ? (svg.textContent || '') : '';
+                const chipTxt = document.querySelector('#boardsManageBar')?.textContent || '';
                 return (
+                    txt.includes('MDB-GF') &&
                     txt.includes('Villa Main Panel') &&
+                    txt.includes('L1-DAY') &&
+                    txt.includes('Living Feature Lights') &&
                     txt.includes('IP55') &&
-                    txt.includes('F-L1')
+                    txt.includes('F-L1') &&
+                    chipTxt.includes('MDB-GF')
                 );
             }""",
             timeout=45000,
@@ -1150,6 +1185,58 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             timeout=45000,
         )
         page.screenshot(path=str(shot_dir / "15_e204_boards_editor.png"), full_page=False)
+
+        # 5d. Rename Floorplan Device & Room -> live Auto-Sync onto Floorplan SVG & Room Focus Bar
+        page.click("#topMenu_sheets")
+        page.click("#rbSheet_combined")
+        page.wait_for_selector("#floorplanSvg svg", timeout=15000)
+        page.wait_for_function(
+            """() => {
+                const txt = document.querySelector('#floorplanSvg svg')?.textContent || '';
+                return txt.includes('MDB-GF');
+            }""",
+            timeout=15000,
+        )
+        # Focus first room via #floorplanRoomSel -> opens Room Inspector & Room Focus Bar
+        room_val_lbl = page.evaluate("""() => {
+            const sel = document.getElementById('floorplanRoomSel');
+            return sel && sel.options.length > 1 ? sel.options[1].value : '';
+        }""")
+        assert room_val_lbl, "Expected room option in #floorplanRoomSel"
+        page.select_option("#floorplanRoomSel", room_val_lbl)
+        page.wait_for_selector("#roomFocusBar", timeout=10000)
+        if page.locator("#rightDockTab_inspector").is_visible():
+            page.click("#rightDockTab_inspector")
+        page.wait_for_selector("#inspRoomLabelInput", timeout=10000)
+        page.fill("#inspRoomLabelInput", "Master Lounge Custom")
+        page.wait_for_function(
+            """() => {
+                const svgTxt = document.querySelector('#floorplanSvg svg')?.textContent || '';
+                const rfbTxt = document.querySelector('#roomFocusTitle')?.textContent || '';
+                const selTxt = document.querySelector('#floorplanRoomSel')?.textContent || '';
+                return (
+                    svgTxt.includes('Master Lounge Custom') &&
+                    rfbTxt.includes('Master Lounge Custom') &&
+                    selTxt.includes('Master Lounge Custom')
+                );
+            }""",
+            timeout=45000,
+        )
+        # Select first device listed in Room Inspector -> rename Item Label -> verify on SVG
+        page.locator("#propertyInspector .insp-device-list .insp-list-btn").first.click()
+        page.wait_for_selector("#inspDeviceLabelInput", timeout=10000)
+        page.fill("#inspDeviceLabelInput", "TV-SKT-1")
+        page.wait_for_function(
+            """() => {
+                const svgTxt = document.querySelector('#floorplanSvg svg')?.textContent || '';
+                return svgTxt.includes('TV-SKT-1');
+            }""",
+            timeout=45000,
+        )
+        page.screenshot(
+            path=str(shot_dir / "19_editable_labels_floorplan.png"), full_page=False
+        )
+        page.click("#btnExitRoomFocus")
 
         # 6. Live Knowledge DB Search Drawer
         page.click("#topMenu_calcs")

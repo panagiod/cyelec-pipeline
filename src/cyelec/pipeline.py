@@ -33,6 +33,7 @@ from cyelec.models.building import (
 from cyelec.models.electrical import (
     BoardOverride,
     CircuitCategory,
+    CircuitOverride,
     CircuitSpec,
     DesignOverrides,
     DinRailBoardLayout,
@@ -47,6 +48,7 @@ from cyelec.models.electrical import (
     ResidentialSystemsBrief,
     ReviewFlag,
     ReviewSeverity,
+    RoomLumenCheck,
     RunProvenance,
     SolvedCircuit,
     SolvedSubMain,
@@ -148,7 +150,7 @@ from cyelec.spatial.placement import build_switch_legs, place_electrical_devices
 from cyelec.spatial.router import prepare_conduit_graph_cache, route_circuits
 from cyelec.spatial.wet_zones import compute_building_wet_zones
 from cyelec.standards_loader import StandardsBundle, load_standards
-from cyelec.text_clean import sanitize_model_utf8
+from cyelec.text_clean import clean_utf8_text, sanitize_model_utf8
 
 
 def _compute_input_sha256(building: BuildingModel) -> str:
@@ -403,11 +405,21 @@ def _ensure_roof_garden_subboard(
 def _tag_solved_circuits(
     circuits: list[SolvedCircuit],
     bound_devices: list[PlacedDevice] | None,
+    circuit_overrides: dict[str, CircuitOverride] | None = None,
 ) -> list[SolvedCircuit]:
     pt_counts = (
         count_circuit_load_points(bound_devices, circuits) if bound_devices is not None else None
     )
-    return assign_cyprus_circuit_tags(circuits, point_counts=pt_counts)
+    custom_tags: dict[str, str] | None = None
+    if circuit_overrides:
+        ct = {
+            cid: ov.custom_tag.strip()
+            for cid, ov in circuit_overrides.items()
+            if ov.custom_tag and ov.custom_tag.strip()
+        }
+        if ct:
+            custom_tags = ct
+    return assign_cyprus_circuit_tags(circuits, point_counts=pt_counts, custom_tags=custom_tags)
 
 
 def _maybe_generate_boq(
@@ -788,7 +800,7 @@ def run_phase1_pipeline(
         is_three_phase_supply=is_three_phase_supply,
         sub_mains_by_board={sm.board_id: sm for sm in solved_sub_mains},
     )
-    solved_circuits = _tag_solved_circuits(solved_circuits, bound_devices)
+    solved_circuits = _tag_solved_circuits(solved_circuits, bound_devices, circuit_overrides)
 
     # Apply chosen final-circuit protection topology (per-board override or global default)
     solved_circuits, prot_flags = _apply_per_board_protection_modes(
@@ -1296,11 +1308,15 @@ def _apply_device_overrides(
             DeviceType.WALL_SCONCE,
             DeviceType.MIRROR_LIGHT,
         )
+        default_lbl = dt.value.replace("_", " ").title()
+        clean_spec_lbl = spec.label.strip()[:48] if spec.label else ""
+        has_custom_lbl = bool(clean_spec_lbl and clean_spec_lbl.lower() != default_lbl.lower())
         placed = PlacedDevice(
             device_id=dev_id,
             room_id=rid,
             device_type=dt,
-            label=spec.label or dt.value.replace("_", " ").title(),
+            label=clean_spec_lbl or default_lbl,
+            label_is_custom=has_custom_lbl,
             location_mm=Point2D(x_mm=spec.x_mm, y_mm=spec.y_mm),
             mounting_height_mm=mh,
             wall_angle_deg=wall_ang,
@@ -1952,7 +1968,11 @@ def _compute_s3_stage(
     s2_graph_key: str | None,
     defer_ambient: bool,
 ) -> S3Checkpoint:
-    s3_updates: dict[str, object] = {"device_rotation_overrides_deg": {}}
+    s3_updates: dict[str, object] = {
+        "device_rotation_overrides_deg": {},
+        "device_label_overrides": {},
+        "room_label_overrides": {},
+    }
     if defer_ambient:
         s3_updates["ambient_temp_c"] = None
     s3_overrides = overrides.model_copy(update=s3_updates) if overrides is not None else None
@@ -2071,6 +2091,8 @@ def _strip_s6_fields_for_cache(overrides: DesignOverrides | None) -> DesignOverr
     min_meta = _strip_s6_eac_metadata(overrides.eac_metadata)
     return overrides.model_copy(
         update={
+            "room_label_overrides": {},
+            "device_label_overrides": {},
             "device_rotation_overrides_deg": {},
             "report_language": ReportLanguage.EN,
             "paper_size": "auto",
@@ -2210,6 +2232,59 @@ def _apply_s6_rotations(
     return out_devices, rot_flag
 
 
+def _apply_s6_device_labels(
+    devices: list[PlacedDevice],
+    label_map: dict[str, str],
+    *,
+    raw_device_ids: tuple[str, ...] | None = None,
+) -> list[PlacedDevice]:
+    if not label_map:
+        return devices
+    out_devices: list[PlacedDevice] = []
+    for idx, dev in enumerate(devices):
+        match_id = raw_device_ids[idx] if raw_device_ids is not None else dev.device_id
+        raw_lbl = label_map.get(match_id) or label_map.get(dev.device_id)
+        clean_lbl = clean_utf8_text(raw_lbl).strip()[:48] if raw_lbl else ""
+        if clean_lbl:
+            out_devices.append(
+                dev.model_copy(update={"label": clean_lbl, "label_is_custom": True})
+            )
+        else:
+            out_devices.append(dev)
+    return out_devices
+
+
+def _apply_s6_room_labels(
+    building: BuildingModel,
+    lumen_checks: list[RoomLumenCheck],
+    room_label_map: dict[str, str],
+) -> tuple[BuildingModel, list[RoomLumenCheck]]:
+    if not room_label_map:
+        return building, lumen_checks
+    clean_map: dict[str, str] = {}
+    for rid, raw_lbl in room_label_map.items():
+        cleaned = clean_utf8_text(raw_lbl).strip()[:64]
+        if cleaned:
+            clean_map[rid] = cleaned
+    if not clean_map:
+        return building, lumen_checks
+
+    new_rooms = [
+        r.model_copy(update={"raw_label": clean_map[r.id], "label_is_custom": True})
+        if r.id in clean_map
+        else r
+        for r in building.rooms
+    ]
+    new_bldg = building.model_copy(update={"rooms": new_rooms})
+    new_lumen = [
+        lc.model_copy(update={"room_label": clean_map[lc.room_id]})
+        if lc.room_id in clean_map
+        else lc
+        for lc in lumen_checks
+    ]
+    return new_bldg, new_lumen
+
+
 def _splice_s6_flags(
     base_spatial_flags: list[ReviewFlag],
     base_review_flags: list[ReviewFlag],
@@ -2292,6 +2367,10 @@ def _replay_s6_stage(
     updated_devices, rot_flag = _apply_s6_rotations(
         spatial.devices, rotation_map, raw_device_ids=raw_device_ids
     )
+    dev_label_map = overrides.device_label_overrides if overrides is not None else {}
+    updated_devices = _apply_s6_device_labels(
+        updated_devices, dev_label_map, raw_device_ids=raw_device_ids
+    )
     spliced_spatial_flags, spliced_review_flags = _splice_s6_flags(
         spatial.flags,
         design.review_flags,
@@ -2305,6 +2384,10 @@ def _replay_s6_stage(
 
     restored_bldg, raw_input_sha = _restore_s6_building_and_sha(
         design.building, design.provenance.input_sha256, caller_building
+    )
+    room_label_map = overrides.room_label_overrides if overrides is not None else {}
+    restored_bldg, updated_lumen = _apply_s6_room_labels(
+        restored_bldg, list(design.lumen_checks), room_label_map
     )
     provenance = sanitize_model_utf8(
         design.provenance.model_copy(
@@ -2333,6 +2416,7 @@ def _replay_s6_stage(
     design = design.model_copy(
         update={
             "building": restored_bldg,
+            "lumen_checks": updated_lumen,
             "provenance": provenance,
             "report_language": (
                 overrides.report_language if overrides is not None else ReportLanguage.EN
@@ -2502,6 +2586,20 @@ def _run_phase2_uncached(
         pricing_mode=overrides.boq_pricing_mode if overrides is not None else "itemized",
     )
     design = design.model_copy(update={"boq": refreshed_boq})
+    if overrides is not None:
+        if overrides.device_label_overrides:
+            spatial = spatial.model_copy(
+                update={
+                    "devices": _apply_s6_device_labels(
+                        spatial.devices, overrides.device_label_overrides
+                    )
+                }
+            )
+        if overrides.room_label_overrides:
+            bldg_lbl, lumen_lbl = _apply_s6_room_labels(
+                design.building, list(design.lumen_checks), overrides.room_label_overrides
+            )
+            design = design.model_copy(update={"building": bldg_lbl, "lumen_checks": lumen_lbl})
     return sanitize_model_utf8(Phase2DesignResult(design=design, spatial=spatial))
 
 

@@ -189,6 +189,7 @@ class PlacedDevice(BaseModel):
     room_id: str
     device_type: DeviceType
     label: str
+    label_is_custom: bool = False
     location_mm: Point2D
     mounting_height_mm: float = Field(ge=0.0)
     wall_angle_deg: float = 0.0
