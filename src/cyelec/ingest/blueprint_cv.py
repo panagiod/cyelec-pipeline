@@ -138,35 +138,49 @@ def detect_drawing_bounds(gray_arr: np.ndarray) -> tuple[int, int, int, int]:
     dark = gray_arr < 185
 
     # Find strong vertical title-block divider line in rightmost 26% of sheet
-    col_density = dark[margin_y : max(margin_y + 1, h - margin_y), :].mean(axis=0)
+    # (7px horizontal max-filter handles slightly skewed scanned A1/A3 permit plots)
+    inner_dark = dark[margin_y : max(margin_y + 1, h - margin_y), :]
+    col_density = inner_dark.mean(axis=0)
+    col_density_skew = ndimage.maximum_filter1d(inner_dark, size=7, axis=1).mean(axis=0)
     x_start = int(w * 0.74)
     x_end = int(w * 0.94)
-    tb_candidates = [x for x in range(x_start, x_end) if float(col_density[x]) > 0.50]
+    tb_candidates = [
+        x
+        for x in range(x_start, x_end)
+        if float(col_density[x]) > 0.50 or float(col_density_skew[x]) > 0.65
+    ]
     draw_x1 = min(tb_candidates) - 10 if tb_candidates else (w - margin_x)
     draw_x1 = max(margin_x + 40, min(w - margin_x, draw_x1))
 
     # Find strong horizontal footer divider line in bottom 20% of sheet
-    row_density = dark[:, margin_x : max(margin_x + 1, draw_x1)].mean(axis=1)
+    sub_dark = dark[:, margin_x : max(margin_x + 1, draw_x1)]
+    row_density = sub_dark.mean(axis=1)
+    row_density_skew = ndimage.maximum_filter1d(sub_dark, size=7, axis=0).mean(axis=1)
     y_start = int(h * 0.80)
     y_end = int(h * 0.96)
-    ft_candidates = [y for y in range(y_start, y_end) if float(row_density[y]) > 0.45]
+    ft_candidates = [
+        y
+        for y in range(y_start, y_end)
+        if float(row_density[y]) > 0.45 or float(row_density_skew[y]) > 0.62
+    ]
     draw_y1 = min(ft_candidates) - 8 if ft_candidates else (h - margin_y)
     draw_y1 = max(margin_y + 40, min(h - margin_y, draw_y1))
     return (margin_x, margin_y, draw_x1, draw_y1)
 
 
 def _has_periodic_stair_treads(sub: np.ndarray, mm_per_px: float) -> bool:
-    """Detect >=5 evenly spaced parallel stair tread lines (170-390 mm pitch) on raster patch."""
-    if mm_per_px <= 0.0 or sub.shape[0] < 16 or sub.shape[1] < 16:
+    """Detect >=6 evenly spaced 1D parallel stair tread lines (160-400 mm pitch) on raster patch."""
+    if mm_per_px <= 0.0 or sub.shape[0] < 18 or sub.shape[1] < 18:
         return False
     min_gap_px = max(2, round(160.0 / mm_per_px))
     max_gap_px = max(min_gap_px + 2, round(400.0 / mm_per_px))
+    axis_periodic = [False, False]
     for axis in (0, 1):
         profile = sub.mean(axis=axis)
-        if profile.size < 12:
+        if profile.size < 14:
             continue
         peaks: list[int] = []
-        thresh = max(0.32, float(profile.mean()) + 0.14)
+        thresh = max(0.34, float(profile.mean()) + 0.16)
         i = 1
         while i < profile.size - 1:
             is_local_peak = (
@@ -177,16 +191,17 @@ def _has_periodic_stair_treads(sub: np.ndarray, mm_per_px: float) -> bool:
             if is_local_peak and (not peaks or (i - peaks[-1]) >= min_gap_px):
                 peaks.append(i)
             i += 1
-        if len(peaks) < 5:
+        if len(peaks) < 6:
             continue
         gaps = [peaks[k + 1] - peaks[k] for k in range(len(peaks) - 1)]
         valid = [g for g in gaps if min_gap_px <= g <= max_gap_px]
-        if len(valid) >= 4:
+        if len(valid) >= 5:
             mean_g = sum(valid) / len(valid)
             var_g = sum((g - mean_g) ** 2 for g in valid) / len(valid)
-            if mean_g > 0.0 and (float(np.sqrt(var_g)) / mean_g) <= 0.34:
-                return True
-    return False
+            if mean_g > 0.0 and (float(np.sqrt(var_g)) / mean_g) <= 0.30:
+                axis_periodic[axis] = True
+    # True staircases are 1D parallel runs; both axes periodic indicates a 2D floor tile grid!
+    return axis_periodic[0] ^ axis_periodic[1]
 
 
 def _has_lift_diagonal_cross(sub: np.ndarray, area_m2: float) -> bool:
@@ -235,7 +250,7 @@ def _classify_chamber_texture(
 
     if _has_lift_diagonal_cross(sub, area_m2):
         return "lift_x"
-    if mm_per_px > 0.0 and _has_periodic_stair_treads(sub, mm_per_px):
+    if mm_per_px > 0.0 and 2.5 <= area_m2 <= 22.0 and _has_periodic_stair_treads(sub, mm_per_px):
         return "stair"
 
     ink = float(sub[m].mean())
@@ -259,7 +274,13 @@ def _classify_chamber_texture(
 
     if diag_score > orth_score * 0.90 and diag_score > 0.045:
         return "veranda_hatch"
-    if orth_score > diag_score * 1.15 and ink > 0.16:
+    aspect = max(sub.shape) / max(min(sub.shape), 1)
+    if (
+        (mm_per_px <= 0.0 or 3.0 <= area_m2 <= 16.0)
+        and aspect >= 1.35
+        and orth_score > max(0.08, diag_score * 1.65)
+        and ink > 0.24
+    ):
         return "stair"
     return "plain"
 

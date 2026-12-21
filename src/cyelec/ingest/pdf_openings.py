@@ -27,9 +27,15 @@ def _is_nearly_parallel(ang1: float, ang2: float, tol_deg: float = 12.0) -> bool
     return min(diff, 180.0 - diff) <= tol_deg
 
 
-def _is_nearly_perp(ang1: float, ang2: float, tol_deg: float = 16.0) -> bool:
+def _is_door_leaf_angle(ang1: float, ang2: float) -> tuple[bool, bool]:
+    """Return (is_valid_door_angle, is_oblique_leaf) for 90° and 30°-65° Cyprus door leaves."""
     diff = abs((ang1 - ang2) % 180.0)
-    return abs(diff - 90.0) <= tol_deg
+    ang = min(diff, 180.0 - diff)
+    if 72.0 <= ang <= 90.0:
+        return True, False
+    if 32.0 <= ang < 72.0:
+        return True, True
+    return False, False
 
 
 def extract_pdf_doors_and_windows(
@@ -57,12 +63,17 @@ def extract_pdf_doors_and_windows(
 
     # Pre-filter thin architectural segments (doors, swing leaves, window glazing lines)
     thin_segs: list[tuple[Point2D, Point2D, float, float]] = []
-    for p0, p1, lw in all_segs_mm[:12000]:
-        if lw <= 0.0 or lw > max(heavy_wall_lw * 1.1, 0.55):
+    arc_chords: list[tuple[float, float]] = []
+    max_door_lw = max(heavy_wall_lw * 1.15, 0.72)
+    for p0, p1, lw in all_segs_mm[:14000]:
+        if lw <= 0.0 or lw > max_door_lw:
             continue
         length = _seg_len(p0, p1)
         if 580.0 <= length <= 3200.0:
             thin_segs.append((p0, p1, length, _edge_angle_deg(p0, p1)))
+        elif 45.0 <= length < 580.0 and lw <= 0.45:
+            # Swing arc chords (Bezier tessellations) near door leaf tips validate oblique leaves
+            arc_chords.append(((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5))
 
     doors: list[DoorOpening] = []
     windows: list[WindowOpening] = []
@@ -72,11 +83,23 @@ def extract_pdf_doors_and_windows(
     def _near_existing(x: float, y: float, pts: list[tuple[float, float]], tol: float) -> bool:
         return any(math.hypot(x - ex, y - ey) <= tol for ex, ey in pts)
 
-    # 1. Door leaf detection: a thin segment (620..1250 mm) with one endpoint anchored on a room
-    #    boundary wall and oriented roughly perpendicular (70-110 deg) into/out of the room!
+    def _has_swing_arc_near(tip: Point2D, hinge: Point2D, radius: float) -> bool:
+        hits = 0
+        for ax, ay in arc_chords:
+            if math.hypot(ax - tip.x_mm, ay - tip.y_mm) <= radius * 0.55:
+                d_h = math.hypot(ax - hinge.x_mm, ay - hinge.y_mm)
+                if 0.62 * radius <= d_h <= 1.22 * radius:
+                    hits += 1
+                    if hits >= 2:
+                        return True
+        return False
+
+    # 1. Door leaf detection: a thin segment (620..1220 mm) with one endpoint anchored on a room
+    #    boundary wall (<= 270 mm for 250 mm Cyprus masonry walls) and oriented 72-90° OR 32-72°
+    #    with a confirming swing arc (standard Cyprus/EU partially-open door drafting!).
     for r, rpoly in room_polys:
         bx0, by0, bx1, by1 = rpoly.bounds
-        pad = 350.0
+        pad = 380.0
         r_pts = r.polygon_mm
         n_edges = len(r_pts)
         edges: list[tuple[LineString, float]] = []
@@ -89,7 +112,7 @@ def extract_pdf_doors_and_windows(
 
         room_door_count = 0
         for p0, p1, seg_l, seg_ang in thin_segs:
-            if room_door_count >= 4:
+            if room_door_count >= 5:
                 break
             if not (620.0 <= seg_l <= 1220.0):
                 continue
@@ -105,7 +128,7 @@ def extract_pdf_doors_and_windows(
             pt1 = Point(p1.x_mm, p1.y_mm)
             d0 = float(rpoly.exterior.distance(pt0))
             d1 = float(rpoly.exterior.distance(pt1))
-            if min(d0, d1) > 180.0 or max(d0, d1) < 420.0:
+            if min(d0, d1) > 270.0 or max(d0, d1) < 380.0:
                 continue
 
             hinge_pt = p0 if d0 <= d1 else p1
@@ -113,16 +136,21 @@ def extract_pdf_doors_and_windows(
             if not rpoly.buffer(160.0).contains(Point(tip_pt.x_mm, tip_pt.y_mm)):
                 continue
 
-            # Find closest wall edge at the hinge point and check perpendicular leaf angle
+            # Find closest wall edge at the hinge point and check perpendicular or oblique leaf
             h_shapely = Point(hinge_pt.x_mm, hinge_pt.y_mm)
             best_edge: tuple[LineString, float] | None = None
-            best_ed = 200.0
+            best_ed = 285.0
             for eline, eang in edges:
                 ed = float(eline.distance(h_shapely))
                 if ed < best_ed:
                     best_ed = ed
                     best_edge = (eline, eang)
-            if best_edge is None or not _is_nearly_perp(seg_ang, best_edge[1]):
+            if best_edge is None:
+                continue
+            valid_ang, is_oblique = _is_door_leaf_angle(seg_ang, best_edge[1])
+            if not valid_ang:
+                continue
+            if is_oblique and not _has_swing_arc_near(tip_pt, hinge_pt, seg_l):
                 continue
             if _near_existing(hinge_pt.x_mm, hinge_pt.y_mm, seen_door_pts, 550.0):
                 continue

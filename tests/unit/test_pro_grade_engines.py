@@ -398,7 +398,7 @@ def test_direct_vector_pdf_ingestion_and_api_preview(tmp_path: Path) -> None:
     assert len(model.rooms) >= 3
     room_types = {r.normalized_type for r in model.rooms}
     assert RoomType.KITCHEN_LIVING in room_types
-    assert RoomType.BEDROOM in room_types
+    assert room_types & {RoomType.BEDROOM, RoomType.MASTER_BEDROOM}
     assert RoomType.BATHROOM in room_types
     assert any(f.code == "PDF_VECTOR_INGESTION_SUMMARY" for f in flags)
 

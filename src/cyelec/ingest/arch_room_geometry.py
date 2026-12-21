@@ -1725,6 +1725,41 @@ def _extract_stair_flight_boxes(
     if not flights:
         return []
 
+    # Reject 2D floor tile grids (crossing perpendicular periodic lines inside the same box,
+    # e.g. 30x30 cm Cyprus veranda ceramic tiles that mimic 160-370 mm stair tread pitch!)
+    if not from_explicit_stair_layer:
+        filtered_flights: list[tuple[Polygon, float, float]] = []
+        for fpoly, ux, uy in flights:
+            fx0, fy0, fx1, fy1 = fpoly.bounds
+            perp_projs: list[float] = []
+            for p0, p1 in lines:
+                if (
+                    max(p0.x_mm, p1.x_mm) < fx0
+                    or min(p0.x_mm, p1.x_mm) > fx1
+                    or max(p0.y_mm, p1.y_mm) < fy0
+                    or min(p0.y_mm, p1.y_mm) > fy1
+                ):
+                    continue
+                dx, dy = p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm
+                ln = math.hypot(dx, dy)
+                if ln < 450.0:
+                    continue
+                # Nearly perpendicular to the stair treads (|dot| <= 0.20)
+                if abs((dx / ln) * ux + (dy / ln) * uy) > 0.20:
+                    continue
+                mx, my = 0.5 * (p0.x_mm + p1.x_mm), 0.5 * (p0.y_mm + p1.y_mm)
+                if fpoly.contains(Point(mx, my)):
+                    proj = mx * ux + my * uy
+                    if all(abs(proj - ep) >= 120.0 for ep in perp_projs):
+                        perp_projs.append(proj)
+                        if len(perp_projs) >= 3:
+                            break
+            if len(perp_projs) < 3:
+                filtered_flights.append((fpoly, ux, uy))
+        flights = filtered_flights
+        if not flights:
+            return []
+
     # Merge adjacent primary flights (e.g. U-turn / L-turn dog-leg stairs + landing <= 1350 mm)
     if len(flights) > 120:
         flights.sort(key=lambda f: f[0].area, reverse=True)

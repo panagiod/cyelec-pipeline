@@ -366,6 +366,7 @@ def classify_ocr_title_text(
         k in norm
         for k in (
             "roof plan",
+            "roof floor plan",
             "roof garden",
             "roof layout",
             "roof framing",
@@ -458,7 +459,9 @@ def _classify_embedded_page_text(
         )
     ):
         return (f"Page {page_no} (Specs / Notes)", "unknown", f"F{page_no}", None)
-    if stop_cnt >= 6 and room_hits < 3:
+    if (stop_cnt >= 6 and room_hits < 3) or (
+        stop_cnt >= 8 and "floor plan" not in norm and "κατοψη" not in norm
+    ):
         return (f"Page {page_no} (Document Text)", "unknown", f"F{page_no}", None)
 
     title_res = classify_ocr_title_text(cleaned, page_no)
@@ -533,7 +536,7 @@ def ocr_classify_scanned_pages(
         # Phase 2: Bounded Tesseract title-band OCR for pure raster / custom-SHX PDFs
         ocr_subset = ocr_needed_indices[:16]
         with tempfile.TemporaryDirectory(prefix="cyelec_ocr_titles_") as td:
-            tasks: list[tuple[int, Path, Path]] = []
+            tasks: list[tuple[int, Path, Path, Path]] = []
             for idx in ocr_subset:
                 pg = doc[idx]
                 try:
@@ -541,8 +544,8 @@ def ocr_classify_scanned_pages(
                     scale = bounded_pdfium_scale(
                         w_pt,
                         h_pt,
-                        target_max_dim_px=1400.0,
-                        max_scale=1.4,
+                        target_max_dim_px=2200.0,
+                        max_scale=1.6,
                         min_scale=0.1,
                     )
                     bmp = pg.render(scale=scale)
@@ -555,9 +558,8 @@ def ocr_classify_scanned_pages(
                 w, h = img.size
                 raw_bot = img.crop((0, int(h * 0.78), int(w * 0.62), int(h * 0.98)))
                 raw_right = img.crop((int(w * 0.72), int(h * 0.45), w, h))
-                b_lo, b_hi = raw_bot.getextrema()
-                r_lo, r_hi = raw_right.getextrema()
-                if (int(b_hi) - int(b_lo)) < 10 and (int(r_hi) - int(r_lo)) < 10:
+                p_lo, p_hi = img.getextrema()
+                if (int(p_hi) - int(p_lo)) < 10:
                     results[idx + 1] = (
                         f"Page {idx + 1}",
                         "unknown",
@@ -567,14 +569,26 @@ def ocr_classify_scanned_pages(
                     continue
                 bot_band = ImageOps.autocontrast(raw_bot)
                 right_band = ImageOps.autocontrast(raw_right)
+                # Compact full-sheet thumbnail for 90°/270° rotated scan fallback
+                rot_scale = min(1.0, 1200.0 / max(float(w), float(h), 1.0))
+                small_full = (
+                    img.resize(
+                        (max(1, int(w * rot_scale)), max(1, int(h * rot_scale))),
+                        Image.Resampling.BICUBIC,
+                    )
+                    if rot_scale < 0.99
+                    else img
+                )
                 bp = Path(td) / f"title_{idx + 1}.png"
                 rp = Path(td) / f"title_r_{idx + 1}.png"
+                fp = Path(td) / f"full_{idx + 1}.png"
                 bot_band.save(bp)
                 right_band.save(rp)
-                tasks.append((idx + 1, bp, rp))
+                ImageOps.autocontrast(small_full).save(fp)
+                tasks.append((idx + 1, bp, rp, fp))
 
             def _worker(
-                item: tuple[int, Path, Path],
+                item: tuple[int, Path, Path, Path],
             ) -> tuple[
                 int,
                 tuple[
@@ -584,14 +598,24 @@ def ocr_classify_scanned_pages(
                     int | None,
                 ],
             ]:
-                pno, bot_p, right_p = item
+                pno, bot_p, right_p, full_p = item
                 txt = _run_tesseract(bot_p, psm="11", tsv=False)
                 res = classify_ocr_title_text(txt, pno)
-                if res[1] == "unknown":
-                    txt_r = _run_tesseract(right_p, psm="11", tsv=False)
-                    res_r = classify_ocr_title_text(txt_r, pno)
-                    if res_r[1] != "unknown":
-                        return pno, res_r
+                if res[1] != "unknown":
+                    return pno, res
+                txt_r = _run_tesseract(right_p, psm="11", tsv=False)
+                res_r = classify_ocr_title_text(txt_r, pno)
+                if res_r[1] != "unknown":
+                    return pno, res_r
+                # Fallback for 90° CW / 90° CCW rotated scans (common in Cyprus A3 PDFs)
+                with Image.open(full_p) as f_im:
+                    for rot_deg in (90, 270):
+                        rot_txt = _run_tesseract_pil(
+                            f_im.rotate(rot_deg, expand=True), psm="11", tsv=False
+                        )
+                        rot_res = classify_ocr_title_text(rot_txt, pno)
+                        if rot_res[1] != "unknown":
+                            return pno, rot_res
                 return pno, res
 
             if tasks:
@@ -1112,10 +1136,23 @@ def _build_rooms_from_chambers(
         RoomType.WAREHOUSE,
         RoomType.SERVER_ROOM,
     }
-    res_types = {RoomType.BEDROOM, RoomType.MASTER_BEDROOM, RoomType.KITCHEN_LIVING}
-    comm_hits = sum(1 for lb in all_labels if lb["rtype"] in commercial_types)
+    res_types = {
+        RoomType.BEDROOM,
+        RoomType.MASTER_BEDROOM,
+        RoomType.KITCHEN_LIVING,
+        RoomType.LIVING_ROOM,
+        RoomType.KITCHEN,
+        RoomType.UTILITY,
+    }
+    comm_hits = sum(
+        1
+        for ch in seg.chambers
+        if ch.area_m2 >= 6.0
+        for lb in ch.labels
+        if lb["rtype"] in commercial_types
+    )
     res_hits = sum(1 for lb in all_labels if lb["rtype"] in res_types)
-    is_commercial = comm_hits > 0 and res_hits == 0
+    is_commercial = comm_hits > 0 and res_hits == 0 and not floor_label.upper().startswith("B")
 
     for ch in seg.chambers:
         room_lbs = [lb for lb in ch.labels if lb["kind"] == "room" and lb["rtype"] is not None]
@@ -1443,6 +1480,76 @@ def _select_db_room(final_rooms: list[AutoDetectedRoom]) -> AutoDetectedRoom:
     return final_rooms[0]
 
 
+def _segment_with_scale_fallback(
+    canvas_img: Image.Image,
+    mm_per_px: float,
+) -> tuple[WallSegmentationResult, float, bool]:
+    """Run wall-first segmentation with automatic scale fallback on unusual sheet sizes."""
+    canvas_w, canvas_h = canvas_img.size
+    gray_arr = np.asarray(canvas_img, dtype=np.uint8)
+    is_blank = gray_arr.size == 0 or (int(gray_arr.max()) - int(gray_arr.min())) < 10
+    seg = segment_blueprint_walls_and_chambers(gray_arr, mm_per_px=mm_per_px)
+    seg_area = sum(c.area_m2 for c in seg.chambers)
+    if not is_blank and (not seg.chambers or seg_area < 8.0 or seg_area > 2500.0):
+        alt_mm = round(18000.0 / max(float(canvas_w), float(canvas_h), 1.0), 3)
+        if abs(alt_mm - mm_per_px) / max(mm_per_px, 0.1) > 0.20:
+            alt_seg = segment_blueprint_walls_and_chambers(gray_arr, mm_per_px=alt_mm)
+            alt_area = sum(c.area_m2 for c in alt_seg.chambers)
+            if alt_seg.chambers and (not seg.chambers or 10.0 <= alt_area <= 1800.0):
+                seg = alt_seg
+                mm_per_px = alt_mm
+    return seg, mm_per_px, is_blank
+
+
+def _detect_upright_scan_rotation(canvas_img: Image.Image, base_room_count: int) -> int:
+    """Probe 90° / 270° rotated scan copies when 0° OCR yields <2 room labels."""
+    w, h = canvas_img.size
+    sc = min(1.0, 1400.0 / max(float(w), float(h), 1.0))
+    probe = (
+        canvas_img.resize((max(1, int(w * sc)), max(1, int(h * sc))), Image.Resampling.BICUBIC)
+        if sc < 0.99
+        else canvas_img
+    )
+    best_rot = 0
+    best_score = base_room_count * 3
+    for rot_deg in (90, 270):
+        txt = _run_tesseract_pil(
+            ImageOps.autocontrast(probe.rotate(rot_deg, expand=True)), psm="11", tsv=False
+        )
+        norm = normalize_label(txt)
+        room_hits = _count_room_stem_hits(norm)
+        title_hit = 1 if classify_ocr_title_text(txt, 1)[1] == "floor_plan" else 0
+        score = room_hits * 3 + title_hit * 2
+        if score > best_score and (room_hits >= 2 or (title_hit > 0 and room_hits >= 1)):
+            best_score = score
+            best_rot = rot_deg
+    return best_rot
+
+
+def _run_floor_ocr_pass(
+    canvas_img: Image.Image,
+    hi_img: Image.Image | None,
+    seg: WallSegmentationResult,
+    rt_std: Any,
+    emb_labels: list[OcrRoomLabel],
+    emb_raw_tokens: list[str],
+    emb_features: set[str],
+) -> tuple[list[OcrRoomLabel], list[str], set[str]]:
+    """Run multi-scale OCR and merge with any partial embedded PDF labels."""
+    assert_hi = hi_img if hi_img is not None else canvas_img
+    all_labels, all_raw_tokens, detected_features = _run_multiscale_chamber_ocr(
+        canvas_img, assert_hi, seg, rt_std
+    )
+    detected_features |= emb_features
+    all_raw_tokens.extend(emb_raw_tokens)
+    for lb in emb_labels:
+        if not any(
+            abs(lb["cx"] - e["cx"]) < 30.0 and abs(lb["cy"] - e["cy"]) < 26.0 for e in all_labels
+        ):
+            all_labels.append(lb)
+    return all_labels, all_raw_tokens, detected_features
+
+
 def detect_floor_rooms_on_page(
     pdf_path: Path,
     page_no: int,
@@ -1551,18 +1658,7 @@ def detect_floor_rooms_on_page(
         doc.close()
 
     # 1. Wall-first architectural barrier, doorway & chamber segmentation (+ adaptive scale retry)
-    gray_arr = np.asarray(canvas_img, dtype=np.uint8)
-    is_blank_raster = gray_arr.size == 0 or (int(gray_arr.max()) - int(gray_arr.min())) < 10
-    seg = segment_blueprint_walls_and_chambers(gray_arr, mm_per_px=mm_per_px)
-    seg_area = sum(c.area_m2 for c in seg.chambers)
-    if not is_blank_raster and (not seg.chambers or seg_area < 8.0 or seg_area > 2500.0):
-        alt_mm = round(18000.0 / max(float(canvas_w), float(canvas_h), 1.0), 3)
-        if abs(alt_mm - mm_per_px) / max(mm_per_px, 0.1) > 0.20:
-            alt_seg = segment_blueprint_walls_and_chambers(gray_arr, mm_per_px=alt_mm)
-            alt_area = sum(c.area_m2 for c in alt_seg.chambers)
-            if alt_seg.chambers and (not seg.chambers or 10.0 <= alt_area <= 1800.0):
-                seg = alt_seg
-                mm_per_px = alt_mm
+    seg, mm_per_px, is_blank_raster = _segment_with_scale_fallback(canvas_img, mm_per_px)
     px_per_m = 1000.0 / max(mm_per_px, 1.0)
 
     # 2. Use crisp embedded PDF text when available (>=2 room labels), else 2-phase Tesseract OCR
@@ -1571,18 +1667,23 @@ def detect_floor_rooms_on_page(
         all_raw_tokens = emb_raw_tokens
         detected_features = set(emb_features)
     else:
-        assert_hi = hi_img if hi_img is not None else canvas_img
-        all_labels, all_raw_tokens, detected_features = _run_multiscale_chamber_ocr(
-            canvas_img, assert_hi, seg, rt_std
+        all_labels, all_raw_tokens, detected_features = _run_floor_ocr_pass(
+            canvas_img, hi_img, seg, rt_std, emb_labels, emb_raw_tokens, emb_features
         )
-        detected_features |= emb_features
-        all_raw_tokens.extend(emb_raw_tokens)
-        for lb in emb_labels:
-            if not any(
-                abs(lb["cx"] - e["cx"]) < 30.0 and abs(lb["cy"] - e["cy"]) < 26.0
-                for e in all_labels
-            ):
-                all_labels.append(lb)
+        # Auto-rotate 90°/270° rotated scans upright when 0° OCR yields <2 architectural labels
+        room_lbl_cnt = sum(1 for lb in all_labels if lb["kind"] == "room")
+        if room_lbl_cnt < 2 and is_ocr_available():
+            best_rot = _detect_upright_scan_rotation(canvas_img, room_lbl_cnt)
+            if best_rot != 0:
+                canvas_img = canvas_img.rotate(best_rot, expand=True)
+                if hi_img is not None:
+                    hi_img = hi_img.rotate(best_rot, expand=True)
+                canvas_w, canvas_h = canvas_img.size
+                seg, mm_per_px, _ = _segment_with_scale_fallback(canvas_img, mm_per_px)
+                px_per_m = 1000.0 / max(mm_per_px, 1.0)
+                all_labels, all_raw_tokens, detected_features = _run_floor_ocr_pass(
+                    canvas_img, hi_img, seg, rt_std, [], [], set()
+                )
 
     assigned_label_ids = _map_labels_to_chambers(seg, all_labels, canvas_w, canvas_h)
 

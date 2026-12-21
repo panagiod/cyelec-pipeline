@@ -342,6 +342,15 @@ def classify_room_label(
                 matched_alias="kitchen+living",
                 method="tier1_exact",
             )
+        _habitable_primary = {
+            RoomType.LIVING_ROOM,
+            RoomType.KITCHEN,
+            RoomType.KITCHEN_LIVING,
+            RoomType.BEDROOM,
+            RoomType.MASTER_BEDROOM,
+        }
+        if RoomType.CORRIDOR in matched_types and (matched_types & _habitable_primary):
+            exact_matches = [item for item in exact_matches if item[2] != RoomType.CORRIDOR]
         exact_matches.sort(key=lambda item: item[0], reverse=True)
         _, alias, rtype = exact_matches[0]
         return RoomClassificationResult(

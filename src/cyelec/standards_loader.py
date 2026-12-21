@@ -510,11 +510,55 @@ class StandardsBundle(BaseModel):
         }
 
 
+_GREEK_HOMOGLYPHS = str.maketrans(
+    {
+        "\u00b5": "μ",
+        "a": "α",
+        "b": "β",
+        "e": "ε",
+        "i": "ι",
+        "k": "κ",
+        "m": "μ",
+        "n": "ν",
+        "o": "ο",
+        "p": "ρ",
+        "t": "τ",
+        "v": "ν",
+        "x": "χ",
+        "y": "υ",
+    }
+)
+
+
+def _fix_greek_word_homoglyphs(text: str) -> str:
+    """Replace stray Latin lookalike letters inside Greek words (common in Cyprus CAD PDFs)."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isalpha():
+            j = i + 1
+            while j < n and text[j].isalpha():
+                j += 1
+            token = text[i:j]
+            greek_cnt = sum(1 for c in token if "\u0370" <= c <= "\u03ff")
+            if greek_cnt >= 2 and greek_cnt < len(token):
+                token = token.translate(_GREEK_HOMOGLYPHS)
+            out.append(token)
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def normalize_label(text: str) -> str:
-    """Normalize English/Greek text via Unicode NFD accent stripping and case folding."""
+    """Normalize EN/EL text via NFD accent stripping, Greek homoglyph fix & case folding."""
     decomposed = unicodedata.normalize("NFD", text.strip())
     without_marks = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-    return " ".join(without_marks.casefold().split())
+    folded = _fix_greek_word_homoglyphs(without_marks.casefold())
+    return " ".join(folded.split())
 
 
 def resolve_standards_dir(standards_dir: Path | None = None) -> Path:

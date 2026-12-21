@@ -50,15 +50,77 @@ _FLOOR_ROOM_WORD_HINTS = (
     "corridor",
     "hall",
     "veranda",
+    "majlis",
+    "family",
     "σαλονι",
-    "κουζινα",
+    "καθιστικ",
+    "τραπεζαρ",
+    "κουζιν",
     "υπνοδωματ",
-    "μπανιο",
-    "βεραντα",
+    "μπανι",
+    "βεραντ",
+    "αποθηκ",
+    "πλυσταρ",
     "kuche",
     "flur",
     "buro",
     "schlaf",
+)
+
+_NON_ARCH_SHEET_TOKENS = (
+    "αποχετευσ",
+    "υδρευσ",
+    "drainage",
+    "plumbing",
+    "small power",
+    "power-electrical",
+    "lighting-electrical",
+    "ligting-electrical",
+    "electrical layout",
+    "electrical plan",
+    "t.v. & telephone",
+    "distribution board",
+    "db-ground",
+    "db-first",
+    "conduit pipe",
+    "ηλεκτρολογικ",
+    "διακοπτησ απλοσ",
+    "διακοπτησ αλε-ρετουρ",
+    "ρευματοδοτησ",
+    "φωτιστικο οροφησ",
+    "συρματωσεισ",
+)
+
+_DETAIL_SCHEDULE_TOKENS = (
+    "finishing schedule",
+    "room finishes schedule",
+    "schedule of doors",
+    "schedule of windows",
+    "schedules , details",
+    "door, window & ironmongery",
+    "miscellaneous details",
+    "τυπικη τομη",
+    "typical section",
+    "typical detail",
+    "plan of kitchen",
+)
+
+_EXPLICIT_ELEV_SECTION_TOKENS = (
+    "right side elevation",
+    "left side elevation",
+    "front elevation",
+    "rear elevation",
+    "back elevation",
+    "side elevation",
+    "north elevation",
+    "south elevation",
+    "east elevation",
+    "west elevation",
+    "sections and",
+)
+
+_FLOOR_LEVEL_DATUM_RE = re.compile(
+    r"\b(?:ground|first|second|third|fourth|roof|finished|structural)\s+floor\s+level\b"
 )
 
 
@@ -145,30 +207,70 @@ class ExportedFloorDxf(BaseModel):
 def _classify_page_role(
     words: list[dict[str, Any]], page_no: int
 ) -> tuple[str, Literal["floor_plan", "site_plan", "elevation_section", "unknown"], str]:
-    joined = " ".join(str(w.get("text", "")) for w in words[:200])
+    joined = " ".join(str(w.get("text", "")) for w in words[:1600])
     norm = normalize_label(joined)
     room_hint_cnt = sum(1 for tok in _FLOOR_ROOM_WORD_HINTS if tok in norm)
+    has_plan_with_rooms = (
+        ("floor plan" in norm and "floor plans" not in norm)
+        or "κατοψη" in norm
+        or "ground floor plan" in norm
+    ) and room_hint_cnt >= 3
 
-    # Check explicit floor-level titles BEFORE incidental elevation/section callout references
-    if any(k in norm for k in ("basement", "υπογει", "keller")):
-        return f"Page {page_no} (Basement B1)", "floor_plan", "B1"
-    if any(k in norm for k in ("ground floor", "ισογει", "erdgeschoss", "rez de chaussee")):
-        return f"Page {page_no} (Ground Floor GF)", "floor_plan", "GF"
-    if any(k in norm for k in ("first floor", "1st floor", "α οροφ", "πρωτ", "1 og", "1er etage")):
-        return f"Page {page_no} (First Floor 1F)", "floor_plan", "1F"
-    if any(k in norm for k in ("second floor", "2nd floor", "β οροφ", "δευτερ", "2 og")):
-        return f"Page {page_no} (Second Floor 2F)", "floor_plan", "2F"
-    if any(k in norm for k in ("third floor", "3rd floor", "γ οροφ", "3 og")):
-        return f"Page {page_no} (Third Floor 3F)", "floor_plan", "3F"
-    if any(k in norm for k in ("floor plan", "κατοψη")) or room_hint_cnt >= 3:
-        return f"Page {page_no} (Floor Plan)", "floor_plan", "GF" if page_no == 1 else f"{page_no}F"
-    if any(k in norm for k in ("elevation", "section", "οψη", "προσοψη", "τομη")):
-        return f"Page {page_no} (Elevation / Section)", "elevation_section", f"F{page_no}"
-    if any(k in norm for k in ("site plan", "general plan", "χωροταξικ", "τοπογραφικ")):
-        return f"Page {page_no} (Site / General Plan)", "site_plan", "SITE"
-    if any(k in norm for k in ("roof", "δωμα", "στεγ", "drainage")):
+    # 1. Reject MEP / electrical / drainage / schedule / detail / exam-exercise sheets first
+    if any(k in norm for k in _NON_ARCH_SHEET_TOKENS):
+        return f"Page {page_no} (MEP / Drainage / Electrical)", "unknown", f"F{page_no}"
+    if any(k in norm for k in _DETAIL_SCHEDULE_TOKENS) and not has_plan_with_rooms:
+        return f"Page {page_no} (Detail / Schedule)", "elevation_section", f"F{page_no}"
+    if any(k in norm for k in ("ασκηση", "φυλλο σχεδιασησ", "μοναδεσ")) and room_hint_cnt < 3:
+        if any(k in norm for k in ("τομη", "προσοψη", "οψη", "σκαλασ")):
+            return f"Page {page_no} (Elevation / Section)", "elevation_section", f"F{page_no}"
+        return f"Page {page_no} (Exam / Notes)", "unknown", f"F{page_no}"
+    if any(
+        k in norm
+        for k in (
+            "roof plan",
+            "roof floor plan",
+            "roof garden",
+            "roof layout",
+            "κατοψη δωματ",
+            "κατοψη στεγ",
+        )
+    ):
         return f"Page {page_no} (Roof Plan)", "elevation_section", "RF"
-    if room_hint_cnt >= 1:
+
+    if any(k in norm for k in _EXPLICIT_ELEV_SECTION_TOKENS) and not has_plan_with_rooms:
+        return f"Page {page_no} (Elevation / Section)", "elevation_section", f"F{page_no}"
+
+    # Strip section/elevation datum strings ("FIRST FLOOR LEVEL") before matching floor titles
+    norm_titles = _FLOOR_LEVEL_DATUM_RE.sub(" ", norm)
+
+    # 2. Check explicit floor-level titles BEFORE incidental elevation/section callout references
+    if any(k in norm_titles for k in ("basement", "υπογει", "keller")):
+        return f"Page {page_no} (Basement B1)", "floor_plan", "B1"
+    if any(k in norm_titles for k in ("ground floor", "ισογει", "erdgeschoss", "rez de chaussee")):
+        return f"Page {page_no} (Ground Floor GF)", "floor_plan", "GF"
+    if any(
+        k in norm_titles
+        for k in ("first floor", "1st floor", "α οροφ", "πρωτ", "1 og", "1er etage")
+    ):
+        return f"Page {page_no} (First Floor 1F)", "floor_plan", "1F"
+    if any(k in norm_titles for k in ("second floor", "2nd floor", "β οροφ", "δευτερ", "2 og")):
+        return f"Page {page_no} (Second Floor 2F)", "floor_plan", "2F"
+    if any(k in norm_titles for k in ("third floor", "3rd floor", "γ οροφ", "3 og")):
+        return f"Page {page_no} (Third Floor 3F)", "floor_plan", "3F"
+    if (
+        ("floor plan" in norm_titles and "floor plans" not in norm_titles)
+        or "κατοψη" in norm_titles
+        or room_hint_cnt >= 3
+    ):
+        return f"Page {page_no} (Floor Plan)", "floor_plan", "GF" if page_no == 1 else f"{page_no}F"
+    if any(k in norm_titles for k in ("elevation", "section", "οψη", "προσοψη", "τομη")):
+        return f"Page {page_no} (Elevation / Section)", "elevation_section", f"F{page_no}"
+    if any(k in norm_titles for k in ("site plan", "general plan", "χωροταξικ", "τοπογραφικ")):
+        return f"Page {page_no} (Site / General Plan)", "site_plan", "SITE"
+    if any(k in norm_titles for k in ("roof", "δωμα", "στεγ")):
+        return f"Page {page_no} (Roof Plan)", "elevation_section", "RF"
+    if room_hint_cnt >= 1 and len(words) <= 120:
         return f"Page {page_no} (Floor Plan)", "floor_plan", "GF" if page_no == 1 else f"{page_no}F"
     return f"Page {page_no}", "unknown", "GF" if page_no == 1 else f"F{page_no}"
 
@@ -197,10 +299,15 @@ def inspect_pdf_document(
             try:
                 stats = inspect_pdfium_page(pg)
                 words = stats.text_words
-                is_raster_wrapped = stats.max_image_coverage >= 0.40 and stats.segment_count < 250
-                is_vec = stats.segment_count >= 25 and not is_raster_wrapped
-                scale_n, scale_found = _detect_pdf_scale(words) if words else (100, False)
                 title_hint, role, floor_lbl = _classify_page_role(words, pno)
+                is_raster_wrapped = stats.max_image_coverage >= 0.40 and stats.segment_count < 250
+                is_marketing_text = (
+                    stats.segment_count < 120 and role == "unknown" and len(words) >= 80
+                )
+                is_vec = (
+                    stats.segment_count >= 25 and not is_raster_wrapped and not is_marketing_text
+                )
+                scale_n, scale_found = _detect_pdf_scale(words) if words else (100, False)
                 if is_vec and role == "floor_plan":
                     explicit_floor_vec_pages.append(pno)
                 elif is_vec and role == "unknown":
@@ -228,13 +335,38 @@ def inspect_pdf_document(
     finally:
         doc.close()
 
+    has_raster_pages = any(not p.is_vector for p in pages_out)
+    has_raster_floor_pages = any(
+        (not p.is_vector) and p.suggested_role == "floor_plan" for p in pages_out
+    )
+    if has_raster_pages and not explicit_floor_vec_pages:
+        # Ignore sparse decorative brochure vector pages (<120 segs) when raster pages exist
+        fallback_unknown_vec_pages = [
+            p.page_no
+            for p in pages_out
+            if p.page_no in fallback_unknown_vec_pages and p.vector_segments >= 120
+        ]
     vector_pages = explicit_floor_vec_pages or fallback_unknown_vec_pages
+
+    # Normalize single-floor vector sheet default code ("2F" -> "GF" when title was generic)
+    if len(vector_pages) == 1:
+        sole_pno = vector_pages[0]
+        pages_out = [
+            p.model_copy(update={"suggested_floor": "GF"})
+            if p.page_no == sole_pno
+            and p.title_hint == f"Page {sole_pno} (Floor Plan)"
+            and p.suggested_floor == f"{sole_pno}F"
+            else p
+            for p in pages_out
+        ]
 
     from cyelec.ingest.ocr_blueprint import is_ocr_available, ocr_classify_scanned_pages
 
     ocr_ok = is_ocr_available()
     scanned_floor_pages: list[int] = []
-    any_vector = any(p.is_vector for p in pages_out)
+    any_vector = bool(vector_pages) and not (
+        has_raster_floor_pages and not explicit_floor_vec_pages
+    )
     if not any_vector:
         classification: Literal["vector_single", "vector_multipage", "scanned_raster"] = (
             "scanned_raster"
@@ -261,6 +393,8 @@ def inspect_pdf_document(
             order_rank = {"B2": 0, "B1": 1, "GF": 2, "1F": 3, "2F": 4, "3F": 5}
             fl_by_pno = {p.page_no: p.suggested_floor for p in pages_out}
             scanned_floor_pages.sort(key=lambda pn: (order_rank.get(fl_by_pno.get(pn, ""), 9), pn))
+        else:
+            scanned_floor_pages = [p.page_no for p in pages_out if p.suggested_role == "floor_plan"]
         action = f"Scanned architectural PDF ({total_pages} pages, 0 CAD vectors). " + (
             f"OCR detected {len(scanned_floor_pages)} floor plan page(s) — "
             "open Blueprint Review to auto-detect rooms & solve."

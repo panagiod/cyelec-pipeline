@@ -71,11 +71,63 @@ def _get_object_matrix(obj: Any) -> _Matrix2D:
     return _IDENTITY_MATRIX
 
 
-def _transform_pt(mat: _Matrix2D, px: float, py: float, page_h: float) -> tuple[float, float]:
+@dataclass(frozen=True)
+class _PageCoordBox:
+    """Unrotated MediaBox dimensions + display rotation for exact PDF-to-display projection."""
+
+    mb_x0: float
+    mb_y0: float
+    mb_w: float
+    mb_h: float
+    rot: int
+    disp_w: float
+    disp_h: float
+
+
+def _page_coord_box(page: pdfium.PdfPage) -> _PageCoordBox:
+    disp_w_raw, disp_h_raw = page.get_size()
+    disp_w, disp_h = float(disp_w_raw), float(disp_h_raw)
+    get_rot = getattr(page, "get_rotation", None)
+    rot = int(get_rot()) % 360 if callable(get_rot) else 0
+    try:
+        x0, y0, x1, y1 = page.get_mediabox()
+        mb_x0, mb_y0 = float(x0), float(y0)
+        mb_w, mb_h = max(float(x1) - mb_x0, 1.0), max(float(y1) - mb_y0, 1.0)
+    except Exception:
+        mb_x0, mb_y0 = 0.0, 0.0
+        if rot in (90, 270):
+            mb_w, mb_h = disp_h, disp_w
+        else:
+            mb_w, mb_h = disp_w, disp_h
+    return _PageCoordBox(
+        mb_x0=mb_x0,
+        mb_y0=mb_y0,
+        mb_w=mb_w,
+        mb_h=mb_h,
+        rot=rot,
+        disp_w=disp_w,
+        disp_h=disp_h,
+    )
+
+
+def _pdf_xy_to_display(x_pdf: float, y_pdf: float, cbox: _PageCoordBox) -> tuple[float, float]:
+    """Project unrotated PDF user-space (bottom-left) to upright top-down display coordinates."""
+    u = x_pdf - cbox.mb_x0
+    v = y_pdf - cbox.mb_y0
+    if cbox.rot == 90:
+        return (v, u)
+    if cbox.rot == 180:
+        return (cbox.mb_w - u, v)
+    if cbox.rot == 270:
+        return (cbox.mb_h - v, cbox.mb_w - u)
+    return (u, cbox.mb_h - v)
+
+
+def _transform_pt(mat: _Matrix2D, px: float, py: float, cbox: _PageCoordBox) -> tuple[float, float]:
     a, b, c, d, e, f = mat
-    x = a * px + c * py + e
+    x_pdf = a * px + c * py + e
     y_pdf = b * px + d * py + f
-    return (x, page_h - y_pdf)
+    return _pdf_xy_to_display(x_pdf, y_pdf, cbox)
 
 
 def _get_object_bounds_pt(obj: Any) -> tuple[float, float, float, float]:
@@ -97,8 +149,7 @@ def _get_object_bounds_pt(obj: Any) -> tuple[float, float, float, float]:
 def _extract_path_object_segments(
     obj: Any,
     parent_mat: _Matrix2D,
-    page_w: float,
-    page_h: float,
+    cbox: _PageCoordBox,
     out_segs: list[_SegmentPt],
     *,
     max_segs_per_path: int = 128,
@@ -149,7 +200,7 @@ def _extract_path_object_segments(
         long_b = max(bw, bh)
         short_b = min(bw, bh)
         # Skip sheet frames and tiny outlined-font vector glyphs (long_b < 8 pt)
-        if long_b > 0.86 * max(page_w, page_h) or long_b < 8.0:
+        if long_b > 0.86 * max(cbox.disp_w, cbox.disp_h) or long_b < 8.0:
             return
         aspect = long_b / max(short_b, 0.2)
         if n_segs <= 16 and 0.8 <= short_b <= 24.0 and (aspect >= 2.0 or long_b >= 18.0):
@@ -159,7 +210,7 @@ def _extract_path_object_segments(
         else:
             return
 
-    max_edge_pt = 0.86 * max(page_w, page_h)
+    max_edge_pt = 0.86 * max(cbox.disp_w, cbox.disp_h)
     cur_pt: tuple[float, float] | None = None
     sub_start: tuple[float, float] | None = None
     bezier_buf: list[tuple[float, float]] = []
@@ -177,7 +228,7 @@ def _extract_path_object_segments(
             continue
         if not raw.FPDFPathSegment_GetPoint(seg, ctypes.byref(px), ctypes.byref(py)):
             continue
-        pt = _transform_pt(mat, float(px.value), float(py.value), page_h)
+        pt = _transform_pt(mat, float(px.value), float(py.value), cbox)
         stype = int(raw.FPDFPathSegment_GetType(seg))
         is_closed = bool(raw.FPDFPathSegment_GetClose(seg))
 
@@ -216,8 +267,7 @@ def _walk_objects(
     count: int,
     getter: Any,
     parent_mat: _Matrix2D,
-    page_w: float,
-    page_h: float,
+    cbox: _PageCoordBox,
     out_segs: list[_SegmentPt],
     image_covs: list[float],
     visited: list[int],
@@ -228,7 +278,7 @@ def _walk_objects(
     max_objects: int = 35_000,
 ) -> None:
     """Recursively traverse PDFium page & Form XObject children with bounded object budget."""
-    page_area = max(page_w * page_h, 1.0)
+    page_area = max(cbox.mb_w * cbox.mb_h, 1.0)
     for i in range(count):
         if visited[0] >= max_objects:
             return
@@ -241,7 +291,7 @@ def _walk_objects(
         otype = int(raw.FPDFPageObj_GetType(obj))
         if otype == raw.FPDF_PAGEOBJ_PATH:
             if len(out_segs) < max_total_segs:
-                _extract_path_object_segments(obj, parent_mat, page_w, page_h, out_segs)
+                _extract_path_object_segments(obj, parent_mat, cbox, out_segs)
         elif otype == raw.FPDF_PAGEOBJ_IMAGE:
             l_pt, b_pt, r_pt, t_pt = _get_object_bounds_pt(obj)
             det = abs(parent_mat[0] * parent_mat[3] - parent_mat[1] * parent_mat[2])
@@ -255,8 +305,7 @@ def _walk_objects(
                     n_sub,
                     lambda idx, form=obj: raw.FPDFFormObj_GetObject(form, idx),
                     fmat,
-                    page_w,
-                    page_h,
+                    cbox,
                     out_segs,
                     image_covs,
                     visited,
@@ -274,8 +323,7 @@ def extract_pdfium_page_segments_and_images(
     max_objects: int = 35_000,
 ) -> tuple[list[_SegmentPt], int, float]:
     """Extract top-down vector segments plus (image_count, max_image_coverage) via C++ PDFium."""
-    w_pt, h_pt = page.get_size()
-    page_w, page_h = float(w_pt), float(h_pt)
+    cbox = _page_coord_box(page)
     n_objs = int(raw.FPDFPage_CountObjects(page.raw))
     segs: list[_SegmentPt] = []
     img_covs: list[float] = []
@@ -285,8 +333,7 @@ def extract_pdfium_page_segments_and_images(
             n_objs,
             lambda idx: raw.FPDFPage_GetObject(page.raw, idx),
             _IDENTITY_MATRIX,
-            page_w,
-            page_h,
+            cbox,
             segs,
             img_covs,
             visited,
@@ -297,14 +344,45 @@ def extract_pdfium_page_segments_and_images(
     return segs, len(img_covs), max_cov
 
 
+def _char_box_display(
+    left: float, bottom: float, right: float, top: float, cbox: _PageCoordBox
+) -> tuple[float, float, float, float]:
+    """Project an unrotated PDFium char box onto upright top-down display coordinates."""
+    dx0, dy0 = _pdf_xy_to_display(left, bottom, cbox)
+    dx1, dy1 = _pdf_xy_to_display(right, top, cbox)
+    return (min(dx0, dx1), max(dx0, dx1), min(dy0, dy1), max(dy0, dy1))
+
+
+def _chars_belong_to_same_word(
+    prev_box: tuple[float, float, float, float],
+    cur_box: tuple[float, float, float, float],
+) -> bool:
+    """Return True if two consecutive glyph boxes belong to the same horizontal or vertical word."""
+    prev_cx0, prev_cx1, prev_ctop, prev_cbot = prev_box
+    cx0, cx1, ctop, cbot = cur_box
+    ch_h = max(prev_cbot - prev_ctop, cbot - ctop, 3.0)
+    ch_w = max(prev_cx1 - prev_cx0, cx1 - cx0, 3.0)
+    same_h_line = abs(ctop - prev_ctop) <= max(4.0, ch_h * 0.75)
+    h_max = max(3.5, ch_h * 0.65)
+    # Accept both LTR and RTL-after-rotation CAD glyph streams on the same baseline
+    close_h = (-ch_h * 0.6 <= (cx0 - prev_cx1) <= h_max) or (
+        -ch_h * 0.6 <= (prev_cx0 - cx1) <= h_max
+    )
+    same_v_col = abs(cx0 - prev_cx0) <= max(4.0, ch_w * 0.75)
+    v_max = max(3.5, ch_w * 0.65)
+    close_v = (-ch_w * 0.6 <= (ctop - prev_cbot) <= v_max) or (
+        -ch_w * 0.6 <= (prev_ctop - cbot) <= v_max
+    )
+    return (same_h_line and close_h) or (same_v_col and close_v)
+
+
 def extract_pdfium_words(
     page: pdfium.PdfPage,
     *,
     max_chars: int = 25_000,
 ) -> list[dict[str, Any]]:
     """Extract pdfplumber-compatible word dicts {text, x0, x1, top, bottom} via C++ PDFium."""
-    _w_pt, h_pt = page.get_size()
-    page_h = float(h_pt)
+    cbox = _page_coord_box(page)
     tp = page.get_textpage()
     try:
         n_chars = min(int(raw.FPDFText_CountChars(tp.raw)), max_chars)
@@ -317,10 +395,7 @@ def extract_pdfium_words(
         cur_x1 = 0.0
         cur_top = 0.0
         cur_bot = 0.0
-        prev_cx0 = 0.0
-        prev_cx1 = 0.0
-        prev_ctop = 0.0
-        prev_cbot = 0.0
+        prev_box = (0.0, 0.0, 0.0, 0.0)
 
         left = ctypes.c_double()
         right = ctypes.c_double()
@@ -376,27 +451,13 @@ def extract_pdfium_words(
             ):
                 _flush()
                 continue
-            cx0 = float(left.value)
-            cx1 = float(right.value)
-            ctop = page_h - float(top.value)
-            cbot = page_h - float(bottom.value)
-            if cx1 < cx0:
-                cx0, cx1 = cx1, cx0
-            if cbot < ctop:
-                ctop, cbot = cbot, ctop
+            cur_box = _char_box_display(
+                float(left.value), float(bottom.value), float(right.value), float(top.value), cbox
+            )
+            cx0, cx1, ctop, cbot = cur_box
 
-            if cur_chars:
-                ch_h = max(prev_cbot - prev_ctop, cbot - ctop, 3.0)
-                ch_w = max(prev_cx1 - prev_cx0, cx1 - cx0, 3.0)
-                same_h_line = abs(ctop - prev_ctop) <= max(4.0, ch_h * 0.75)
-                x_gap = cx0 - prev_cx1
-                close_h = -ch_h * 0.6 <= x_gap <= max(3.5, ch_h * 0.65)
-                # Also group 90-degree vertically rotated CAD labels cleanly
-                same_v_col = abs(cx0 - prev_cx0) <= max(4.0, ch_w * 0.75)
-                y_gap = min(abs(ctop - prev_cbot), abs(prev_ctop - cbot))
-                close_v = y_gap <= max(3.5, ch_w * 0.65)
-                if not ((same_h_line and close_h) or (same_v_col and close_v)):
-                    _flush()
+            if cur_chars and not _chars_belong_to_same_word(prev_box, cur_box):
+                _flush()
 
             if not cur_chars:
                 cur_x0, cur_x1, cur_top, cur_bot = cx0, cx1, ctop, cbot
@@ -405,7 +466,7 @@ def extract_pdfium_words(
                 cur_x1 = max(cur_x1, cx1)
                 cur_top = min(cur_top, ctop)
                 cur_bot = max(cur_bot, cbot)
-            prev_cx0, prev_cx1, prev_ctop, prev_cbot = cx0, cx1, ctop, cbot
+            prev_box = cur_box
             cur_chars.append(ch)
 
         _flush()

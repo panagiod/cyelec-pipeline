@@ -874,7 +874,7 @@ def _detect_rect_based_signs(
         bowls = [(x, y, rad) for x, y, rad in (*circles, *arcs) if 120.0 <= rad <= 265.0]
         cisterns = [r for r in rects if 100.0 <= r.short <= 280.0 and 280.0 <= r.long <= 580.0]
         for cist in cisterns:
-            if any(math.hypot(bx - cist.cx, by - cist.cy) <= 420.0 for bx, by, _ in bowls):
+            if any(math.hypot(bx - cist.cx, by - cist.cy) <= 460.0 for bx, by, _ in bowls):
                 signs.append(
                     ArchitecturalSign(
                         sign_type="wc_symbol",
@@ -962,6 +962,136 @@ def _detect_rect_based_signs(
     return signs
 
 
+def _fit_circle_3pts(
+    p1: tuple[float, float], p2: tuple[float, float], p3: tuple[float, float]
+) -> tuple[float, float, float] | None:
+    """Return circumcircle `(cx, cy, r)` of three non-collinear 2D points, or None."""
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1e-3:
+        return None
+    sq1 = x1 * x1 + y1 * y1
+    sq2 = x2 * x2 + y2 * y2
+    sq3 = x3 * x3 + y3 * y3
+    cx = (sq1 * (y2 - y3) + sq2 * (y3 - y1) + sq3 * (y1 - y2)) / d
+    cy = (sq1 * (x3 - x2) + sq2 * (x1 - x3) + sq3 * (x2 - x1)) / d
+    r = math.hypot(x1 - cx, y1 - cy)
+    if not math.isfinite(r):
+        return None
+    return (cx, cy, r)
+
+
+def _infer_polyline_arcs_from_segs(
+    segs: list[tuple[float, float, float, float]],
+) -> list[tuple[float, float, float]]:
+    """Recover flattened circular/elliptical arcs (WC bowls, basins, tubs) from polyline chords.
+
+    PDF vector exports flatten Bezier curves into short connected straight chords. Chaining
+    >=4 consecutive equal-ish chords (30-260 mm) turning monotonically by 10°-62° per vertex
+    recovers `(cx, cy, r)` sanitary arcs (`105 <= r <= 500 mm`) for `_detect_rect_based_signs`.
+    """
+    chords: list[tuple[float, float, float, float, float]] = []
+    for x0, y0, x1, y1 in segs:
+        ln = math.hypot(x1 - x0, y1 - y0)
+        if 30.0 <= ln <= 260.0:
+            chords.append((x0, y0, x1, y1, ln))
+            if len(chords) >= 220:
+                break
+    if len(chords) < 4:
+        return []
+
+    # Merge coincident endpoints (<=12 mm) into a small vertex adjacency graph
+    verts: list[tuple[float, float]] = []
+    adj: list[list[tuple[int, int]]] = []
+
+    def _node_id(x: float, y: float) -> int:
+        for idx, (vx, vy) in enumerate(verts):
+            if abs(vx - x) <= 12.0 and abs(vy - y) <= 12.0:
+                return idx
+        verts.append((x, y))
+        adj.append([])
+        return len(verts) - 1
+
+    for e_idx, (x0, y0, x1, y1, _ln) in enumerate(chords):
+        u = _node_id(x0, y0)
+        v = _node_id(x1, y1)
+        if u != v:
+            adj[u].append((v, e_idx))
+            adj[v].append((u, e_idx))
+
+    used_edges: set[int] = set()
+    recovered: list[tuple[float, float, float]] = []
+
+    # Prefer open arc endpoints (degree 1) first so semicircles trace end-to-end cleanly
+    start_nodes = [i for i in range(len(verts)) if len(adj[i]) == 1] + [
+        i for i in range(len(verts)) if len(adj[i]) == 2
+    ]
+    for s_node in start_nodes:
+        for nxt, e0 in adj[s_node]:
+            if e0 in used_edges:
+                continue
+            chain_nodes = [s_node, nxt]
+            chain_edges = [e0]
+            turn_sign = 0
+            cur = nxt
+            prev_len = chords[e0][4]
+            while len(chain_edges) < 24:
+                vx0, vy0 = verts[chain_nodes[-2]]
+                vx1, vy1 = verts[cur]
+                dx0, dy0 = vx1 - vx0, vy1 - vy0
+                best_step: tuple[int, int, float, int] | None = None
+                for cand_n, cand_e in adj[cur]:
+                    if cand_e in used_edges or cand_e in chain_edges:
+                        continue
+                    cln = chords[cand_e][4]
+                    if not (0.60 <= cln / max(prev_len, 1.0) <= 1.65):
+                        continue
+                    vx2, vy2 = verts[cand_n]
+                    dx1, dy1 = vx2 - vx1, vy2 - vy1
+                    n0 = math.hypot(dx0, dy0)
+                    n1 = math.hypot(dx1, dy1)
+                    if n0 < 1.0 or n1 < 1.0:
+                        continue
+                    cos_a = max(-1.0, min(1.0, (dx0 * dx1 + dy0 * dy1) / (n0 * n1)))
+                    ang_deg = math.degrees(math.acos(cos_a))
+                    if not (10.0 <= ang_deg <= 62.0):
+                        continue
+                    cross = dx0 * dy1 - dy0 * dx1
+                    sgn = 1 if cross > 0.0 else -1
+                    if turn_sign != 0 and sgn != turn_sign:
+                        continue
+                    best_step = (cand_n, cand_e, cln, sgn)
+                    break
+                if best_step is None:
+                    break
+                cand_n, cand_e, cln, sgn = best_step
+                turn_sign = sgn
+                chain_nodes.append(cand_n)
+                chain_edges.append(cand_e)
+                prev_len = cln
+                cur = cand_n
+                if cur == s_node:
+                    break
+
+            if len(chain_edges) < 4:
+                continue
+            pts = [verts[n] for n in chain_nodes]
+            fit = _fit_circle_3pts(pts[0], pts[len(pts) // 2], pts[-1])
+            if fit is None:
+                continue
+            cx, cy, r = fit
+            if not (105.0 <= r <= 500.0):
+                continue
+            tol = max(35.0, 0.25 * r)
+            if all(abs(math.hypot(px - cx, py - cy) - r) <= tol for px, py in pts):
+                used_edges.update(chain_edges)
+                if not any(math.hypot(cx - ax, cy - ay) <= 80.0 for ax, ay, _ in recovered):
+                    recovered.append((cx, cy, r))
+    return recovered
+
+
 def detect_room_vector_signs(
     room_poly: Polygon,
     *,
@@ -972,6 +1102,8 @@ def detect_room_vector_signs(
     """Run all geometric architectural sign detectors on primitives inside one room polygon."""
     minx, miny, maxx, maxy = room_poly.bounds
     prep_room = prep(room_poly)
+    prep_wall_flush = prep(room_poly.buffer(70.0))
+    prep_notch = prep(room_poly.buffer(230.0).intersection(room_poly.convex_hull.buffer(70.0)))
     pad = 120.0
     in_segs: list[tuple[float, float, float, float]] = []
     for p0, p1 in lines:
@@ -979,10 +1111,17 @@ def detect_room_vector_signs(
         my = _midpoint_safe(p0.y_mm, p1.y_mm)
         if not (minx - pad <= mx <= maxx + pad and miny - pad <= my <= maxy + pad):
             continue
-        if prep_room.contains(Point(mx, my)):
+        mid_pt = Point(mx, my)
+        if prep_room.contains(mid_pt):
             in_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm))
-            if len(in_segs) >= 450:
-                break
+        else:
+            seg_len = math.hypot(p1.x_mm - p0.x_mm, p1.y_mm - p0.y_mm)
+            if (seg_len <= 2200.0 and prep_wall_flush.contains(mid_pt)) or (
+                seg_len <= 600.0 and prep_notch.contains(mid_pt)
+            ):
+                in_segs.append((p0.x_mm, p0.y_mm, p1.x_mm, p1.y_mm))
+        if len(in_segs) >= 450:
+            break
 
     in_circles: list[tuple[float, float, float]] = []
     for c_pt, rad in circles or ():
@@ -1001,6 +1140,9 @@ def detect_room_vector_signs(
             and prep_room.contains(Point(a_pt.x_mm, a_pt.y_mm))
         ):
             in_arcs.append((a_pt.x_mm, a_pt.y_mm, rad))
+
+    if not in_arcs and not in_circles and len(in_segs) >= 4:
+        in_arcs = _infer_polyline_arcs_from_segs(in_segs)
 
     signs: list[ArchitecturalSign] = []
     stair_sign = _detect_stair_treads(in_segs, room_poly)
