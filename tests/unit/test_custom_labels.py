@@ -220,8 +220,13 @@ def test_device_and_room_custom_labels_on_floorplan_and_s6_cache_parity() -> Non
     cached = run_phase2_pipeline(building, overrides=overrides, use_cache=True)
     uncached = run_phase2_pipeline(building, overrides=overrides, use_cache=False)
 
-    # Bit-exact parity between S6 cache replay and full uncached solve!
-    assert cached.design.model_dump(mode="json") == uncached.design.model_dump(mode="json")
+    # Bit-exact parity between S6 cache replay and full uncached solve
+    # (strip wall-clock timestamp_utc so a 1-second boundary tick cannot flake)
+    cached_d = cached.design.model_dump(mode="json")
+    uncached_d = uncached.design.model_dump(mode="json")
+    cached_d.get("provenance", {}).pop("timestamp_utc", None)
+    uncached_d.get("provenance", {}).pop("timestamp_utc", None)
+    assert cached_d == uncached_d
     assert cached.spatial.model_dump(mode="json") == uncached.spatial.model_dump(mode="json")
 
     # Verify model updates
