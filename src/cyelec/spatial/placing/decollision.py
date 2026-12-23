@@ -521,7 +521,7 @@ class _ExteriorRingHelper:
 class _RawRoomAngleGeom:
     """Per-call cached RAW ``Polygon(room.polygon_mm)``, vertex-mean centroid & >=20 mm edges."""
 
-    __slots__ = ("bbox", "cen_x", "cen_y", "edges", "is_empty", "is_valid", "poly")
+    __slots__ = ("bbox", "cen_x", "cen_y", "edges", "is_empty", "is_valid", "poly", "poly_xy")
 
     def __init__(self, room: Room) -> None:
         pts = room.polygon_mm
@@ -545,11 +545,15 @@ class _RawRoomAngleGeom:
                 float(raw_b[2]),
                 float(raw_b[3]),
             )
+            self.poly_xy: list[float] = (
+                [c for p in pts for c in (p.x_mm, p.y_mm)] if (is_valid and not is_empty) else []
+            )
         else:
             self.poly = None
             self.is_valid = False
             self.is_empty = True
             self.bbox = (0.0, 0.0, 0.0, 0.0)
+            self.poly_xy = []
 
         edges: list[tuple[float, float, float, float]] = []
         if n >= 2:
@@ -621,8 +625,30 @@ def _orient_edge_inward(
     *,
     face_inward: bool = True,
     poly_valid_nonempty: bool | None = None,
+    poly_xy: list[float] | None = None,
 ) -> float:
     """Return tangent angle (deg in [0, 360)) whose left normal (-sin, cos) faces room interior."""
+    from cyelec.rust_accel import get_geom
+
+    rust_geom = get_geom()
+    if rust_geom is not None:
+        can_probe = (
+            poly_valid_nonempty
+            if poly_valid_nonempty is not None
+            else (poly is not None and poly.is_valid and not poly.is_empty)
+        )
+        flat_xy: list[float] = []
+        if can_probe:
+            if poly_xy is not None:
+                flat_xy = poly_xy
+            elif poly is not None:
+                flat_xy = [c for x, y in poly.exterior.coords[:-1] for c in (float(x), float(y))]
+        return float(
+            rust_geom.orient_edge_inward(
+                ax, ay, bx, by, flat_xy, ref_x, ref_y, face_inward
+            )
+        )
+
     dx, dy = bx - ax, by - ay
     length = math.hypot(dx, dy)
     if length < 1e-3:
@@ -701,6 +727,7 @@ def _local_wall_angle_from_geom(rg: _RawRoomAngleGeom, x_mm: float, y_mm: float)
         rg.cen_y,
         face_inward=True,
         poly_valid_nonempty=(rg.is_valid and not rg.is_empty),
+        poly_xy=rg.poly_xy,
     )
 
 
@@ -730,6 +757,31 @@ def compute_smart_wall_angle_deg(
     Handles both CCW and CW room polygons, plus exterior devices placed outside all rooms
     (which are oriented facing outward away from the nearest facade wall).
     """
+    from cyelec.rust_accel import get_geom
+
+    rust_geom = get_geom()
+    if rust_geom is not None:
+        host_xy: list[float] | None = (
+            [c for p in room.polygon_mm for c in (p.x_mm, p.y_mm)]
+            if (room is not None and len(room.polygon_mm) >= 3)
+            else None
+        )
+        cands = [
+            r for r in building.rooms if floor_filter is None or r.floor == floor_filter
+        ] or building.rooms
+        rooms_xy: list[float] = []
+        room_offsets: list[int] = [0]
+        for r in cands:
+            if len(r.polygon_mm) < 3:
+                continue
+            for p in r.polygon_mm:
+                rooms_xy.append(p.x_mm)
+                rooms_xy.append(p.y_mm)
+            room_offsets.append(len(rooms_xy) // 2)
+        return float(
+            rust_geom.compute_smart_wall_angle_deg(x_mm, y_mm, host_xy, rooms_xy, room_offsets)
+        )
+
     raw_cache: dict[int, _RawRoomAngleGeom] = {}
     pt_box: list[Point] = []
     if room is not None and len(room.polygon_mm) >= 3:

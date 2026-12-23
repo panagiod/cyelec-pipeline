@@ -30,7 +30,6 @@ import {
   type PreviewRequestOptions,
 } from './api/client'
 import { CadLayersSidePanel } from './cad/CadLayersSidePanel'
-import { LayerManagerModal } from './cad/LayerManagerModal'
 import {
   cadLayersReducer,
   computeLayerEntityCounts,
@@ -81,6 +80,7 @@ import {
 import { createCursorEmitter } from './utils/cursorEmitter'
 import { mergeLazySheetIntoEnvelope, resolveActiveSheetId } from './utils/lazySheets'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
+import { resolveShortcutKey } from './utils/shortcuts'
 import type {
   AgentCriticPatchOp,
   AlignMode,
@@ -131,6 +131,9 @@ const BlueprintReviewModal = lazy(() =>
 const FullscreenSvgModal = lazy(loadFullscreenSvgModal)
 const HowItWorksModal = lazy(() =>
   import('./components/HowItWorksModal').then((m) => ({ default: m.HowItWorksModal })),
+)
+const LayerManagerModal = lazy(() =>
+  import('./cad/LayerManagerModal').then((m) => ({ default: m.LayerManagerModal })),
 )
 
 const EMPTY_CAD_OVERRIDES_KEY = JSON.stringify(EMPTY_CAD_OVERRIDES)
@@ -261,38 +264,36 @@ function triggerFileDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-/**
- * Resolve a physical Latin key shortcut regardless of active OS keyboard layout (e.g., Greek EL),
- * falling back to `e.key.toLowerCase()` when `e.code` is empty (synthetic tests / mobile).
- */
-export function resolveShortcutKey(e: Pick<KeyboardEvent, 'code' | 'key'>): string {
-  const code = e.code
-  if (code) {
-    if (code.startsWith('Key') && code.length === 4) {
-      return code[3].toLowerCase()
-    }
-    if (code === 'BracketLeft') return '['
-    if (code === 'BracketRight') return ']'
-  }
-  return e.key.toLowerCase()
-}
-
 export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }) {
   const [config, setConfig] = useState<CyElecBootstrapConfig>(() => initialConfig ?? defaultConfig())
-  const [dict, setDict] = useState<I18nDict>(() => getDict(config.uiLang))
+  const [loadedDict, setLoadedDict] = useState<{ lang: 'en' | 'el'; dict: I18nDict }>(() => ({
+    lang: config.uiLang,
+    dict: getDict(config.uiLang),
+  }))
+  const dict = isDictLoaded(config.uiLang)
+    ? getDict(config.uiLang)
+    : loadedDict.lang === config.uiLang
+      ? loadedDict.dict
+      : getDict('en')
   const isEl = config.uiLang === 'el'
+
+  const [benchmark, setBenchmark] = useState<BenchmarkId>('apartment_3bed')
+  const [stage, setStage] = useState<InputStage>({ kind: 'benchmark', template: 'apartment_3bed' })
+  const [form, setForm] = useState<EngineeringFormState>(() => defaultForm(config.uiLang))
+  const [isDirty, setIsDirty] = useState<boolean>(false)
+  const [solveSeq, setSolveSeq] = useState<number>(0)
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = config.uiLang
     }
     if (isDictLoaded(config.uiLang)) {
-      setDict(getDict(config.uiLang))
       return
     }
     let cancelled = false
-    void loadDict(config.uiLang).then((loaded) => {
-      if (!cancelled) setDict(loaded)
+    const targetLang = config.uiLang
+    void loadDict(targetLang).then((loaded) => {
+      if (!cancelled) setLoadedDict({ lang: targetLang, dict: loaded })
     })
     return () => {
       cancelled = true
@@ -318,12 +319,6 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     },
     [config.uiLang],
   )
-
-  const [benchmark, setBenchmark] = useState<BenchmarkId>('apartment_3bed')
-  const [stage, setStage] = useState<InputStage>({ kind: 'benchmark', template: 'apartment_3bed' })
-  const [form, setForm] = useState<EngineeringFormState>(() => defaultForm(config.uiLang))
-  const [isDirty, setIsDirty] = useState<boolean>(false)
-  const [solveSeq, setSolveSeq] = useState<number>(0)
 
   // CyElec Studio v4 Navigation & CAD State
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('drawings')
@@ -533,12 +528,19 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     return () => window.clearTimeout(timer)
   }, [])
 
+  const [lazySheetState, setLazySheetState] = useState<{
+    loading: boolean
+    error: string | null
+    lastReq: LazySheetRequest | null
+  }>({ loading: false, error: null, lastReq: null })
+
   const handleRequestLazySheet = useCallback((req: LazySheetRequest) => {
     const token = resultTokenRef.current
     if (!token) return
     const key = `${token}|${req.sheetId}|${req.floor ?? ''}|${req.board ?? ''}|${req.overlay ?? ''}`
     if (lazySheetInFlightRef.current.has(key)) return
     lazySheetInFlightRef.current.add(key)
+    setLazySheetState({ loading: true, error: null, lastReq: req })
     if (!lazySheetAbortRef.current) {
       lazySheetAbortRef.current = new AbortController()
     }
@@ -550,16 +552,22 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       signal,
     })
       .then((svg) => {
-        if (signal.aborted || !svg) return
+        if (signal.aborted) return
+        if (!svg) {
+          setLazySheetState({ loading: false, error: 'Empty sheet response', lastReq: req })
+          return
+        }
         setResult((prev) =>
           prev && prev.preview_token === token
             ? mergeLazySheetIntoEnvelope(prev, req, svg)
             : prev,
         )
+        setLazySheetState((prev) => (prev.lastReq === req ? { loading: false, error: null, lastReq: null } : prev))
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return
-        // Allow retry on transient network error
+        const msg = err instanceof Error ? err.message : 'Failed to load drawing sheet'
+        setLazySheetState({ loading: false, error: msg, lastReq: req })
       })
       .finally(() => {
         lazySheetInFlightRef.current.delete(key)
@@ -3085,6 +3093,13 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           isDirty={isDirty}
           isSolving={isSolving}
           hasSolvedUpload={hasSolvedUpload}
+          lazySheetLoading={lazySheetState.loading}
+          lazySheetError={lazySheetState.error}
+          onRetryLazySheet={() => {
+            if (lazySheetState.lastReq) {
+              handleRequestLazySheet(lazySheetState.lastReq)
+            }
+          }}
           solveError={status.tone === 'err' ? status.msg : null}
           primaryButtonText={primaryButtonText}
           primaryDisabled={primaryAction.disabled}
@@ -3525,7 +3540,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       </div>
 
       <footer className="wb-statusbar">
-        <div id="statusLine" className={`status-line ${status.tone}`} data-solve-seq={solveSeq}>
+        <div
+          id="statusLine"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className={`status-line ${status.tone}`}
+          data-solve-seq={solveSeq}
+        >
           {status.msg || `v${config.version} · ${dict.metaStandard}`}
         </div>
         <div className="sb-right">
@@ -3745,15 +3767,19 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         </Suspense>
       )}
 
-      <LayerManagerModal
-        open={layerManagerOpen}
-        uiLang={config.uiLang}
-        layerState={layerState}
-        entityCounts={layerEntityCounts}
-        onDispatchLayer={dispatchLayer}
-        onDeleteCustomLayer={handleDeleteCustomLayer}
-        onClose={() => setLayerManagerOpen(false)}
-      />
+      {layerManagerOpen && (
+        <Suspense fallback={null}>
+          <LayerManagerModal
+            open={layerManagerOpen}
+            uiLang={config.uiLang}
+            layerState={layerState}
+            entityCounts={layerEntityCounts}
+            onDispatchLayer={dispatchLayer}
+            onDeleteCustomLayer={handleDeleteCustomLayer}
+            onClose={() => setLayerManagerOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {Boolean(fsModal.svg) &&
         (preloadedFullscreenSvgModal ? (

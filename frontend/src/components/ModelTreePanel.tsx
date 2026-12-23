@@ -261,11 +261,18 @@ function ModelTreePanelImpl({
 
   const deviceCountByRoom = useMemo(() => {
     const counts = new Map<string, number>()
+    const deletedDevs = new Set(overrides?.deletedDeviceIds ?? [])
     for (const d of spatial?.devices ?? []) {
+      if (deletedDevs.has(d.device_id)) continue
       counts.set(d.room_id, (counts.get(d.room_id) ?? 0) + 1)
     }
+    for (const cd of overrides?.customDevices ?? []) {
+      if (cd.room_id) {
+        counts.set(cd.room_id, (counts.get(cd.room_id) ?? 0) + 1)
+      }
+    }
     return counts
-  }, [spatial])
+  }, [spatial, overrides?.deletedDeviceIds, overrides?.customDevices])
 
   const lumenByRoom = useMemo(() => {
     const map = new Map<string, { achieved: number; target: number; compliant: boolean }>()
@@ -636,8 +643,8 @@ function ModelTreePanelImpl({
                   value={sbMat}
                   onChange={(e) => setSbMat(e.target.value as ConductorMaterial)}
                 >
-                  <option value="copper">Cu (Copper)</option>
-                  <option value="aluminium">Al (Aluminium)</option>
+                  <option value="copper">{isEl ? 'Cu (Χαλκός)' : 'Cu (Copper)'}</option>
+                  <option value="aluminium">{isEl ? 'Al (Αλουμίνιο)' : 'Al (Aluminium)'}</option>
                 </select>
               </div>
               <div style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: '4px' }}>
@@ -847,7 +854,14 @@ function ModelTreePanelImpl({
           const boardActive = selection.kind === 'board' && selection.boardId === boardId
           const isCustomBoard = customSubBoards.some((b) => b.board_id === boardId)
           const pendingBoardCircuits = customCircuits.filter((cc) => cc.board_id === boardId)
-          const canDeleteBoard = Boolean(onDeleteSubBoard && boardId !== mainBoardId)
+          const boardMeta = design.din_rail_boards?.find((b) => b.board_id === boardId)
+          const isProtectedSecondary =
+            boardMeta?.board_role === 'secondary_pool' ||
+            boardMeta?.board_role === 'secondary_eps' ||
+            boardMeta?.board_role === 'secondary_ev'
+          const canDeleteBoard = Boolean(
+            onDeleteSubBoard && boardId !== mainBoardId && !isProtectedSecondary,
+          )
           const effBoardCode = getEffectiveBoardCode(boardId, design.din_rail_boards, overrides)
           const effBoardName = getEffectiveBoardName(boardId, design.din_rail_boards, overrides)
           return (

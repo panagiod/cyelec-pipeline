@@ -8,7 +8,7 @@
     "name": "vendor-react"
   },
   "index.html": {
-    "file": "app-assets/index-BbXKL3DR.js",
+    "file": "app-assets/index-C98j7MkX.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
@@ -26,13 +26,14 @@
       "src/components/AgentOverlayReviewModal.tsx",
       "src/components/AuthModal.tsx",
       "src/components/BlueprintReviewModal.tsx",
-      "src/components/HowItWorksModal.tsx"
+      "src/components/HowItWorksModal.tsx",
+      "src/cad/LayerManagerModal.tsx"
     ],
     "css": [
-      "app-assets/index-D8jSPsWU.css"
+      "app-assets/index-DY83GPtZ.css"
     ],
     "assets": [
-      "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm",
+      "app-assets/cyelec_wasm_bg-_8R4qcG2.wasm",
       "app-assets/ibm-plex-sans-latin-400-normal-CDDApCn2.woff2",
       "app-assets/ibm-plex-sans-latin-400-normal-CYLoc0-x.woff",
       "app-assets/ibm-plex-sans-latin-500-normal-6ng42L7E.woff2",
@@ -215,8 +216,18 @@
     "file": "app-assets/ibm-plex-sans-latin-ext-700-normal-aMgXseD4.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-700-normal.woff2"
   },
+  "src/cad/LayerManagerModal.tsx": {
+    "file": "app-assets/LayerManagerModal-S33lh5HZ.js",
+    "name": "LayerManagerModal",
+    "src": "src/cad/LayerManagerModal.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-CGdZo7tJ.js",
+      "index.html"
+    ]
+  },
   "src/components/AgentOverlayReviewModal.tsx": {
-    "file": "app-assets/AgentOverlayReviewModal-sABLDXRE.js",
+    "file": "app-assets/AgentOverlayReviewModal-D7jqVNDn.js",
     "name": "AgentOverlayReviewModal",
     "src": "src/components/AgentOverlayReviewModal.tsx",
     "isDynamicEntry": true,
@@ -235,7 +246,7 @@
     ]
   },
   "src/components/BlueprintReviewModal.tsx": {
-    "file": "app-assets/BlueprintReviewModal-Bq8QE19u.js",
+    "file": "app-assets/BlueprintReviewModal-D64pM__E.js",
     "name": "BlueprintReviewModal",
     "src": "src/components/BlueprintReviewModal.tsx",
     "isDynamicEntry": true,
@@ -245,7 +256,7 @@
     ]
   },
   "src/components/FullscreenSvgModal.tsx": {
-    "file": "app-assets/FullscreenSvgModal-Me3JU23n.js",
+    "file": "app-assets/FullscreenSvgModal-DKKfVi-6.js",
     "name": "FullscreenSvgModal",
     "src": "src/components/FullscreenSvgModal.tsx",
     "isDynamicEntry": true,
@@ -264,7 +275,7 @@
     ]
   },
   "src/components/KnowledgeDrawerPanel.tsx": {
-    "file": "app-assets/KnowledgeDrawerPanel-C7LvRg7a.js",
+    "file": "app-assets/KnowledgeDrawerPanel-BTGaXNiK.js",
     "name": "KnowledgeDrawerPanel",
     "src": "src/components/KnowledgeDrawerPanel.tsx",
     "isDynamicEntry": true,
@@ -274,7 +285,7 @@
     ]
   },
   "src/components/SettingsPages.tsx": {
-    "file": "app-assets/SettingsPages-_VFb39q3.js",
+    "file": "app-assets/SettingsPages-D6j9DD5o.js",
     "name": "SettingsPages",
     "src": "src/components/SettingsPages.tsx",
     "isDynamicEntry": true,
@@ -284,7 +295,7 @@
     ]
   },
   "src/components/WorkspacePanel.tsx": {
-    "file": "app-assets/WorkspacePanel-N_Rkk7Wk.js",
+    "file": "app-assets/WorkspacePanel-EifppIIc.js",
     "name": "WorkspacePanel",
     "src": "src/components/WorkspacePanel.tsx",
     "isDynamicEntry": true,
@@ -300,16 +311,16 @@
     "isDynamicEntry": true
   },
   "src/wasm/cyelec_wasm/cyelec_wasm.js": {
-    "file": "app-assets/cyelec_wasm-CXufMCDw.js",
+    "file": "app-assets/cyelec_wasm-CE0_ZdZU.js",
     "name": "cyelec_wasm",
     "src": "src/wasm/cyelec_wasm/cyelec_wasm.js",
     "isDynamicEntry": true,
     "assets": [
-      "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm"
+      "app-assets/cyelec_wasm_bg-_8R4qcG2.wasm"
     ]
   },
   "src/wasm/cyelec_wasm/cyelec_wasm_bg.wasm": {
-    "file": "app-assets/cyelec_wasm_bg-BV5dIW_D.wasm",
+    "file": "app-assets/cyelec_wasm_bg-_8R4qcG2.wasm",
     "src": "src/wasm/cyelec_wasm/cyelec_wasm_bg.wasm"
   }
 }

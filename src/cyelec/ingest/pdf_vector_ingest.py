@@ -277,9 +277,23 @@ def _select_best_floorplan_page(
     doc: pdfium.PdfDocument,
 ) -> tuple[int, list[dict[str, Any]], int]:
     """Score PDF pages via C++ PDFium and pick the primary architectural floor-plan sheet."""
+    best_idx, best_words, max_vec_segs, _segs = _select_best_floorplan_page_with_segs(doc)
+    return best_idx, best_words, max_vec_segs
+
+
+def _select_best_floorplan_page_with_segs(
+    doc: pdfium.PdfDocument,
+) -> tuple[
+    int,
+    list[dict[str, Any]],
+    int,
+    list[tuple[tuple[float, float], tuple[float, float], float]] | None,
+]:
+    """Score PDF pages via C++ PDFium, returning cached non-truncated segments for the winner."""
     best_idx = -1
     best_score = -(10**9)
     best_words: list[dict[str, Any]] = []
+    best_segs: list[tuple[tuple[float, float], tuple[float, float], float]] | None = None
     max_vec_segs = 0
 
     limit = min(len(doc), 25)
@@ -322,6 +336,7 @@ def _select_best_floorplan_page(
             best_score = score
             best_idx = idx
             best_words = words
+            best_segs = stats.segments_pt
 
     if best_idx < 0 or max_vec_segs < 25:
         raise ValueError(
@@ -329,7 +344,7 @@ def _select_best_floorplan_page(
             "CAD vector linework (<25 vector segments). Export a vector PDF directly from "
             "AutoCAD/Revit/ArchiCAD or upload a .dxf / .dwg file."
         )
-    return best_idx, best_words, max_vec_segs
+    return best_idx, best_words, max_vec_segs, best_segs
 
 
 def _detect_pdf_scale(
@@ -802,22 +817,73 @@ def _polygonize_pdf_wall_subset(
     combined_lines = struct_lines + bridging_thin + glazing_lines + gap_lines + jamb_lines
 
     plain_all = [(p0, p1) for p0, p1, _lw in all_segs_mm[:6000]]
-    shared_thin = _safe_lines_buffer(combined_lines, 65.0) if len(combined_lines) <= 3500 else None
-    tight_polys = filter_non_room_polygons(
-        _extract_cavities_from_lines(
-            combined_lines, buffer_mm=160.0, subtract_thin_mm=65.0, precomputed_thin=shared_thin
-        ),
-        all_lines=plain_all,
-    )
-    bridged_polys = filter_non_room_polygons(
-        _extract_cavities_from_lines(
-            combined_lines,
-            buffer_mm=480.0,
-            subtract_thin_mm=65.0,
-            precomputed_thin=shared_thin,
-        ),
-        all_lines=plain_all,
-    )
+
+    from cyelec.rust_accel import get_geom
+
+    rust_geom = get_geom()
+    rust_multi: list[list[list[tuple[float, float]]]] | None = None
+    if rust_geom is not None:
+        raw_seg_tuples: list[tuple[float, float, float, float]] = []
+        for ln in combined_lines:
+            coords = ln.coords
+            if len(coords) >= 2:
+                raw_seg_tuples.append(
+                    (
+                        float(coords[0][0]),
+                        float(coords[0][1]),
+                        float(coords[-1][0]),
+                        float(coords[-1][1]),
+                    )
+                )
+        rust_multi = rust_geom.extract_wall_cavities_multi(
+            raw_seg_tuples,
+            [160.0, 480.0],
+            65.0,
+            150_000.0,
+            1.2,
+            650.0,
+            0.12,
+            35.0,
+        )
+
+    if rust_multi is not None and len(rust_multi) == 2:
+        def _rings_to_polys(rings: list[list[tuple[float, float]]]) -> list[Polygon]:
+            out: list[Polygon] = []
+            for ring in rings:
+                if len(ring) < 3:
+                    continue
+                p = Polygon(ring)
+                if not p.is_valid:
+                    p = make_valid(p)
+                    if isinstance(p, MultiPolygon):
+                        p = max(p.geoms, key=lambda g: g.area)
+                if isinstance(p, Polygon) and p.is_valid and not p.is_empty:
+                    out.append(p)
+            return out
+
+        tight_polys = filter_non_room_polygons(_rings_to_polys(rust_multi[0]), all_lines=plain_all)
+        bridged_polys = filter_non_room_polygons(
+            _rings_to_polys(rust_multi[1]), all_lines=plain_all
+        )
+    else:
+        shared_thin = (
+            _safe_lines_buffer(combined_lines, 65.0) if len(combined_lines) <= 3500 else None
+        )
+        tight_polys = filter_non_room_polygons(
+            _extract_cavities_from_lines(
+                combined_lines, buffer_mm=160.0, subtract_thin_mm=65.0, precomputed_thin=shared_thin
+            ),
+            all_lines=plain_all,
+        )
+        bridged_polys = filter_non_room_polygons(
+            _extract_cavities_from_lines(
+                combined_lines,
+                buffer_mm=480.0,
+                subtract_thin_mm=65.0,
+                precomputed_thin=shared_thin,
+            ),
+            all_lines=plain_all,
+        )
 
     def _eval_polys(polys: list[Polygon]) -> tuple[int, int, float]:
         if not polys:
@@ -867,6 +933,69 @@ def _count_distinct_labeled_rooms(polys: list[Polygon], room_hint_pts: list[Poin
     return count
 
 
+def _clip_pdf_titleblock(
+    all_segs_mm: list[tuple[Point2D, Point2D, float]],
+    labels: list[tuple[str, Point2D, bool]],
+    room_hint_pts: list[Point],
+) -> tuple[
+    list[tuple[Point2D, Point2D, float]],
+    list[tuple[str, Point2D, bool]],
+    list[Point],
+]:
+    """Strip dedicated CAD title-block columns/bars when enough floorplan segments remain."""
+    tb_clip = detect_pdf_titleblock_clip_box(all_segs_mm, labels)
+    if tb_clip is None:
+        return all_segs_mm, labels, room_hint_pts
+    cx0, cy0, cx1, cy1 = tb_clip
+    clipped_segs = [
+        (p0, p1, lw)
+        for p0, p1, lw in all_segs_mm
+        if cx0 <= p0.x_mm <= cx1
+        and cy0 <= p0.y_mm <= cy1
+        and cx0 <= p1.x_mm <= cx1
+        and cy0 <= p1.y_mm <= cy1
+    ]
+    if len(clipped_segs) < 30:
+        return all_segs_mm, labels, room_hint_pts
+    clipped_labels = [
+        (txt, pt, hint)
+        for txt, pt, hint in labels
+        if cx0 <= pt.x_mm <= cx1 and cy0 <= pt.y_mm <= cy1
+    ]
+    clipped_hints = [pt for pt in room_hint_pts if cx0 <= pt.x <= cx1 and cy0 <= pt.y <= cy1]
+    return clipped_segs, clipped_labels, clipped_hints
+
+
+def _rank_cavity_candidates(
+    polys: list[Polygon],
+    room_hint_pts: list[Point],
+) -> tuple[int, int, float]:
+    """Rank polygonized room cavities while penalizing micro-fragmented boxes."""
+    if not polys:
+        return (0, 0, 0.0)
+    dist_lbl = _count_distinct_labeled_rooms(polys, room_hint_pts)
+    tiny_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) < 3.2)
+    habitable_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) >= 6.0)
+    excess_tiny = max(0, tiny_cnt - max(3, habitable_cnt))
+    quality_score = dist_lbl * 26 + min(habitable_cnt, 30) * 4 - excess_tiny * 8
+    return (quality_score, dist_lbl, sum(p.area for p in polys))
+
+
+def _is_clean_high_recall_cavities(
+    polys: list[Polygon],
+    room_hint_pts: list[Point],
+) -> bool:
+    """Return True when cavities cleanly capture >=90% of room hints without excess slivers."""
+    if not polys or len(room_hint_pts) < 4:
+        return False
+    dist_lbl = _count_distinct_labeled_rooms(polys, room_hint_pts)
+    if dist_lbl < math.ceil(len(room_hint_pts) * 0.90):
+        return False
+    tiny_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) < 3.2)
+    habitable_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) >= 6.0)
+    return tiny_cnt <= max(3, habitable_cnt)
+
+
 def _extract_pdf_wall_cavities(
     all_segs_mm: list[tuple[Point2D, Point2D, float]],
     labels: list[tuple[str, Point2D, bool]],
@@ -876,28 +1005,7 @@ def _extract_pdf_wall_cavities(
     scale_n: int,
 ) -> tuple[list[Polygon], list[tuple[str, Point2D, bool]], str]:
     """Separate structural walls, strip title blocks, isolate floorplan & polygonize rooms."""
-    # Strip dedicated CAD title-block columns / bars (e.g. UK/EU right-side A1/A3 title column)
-    tb_clip = detect_pdf_titleblock_clip_box(all_segs_mm, labels)
-    if tb_clip is not None:
-        cx0, cy0, cx1, cy1 = tb_clip
-        clipped_segs = [
-            (p0, p1, lw)
-            for p0, p1, lw in all_segs_mm
-            if cx0 <= p0.x_mm <= cx1
-            and cy0 <= p0.y_mm <= cy1
-            and cx0 <= p1.x_mm <= cx1
-            and cy0 <= p1.y_mm <= cy1
-        ]
-        if len(clipped_segs) >= 30:
-            all_segs_mm = clipped_segs
-            labels = [
-                (txt, pt, hint)
-                for txt, pt, hint in labels
-                if cx0 <= pt.x_mm <= cx1 and cy0 <= pt.y_mm <= cy1
-            ]
-            room_hint_pts = [
-                pt for pt in room_hint_pts if cx0 <= pt.x <= cx1 and cy0 <= pt.y <= cy1
-            ]
+    all_segs_mm, labels, room_hint_pts = _clip_pdf_titleblock(all_segs_mm, labels, room_hint_pts)
 
     pw_rules = load_knowledge_db().arch_literacy.pen_weight_hierarchy
     pos_lws = [round(lw, 2) for _a, _b, lw in all_segs_mm if lw > 0.0]
@@ -915,22 +1023,18 @@ def _extract_pdf_wall_cavities(
     used_seg_count = 0
 
     def _cand_rank(polys: list[Polygon]) -> tuple[int, int, float]:
-        if not polys:
-            return (0, 0, 0.0)
-        dist_lbl = _count_distinct_labeled_rooms(polys, room_hint_pts)
-        # Penalize dimension-chain / tile-stripe micro-fragmentation (excess <3.2 m² boxes)
-        tiny_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) < 3.2)
-        habitable_cnt = sum(1 for p in polys if (p.area / 1_000_000.0) >= 6.0)
-        excess_tiny = max(0, tiny_cnt - max(3, habitable_cnt))
-        quality_score = dist_lbl * 26 + min(habitable_cnt, 30) * 4 - excess_tiny * 8
-        return (quality_score, dist_lbl, sum(p.area for p in polys))
+        return _rank_cavity_candidates(polys, room_hint_pts)
+
+    seen_tier_counts: set[int] = set()
+    short_circuited = False
 
     # 0. Structural cut-wall pen tier(s) (Cyprus/EU ISO 128: separates 0.60-1.44 pt cut walls
     #    from 0.05-0.48 pt floor tile grids, furniture, and dimension chains!)
     for tier_lw in find_cut_wall_pen_tiers(all_segs_mm):
         tier_segs = [(p0, p1) for p0, p1, lw in all_segs_mm if lw >= tier_lw]
-        if len(tier_segs) < 24:
+        if len(tier_segs) < 24 or len(tier_segs) in seen_tier_counts:
             continue
+        seen_tier_counts.add(len(tier_segs))
         c_polys, c_labels, c_cnt = _polygonize_pdf_wall_subset(
             tier_segs,
             all_segs_mm,
@@ -942,14 +1046,20 @@ def _extract_pdf_wall_cavities(
         if _cand_rank(c_polys) > _cand_rank(raw_polys):
             raw_polys, filtered_labels, used_seg_count = c_polys, c_labels, c_cnt
             wall_method = f"CAD cut-wall pen tier (>={tier_lw:.2f} pt)"
+        if _is_clean_high_recall_cavities(raw_polys, room_hint_pts):
+            short_circuited = True
+            break
 
     # 1. Knowledge DB ISO 128 adaptive heavy-pen structural wall tier (excludes thin dim chains!)
     has_adaptive_tier = (
-        adaptive_heavy_lw > 0.40
+        not short_circuited
+        and adaptive_heavy_lw > 0.40
         and len(heavy_segs) >= pw_rules.min_heavy_segments
         and len(heavy_segs) <= int(len(all_segs_mm) * pw_rules.max_heavy_share_of_total)
+        and len(heavy_segs) not in seen_tier_counts
     )
     if has_adaptive_tier:
+        seen_tier_counts.add(len(heavy_segs))
         h_polys, h_labels, h_cnt = _polygonize_pdf_wall_subset(
             heavy_segs,
             all_segs_mm,
@@ -961,10 +1071,13 @@ def _extract_pdf_wall_cavities(
         if _cand_rank(h_polys) > _cand_rank(raw_polys):
             raw_polys, filtered_labels, used_seg_count = h_polys, h_labels, h_cnt
             wall_method = f"adaptive CAD cut-wall pen (>={adaptive_heavy_lw:.2f} pt)"
+        if _is_clean_high_recall_cavities(raw_polys, room_hint_pts):
+            short_circuited = True
 
     # 2. Classic >=0.35 pt CAD pen-weight pass (compared fairly via fragmentation-aware rank)
     used_thick = len(thick_segs) >= 30
-    if used_thick and (not has_adaptive_tier or len(thick_segs) != len(heavy_segs)):
+    if not short_circuited and used_thick and len(thick_segs) not in seen_tier_counts:
+        seen_tier_counts.add(len(thick_segs))
         t_polys, t_labels, t_cnt = _polygonize_pdf_wall_subset(
             thick_segs, all_segs_mm, labels, room_hint_pts
         )
@@ -1607,12 +1720,16 @@ def ingest_vector_pdf(
                     finally:
                         pg.close()
                 else:
-                    page_idx, words, _ = _select_best_floorplan_page(doc)
+                    page_idx, words, _, cached_segs = _select_best_floorplan_page_with_segs(doc)
                     pg = doc[page_idx]
                     try:
                         w_pt, h_pt = pg.get_size()
                         page_h_pt = float(h_pt)
-                        raw_segs_pt = _extract_page_segments_pt(pg)
+                        raw_segs_pt = (
+                            cached_segs
+                            if cached_segs is not None
+                            else _extract_page_segments_pt(pg)
+                        )
                         words = _maybe_rescue_outlined_words(
                             pg, float(w_pt), page_h_pt, words, raw_segs_pt, flags
                         )

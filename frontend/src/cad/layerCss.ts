@@ -20,9 +20,15 @@ export interface ScopedCadCssOptions {
   deviceLayerOverrides?: Record<string, string>
   focusedRoomId?: string | null
   roomContextMode?: 'dim' | 'hide'
+  useOpacityVars?: boolean
 }
 
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/
+
+/** Deterministic CSS custom property name for 60 fps zero-reparse layer opacity updates. */
+export function layerOpacityVarName(layerId: string): string {
+  return `--cy-op-${layerId.replace(/[^A-Za-z0-9_-]/g, '_')}`
+}
 
 /**
  * Generates deterministic, container-scoped CSS for instant 0ms layer visibility,
@@ -43,6 +49,7 @@ export function buildScopedCadCss({
   deviceLayerOverrides,
   focusedRoomId = null,
   roomContextMode = 'dim',
+  useOpacityVars = false,
 }: ScopedCadCssOptions): string {
   const rules: string[] = []
 
@@ -83,7 +90,11 @@ export function buildScopedCadCss({
           rules.push(`#${id} [data-cad-layer="${lid}"] { display: none !important; }`)
           continue
         }
-        if (lyr.opacity < 0.995) {
+        if (useOpacityVars) {
+          rules.push(
+            `#${id} [data-cad-layer="${lid}"] { opacity: var(${layerOpacityVarName(lyr.id)}, 1) !important; }`,
+          )
+        } else if (lyr.opacity < 0.995) {
           rules.push(
             `#${id} [data-cad-layer="${lid}"] { opacity: ${lyr.opacity.toFixed(2)} !important; }`,
           )
@@ -116,7 +127,11 @@ export function buildScopedCadCss({
             rules.push(`#${id} [data-device-id="${safeDev}"] { display: none !important; }`)
             continue
           }
-          if (target.opacity < 0.995) {
+          if (useOpacityVars) {
+            rules.push(
+              `#${id} [data-device-id="${safeDev}"] { opacity: var(${layerOpacityVarName(target.id)}, 1) !important; }`,
+            )
+          } else if (target.opacity < 0.995) {
             rules.push(
               `#${id} [data-device-id="${safeDev}"] { opacity: ${target.opacity.toFixed(2)} !important; }`,
             )

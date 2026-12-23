@@ -170,6 +170,34 @@ fn strip_interior_pergola_rafters(
     })
 }
 
+#[pyfunction]
+#[pyo3(signature = (segs, buffer_mms, subtract_thin_mm = 65.0, min_hole_area_mm2 = 150000.0, min_area_m2 = 1.2, max_area_m2 = 650.0, min_compactness = 0.12, simplify_mm = 35.0))]
+#[allow(clippy::too_many_arguments)]
+fn extract_wall_cavities_multi(
+    py: Python<'_>,
+    segs: Vec<(f64, f64, f64, f64)>,
+    buffer_mms: Vec<f64>,
+    subtract_thin_mm: f64,
+    min_hole_area_mm2: f64,
+    min_area_m2: f64,
+    max_area_m2: f64,
+    min_compactness: f64,
+    simplify_mm: f64,
+) -> Option<Vec<Vec<cyelec_geom::cavity::CavityRing>>> {
+    py.allow_threads(|| {
+        cyelec_geom::extract_wall_cavities_multi(
+            &segs,
+            &buffer_mms,
+            subtract_thin_mm,
+            min_hole_area_mm2,
+            min_area_m2,
+            max_area_m2,
+            min_compactness,
+            simplify_mm,
+        )
+    })
+}
+
 // ============================================================================
 // Submodule: cyelec_core.routing & cyelec_core.balancer
 // ============================================================================
@@ -187,6 +215,23 @@ fn route_batch(
         cyelec_routing::route_batch(num_nodes, &indptr, &indices, &weights, &queries)
             .into_iter()
             .map(|(t, d, path)| (if t == usize::MAX { None } else { Some(t) }, d, path))
+            .collect()
+    })
+}
+
+#[pyfunction]
+fn route_batch_checked(
+    py: Python<'_>,
+    num_nodes: usize,
+    indptr: Vec<usize>,
+    indices: Vec<usize>,
+    weights: Vec<f64>,
+    queries: Vec<(usize, Vec<usize>)>,
+) -> Vec<(Option<usize>, f64, Vec<usize>, bool)> {
+    py.allow_threads(|| {
+        cyelec_routing::route_batch_checked(num_nodes, &indptr, &indices, &weights, &queries)
+            .into_iter()
+            .map(|(t, d, path, tie)| (if t == usize::MAX { None } else { Some(t) }, d, path, tie))
             .collect()
     })
 }
@@ -656,11 +701,13 @@ fn cyelec_core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     geom_mod.add_function(wrap_pyfunction!(compute_smart_wall_angle_deg, &geom_mod)?)?;
     geom_mod.add_function(wrap_pyfunction!(extract_axis_rectangles, &geom_mod)?)?;
     geom_mod.add_function(wrap_pyfunction!(strip_interior_pergola_rafters, &geom_mod)?)?;
+    geom_mod.add_function(wrap_pyfunction!(extract_wall_cavities_multi, &geom_mod)?)?;
     m.add_submodule(&geom_mod)?;
     sys_modules.set_item("cyelec_core.geom", &geom_mod)?;
 
     let routing_mod = PyModule::new(py, "routing")?;
     routing_mod.add_function(wrap_pyfunction!(route_batch, &routing_mod)?)?;
+    routing_mod.add_function(wrap_pyfunction!(route_batch_checked, &routing_mod)?)?;
     routing_mod.add_function(wrap_pyfunction!(compute_ring_kirchhoff, &routing_mod)?)?;
     routing_mod.add_function(wrap_pyfunction!(
         compute_radial_distributed_metrics,

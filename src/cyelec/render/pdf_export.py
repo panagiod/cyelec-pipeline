@@ -465,7 +465,7 @@ def export_svg_pages_to_pdf(
 # Snapshot of the hardening hooks at import time: if a caller/test monkeypatches any of them the
 # parallel path is bypassed, because child processes would not inherit the patched callables.
 _PARALLEL_SAFE_HOOKS: dict[str, Any] = {}
-_PDF_POOL_STATE: dict[str, Any] = {"pool": None, "workers": 0}
+_PDF_POOL_STATE: dict[str, Any] = {"pool": None, "workers": 0, "atexit": False}
 _PDF_POOL_LOCK = threading.Lock()
 
 
@@ -504,6 +504,7 @@ def _get_pdf_pool(workers: int) -> Any:
     ``spawn`` (not ``fork``) keeps children safe inside multi-threaded Uvicorn workers; the pool
     is reused across requests so WeasyPrint/Pango import cost is paid once per child.
     """
+    import atexit
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
 
@@ -516,6 +517,9 @@ def _get_pdf_pool(workers: int) -> Any:
                 max_workers=workers, mp_context=multiprocessing.get_context("spawn")
             )
             _PDF_POOL_STATE.update(pool=pool, workers=workers)
+            if not _PDF_POOL_STATE["atexit"]:
+                atexit.register(_reset_pdf_pool)
+                _PDF_POOL_STATE["atexit"] = True
         return pool
 
 
@@ -537,8 +541,85 @@ def _pdf_sheet_job(
     return None if out is None else str(out)
 
 
+def _html_to_pdf_job(html_path: str, pdf_path: str, pdf_forms: bool) -> str | None:
+    """Child-process entry point for parallel HTML/AcroForm WeasyPrint compilation."""
+    if not is_weasyprint_available():
+        return None
+    if not pdf_forms:
+        out, _flag = export_html_to_pdf(Path(html_path), Path(pdf_path))
+        return None if out is None else str(out)
+    try:
+        import weasyprint
+
+        html_str = Path(html_path).read_text(encoding="utf-8")
+        out_p = Path(pdf_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        doc: Any = weasyprint.HTML(
+            string=html_str, url_fetcher=_build_safe_weasyprint_url_fetcher()
+        )
+        pdf_bytes: bytes = doc.write_pdf(
+            pdf_forms=True,
+            font_config=get_weasyprint_font_config(),
+        )
+        out_p.write_bytes(pdf_bytes)
+        return str(out_p)
+    except Exception:
+        _logger.warning("Failed to compile AcroForm PDF '%s'.", pdf_path, exc_info=True)
+        return None
+
+
+def export_html_files_to_pdf_batch(
+    jobs: list[tuple[Path, Path, bool]],
+    *,
+    html_exporter: Any = None,
+) -> list[Path | None]:
+    """Render independent HTML / AcroForm HTML files to PDF concurrently via spawned pool."""
+    import os
+
+    if not jobs:
+        return []
+    exporter = html_exporter or export_html_to_pdf
+    workers = min(pdf_export_workers(), len(jobs))
+    nested_xdist = bool(os.environ.get("PYTEST_XDIST_WORKER")) and not os.environ.get(
+        "CYELEC_PDF_WORKERS", ""
+    ).strip()
+    parallel = (
+        workers >= 2
+        and not nested_xdist
+        and exporter is _ORIG_EXPORT_HTML_TO_PDF
+        and _hooks_untouched()
+        and is_weasyprint_available()
+    )
+    results: list[Path | None] = [None] * len(jobs)
+    pending = list(range(len(jobs)))
+    if parallel:
+        try:
+            pool = _get_pdf_pool(workers)
+            futs = [
+                (i, pool.submit(_html_to_pdf_job, str(h), str(p), forms))
+                for i, (h, p, forms) in enumerate(jobs)
+            ]
+            for i, fut in futs:
+                out = fut.result()
+                results[i] = None if out is None else Path(out)
+            pending = []
+        except Exception as exc:
+            _logger.warning("Parallel HTML PDF batch failed (%s); falling back sequentially.", exc)
+            _reset_pdf_pool()
+            pending = [i for i in range(len(jobs)) if results[i] is None]
+    for i in pending:
+        h, p, forms = jobs[i]
+        if not forms:
+            out_p, _flag = exporter(h, p)
+            results[i] = out_p
+        else:
+            res = _html_to_pdf_job(str(h), str(p), True)
+            results[i] = None if res is None else Path(res)
+    return results
+
+
 def export_svg_sheets_to_pdf_batch(
-    jobs: list[tuple[Path, Path, str]],
+    jobs: list[tuple[Path, Path, str] | tuple[Path, Path, str, bool]],
     *,
     add_text_halos: bool = True,
     sheet_exporter: Any = None,
@@ -555,18 +636,26 @@ def export_svg_sheets_to_pdf_batch(
 
     from cyelec.rust_accel import get_pdf
 
+    norm_jobs: list[tuple[Path, Path, str, bool]] = [
+        (j[0], j[1], j[2], j[3]) if len(j) == 4 else (j[0], j[1], j[2], add_text_halos)
+        for j in jobs
+    ]
+
     exporter = sheet_exporter or export_svg_sheet_to_pdf
-    workers = min(pdf_export_workers(), len(jobs))
+    workers = min(pdf_export_workers(), len(norm_jobs))
     if (
         workers >= 2
         and exporter is _ORIG_EXPORT_SVG_SHEET_TO_PDF
         and _hooks_untouched()
         and get_pdf() is not None
     ):
-        with ThreadPoolExecutor(max_workers=workers) as tpool:
+        # Rust cyelec-pdf releases the Python GIL, so a thread pool scales cleanly
+        # with zero subprocess spawn cost.
+        rust_workers = max(workers, min(4, len(norm_jobs)))
+        with ThreadPoolExecutor(max_workers=rust_workers) as tpool:
             tfuts = [
-                tpool.submit(exporter, s, p, page_size=pg, add_text_halos=add_text_halos)
-                for s, p, pg in jobs
+                tpool.submit(exporter, s, p, page_size=pg, add_text_halos=halo)
+                for s, p, pg, halo in norm_jobs
             ]
             return [fut.result()[0] for fut in tfuts]
 
@@ -576,14 +665,14 @@ def export_svg_sheets_to_pdf_batch(
         and _hooks_untouched()
         and is_weasyprint_available()
     )
-    results: list[Path | None] = [None] * len(jobs)
-    pending = list(range(len(jobs)))
+    results: list[Path | None] = [None] * len(norm_jobs)
+    pending = list(range(len(norm_jobs)))
     if parallel:
         try:
             pool = _get_pdf_pool(workers)
             futs = [
-                (i, pool.submit(_pdf_sheet_job, str(s), str(p), pg, add_text_halos))
-                for i, (s, p, pg) in enumerate(jobs)
+                (i, pool.submit(_pdf_sheet_job, str(s), str(p), pg, halo))
+                for i, (s, p, pg, halo) in enumerate(norm_jobs)
             ]
             for i, fut in futs:
                 out = fut.result()
@@ -592,13 +681,14 @@ def export_svg_sheets_to_pdf_batch(
         except Exception as exc:
             _logger.warning("Parallel PDF export failed (%s); falling back to sequential.", exc)
             _reset_pdf_pool()
-            pending = [i for i in range(len(jobs)) if results[i] is None]
+            pending = [i for i in range(len(norm_jobs)) if results[i] is None]
     for i in pending:
-        s, p, pg = jobs[i]
-        out, _flag = exporter(s, p, page_size=pg, add_text_halos=add_text_halos)
+        s, p, pg, halo = norm_jobs[i]
+        out, _flag = exporter(s, p, page_size=pg, add_text_halos=halo)
         results[i] = out
     return results
 
 
+_ORIG_EXPORT_HTML_TO_PDF = export_html_to_pdf
 _ORIG_EXPORT_SVG_SHEET_TO_PDF = export_svg_sheet_to_pdf
 _snapshot_parallel_hooks()

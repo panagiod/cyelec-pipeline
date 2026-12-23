@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { resolveShortcutKey } from '../App'
+import { resolveShortcutKey } from '../utils/shortcuts'
 import { agentReconstructApi } from '../api/client'
 import { createInitialCadLayerState } from '../cad/layers'
 import { FullscreenSvgModal } from '../components/FullscreenSvgModal'
@@ -168,9 +168,8 @@ describe('Wave 1 Frontend P0 regressions', () => {
         )
       }
       if (url.startsWith('https://storage.googleapis.com/')) {
-        expect((init?.headers as Record<string, string>)['x-goog-content-length-range']).toBe(
-          '1,25065536',
-        )
+        const hdrs = init?.headers as Record<string, string> | undefined
+        expect(hdrs?.['x-goog-content-length-range']).toBe('1,25065536')
         return new Response('', { status: 200 })
       }
       if (url === '/v1/ingest/agent/reconstruct') {

@@ -154,6 +154,7 @@ export function CadContextMenu({
       id="cadContextMenu"
       className="cad-ctx-menu"
       role="menu"
+      tabIndex={-1}
       style={{ left: `${left}px`, top: `${top}px` }}
       onContextMenu={(e) => e.preventDefault()}
     >

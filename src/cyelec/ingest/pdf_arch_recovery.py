@@ -258,32 +258,46 @@ def recover_tiled_verandas(
         v_segs = v_segs[:900]
 
     # Retain only segments belonging to genuine crossing H x V tile grids (>=2 crossings)
+    # Sort V by x and H by y so each lookup only scans the overlapping coordinate band via bisect
+    import bisect
+
+    v_sorted = sorted(v_segs, key=lambda s: s[0])
+    v_xs = [s[0] for s in v_sorted]
+    h_sorted = sorted(h_segs, key=lambda s: s[0])
+    h_ys = [s[0] for s in h_sorted]
+
     cross_lines: list[LineString] = []
     for hy, hx0, hx1 in h_segs:
-        hits = sum(
-            1
-            for vx, vy0, vy1 in v_segs
-            if (hx0 - 40.0) <= vx <= (hx1 + 40.0) and (vy0 - 40.0) <= hy <= (vy1 + 40.0)
-        )
-        if hits >= 2:
-            cross_lines.append(LineString([(hx0, hy), (hx1, hy)]))
+        lo = bisect.bisect_left(v_xs, hx0 - 40.0)
+        hi = bisect.bisect_right(v_xs, hx1 + 40.0)
+        hits = 0
+        for idx in range(lo, hi):
+            _vx, vy0, vy1 = v_sorted[idx]
+            if (vy0 - 40.0) <= hy <= (vy1 + 40.0):
+                hits += 1
+                if hits >= 2:
+                    cross_lines.append(LineString([(hx0, hy), (hx1, hy)]))
+                    break
     for vx, vy0, vy1 in v_segs:
-        hits = sum(
-            1
-            for hy, hx0, hx1 in h_segs
-            if (hx0 - 40.0) <= vx <= (hx1 + 40.0) and (vy0 - 40.0) <= hy <= (vy1 + 40.0)
-        )
-        if hits >= 2:
-            cross_lines.append(LineString([(vx, vy0), (vx, vy1)]))
+        lo = bisect.bisect_left(h_ys, vy0 - 40.0)
+        hi = bisect.bisect_right(h_ys, vy1 + 40.0)
+        hits = 0
+        for idx in range(lo, hi):
+            _hy, hx0, hx1 = h_sorted[idx]
+            if (hx0 - 40.0) <= vx <= (hx1 + 40.0):
+                hits += 1
+                if hits >= 2:
+                    cross_lines.append(LineString([(vx, vy0), (vx, vy1)]))
+                    break
 
     if len(cross_lines) < 4:
         return []
 
     try:
-        # Close 250-650 mm tile gaps into solid slab, then erode back to exact outer perimeter
-        slab = unary_union(
-            [ln.buffer(360.0, quad_segs=1, cap_style=2, join_style=2) for ln in cross_lines]
-        )
+        # Close 250-650 mm tile gaps into solid slab in one C++ GEOS MultiLineString call
+        from shapely.geometry import MultiLineString
+
+        slab = MultiLineString(cross_lines).buffer(360.0, quad_segs=1, cap_style=2, join_style=2)
         slab = slab.buffer(-320.0, quad_segs=1, join_style=2)
         slab = slab.difference(indoor_union.buffer(35.0, quad_segs=1, join_style=2))
     except GEOSException:

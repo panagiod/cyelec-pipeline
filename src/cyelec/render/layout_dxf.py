@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ezdxf.document import Drawing
 from ezdxf.filemanagement import read as ezdxf_read
@@ -304,6 +306,137 @@ def export_electrical_layout_dxf(
     return out_path
 
 
+def _overlay_discipline_on_prepared_doc(
+    doc: Drawing,
+    result: Phase2DesignResult,
+    *,
+    preserved_underlay: bool,
+    inv_scale: float,
+    base_text_boxes: list[_Box],
+    discipline: LayoutDiscipline,
+) -> list[Any]:
+    """Overlay discipline entities on a prepared doc and return newly added entities."""
+    def _s(v_mm: float) -> float:
+        return v_mm * inv_scale
+
+    msp = doc.modelspace()
+    spatial = result.spatial
+    before_handles = {e.dxf.handle for e in msp if hasattr(e, "dxf") and e.dxf.hasattr("handle")}
+
+    occupied_boxes = OccupiedBoxIndex(_s(_LABEL_GRID_CELL_MM), list(base_text_boxes))
+    _add_dxf_wet_zones(msp, spatial, inv_scale, discipline)
+    room_floor, trunk_callout_anchors = _add_dxf_conduit_routes(
+        doc, msp, result, inv_scale, discipline
+    )
+    _add_dxf_device_blocks(
+        msp,
+        spatial,
+        inv_scale,
+        discipline,
+        room_floor,
+        occupied_boxes,
+        trunk_callout_anchors,
+        cad_layers=result.design.cad_layers,
+    )
+    _add_dxf_border_and_paper_space(doc, msp, result, inv_scale, discipline, preserved_underlay)
+    apply_cad_layers_to_dxf_doc(doc, result.design.cad_layers)
+    return [
+        e for e in list(msp) if not (hasattr(e, "dxf") and e.dxf.handle in before_handles)
+    ]
+
+
+def export_phase3_discipline_dxfs(
+    result: Phase2DesignResult,
+    out_dir: Path,
+    *,
+    source_dxf_path: Path | None = None,
+    allowed_underlay_dir: Path | None = None,
+) -> dict[str, Path]:
+    """Export all 4 Phase 3 discipline DXFs reusing a single parsed ezdxf underlay."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    targets: tuple[tuple[str, str, LayoutDiscipline], ...] = (
+        ("layout_dxf", "electrical_layout.dxf", "combined"),
+        ("e101_lighting_dxf", "E101_lighting_layout.dxf", "lighting"),
+        ("e102_power_dxf", "E102_power_layout.dxf", "power"),
+        ("e103_elv_dxf", "E103_elv_layout.dxf", "elv"),
+    )
+    try:
+        orig_path = _resolve_original_dxf_path(
+            result,
+            source_dxf_path,
+            allowed_underlay_dir=allowed_underlay_dir,
+        )
+        doc, preserved_underlay, inv_scale, text_boxes = _prepare_underlay(
+            result, orig_path, False, allowed_underlay_dir
+        )
+
+        def _s(v_mm: float) -> float:
+            return v_mm * inv_scale
+
+        for layer_name, color_idx in {**ELECTRICAL_LAYERS, **STAGE5_EXTRA_LAYERS}.items():
+            if layer_name not in doc.layers:
+                doc.layers.add(layer_name, color=color_idx)
+        ensure_custom_dxf_layers(doc, result.design.cad_layers)
+        _ensure_iec_blocks(doc, inv_scale)
+
+        msp = doc.modelspace()
+        db_anchor = result.design.building.db_anchor
+        db_anchors = [(db_anchor.id, db_anchor.location_mm)]
+        for sb in result.design.building.sub_boards:
+            db_anchors.append((sb.board_id, sb.location_mm))
+
+        shared_boxes = OccupiedBoxIndex(_s(_LABEL_GRID_CELL_MM), text_boxes)
+        from cyelec.render.i18n import board_display_code
+
+        for db_id, db_pt in db_anchors:
+            dx, dy = _s(db_pt.x_mm), _s(db_pt.y_mm)
+            db_disp = board_display_code(result.design, db_id)
+            msp.add_blockref("CYELEC_DB", (dx, dy), dxfattribs={"layer": "E-TITLE"})
+            shared_boxes.append((dx - _s(240.0), dy - _s(130.0), dx + _s(240.0), dy + _s(130.0)))
+            lbl_x, lbl_y = _place_decollided_label(
+                dx, dy, db_disp, _s(110.0), shared_boxes, inv_scale
+            )
+            msp.add_text(
+                db_disp, dxfattribs={"layer": "E-TITLE", "height": _s(110.0)}
+            ).set_placement((lbl_x, lbl_y))
+
+        base_text_boxes = list(shared_boxes)
+        base_layout_names = set(doc.layouts.names())
+        outputs: dict[str, Path] = {}
+        for key, filename, disc in targets:
+            added_entities = _overlay_discipline_on_prepared_doc(
+                doc,
+                result,
+                preserved_underlay=preserved_underlay,
+                inv_scale=inv_scale,
+                base_text_boxes=base_text_boxes,
+                discipline=disc,
+            )
+            out_path = out_dir / filename
+            doc.saveas(str(out_path))
+            outputs[key] = out_path
+            # Cleanly strip discipline-specific entities & paper-space layouts before next sheet
+            for ent in added_entities:
+                with contextlib.suppress(Exception):
+                    msp.delete_entity(ent)
+            for lname in list(doc.layouts.names()):
+                if lname not in base_layout_names:
+                    with contextlib.suppress(Exception):
+                        doc.layouts.delete(lname)
+        return outputs
+    except Exception:
+        return {
+            key: export_electrical_layout_dxf(
+                result,
+                out_dir / filename,
+                source_dxf_path=source_dxf_path,
+                discipline=disc,
+                allowed_underlay_dir=allowed_underlay_dir,
+            )
+            for key, filename, disc in targets
+        }
+
+
 def export_discipline_layout_dxfs(
     result: Phase2DesignResult,
     out_dir: Path,
@@ -339,5 +472,6 @@ __all__ = [
     "LayoutDiscipline",
     "export_discipline_layout_dxfs",
     "export_electrical_layout_dxf",
+    "export_phase3_discipline_dxfs",
     "render_electrical_layout_dxf",
 ]

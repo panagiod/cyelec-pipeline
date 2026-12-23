@@ -6,7 +6,7 @@ import {
   type OverlayPinnedDimension,
   type OverlayRulerPoint,
 } from '../cad/CadVectorOverlay'
-import { buildScopedCadCss } from '../cad/layerCss'
+import { buildScopedCadCss, layerOpacityVarName } from '../cad/layerCss'
 import { isDeviceLocked, isPlacementLayerLocked, resolveDeviceLayerId } from '../cad/layers'
 import { bakeCadLayersIntoSvg } from '../cad/svgExport'
 import { findRootSvg, useSvgViewport } from '../cad/useSvgViewport'
@@ -271,8 +271,19 @@ function SvgSheetViewerImpl({
     startClientX: number
     startClientY: number
     active: boolean
+    cachedEls: Element[] | null
   } | null>(null)
   const dragMoveLatestRef = useRef<DragMoveState | null>(null)
+  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map())
+  const pinchStateRef = useRef<{
+    initialDist: number
+    lastZoomAppliedDist: number
+    midX: number
+    midY: number
+    sl: number
+    st: number
+  } | null>(null)
+  const stopInteractionRef = useRef<(() => void) | null>(null)
 
   // Shift+drag marquee box select state (in stage % coordinates)
   const [marqueeBox, setMarqueeBox] = useState<MarqueeBoxState | null>(null)
@@ -520,7 +531,7 @@ function SvgSheetViewerImpl({
       ...Object.keys(movedDevicesMm),
       ...Object.keys(deviceRotationOverridesDeg),
     ])
-    if (dragMoveDev) {
+    if (dragMoveDev && !dragMoveRef.current?.cachedEls) {
       pendingIds.add(dragMoveDev.deviceId)
     }
     if (pendingIds.size === 0) return
@@ -957,14 +968,56 @@ function SvgSheetViewerImpl({
       if (!dragMoveRef.current.active && Math.hypot(dx, dy) > 5) {
         dragMoveRef.current.active = true
         didDragRef.current = true
+        const svgEl = svgElRef.current?.isConnected
+          ? svgElRef.current
+          : (svgElRef.current = findRootSvg(hostRef.current))
+        if (svgEl) {
+          const safeId = escapeCssAttrValue(dragMoveRef.current.deviceId)
+          const els = Array.from(svgEl.querySelectorAll(`[data-device-id="${safeId}"]`))
+          const origMap = origDevTransformsRef.current
+          for (const el of els) {
+            if (!origMap.has(el)) origMap.set(el, el.getAttribute('transform'))
+          }
+          dragMoveRef.current.cachedEls = els
+        }
       }
       if (dragMoveRef.current.active) {
         const pt = getSnappedCoords(snap.clientX, snap.clientY, snap.shiftKey)
         if (pt) {
+          const devId = dragMoveRef.current.deviceId
           const nextDrag: DragMoveState = {
-            deviceId: dragMoveRef.current.deviceId,
+            deviceId: devId,
             originMm: dragMoveRef.current.originMm,
             currentMm: { xMm: pt.xMm, yMm: pt.yMm },
+          }
+          // Apply 0ms imperative SVG transform directly onto cached elements (no querySelectorAll)
+          const cachedEls = dragMoveRef.current.cachedEls
+          const meta = svgGeom.archMeta
+          const dev = placedById.get(devId)
+          if (cachedEls && cachedEls.length > 0 && meta && dev) {
+            const dxSvg = (pt.xMm - dev.location_mm.x_mm) * meta.scale
+            const dySvg = -(pt.yMm - dev.location_mm.y_mm) * meta.scale
+            const rotOvr = deviceRotationOverridesDeg[devId]
+            const origAng = dev.wall_angle_deg ?? 0
+            const deltaDeg = rotOvr !== undefined ? ((rotOvr - origAng + 540) % 360) - 180 : 0
+            const tx = meta.padLeft + (dev.location_mm.x_mm - meta.minx) * meta.scale
+            const ty = meta.padTop + (meta.maxy - dev.location_mm.y_mm) * meta.scale
+            const ops: string[] = []
+            if (Math.abs(dxSvg) >= 0.05 || Math.abs(dySvg) >= 0.05) {
+              ops.push(`translate(${dxSvg.toFixed(1)} ${dySvg.toFixed(1)})`)
+            }
+            if (Math.abs(deltaDeg) >= 0.1) {
+              ops.push(`rotate(${(-deltaDeg).toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)})`)
+            }
+            const prefix = ops.join(' ')
+            const origMap = origDevTransformsRef.current
+            for (const el of cachedEls) {
+              if (!el.isConnected) continue
+              const origT = origMap.get(el)
+              if (prefix) el.setAttribute('transform', origT ? `${prefix} ${origT}` : prefix)
+              else if (origT === null || origT === undefined) el.removeAttribute('transform')
+              else el.setAttribute('transform', origT)
+            }
           }
           dragMoveLatestRef.current = nextDrag
           setDragMoveDev(nextDrag)
@@ -1190,6 +1243,7 @@ function SvgSheetViewerImpl({
             startClientX: e.clientX,
             startClientY: e.clientY,
             active: false,
+            cachedEls: null,
           }
           return
         }
@@ -1234,8 +1288,18 @@ function SvgSheetViewerImpl({
   const stopInteraction = () => {
     flushPendingDragMove()
 
+    const prevDrag = dragMoveRef.current
     const finalDrag = dragMoveLatestRef.current
-    if (dragMoveRef.current?.active && finalDrag && onMoveDeviceTo) {
+    if (prevDrag?.cachedEls) {
+      const origMap = origDevTransformsRef.current
+      for (const el of prevDrag.cachedEls) {
+        if (!el.isConnected) continue
+        const prevT = origMap.get(el)
+        if (prevT === null || prevT === undefined) el.removeAttribute('transform')
+        else el.setAttribute('transform', prevT)
+      }
+    }
+    if (prevDrag?.active && finalDrag && onMoveDeviceTo) {
       onMoveDeviceTo(finalDrag.deviceId, finalDrag.currentMm.xMm, finalDrag.currentMm.yMm)
     }
     dragMoveRef.current = null
@@ -1275,6 +1339,139 @@ function SvgSheetViewerImpl({
     dragCandidateRef.current = null
   }
 
+  useLayoutEffect(() => {
+    stopInteractionRef.current = stopInteraction
+  })
+
+  // Keep active mouse drags/pans/marquees alive when cursor briefly exits viewport edge
+  useEffect(() => {
+    const onWinMouseUp = () => {
+      if (
+        dragMoveRef.current ||
+        marqueeOriginRef.current ||
+        panOriginRef.current ||
+        dragCandidateRef.current
+      ) {
+        stopInteractionRef.current?.()
+      }
+    }
+    window.addEventListener('mouseup', onWinMouseUp)
+    return () => window.removeEventListener('mouseup', onWinMouseUp)
+  }, [])
+
+  // Touch & stylus PointerEvents for tablet/iPad pan and 2-finger pinch-to-zoom
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse') return
+    const el = containerRef.current
+    if (!el) return
+    try {
+      el.setPointerCapture(e.pointerId)
+    } catch {
+      // ignore synthetic pointers
+    }
+    touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const pts = Array.from(touchPointersRef.current.values())
+    if (pts.length === 2) {
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+      pinchStateRef.current = {
+        initialDist: Math.max(dist, 1),
+        lastZoomAppliedDist: Math.max(dist, 1),
+        midX: (pts[0].x + pts[1].x) * 0.5,
+        midY: (pts[0].y + pts[1].y) * 0.5,
+        sl: el.scrollLeft,
+        st: el.scrollTop,
+      }
+      panOriginRef.current = null
+      dragCandidateRef.current = null
+      setIsPanning(true)
+    } else if (pts.length === 1 && (activeTool === 'select' || activeTool === 'pan')) {
+      pinchStateRef.current = null
+      panOriginRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        sl: el.scrollLeft,
+        st: el.scrollTop,
+      }
+      setIsPanning(true)
+    }
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse') return
+    if (!touchPointersRef.current.has(e.pointerId)) return
+    touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const el = containerRef.current
+    if (!el) return
+    const pts = Array.from(touchPointersRef.current.values())
+    if (pts.length === 2 && pinchStateRef.current) {
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+      const midX = (pts[0].x + pts[1].x) * 0.5
+      const midY = (pts[0].y + pts[1].y) * 0.5
+      el.scrollLeft = pinchStateRef.current.sl - (midX - pinchStateRef.current.midX)
+      el.scrollTop = pinchStateRef.current.st - (midY - pinchStateRef.current.midY)
+      const ratio = dist / Math.max(pinchStateRef.current.lastZoomAppliedDist, 1)
+      if (ratio >= 1.12 || ratio <= 0.89) {
+        zoomByDelta(ratio > 1 ? 25 : -25)
+        pinchStateRef.current.lastZoomAppliedDist = Math.max(dist, 1)
+      }
+      invalidateSvgRect()
+    } else if (pts.length === 1 && panOriginRef.current) {
+      el.scrollLeft = panOriginRef.current.sl - (e.clientX - panOriginRef.current.x)
+      el.scrollTop = panOriginRef.current.st - (e.clientY - panOriginRef.current.y)
+      invalidateSvgRect()
+    }
+  }
+
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse') return
+    const el = containerRef.current
+    if (el) {
+      try {
+        if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
+      } catch {
+        // ignore
+      }
+    }
+    touchPointersRef.current.delete(e.pointerId)
+    if (touchPointersRef.current.size < 2) {
+      pinchStateRef.current = null
+    }
+    if (touchPointersRef.current.size === 0) {
+      panOriginRef.current = null
+      setIsPanning(false)
+    }
+  }
+
+  // Structural layer signature excludes opacity so dragging opacity sliders never rebuilds <style>
+  const layerCssSignature = useMemo(() => {
+    if (!layerState) return ''
+    return layerState.layers
+      .map((l) => `${l.id}:${l.visible ? 1 : 0}:${l.locked ? 1 : 0}:${l.color}:${l.isCustom ? 1 : 0}`)
+      .join('|')
+  }, [layerState])
+
+  // Apply layer opacities imperatively via CSS custom properties on shellRef (0ms, zero CSS re-parse)
+  useLayoutEffect(() => {
+    const shell = shellRef.current
+    if (!shell || !layerState) return
+    for (const lyr of layerState.layers) {
+      shell.style.setProperty(layerOpacityVarName(lyr.id), lyr.opacity.toFixed(2))
+    }
+  }, [layerState, shellRef])
+
+  const structuralLayerState = useMemo(
+    () =>
+      layerState
+        ? {
+            ...layerState,
+            layers: layerState.layers.map((l) => ({ ...l, opacity: 1 })),
+          }
+        : undefined,
+    // Intentionally keyed on structural signature so pure opacity drags skip CSS regeneration
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [layerCssSignature],
+  )
+
   const scopedDynamicCss = useMemo(
     () =>
       buildScopedCadCss({
@@ -1287,10 +1484,11 @@ function SvgSheetViewerImpl({
         selectedDeviceIds,
         deletedDeviceIds,
         hiddenLayers,
-        layerState,
+        layerState: structuralLayerState,
         deviceLayerOverrides,
         focusedRoomId,
         roomContextMode,
+        useOpacityVars: Boolean(structuralLayerState),
       }),
     [
       activeTool,
@@ -1301,11 +1499,11 @@ function SvgSheetViewerImpl({
       hiddenLayers,
       id,
       isFloorplan,
-      layerState,
       relocateActive,
       roomContextMode,
       selectedDeviceIds,
       selection,
+      structuralLayerState,
     ],
   )
 
@@ -1777,7 +1975,7 @@ function SvgSheetViewerImpl({
         data-view-mode={effectiveViewMode}
         data-focused-room={isRoomFocused && focusedRoomId ? focusedRoomId : undefined}
         data-room-context={isRoomFocused && focusedRoomId ? roomContextMode : undefined}
-        style={{ cursor: viewportCursor }}
+        style={{ cursor: viewportCursor, touchAction: 'none' }}
         onClick={handleViewportClick}
         onDoubleClick={handleViewportDoubleClick}
         onContextMenu={handleContextMenu}
@@ -1785,15 +1983,26 @@ function SvgSheetViewerImpl({
         onMouseDown={handleMouseDown}
         onMouseUp={stopInteraction}
         onMouseEnter={invalidateSvgRect}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUpOrCancel}
+        onPointerCancel={handlePointerUpOrCancel}
         onMouseLeave={() => {
-          stopInteraction()
-          cancelPendingMove()
-          invalidateSvgRect()
-          if (hoverSnapRef.current !== null) {
-            hoverSnapRef.current = null
-            setHoverSnap(null)
+          const dragging = Boolean(
+            dragMoveRef.current?.active ||
+              marqueeOriginRef.current ||
+              panOriginRef.current,
+          )
+          if (!dragging) {
+            stopInteraction()
+            cancelPendingMove()
+            invalidateSvgRect()
+            if (hoverSnapRef.current !== null) {
+              hoverSnapRef.current = null
+              setHoverSnap(null)
+            }
+            onCursorMm?.(null)
           }
-          onCursorMm?.(null)
         }}
       >
         {modeBanner && (

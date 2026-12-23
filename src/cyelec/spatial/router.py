@@ -347,12 +347,16 @@ class ConduitGraphCache:
         default_factory=dict
     )
     has_fallback_mutation: bool = False
+    csr_cache: (
+        tuple[list[_NodeXY], dict[_NodeXY, int], list[int], list[int], list[float]] | None
+    ) = None
 
 
 def _reset_route_state(cache: ConduitGraphCache) -> None:
     cache.route_cache.clear()
     cache.prev_key_counts.clear()
     cache.edge_circuit_counts.clear()
+    cache.csr_cache = None
 
 
 def _handle_graph_mutation(
@@ -866,17 +870,95 @@ def _nearest_target_dijkstra(
     return target, path
 
 
+def _get_csr(
+    cache: ConduitGraphCache,
+) -> tuple[list[_NodeXY], dict[_NodeXY, int], list[int], list[int], list[float]]:
+    """Build and cache a lexicographically ordered CSR snapshot of `cache.graph` for Rust."""
+    if cache.csr_cache is not None:
+        return cache.csr_cache
+    adj = cache.graph._adj
+    nodes = sorted(adj.keys())
+    node_to_idx = {n: i for i, n in enumerate(nodes)}
+    indptr: list[int] = [0]
+    indices: list[int] = []
+    weights: list[float] = []
+    for u in nodes:
+        nbrs = sorted((node_to_idx[v], float(edata["weight"])) for v, edata in adj[u].items())
+        for v_idx, w in nbrs:
+            indices.append(v_idx)
+            weights.append(w)
+        indptr.append(len(indices))
+    csr = (nodes, node_to_idx, indptr, indices, weights)
+    cache.csr_cache = csr
+    return csr
+
+
 def _route_waypoints_greedy(
     graph: nx.Graph,
     start: _NodeXY,
     targets: frozenset[_NodeXY],
     *,
     is_ring_final: bool,
+    cache: ConduitGraphCache | None = None,
 ) -> list[list[_NodeXY]]:
     """Compute greedy nearest-neighbor waypoint leg paths (plus return leg for ring finals)."""
+    from cyelec.rust_accel import get_routing
+
+    rust_routing = get_routing() if cache is not None else None
+    if rust_routing is not None and cache is not None and targets:
+        nodes, node_to_idx, indptr, indices, weights = _get_csr(cache)
+        n_nodes = len(nodes)
+        start_idx = node_to_idx.get(start)
+        if start_idx is not None and all(t in node_to_idx for t in targets):
+            remaining_idxs = {node_to_idx[t] for t in targets}
+            had_targets = bool(remaining_idxs)
+            legs: list[list[_NodeXY]] = []
+            curr_idx = start_idx
+            while remaining_idxs:
+                res = rust_routing.route_batch_checked(
+                    n_nodes, indptr, indices, weights, [(curr_idx, sorted(remaining_idxs))]
+                )
+                nxt_idx, _dist, idx_path, had_tie = res[0]
+                if nxt_idx is None:
+                    raise nx.NetworkXNoPath(
+                        f"No path from {nodes[curr_idx]} to remaining targets."
+                    )
+                if curr_idx != nxt_idx:
+                    if had_tie:
+                        leg = _bidirectional_dijkstra_path(graph, nodes[curr_idx], nodes[nxt_idx])
+                    else:
+                        leg = [nodes[i] for i in idx_path]
+                    if not leg:
+                        raise nx.NetworkXNoPath(
+                            f"No path between {nodes[curr_idx]} and {nodes[nxt_idx]}."
+                        )
+                    legs.append(leg)
+                remaining_idxs.remove(nxt_idx)
+                curr_idx = nxt_idx
+            if is_ring_final and had_targets and curr_idx != start_idx:
+                ret = rust_routing.route_batch_checked(
+                    n_nodes, indptr, indices, weights, [(curr_idx, [start_idx])]
+                )
+                ret_tgt, _ret_d, ret_path, ret_tie = ret[0]
+                if ret_tgt is None:
+                    raise nx.NetworkXNoPath(
+                        f"No path between {nodes[curr_idx]} and {nodes[start_idx]}."
+                    )
+                ret_leg = (
+                    _bidirectional_dijkstra_path(graph, nodes[curr_idx], nodes[start_idx])
+                    if ret_tie
+                    else [nodes[i] for i in ret_path]
+                )
+                if not ret_leg:
+                    raise nx.NetworkXNoPath(
+                        f"No path between {nodes[curr_idx]} and {nodes[start_idx]}."
+                    )
+                legs.append(ret_leg)
+            return legs
+
     remaining = set(targets)
     had_targets = bool(remaining)
-    legs: list[list[_NodeXY]] = []
+    legs = []
     curr = start
     while remaining:
         nxt, path = _nearest_target_dijkstra(graph, curr, remaining)
@@ -903,7 +985,7 @@ def _build_circuit_route_entry(
 ) -> _CachedCircuitRoute:
     """Route one unique `(origin, is_ring_final, targets)` key reusing validated segment cache."""
     legs = _route_waypoints_greedy(
-        cache.graph, origin_node, target_set, is_ring_final=is_ring_final
+        cache.graph, origin_node, target_set, is_ring_final=is_ring_final, cache=cache
     )
     pt_cache = cache.point_cache
     seg_cache = cache.segment_cache

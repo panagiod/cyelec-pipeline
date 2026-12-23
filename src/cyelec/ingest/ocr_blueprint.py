@@ -10,11 +10,16 @@ Combines:
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
+import queue
 import re
+import select
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -235,9 +240,160 @@ def _run_tesseract_stdin(
 
 # PIL modes that encode losslessly as uncompressed PBM/PGM/PPM (decoded natively by Leptonica).
 _PNM_MODES = frozenset({"1", "L", "RGB"})
+_WORKER_SCRIPT = Path(__file__).resolve().parent / "_tesseract_worker.py"
+_REQ_HDR = struct.Struct("<IIII")
+_RESP_HDR = struct.Struct("<I")
 
 
-def _run_tesseract_pil(img: Image.Image, *, psm: str = "11", tsv: bool = True) -> str:
+def _read_exact_fd(fd: int, n: int, timeout_s: float) -> bytes | None:
+    """Read exactly ``n`` bytes from ``fd`` with a wall-clock timeout."""
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    buf = bytearray()
+    while len(buf) < n:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            return None
+        rlist, _, _ = select.select([fd], [], [], rem)
+        if not rlist:
+            return None
+        chunk = os.read(fd, n - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+class _SandboxedTesseractWorker:
+    """Single sandboxed subprocess holding a warm ``libtesseract`` LSTM instance."""
+
+    def __init__(self, langs: str = "eng+ell") -> None:
+        self._proc: subprocess.Popen[bytes] | None = None
+        if not _WORKER_SCRIPT.is_file():
+            return
+        env = sanitized_subprocess_env({"OMP_THREAD_LIMIT": "1"})
+        try:
+            proc = subprocess.Popen(  # nosec B603
+                [sys.executable, str(_WORKER_SCRIPT), langs],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+            if proc.stdout is None or proc.stdin is None:
+                proc.kill()
+                return
+            ready = _read_exact_fd(proc.stdout.fileno(), _RESP_HDR.size, timeout_s=8.0)
+            if ready is None or _RESP_HDR.unpack(ready)[0] != 0:
+                proc.kill()
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=1.0)
+                return
+            self._proc = proc
+        except (OSError, subprocess.SubprocessError):
+            self._proc = None
+
+    @property
+    def alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def ocr_tsv(self, img: Image.Image, *, psm: str = "11", timeout_s: float = 22.0) -> str | None:
+        proc = self._proc
+        if proc is None or proc.poll() is not None or proc.stdin is None or proc.stdout is None:
+            return None
+        norm = img if img.mode in ("L", "RGB") else img.convert("L")
+        bpp = 1 if norm.mode == "L" else 3
+        w, h = norm.size
+        raw = norm.tobytes()
+        if len(raw) != w * h * bpp or len(raw) > 64 * 1024 * 1024:
+            return None
+        try:
+            proc.stdin.write(_REQ_HDR.pack(w, h, bpp, int(psm)))
+            proc.stdin.write(raw)
+            proc.stdin.flush()
+            hdr = _read_exact_fd(proc.stdout.fileno(), _RESP_HDR.size, timeout_s=timeout_s)
+            if hdr is None:
+                self.close()
+                return None
+            (length,) = _RESP_HDR.unpack(hdr)
+            if length > 32 * 1024 * 1024:
+                self.close()
+                return None
+            payload = _read_exact_fd(proc.stdout.fileno(), length, timeout_s=timeout_s)
+            if payload is None:
+                self.close()
+                return None
+            return payload.decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            self.close()
+            return None
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        with contextlib.suppress(Exception):
+            if proc.stdin is not None:
+                proc.stdin.write(_REQ_HDR.pack(0, 0, 0, 0))
+                proc.stdin.flush()
+                proc.stdin.close()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=1.0)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.kill()
+                proc.wait(timeout=1.0)
+
+
+class _SandboxedTesseractPool:
+    """Scoped pool of warm sandboxed ``libtesseract`` workers for one floorplan pass."""
+
+    def __init__(self, max_workers: int, langs: str = "eng+ell") -> None:
+        self._langs = langs
+        self._q: queue.LifoQueue[_SandboxedTesseractWorker | None] = queue.LifoQueue()
+        self._all: list[_SandboxedTesseractWorker] = []
+        self._disabled = False
+        for _ in range(max(1, max_workers)):
+            self._q.put(None)
+
+    def ocr_tsv(self, img: Image.Image, *, psm: str = "11") -> str | None:
+        if self._disabled:
+            return None
+        slot = self._q.get()
+        worker: _SandboxedTesseractWorker | None = slot
+        try:
+            if worker is None or not worker.alive:
+                worker = _SandboxedTesseractWorker(self._langs)
+                if not worker.alive:
+                    self._disabled = True
+                    return None
+                self._all.append(worker)
+            return worker.ocr_tsv(img, psm=psm)
+        finally:
+            self._q.put(worker if (worker is not None and worker.alive) else None)
+
+    def close(self) -> None:
+        for w in self._all:
+            w.close()
+        self._all.clear()
+
+
+_ORIG_RUN_TESSERACT_STDIN = _run_tesseract_stdin
+
+
+def _run_tesseract_pil(
+    img: Image.Image,
+    *,
+    psm: str = "11",
+    tsv: bool = True,
+    warm_pool: _SandboxedTesseractPool | None = None,
+) -> str:
+    if tsv and warm_pool is not None and _run_tesseract_stdin is _ORIG_RUN_TESSERACT_STDIN:
+        fast_out = warm_pool.ocr_tsv(img, psm=psm)
+        if fast_out is not None:
+            return fast_out
     if img.mode in _PNM_MODES:
         buf = io.BytesIO()
         img.save(buf, format="PPM")
@@ -251,6 +407,9 @@ def _run_tesseract_pil(img: Image.Image, *, psm: str = "11", tsv: bool = True) -
         return _run_tesseract(tmp_p, psm=psm, tsv=tsv)
     finally:
         tmp_p.unlink(missing_ok=True)
+
+
+_ORIG_RUN_TESSERACT_PIL = _run_tesseract_pil
 
 
 _ALPHA_WORD_RE = re.compile(r"[A-Za-zΑ-Ωα-ωΆ-Ώά-ώÄÖÜäöüßÀ-ÿ]{3,}")
@@ -940,11 +1099,25 @@ def _run_multiscale_chamber_ocr(
         (hi_2800, float(mx0), float(my0), sx_to_c / 0.78, 0, "11"),
     ]
 
+    workers = _ocr_workers()
+    use_warm = (
+        _run_tesseract_pil is _ORIG_RUN_TESSERACT_PIL
+        and _run_tesseract_stdin is _ORIG_RUN_TESSERACT_STDIN
+        and _tesseract_bin() is not None
+    )
+    warm_pool: _SandboxedTesseractPool | None = (
+        _SandboxedTesseractPool(max_workers=min(workers, 2)) if use_warm else None
+    )
+
     def _exec_ocr(
         job: tuple[Image.Image, float, float, float, int, str],
     ) -> tuple[list[OcrRoomLabel], list[str]]:
         im, ox, oy, sc, rot, psm = job
-        tsv = _run_tesseract_pil(ImageOps.autocontrast(im), psm=psm, tsv=True)
+        proc_im = ImageOps.autocontrast(im)
+        if warm_pool is not None:
+            tsv = _run_tesseract_pil(proc_im, psm=psm, tsv=True, warm_pool=warm_pool)
+        else:
+            tsv = _run_tesseract_pil(proc_im, psm=psm, tsv=True)
         phrases, raw_toks = _parse_ocr_phrases(tsv)
         iw, ih = im.size
         found: list[OcrRoomLabel] = []
@@ -972,63 +1145,98 @@ def _run_multiscale_chamber_ocr(
     all_labels: list[OcrRoomLabel] = []
     all_raw_tokens: list[str] = []
     detected_features: set[str] = set()
-    workers = _ocr_workers()
 
-    # Phase 1: Global multi-scale passes
-    with ThreadPoolExecutor(max_workers=min(workers, len(global_jobs))) as pool:
-        _merge_ocr_batch(
-            list(pool.map(_exec_ocr, global_jobs)), all_labels, all_raw_tokens, detected_features
+    try:
+        # Phase 1: Global multi-scale passes
+        with ThreadPoolExecutor(max_workers=min(workers, len(global_jobs))) as pool:
+            _merge_ocr_batch(
+                list(pool.map(_exec_ocr, global_jobs)),
+                all_labels,
+                all_raw_tokens,
+                detected_features,
+            )
+
+        # Phase 2: Targeted zoomed OCR only for large open-plan chambers lacking multi-zone labels
+        # & truly unlabeled chambers (eliminates redundant tesseract cold loads on clean plans)
+        def _chamber_distinct_label_count(mask: np.ndarray) -> int:
+            mh, mw = mask.shape
+            seen_texts: set[str] = set()
+            for lb in all_labels:
+                if lb["kind"] != "room":
+                    continue
+                px = round(lb["cx"])
+                py = round(lb["cy"])
+                if 0 <= px < mw and 0 <= py < mh and mask[py, px]:
+                    seen_texts.add(lb["text"].strip().lower())
+            return len(seen_texts)
+
+        zoom_jobs: list[tuple[Image.Image, float, float, float, int, str]] = []
+        sorted_chambers = sorted(seg.chambers, key=lambda c: -c.area_m2)
+        labeled_flags = [
+            _chamber_has_label(ch.mask, all_labels, canvas_w, canvas_h) for ch in sorted_chambers
+        ]
+        global_recall = (
+            sum(1 for ok in labeled_flags if ok) / float(len(sorted_chambers))
+            if sorted_chambers
+            else 1.0
         )
-
-    # Phase 2: Targeted zoomed OCR only for large open-plan chambers & unlabeled chambers
-    zoom_jobs: list[tuple[Image.Image, float, float, float, int, str]] = []
-    sorted_chambers = sorted(seg.chambers, key=lambda c: -c.area_m2)
-    openplan_cnt = 0
-    unlabeled_cnt = 0
-    for ch in sorted_chambers:
-        if len(zoom_jobs) >= 18:
-            break
-        x0, y0, x1, y1 = ch.box
-        already_labeled = _chamber_has_label(ch.mask, all_labels, canvas_w, canvas_h)
-        if ch.area_m2 >= 26.0 and openplan_cnt < 3:
-            openplan_cnt += 1
-            mx, my = (x0 + x1) // 2, (y0 + y1) // 2
-            pad = 22
-            for tx0, ty0, tx1, ty1 in (
-                (x0, y0, mx + pad, my + pad),
-                (mx - pad, y0, x1, my + pad),
-                (x0, my - pad, mx + pad, y1),
-                (mx - pad, my - pad, x1, y1),
+        openplan_cnt = 0
+        unlabeled_cnt = 0
+        for ch, already_labeled in zip(sorted_chambers, labeled_flags, strict=True):
+            if len(zoom_jobs) >= 18:
+                break
+            x0, y0, x1, y1 = ch.box
+            if (
+                ch.area_m2 >= 26.0
+                and openplan_cnt < 3
+                and _chamber_distinct_label_count(ch.mask) < 2
             ):
-                hx0, hy0 = max(0, int(tx0 / sx_to_c)), max(0, int(ty0 / sy_to_c))
-                hx1, hy1 = min(hi_w, int(tx1 / sx_to_c)), min(hi_h, int(ty1 / sy_to_c))
-                if hx1 - hx0 < 30 or hy1 - hy0 < 30:
+                openplan_cnt += 1
+                mx, my = (x0 + x1) // 2, (y0 + y1) // 2
+                pad = 22
+                for tx0, ty0, tx1, ty1 in (
+                    (x0, y0, mx + pad, my + pad),
+                    (mx - pad, y0, x1, my + pad),
+                    (x0, my - pad, mx + pad, y1),
+                    (mx - pad, my - pad, x1, y1),
+                ):
+                    hx0, hy0 = max(0, int(tx0 / sx_to_c)), max(0, int(ty0 / sy_to_c))
+                    hx1, hy1 = min(hi_w, int(tx1 / sx_to_c)), min(hi_h, int(ty1 / sy_to_c))
+                    if hx1 - hx0 < 30 or hy1 - hy0 < 30:
+                        continue
+                    cr = hi_img.crop((hx0, hy0, hx1, hy1))
+                    up = cr.resize(
+                        (int(cr.size[0] * 1.5), int(cr.size[1] * 1.5)), Image.Resampling.BICUBIC
+                    )
+                    zoom_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / 1.5, 0, "11"))
+            elif not already_labeled and unlabeled_cnt < 10:
+                unlabeled_cnt += 1
+                hx0, hy0 = max(0, int((x0 - 8) / sx_to_c)), max(0, int((y0 - 8) / sy_to_c))
+                hx1, hy1 = min(hi_w, int((x1 + 8) / sx_to_c)), min(hi_h, int((y1 + 8) / sy_to_c))
+                if hx1 - hx0 < 24 or hy1 - hy0 < 24:
                     continue
                 cr = hi_img.crop((hx0, hy0, hx1, hy1))
+                z = 2.0 if max(cr.size) < 380 else 1.4
                 up = cr.resize(
-                    (int(cr.size[0] * 1.5), int(cr.size[1] * 1.5)), Image.Resampling.BICUBIC
+                    (int(cr.size[0] * z), int(cr.size[1] * z)), Image.Resampling.BICUBIC
                 )
-                zoom_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / 1.5, 0, "11"))
-        elif not already_labeled and unlabeled_cnt < 10:
-            unlabeled_cnt += 1
-            hx0, hy0 = max(0, int((x0 - 8) / sx_to_c)), max(0, int((y0 - 8) / sy_to_c))
-            hx1, hy1 = min(hi_w, int((x1 + 8) / sx_to_c)), min(hi_h, int((y1 + 8) / sy_to_c))
-            if hx1 - hx0 < 24 or hy1 - hy0 < 24:
-                continue
-            cr = hi_img.crop((hx0, hy0, hx1, hy1))
-            z = 2.0 if max(cr.size) < 380 else 1.4
-            up = cr.resize((int(cr.size[0] * z), int(cr.size[1] * z)), Image.Resampling.BICUBIC)
-            zoom_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 0, "11"))
-            if ch.area_m2 < 4.5 and len(zoom_jobs) < 18:
-                zoom_jobs.append(
-                    (up.rotate(180), hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 180, "11")
-                )
+                zoom_jobs.append((up, hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 0, "11"))
+                if ch.area_m2 < 4.5 and global_recall < 0.85 and len(zoom_jobs) < 18:
+                    zoom_jobs.append(
+                        (up.rotate(180), hx0 * sx_to_c, hy0 * sy_to_c, sx_to_c / z, 180, "11")
+                    )
 
-    if zoom_jobs:
-        with ThreadPoolExecutor(max_workers=min(workers, len(zoom_jobs))) as pool:
-            _merge_ocr_batch(
-                list(pool.map(_exec_ocr, zoom_jobs)), all_labels, all_raw_tokens, detected_features
-            )
+        if zoom_jobs:
+            with ThreadPoolExecutor(max_workers=min(workers, len(zoom_jobs))) as pool:
+                _merge_ocr_batch(
+                    list(pool.map(_exec_ocr, zoom_jobs)),
+                    all_labels,
+                    all_raw_tokens,
+                    detected_features,
+                )
+    finally:
+        if warm_pool is not None:
+            warm_pool.close()
 
     return all_labels, all_raw_tokens, detected_features
 

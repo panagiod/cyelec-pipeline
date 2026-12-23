@@ -42,6 +42,7 @@ class PdfiumPageStats:
     image_count: int
     max_image_coverage: float
     text_words: list[dict[str, Any]]
+    segments_pt: list[_SegmentPt] | None = None
 
 
 def _compose_matrix(outer: _Matrix2D, inner: _Matrix2D) -> _Matrix2D:
@@ -491,6 +492,7 @@ def inspect_pdfium_page(page: pdfium.PdfPage) -> PdfiumPageStats:
         image_count=img_cnt,
         max_image_coverage=max_cov,
         text_words=words,
+        segments_pt=segs if len(segs) < 4_000 else None,
     )
 
 

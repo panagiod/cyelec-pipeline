@@ -616,21 +616,22 @@ impl Ord for HeapItem {
     }
 }
 
-/// Run batch shortest-path queries `(start_node, target_nodes)` over an undirected CSR graph.
+/// Run batch shortest-path queries returning `(found_target, distance, path_nodes, had_tie)`.
 ///
-/// For each query, finds the closest reachable node in `target_nodes` and returns
-/// `(found_target, distance, path_nodes)` — or `(usize::MAX, f64::INFINITY, Vec::new())` if disjoint.
-pub fn route_batch(
+/// `had_tie` is `true` iff any vertex along the recovered shortest path had an alternative
+/// incoming path within `1e-12` (exact geometric rectangle tie).
+pub fn route_batch_checked(
     num_nodes: usize,
     indptr: &[usize],
     indices: &[usize],
     weights: &[f64],
     queries: &[(usize, Vec<usize>)],
-) -> Vec<(usize, f64, Vec<usize>)> {
+) -> Vec<(usize, f64, Vec<usize>, bool)> {
+    const PATH_TIE_EPS: f64 = 1e-12;
     if num_nodes == 0 || indptr.len() != num_nodes + 1 {
         return queries
             .iter()
-            .map(|_| (usize::MAX, f64::INFINITY, Vec::new()))
+            .map(|_| (usize::MAX, f64::INFINITY, Vec::new(), false))
             .collect();
     }
 
@@ -639,6 +640,7 @@ pub fn route_batch(
     let mut visited_epoch = vec![0u32; num_nodes];
     let mut target_epoch = vec![0u32; num_nodes];
     let mut settled_epoch = vec![0u32; num_nodes];
+    let mut tied_epoch = vec![0u32; num_nodes];
     let mut epoch: u32 = 0;
 
     let mut results = Vec::with_capacity(queries.len());
@@ -647,7 +649,7 @@ pub fn route_batch(
     for (start, targets) in queries {
         let start = *start;
         if start >= num_nodes || targets.is_empty() {
-            results.push((usize::MAX, f64::INFINITY, Vec::new()));
+            results.push((usize::MAX, f64::INFINITY, Vec::new(), false));
             continue;
         }
         epoch = epoch.wrapping_add(1);
@@ -655,6 +657,7 @@ pub fn route_batch(
             visited_epoch.fill(0);
             target_epoch.fill(0);
             settled_epoch.fill(0);
+            tied_epoch.fill(0);
             epoch = 1;
         }
 
@@ -666,11 +669,11 @@ pub fn route_batch(
             }
         }
         if !any_valid_target {
-            results.push((usize::MAX, f64::INFINITY, Vec::new()));
+            results.push((usize::MAX, f64::INFINITY, Vec::new(), false));
             continue;
         }
         if target_epoch[start] == epoch {
-            results.push((start, 0.0, vec![start]));
+            results.push((start, 0.0, vec![start], false));
             continue;
         }
 
@@ -685,6 +688,7 @@ pub fn route_batch(
             node: start,
         });
 
+        let mut best_dist: Option<f64> = None;
         let mut found: Option<(usize, f64)> = None;
         while let Some(HeapItem {
             dist: d,
@@ -692,23 +696,42 @@ pub fn route_batch(
             ..
         }) = heap.pop()
         {
+            if let Some(bd) = best_dist {
+                if d > bd + PATH_TIE_EPS {
+                    break;
+                }
+            }
             if settled_epoch[u] == epoch {
                 continue;
             }
             settled_epoch[u] = epoch;
             if target_epoch[u] == epoch {
-                found = Some((u, d));
-                break;
+                if best_dist.is_none() || d < best_dist.unwrap() {
+                    best_dist = Some(d);
+                }
+                found = match found {
+                    None => Some((u, d)),
+                    Some((prev_u, prev_d)) => {
+                        if d < prev_d || (d == prev_d && u < prev_u) {
+                            Some((u, d))
+                        } else {
+                            Some((prev_u, prev_d))
+                        }
+                    }
+                };
+                continue;
             }
             let e_start = indptr[u];
             let e_end = indptr[u + 1];
             for e in e_start..e_end {
                 let v = indices[e];
-                if settled_epoch[v] == epoch {
-                    continue;
-                }
                 let nd = d + weights[e];
-                if visited_epoch[v] != epoch || nd < dist[v] {
+                if visited_epoch[v] != epoch {
+                    if let Some(bd) = best_dist {
+                        if nd > bd + PATH_TIE_EPS {
+                            continue;
+                        }
+                    }
                     visited_epoch[v] = epoch;
                     dist[v] = nd;
                     parent[v] = u;
@@ -718,6 +741,30 @@ pub fn route_batch(
                         seq,
                         node: v,
                     });
+                } else {
+                    let old_d = dist[v];
+                    if nd < old_d {
+                        if old_d - nd <= PATH_TIE_EPS {
+                            tied_epoch[v] = epoch;
+                        } else {
+                            tied_epoch[v] = 0;
+                        }
+                        if let Some(bd) = best_dist {
+                            if nd > bd + PATH_TIE_EPS {
+                                continue;
+                            }
+                        }
+                        dist[v] = nd;
+                        parent[v] = u;
+                        seq += 1;
+                        heap.push(HeapItem {
+                            dist: nd,
+                            seq,
+                            node: v,
+                        });
+                    } else if nd - old_d <= PATH_TIE_EPS && parent[v] != u {
+                        tied_epoch[v] = epoch;
+                    }
                 }
             }
         }
@@ -725,7 +772,11 @@ pub fn route_batch(
         if let Some((tgt, best_d)) = found {
             let mut path = Vec::new();
             let mut cur = tgt;
+            let mut had_tie = false;
             while cur != usize::MAX {
+                if tied_epoch[cur] == epoch {
+                    had_tie = true;
+                }
                 path.push(cur);
                 if cur == start {
                     break;
@@ -733,13 +784,30 @@ pub fn route_batch(
                 cur = parent[cur];
             }
             path.reverse();
-            results.push((tgt, best_d, path));
+            results.push((tgt, best_d, path, had_tie));
         } else {
-            results.push((usize::MAX, f64::INFINITY, Vec::new()));
+            results.push((usize::MAX, f64::INFINITY, Vec::new(), false));
         }
     }
 
     results
+}
+
+/// Run batch shortest-path queries `(start_node, target_nodes)` over an undirected CSR graph.
+///
+/// For each query, finds the closest reachable node in `target_nodes` and returns
+/// `(found_target, distance, path_nodes)` — or `(usize::MAX, f64::INFINITY, Vec::new())` if disjoint.
+pub fn route_batch(
+    num_nodes: usize,
+    indptr: &[usize],
+    indices: &[usize],
+    weights: &[f64],
+    queries: &[(usize, Vec<usize>)],
+) -> Vec<(usize, f64, Vec<usize>)> {
+    route_batch_checked(num_nodes, indptr, indices, weights, queries)
+        .into_iter()
+        .map(|(t, d, path, _tie)| (t, d, path))
+        .collect()
 }
 
 // ============================================================================

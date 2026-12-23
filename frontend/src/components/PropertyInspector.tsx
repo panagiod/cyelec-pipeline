@@ -11,6 +11,7 @@ import {
   IconRotateCw,
   IconSnapMagnet,
 } from './CadIcons'
+import { EditableLabelInput, NumericDraftInput } from './EditableFieldInputs'
 import {
   formatDeviceType,
   formatFloorName,
@@ -368,15 +369,14 @@ function PropertyInspectorImpl({
                 {isEl ? 'Όνομα / Ετικέτα Χώρου' : 'Room Name / Label'}
               </label>
               <div className="insp-label-input-row">
-                <input
+                <EditableLabelInput
                   id="inspRoomLabelInput"
-                  type="text"
                   className="input"
                   maxLength={64}
-                  placeholder={effRoomName}
-                  value={roomLabelDraft}
-                  onChange={(e) =>
-                    onSetRoomLabel(selectedRoom.id, e.target.value || null, {
+                  defaultValue={effRoomName}
+                  overrideValue={roomLabelDraft}
+                  onCommit={(val) =>
+                    onSetRoomLabel(selectedRoom.id, val, {
                       coalesceKey: `text:room-lbl:${selectedRoom.id}`,
                       timestampMs: Date.now(),
                     })
@@ -422,23 +422,18 @@ function PropertyInspectorImpl({
           <label className="field-label" htmlFor="inspRoomCeilingInput">
             {dict.roomCeilingLabel}
           </label>
-          <input
+          <NumericDraftInput
             id="inspRoomCeilingInput"
-            type="number"
-            className="input mono"
             min={2000}
             max={12000}
             step={100}
             value={effCeiling}
-            onChange={(e) => {
-              const val = Number.parseFloat(e.target.value)
-              if (Number.isFinite(val)) {
-                onSetRoomCeiling(
-                  selectedRoom.id,
-                  val === selectedRoom.ceiling_height_mm ? null : val,
-                )
-              }
-            }}
+            onCommit={(val) =>
+              onSetRoomCeiling(
+                selectedRoom.id,
+                val === selectedRoom.ceiling_height_mm ? null : val,
+              )
+            }
           />
         </div>
 
@@ -657,15 +652,14 @@ function PropertyInspectorImpl({
                 {isEl ? 'Όνομα / Ετικέτα Στοιχείου' : 'Item Label / Name'}
               </label>
               <div className="insp-label-input-row">
-                <input
+                <EditableLabelInput
                   id="inspDeviceLabelInput"
-                  type="text"
                   className="input"
                   maxLength={48}
-                  placeholder={effDevLabel}
-                  value={devLabelDraft}
-                  onChange={(e) =>
-                    onSetDeviceLabel(devId, e.target.value || null, {
+                  defaultValue={effDevLabel}
+                  overrideValue={devLabelDraft}
+                  onCommit={(val) =>
+                    onSetDeviceLabel(devId, val, {
                       coalesceKey: `text:dev-lbl:${devId}`,
                       timestampMs: Date.now(),
                     })
@@ -870,20 +864,13 @@ function PropertyInspectorImpl({
                   </button>
                 </div>
                 <div className="insp-rot-input-row">
-                  <input
+                  <NumericDraftInput
                     id="inspDeviceAngleInput"
-                    type="number"
-                    className="input mono"
                     min={0}
                     max={359}
                     step={15}
                     value={curAng}
-                    onChange={(e) => {
-                      const v = Number.parseFloat(e.target.value)
-                      if (Number.isFinite(v)) {
-                        onSetDeviceRotation(devId, (((v % 360) + 360) % 360))
-                      }
-                    }}
+                    onCommit={(v) => onSetDeviceRotation(devId, ((v % 360) + 360) % 360)}
                   />
                   <span className="mono" style={{ fontSize: '11px', color: '#64748b', flexShrink: 0 }}>°</span>
                   {([0, 90, 180, 270] as const).map((preset) => (
@@ -1079,17 +1066,16 @@ function PropertyInspectorImpl({
             {isEl ? 'Κωδικός / Ετικέτα Κυκλώματος' : 'Circuit Tag / Code'}
           </label>
           <div className="insp-label-input-row">
-            <input
+            <EditableLabelInput
               id="inspCircTagInput"
-              type="text"
               className="input mono"
               maxLength={20}
-              placeholder={circ.cyprus_short_tag || cid}
-              value={draft.custom_tag ?? ''}
-              onChange={(e) =>
+              defaultValue={circ.cyprus_short_tag || cid}
+              overrideValue={draft.custom_tag}
+              onCommit={(val) =>
                 onPatchCircuit(
                   cid,
-                  { custom_tag: e.target.value || undefined },
+                  { custom_tag: val ?? undefined },
                   { coalesceKey: `text:ckt-tag:${cid}`, timestampMs: Date.now() },
                 )
               }
@@ -1110,17 +1096,16 @@ function PropertyInspectorImpl({
             {isEl ? 'Όνομα / Περιγραφή Κυκλώματος' : 'Circuit Name / Description'}
           </label>
           <div className="insp-label-input-row" style={{ marginBottom: '6px' }}>
-            <input
+            <EditableLabelInput
               id="inspCircDescInput"
-              type="text"
               className="input"
               maxLength={160}
-              placeholder={effCircDesc}
-              value={draft.description ?? ''}
-              onChange={(e) =>
+              defaultValue={effCircDesc}
+              overrideValue={draft.description}
+              onCommit={(val) =>
                 onPatchCircuit(
                   cid,
-                  { description: e.target.value || undefined },
+                  { description: val ?? undefined },
                   { coalesceKey: `text:ckt-desc:${cid}`, timestampMs: Date.now() },
                 )
               }
@@ -1171,21 +1156,19 @@ function PropertyInspectorImpl({
               <label className="field-label" htmlFor="inspCircCg">
                 {isEl ? 'Ομαδοποίηση Cg' : 'Grouping Cg'}
               </label>
-              <input
+              <NumericDraftInput
                 id="inspCircCg"
-                type="number"
-                className="input mono"
                 min={1}
                 max={12}
+                integer
                 value={draft.grouping_count ?? circ.spec.grouping_count}
-                onChange={(e) => {
-                  const v = Number.parseInt(e.target.value, 10)
-                  if (Number.isFinite(v) && v >= 1) {
-                    onPatchCircuit(cid, {
-                      grouping_count: v === circ.spec.grouping_count ? undefined : v,
-                    })
-                  }
-                }}
+                onCommit={(v) =>
+                  onPatchCircuit(
+                    cid,
+                    { grouping_count: v === circ.spec.grouping_count ? undefined : v },
+                    { coalesceKey: `num:ckt-cg:${cid}`, timestampMs: Date.now() },
+                  )
+                }
               />
             </div>
           </div>
@@ -1412,8 +1395,8 @@ function PropertyInspectorImpl({
                     ? `Αυτόματο (${circ.conductor_material === 'aluminium' ? 'Al' : 'Cu'})`
                     : `Auto (${circ.conductor_material === 'aluminium' ? 'Al' : 'Cu'})`}
                 </option>
-                <option value="copper">Copper (Cu)</option>
-                <option value="aluminium">Aluminium (Al)</option>
+                <option value="copper">{isEl ? 'Χαλκός (Cu)' : 'Copper (Cu)'}</option>
+                <option value="aluminium">{isEl ? 'Αλουμίνιο (Al)' : 'Aluminium (Al)'}</option>
               </select>
             </div>
             <div>

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 
 from shapely.geometry import LineString, Point, Polygon
+from shapely.prepared import prep
 
 from cyelec.models.building import DoorOpening, Point2D, Room, WindowOpening
 
@@ -111,6 +112,7 @@ def extract_pdf_doors_and_windows(
                 )
 
         room_door_count = 0
+        rpoly_buf_prep = prep(rpoly.buffer(160.0))
         for p0, p1, seg_l, seg_ang in thin_segs:
             if room_door_count >= 5:
                 break
@@ -133,7 +135,7 @@ def extract_pdf_doors_and_windows(
 
             hinge_pt = p0 if d0 <= d1 else p1
             tip_pt = p1 if d0 <= d1 else p0
-            if not rpoly.buffer(160.0).contains(Point(tip_pt.x_mm, tip_pt.y_mm)):
+            if not rpoly_buf_prep.contains(Point(tip_pt.x_mm, tip_pt.y_mm)):
                 continue
 
             # Find closest wall edge at the hinge point and check perpendicular or oblique leaf

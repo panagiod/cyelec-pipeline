@@ -1,10 +1,8 @@
 import { memo, useState } from 'react'
 import { SYMBOL_BY_TYPE } from '../data/symbolCatalog'
-import type { I18nDict } from '../i18n'
 import { formatDeviceType } from '../i18n/labels'
 import type {
   AlignMode,
-  AnchorTarget,
   ArrayMode,
   CadTool,
   CircuitResult,
@@ -13,345 +11,20 @@ import type {
 import {
   IconAlignH,
   IconAlignV,
-  IconArrayGrid,
-  IconCircuitBrush,
   IconClearanceRing,
-  IconCopyClone,
-  IconCursorSelect,
   IconDistributeH,
   IconDistributeV,
   IconEraser,
   IconFlip180,
-  IconHandPan,
   IconMoveAxes,
   IconPolyline,
   IconRotateCcw,
   IconRotateCw,
   IconRuler,
   IconSnapMagnet,
-  IconStampAdd,
-  IconSwitchLink,
 } from './CadIcons'
-import { RichTooltip } from './RichTooltip'
 
 const SWITCH_GROUP_PRESETS = ['a', 'b', 'c', 'd', 'e', 'f'] as const
-
-interface CadToolStripProps {
-  dict: I18nDict
-  isEl: boolean
-  activeTool: CadTool
-  relocateMode: boolean
-  anchorTarget: AnchorTarget
-  anchorLabelMap: Record<AnchorTarget, string>
-  showBlueprintRoomsBtn: boolean
-  onToolChange: (tool: CadTool) => void
-  onOpenCadDrawer: () => void
-  onAnchorTargetChange: (anchor: AnchorTarget) => void
-  onToggleRelocateMode: (next?: boolean) => void
-  onOpenBlueprintReview: () => void
-}
-
-function CadToolStripImpl({
-  dict,
-  isEl,
-  activeTool,
-  relocateMode,
-  anchorTarget,
-  anchorLabelMap,
-  showBlueprintRoomsBtn,
-  onToolChange,
-  onOpenCadDrawer,
-  onAnchorTargetChange,
-  onToggleRelocateMode,
-  onOpenBlueprintReview,
-}: CadToolStripProps) {
-  const activate = (tool: CadTool, openPalette = false) => {
-    onToggleRelocateMode(false)
-    onToolChange(tool)
-    if (openPalette) onOpenCadDrawer()
-  }
-
-  return (
-    <div
-      className="cad-tool-group"
-      id="cadToolStrip"
-      role="group"
-      aria-label={isEl ? 'Εργαλεία CAD' : 'CAD Tools'}
-    >
-      {/* Navigate */}
-      <RichTooltip
-        title={dict.toolSelect}
-        badge="V"
-        description={
-          isEl
-            ? 'Κλικ για επιλογή. Shift+κλικ ή Shift+σύρσιμο για πολλαπλή επιλογή (ευθυγράμμιση, διαγραφή, αλλαγή κυκλώματος). Δεξί κλικ για μενού.'
-            : 'Click to inspect. Shift+click or Shift+drag box for multi-select (align, distribute, batch circuit/delete). Right-click for context menu.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolSelect"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'select' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('select')}
-        >
-          <IconCursorSelect size={12} /> {isEl ? 'Επιλογή' : 'Select'}
-        </button>
-      </RichTooltip>
-
-      <RichTooltip
-        title={dict.toolPan}
-        badge="H / Space"
-        description={
-          isEl
-            ? 'Κύλιση τροχού για ζουμ (50%–600%) και σύρσιμο για μετατόπιση.'
-            : 'Scroll mouse wheel to zoom (50%–600%); drag to pan (or hold Space in any tool).'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolPan"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'pan' && !relocateMode ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('pan')}
-        >
-          <IconHandPan size={12} /> {isEl ? 'Χέρι' : 'Pan'}
-        </button>
-      </RichTooltip>
-
-      <span className="tb-sep" aria-hidden="true" />
-
-      {/* Draft / Place */}
-      <RichTooltip
-        title={dict.toolPlace}
-        badge="A"
-        description={
-          isEl
-            ? 'Παλέτα 42 συμβόλων IEC 60617 με έλξη σε τοίχους (OSNAP), πλέγμα και προεπιλογή κυκλώματος / ύψους.'
-            : '42-symbol IEC 60617 palette with wall OSNAP, grid snap, target circuit & AFFL mounting height.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolPlace"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'place' ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('place', true)}
-        >
-          <IconStampAdd size={12} /> {isEl ? 'Προσθήκη' : 'Add'}
-        </button>
-      </RichTooltip>
-
-      <RichTooltip
-        title={isEl ? 'Σειρά / Πλέγμα Συμβόλων' : 'Linear / Grid Array'}
-        badge="G"
-        description={
-          isEl
-            ? '2 κλικ για τοποθέτηση N ισαπεχόντων συμβόλων σε ευθεία (π.χ. σποτ διαδρόμου) ή πλέγμα (στήλες×γραμμές).'
-            : 'Click start & end points to stamp N evenly spaced symbols along a wall/row or symmetrical 2D luminaire grid.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolArray"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'array' ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('array', true)}
-        >
-          <IconArrayGrid size={12} /> {isEl ? 'Σειρά' : 'Array'}
-        </button>
-      </RichTooltip>
-
-      <span className="tb-sep" aria-hidden="true" />
-
-      {/* Modify */}
-      <RichTooltip
-        title={dict.toolMove}
-        badge="M"
-        description={
-          isEl
-            ? 'Σύρετε απευθείας οποιαδήποτε συσκευή (ή κλικ-κλικ) με ζωντανή απόσταση ΔX/ΔY, έλξη τοίχου & Ortho (Shift/F8).'
-            : 'Drag any device directly (or click-pick then click-drop) with live ΔX/ΔY readout, wall OSNAP & Ortho (Shift/F8). Supports multi-select & exact nudge.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolMove"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'move' ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('move')}
-        >
-          <IconMoveAxes size={12} /> {isEl ? 'Μετακ.' : 'Move'}
-        </button>
-      </RichTooltip>
-
-      <RichTooltip
-        title={isEl ? 'Αντιγραφή / Κλώνος (CO)' : 'Copy / Stamp Clone (CO)'}
-        badge="C"
-        description={
-          isEl
-            ? 'Κάντε κλικ σε υπάρχουσα συσκευή και σφραγίστε πανομοιότυπα αντίγραφα (ίδιος τύπος, κύκλωμα & ύψος).'
-            : 'Pick any existing device and stamp exact clones (same type, circuit & AFFL height) repeatedly until Esc.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolCopy"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'copy' ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('copy')}
-        >
-          <IconCopyClone size={12} /> {isEl ? 'Αντιγρ.' : 'Copy'}
-        </button>
-      </RichTooltip>
-
-      <RichTooltip
-        title={isEl ? 'Διαγραφή / Επαναφορά' : 'Erase / Restore Device'}
-        badge="X / Del"
-        description={
-          isEl
-            ? 'Κλικ σε συσκευή για γρήγορη διαγραφή. Κλικ σε διαγραμμένη συσκευή (×) για άμεση επαναφορά.'
-            : 'Click any symbol to mark deleted; click a faded deleted symbol (×) again to restore. Undoable with Ctrl+Z.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolErase"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'erase' ? 'btn-danger-active' : 'btn-secondary'}`}
-          onClick={() => activate('erase')}
-        >
-          <IconEraser size={12} /> {isEl ? 'Σβήσ.' : 'Erase'}
-        </button>
-      </RichTooltip>
-
-      <span className="tb-sep" aria-hidden="true" />
-
-      {/* Electrical Wiring */}
-      <RichTooltip
-        title={isEl ? 'Πινέλο Κυκλώματος' : 'Assign Circuit Brush'}
-        badge="K"
-        description={
-          isEl
-            ? 'Επιλέξτε κύκλωμα και κάντε κλικ σε συσκευές για άμεση εκχώρηση (Alt+κλικ για αντιγραφή κυκλώματος).'
-            : 'Pick a target circuit and click devices to reassign them rapidly. Alt+click any device to sample its circuit.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolCircuitBrush"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'circuit_brush' ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('circuit_brush')}
-        >
-          <IconCircuitBrush size={12} /> {isEl ? 'Κύκλ.' : 'Circuit'}
-        </button>
-      </RichTooltip>
-
-      <RichTooltip
-        title={isEl ? 'Σύνδεση Ομάδας Διακόπτη' : 'Link Switch Group'}
-        badge="L"
-        description={
-          isEl
-            ? 'Επιλέξτε γράμμα ομάδας (a, b, c…) και κάντε κλικ στον διακόπτη & στα φωτιστικά που ελέγχει.'
-            : 'Choose a switch-group letter (a, b, c…) and click switches + luminaires to bind switching arcs.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolSwitchLink"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'switch_link' ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('switch_link')}
-        >
-          <IconSwitchLink size={12} /> {isEl ? 'Διακ.' : 'Switch'}
-        </button>
-      </RichTooltip>
-
-      <span className="tb-sep" aria-hidden="true" />
-
-      {/* Measure */}
-      <RichTooltip
-        title={dict.toolMeasure}
-        badge="R"
-        description={
-          isEl
-            ? 'Απόσταση 2 σημείων, πολυγωνική όδευση καλωδίου (m) ή κύκλος αποκλεισμού λουτρού 3.0m / 2.5m.'
-            : '2-point distance (with pin), multi-segment polyline cable run (m), or 3.0 m / 2.5 m wet-zone clearance ring.'
-        }
-        side="bottom"
-      >
-        <button
-          id="cadToolMeasure"
-          type="button"
-          className={`btn btn-xs ${activeTool === 'measure' ? 'btn-accent' : 'btn-secondary'}`}
-          onClick={() => activate('measure')}
-        >
-          <IconRuler size={12} /> {isEl ? 'Μέτρ.' : 'Ruler'}
-        </button>
-      </RichTooltip>
-
-      <span className="tb-sep" aria-hidden="true" />
-
-      {/* Key building anchor relocator */}
-      <select
-        id="anchorTargetSel"
-        className="select cad-anchor-sel"
-        value={anchorTarget}
-        aria-label={isEl ? 'Επιλογή σημείου μετακίνησης' : 'Relocate anchor target'}
-        onChange={(e) => onAnchorTargetChange(e.target.value as AnchorTarget)}
-      >
-        <option value="db">{dict.anchorDb}</option>
-        <option value="meter">{dict.anchorMeter}</option>
-        <option value="earth">{dict.anchorEarth}</option>
-        <option value="telecom">{dict.anchorTelecom}</option>
-      </select>
-
-      <RichTooltip
-        title={isEl ? 'Μετακίνηση Κύριου Σημείου Εγκατάστασης' : 'Relocate Key Building Anchor'}
-        badge={isEl ? 'ΑΥΤΟΜ. ΟΔΕΥΣΗ' : 'AUTO-ROUTE'}
-        description={
-          isEl
-            ? 'Ενεργοποιήστε το και κάντε κλικ στη νέα θέση στην κάτοψη. Όλα τα καλώδια και η πτώση τάσης επανυπολογίζονται αυτόματα.'
-            : 'Click to arm, then click a new point on the floorplan. All home-run cable lengths & voltage drops re-solve automatically.'
-        }
-        side="bottom"
-      >
-        <button
-          id="btnDbMode"
-          type="button"
-          className={`btn btn-xs ${relocateMode ? 'btn-active' : 'btn-secondary'}`}
-          onClick={() => {
-            onToggleRelocateMode()
-            onToolChange('select')
-          }}
-        >
-          {relocateMode
-            ? `${dict.relocateCancel}: ${anchorLabelMap[anchorTarget]}`
-            : anchorTarget === 'db'
-              ? dict.relocateDbBtn
-              : isEl
-                ? `Μετακίνηση: ${anchorLabelMap[anchorTarget]}`
-                : `Move ${anchorLabelMap[anchorTarget]}`}
-        </button>
-      </RichTooltip>
-
-      {showBlueprintRoomsBtn && (
-        <>
-          <span className="tb-sep" aria-hidden="true" />
-          <button
-            id="btnEditBlueprintRoomsFromPlan"
-            type="button"
-            className="btn btn-xs btn-secondary"
-            onClick={onOpenBlueprintReview}
-          >
-            {isEl ? 'Χώροι Κάτοψης' : 'Blueprint Rooms'}
-          </button>
-        </>
-      )}
-    </div>
-  )
-}
 
 interface CadContextOptionsBarProps {
   isEl: boolean
@@ -398,8 +71,6 @@ interface CadContextOptionsBarProps {
   onAutoOrientSelected?: () => void
   onSetSelectedAngle?: (angleDeg: number | null) => void
 }
-
-export const CadToolStrip = memo(CadToolStripImpl)
 
 function CadContextOptionsBarImpl({
   isEl,

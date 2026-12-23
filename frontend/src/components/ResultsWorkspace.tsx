@@ -250,6 +250,9 @@ interface ResultsWorkspaceProps {
   onOpenFullscreen: (title: string, svg: string) => void
   onSearchKnowledge: (q: string) => void
   onRequestLazySheet?: (req: LazySheetRequest) => void
+  lazySheetLoading?: boolean
+  lazySheetError?: string | null
+  onRetryLazySheet?: () => void
   onStatus: (msg: string, tone: '' | 'ok' | 'err') => void
 }
 
@@ -461,6 +464,9 @@ export function ResultsWorkspace({
   onOpenFullscreen,
   onSearchKnowledge,
   onRequestLazySheet,
+  lazySheetLoading = false,
+  lazySheetError = null,
+  onRetryLazySheet,
   onStatus,
 }: ResultsWorkspaceProps) {
   const [ctxMenuTarget, setCtxMenuTarget] = useState<CadContextMenuTarget | null>(null)
@@ -1708,6 +1714,38 @@ export function ResultsWorkspace({
 
               const drawingViewer = (
                 <>
+                  {!activeDrawingSvg && (lazySheetLoading || lazySheetError) && (
+                    <div
+                      id="lazySheetStatusBanner"
+                      role="status"
+                      aria-live="polite"
+                      className={`lazy-sheet-banner ${lazySheetError ? 'is-err' : ''}`}
+                    >
+                      {lazySheetLoading ? (
+                        <span>
+                          {isEl ? 'Φόρτωση σχεδίου SVG…' : 'Loading drawing sheet…'}
+                        </span>
+                      ) : (
+                        <>
+                          <span>
+                            {isEl
+                              ? `Αποτυχία φόρτωσης σχεδίου: ${lazySheetError}`
+                              : `Could not load drawing sheet: ${lazySheetError}`}
+                          </span>
+                          {onRetryLazySheet && (
+                            <button
+                              id="btnRetryLazySheet"
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={onRetryLazySheet}
+                            >
+                              {isEl ? 'Επανάληψη' : 'Retry'}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                   <SvgSheetViewer
                     id="floorplanSvg"
                     title=""
@@ -2731,6 +2769,23 @@ export function ResultsWorkspace({
                       <option value="0">{isEl ? '0% (Χωρίς ΦΠΑ)' : '0% (Excl. VAT)'}</option>
                     </select>
                   </div>
+                  {isDirty && (
+                    <button
+                      id="btnBoqRecalcInline"
+                      type="button"
+                      className="btn btn-primary btn-xs"
+                      disabled={isSolving}
+                      onClick={onApplyOverrides}
+                    >
+                      {isSolving
+                        ? isEl
+                          ? 'Υπολογισμός…'
+                          : 'Updating…'
+                        : isEl
+                          ? 'Εφαρμογή & Επανυπολογισμός BOQ'
+                          : 'Apply & Recalculate BOQ'}
+                    </button>
+                  )}
                 </div>
               </div>
 

@@ -72,9 +72,14 @@ from cyelec.render.eac_pack import (
     write_deliverables_manifest,
 )
 from cyelec.render.floorplan_svg import render_floorplan_svg
-from cyelec.render.layout_dxf import export_electrical_layout_dxf
+from cyelec.render.layout_dxf import (
+    export_electrical_layout_dxf,
+    export_phase3_discipline_dxfs,
+)
 from cyelec.render.pdf_export import (
+    export_html_files_to_pdf_batch,
     export_html_to_pdf,
+    export_svg_pages_to_pdf,
     export_svg_sheet_to_pdf,
     export_svg_sheets_to_pdf_batch,
 )
@@ -3162,6 +3167,291 @@ def _export_eac_pack_pdf(
     return pack_pdf
 
 
+_ORIG_EXPORT_ELECTRICAL_LAYOUT_DXF = export_electrical_layout_dxf
+_ORIG_EXPORT_EAC_APPLICATION_FORM = export_eac_application_form
+
+
+def _export_phase3_pdfs(
+    result: Phase2DesignResult,
+    out_dir: Path,
+    *,
+    outputs: dict[str, Path],
+    pack_html_path: Path,
+    digest_cache: FileDigestCache,
+    include_per_floor_pdfs: bool,
+    distinct_floors: list[str],
+    per_floor_pdf_targets: list[tuple[str, Path, str]],
+) -> None:
+    """Render all Phase 3 SVG sheets (Rust batch) and HTML/AcroForm PDFs (parallel pool)."""
+    from cyelec.floors import safe_floor_slug
+    from cyelec.render.eac_acroform import (
+        render_eac_edd516_acroform_html,
+        render_hmy_58_18_1_acroform_html,
+    )
+    from cyelec.render.paper import select_schematic_paper
+
+    per_floor_e100_pdfs: list[tuple[str, Path, str]] = []
+    if include_per_floor_pdfs and len(distinct_floors) >= 2:
+        for flr in distinct_floors:
+            slug = safe_floor_slug(flr)
+            slug_l = slug.lower()
+            flr_e100_key = f"e100_combined_{slug_l}_svg"
+            if flr_e100_key in outputs:
+                per_floor_e100_pdfs.append(
+                    (
+                        f"e100_combined_{slug_l}_pdf",
+                        outputs[flr_e100_key],
+                        f"E100_combined_{slug}.pdf",
+                    )
+                )
+
+    pref_paper = result.design.paper_size
+    sld_paper = select_schematic_paper(
+        preferred_paper=pref_paper,
+        circuit_count=len(result.design.circuits),
+        board_count=max(1, len(result.design.din_rail_boards)),
+        sheet_kind="sld",
+    )
+    riser_paper = select_schematic_paper(
+        preferred_paper=pref_paper,
+        board_count=max(1, len(result.design.din_rail_boards)),
+        sheet_kind="riser",
+    )
+    site_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="site")
+    det_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="details")
+    sel_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="selectivity")
+
+    active_per_floor_targets = per_floor_pdf_targets if include_per_floor_pdfs else []
+    pdf_targets: list[tuple[str, Path, str, str, bool]] = [
+        (
+            "e100_combined_pdf",
+            outputs["floorplan_svg"],
+            "E100_combined_layout.pdf",
+            "A3 landscape",
+            True,
+        ),
+        (
+            "e101_lighting_pdf",
+            outputs["e101_lighting_svg"],
+            "E101_lighting_layout.pdf",
+            "A3 landscape",
+            True,
+        ),
+        (
+            "e101_lighting_heatmap_pdf",
+            outputs["e101_lighting_heatmap_svg"],
+            "E101_lighting_heatmap.pdf",
+            "A3 landscape",
+            True,
+        ),
+        (
+            "e102_power_pdf",
+            outputs["e102_power_svg"],
+            "E102_power_layout.pdf",
+            "A3 landscape",
+            True,
+        ),
+        (
+            "e103_elv_pdf",
+            outputs["e103_elv_svg"],
+            "E103_elv_layout.pdf",
+            "A3 landscape",
+            True,
+        ),
+        *[(k, p, n, "A3 landscape", True) for k, p, n in per_floor_e100_pdfs],
+        *[(k, p, n, "A3 landscape", True) for k, p, n in active_per_floor_targets],
+        (
+            "e104_site_pdf",
+            outputs["e104_site_svg"],
+            "E104_site_earthing_plan.pdf",
+            f"{site_paper.code} landscape",
+            True,
+        ),
+        (
+            "e201_sld_pdf",
+            outputs["e201_sld_svg"],
+            "E201_single_line_diagram.pdf",
+            f"{sld_paper.code} landscape",
+            True,
+        ),
+        (
+            "e202_riser_pdf",
+            outputs["e202_riser_svg"],
+            "E202_riser_and_db_layout.pdf",
+            f"{riser_paper.code} landscape",
+            True,
+        ),
+        (
+            "e301_details_pdf",
+            outputs["e301_details_svg"],
+            "E301_details_notes.pdf",
+            f"{det_paper.code} landscape",
+            True,
+        ),
+    ]
+    if "e105_paired_lp_svg" in outputs and "e105_paired_lp_pdf" not in outputs:
+        pdf_targets.append(
+            (
+                "e105_paired_lp_pdf",
+                outputs["e105_paired_lp_svg"],
+                "E105_lighting_power_pair.pdf",
+                "A3 landscape",
+                False,
+            )
+        )
+    if "e106_roof_solar_svg" in outputs and "e106_roof_solar_pdf" not in outputs:
+        pdf_targets.append(
+            (
+                "e106_roof_solar_pdf",
+                outputs["e106_roof_solar_svg"],
+                "E106_roof_solar_tanks.pdf",
+                "A3 landscape",
+                True,
+            )
+        )
+    if "e203_selectivity_svg" in outputs and "e203_selectivity_pdf" not in outputs:
+        pdf_targets.append(
+            (
+                "e203_selectivity_pdf",
+                outputs["e203_selectivity_svg"],
+                "E203_selectivity_curves.pdf",
+                f"{sel_paper.code} landscape",
+                True,
+            )
+        )
+
+    # 1. Unified Rust GIL-released ThreadPool batch for all SVG drawing sheets
+    pdf_results = export_svg_sheets_to_pdf_batch(
+        [
+            (src_svg, out_dir / out_name, pg_size, halo)
+            for _k, src_svg, out_name, pg_size, halo in pdf_targets
+        ],
+        sheet_exporter=export_svg_sheet_to_pdf,
+    )
+    for (key, _src, _name, _pg, _halo), pdf_p in zip(pdf_targets, pdf_results, strict=True):
+        if pdf_p is not None:
+            outputs[key] = pdf_p
+
+    # Multi-page per-board E-201 SLD PDF (in-process Rust svg_pages_to_pdf_bytes)
+    per_board_svgs = [
+        p.read_text(encoding="utf-8")
+        for k, p in sorted(outputs.items())
+        if k.startswith("e201_sld_") and k.endswith("_svg") and k != "e201_sld_svg"
+    ]
+    if per_board_svgs and "e201_per_board_slds_pdf" not in outputs:
+        pb_pdf, _ = export_svg_pages_to_pdf(
+            per_board_svgs,
+            out_dir / "E201_per_board_SLDs.pdf",
+            page_size="A3 landscape",
+        )
+        if pb_pdf is not None:
+            outputs["e201_per_board_slds_pdf"] = pb_pdf
+
+    # 2. Parallel WeasyPrint HTML & Fillable AcroForm PDF compilation (spawned process pool)
+    temp_htmls: list[Path] = []
+    html_jobs: list[tuple[str, Path, Path, bool]] = [
+        ("calc_report_pdf", outputs["html"], out_dir / "calc_report.pdf", False),
+    ]
+    if "eac_form_html" in outputs and "eac_form_pdf" not in outputs:
+        html_jobs.append(
+            ("eac_form_pdf", outputs["eac_form_html"], out_dir / "eac_application_form.pdf", False)
+        )
+
+    edd_tmp = out_dir / "_tmp_eac_edd516_acroform.html"
+    edd_tmp.write_text(render_eac_edd516_acroform_html(result), encoding="utf-8")
+    temp_htmls.append(edd_tmp)
+    html_jobs.append(
+        (
+            "eac_form_edd516_fillable_pdf",
+            edd_tmp,
+            out_dir / "EAC_Form_EDD516_EDD707_Fillable.pdf",
+            True,
+        )
+    )
+
+    hmy_tmp = out_dir / "_tmp_hmy_58_18_1_acroform.html"
+    hmy_tmp.write_text(render_hmy_58_18_1_acroform_html(result), encoding="utf-8")
+    temp_htmls.append(hmy_tmp)
+    html_jobs.append(
+        (
+            "hmy_58_18_1_fillable_pdf",
+            hmy_tmp,
+            out_dir / "HMY_58_18_1_Certificate_Fillable.pdf",
+            True,
+        )
+    )
+
+    # Pre-compile EAC pack cover HTML in the same parallel WeasyPrint batch when merging
+    e100_pdf = outputs.get("e100_combined_pdf")
+    e201_pdf = outputs.get("e201_sld_pdf")
+    can_merge_cover = (
+        e100_pdf is not None and e201_pdf is not None and e100_pdf.is_file() and e201_pdf.is_file()
+    )
+    cover_html = out_dir / "_eac_pack_cover.html"
+    cover_pdf = out_dir / "_eac_pack_cover.pdf"
+    if can_merge_cover:
+        cover_html.write_text(
+            render_eac_submission_pack_html(
+                result,
+                sld_svg="",
+                floorplan_svg=None,
+                deliverables=outputs,
+                digest_cache=digest_cache,
+                include_inline_svgs=False,
+            ),
+            encoding="utf-8",
+        )
+        temp_htmls.append(cover_html)
+        html_jobs.append(("_cover", cover_html, cover_pdf, False))
+
+    try:
+        html_results = export_html_files_to_pdf_batch(
+            [(h, p, forms) for _k, h, p, forms in html_jobs],
+            html_exporter=export_html_to_pdf,
+        )
+        rendered_cover: Path | None = None
+        for (key, _h, _p, _forms), pdf_out in zip(html_jobs, html_results, strict=True):
+            if key == "_cover":
+                rendered_cover = pdf_out
+            elif pdf_out is not None:
+                outputs[key] = pdf_out
+
+        # Merge cover + E-100 + E-201 into eac_submission_pack.pdf (or fall back cleanly)
+        pack_pdf: Path | None = None
+        if can_merge_cover and rendered_cover is not None and rendered_cover.is_file():
+            import importlib
+
+            try:
+                pdfium = importlib.import_module("pypdfium2")
+            except Exception:
+                pdfium = None
+            if pdfium is not None and e100_pdf is not None and e201_pdf is not None:
+                from cyelec.ingest.pdf_pdfium_extract import PDFIUM_LOCK
+
+                out_pack_pdf = out_dir / "eac_submission_pack.pdf"
+                with PDFIUM_LOCK:
+                    merged = pdfium.PdfDocument(str(rendered_cover))
+                    try:
+                        for sheet_pdf in (e100_pdf, e201_pdf):
+                            src_doc = pdfium.PdfDocument(str(sheet_pdf))
+                            try:
+                                merged.import_pages(src_doc)
+                            finally:
+                                src_doc.close()
+                        merged.save(str(out_pack_pdf))
+                    finally:
+                        merged.close()
+                pack_pdf = out_pack_pdf
+        if pack_pdf is None:
+            pack_pdf = _export_eac_pack_pdf(result, out_dir, pack_html_path, outputs, digest_cache)
+        if pack_pdf is not None:
+            outputs["eac_pack_pdf"] = pack_pdf
+    finally:
+        for tmp in temp_htmls:
+            tmp.unlink(missing_ok=True)
+        cover_pdf.unlink(missing_ok=True)
+
+
 def export_phase3_deliverables(
     result: Phase2DesignResult,
     out_dir: Path,
@@ -3205,41 +3495,60 @@ def export_phase3_deliverables(
                     resolved_dxf = None
 
     try:
-        outputs = export_phase2_deliverables(
-            result,
-            out_dir,
-            source_dxf_path=resolved_dxf,
-            allowed_underlay_dir=eff_allowed_dir,
-        )
+        if export_disc_dxf is _ORIG_EXPORT_ELECTRICAL_LAYOUT_DXF:
+            # Parse the architectural DXF underlay ONCE across all 4 discipline DXFs
+            outputs = export_phase1_deliverables(result.design, out_dir, spatial=result.spatial)
+            spatial_json = out_dir / "spatial_layout.json"
+            spatial_json.write_text(result.spatial.model_dump_json(indent=2), encoding="utf-8")
+            outputs["spatial_json"] = spatial_json
+            outputs.update(
+                export_phase3_discipline_dxfs(
+                    result,
+                    out_dir,
+                    source_dxf_path=resolved_dxf,
+                    allowed_underlay_dir=eff_allowed_dir,
+                )
+            )
+        else:
+            outputs = export_phase2_deliverables(
+                result,
+                out_dir,
+                source_dxf_path=resolved_dxf,
+                allowed_underlay_dir=eff_allowed_dir,
+            )
+            e101_dxf = export_disc_dxf(
+                result,
+                out_dir / "E101_lighting_layout.dxf",
+                source_dxf_path=resolved_dxf,
+                discipline="lighting",
+                allowed_underlay_dir=eff_allowed_dir,
+            )
+            e102_dxf = export_disc_dxf(
+                result,
+                out_dir / "E102_power_layout.dxf",
+                source_dxf_path=resolved_dxf,
+                discipline="power",
+                allowed_underlay_dir=eff_allowed_dir,
+            )
+            e103_dxf = export_disc_dxf(
+                result,
+                out_dir / "E103_elv_layout.dxf",
+                source_dxf_path=resolved_dxf,
+                discipline="elv",
+                allowed_underlay_dir=eff_allowed_dir,
+            )
+            outputs["e101_lighting_dxf"] = e101_dxf
+            outputs["e102_power_dxf"] = e102_dxf
+            outputs["e103_elv_dxf"] = e103_dxf
 
-        eac_form_outputs = export_eac_application_form(result, out_dir, export_pdf=export_pdf)
+        # Defer EAC form HTML->PDF to parallel WeasyPrint batch when unpatched
+        defer_eac_pdf = export_pdf and (
+            export_eac_application_form is _ORIG_EXPORT_EAC_APPLICATION_FORM
+        )
+        eac_form_outputs = export_eac_application_form(
+            result, out_dir, export_pdf=(export_pdf and not defer_eac_pdf)
+        )
         outputs.update(eac_form_outputs)
-
-        # Discipline-separated DXFs: E-101 Lighting, E-102 Power & Plant, E-103 ELV & Security
-        e101_dxf = export_disc_dxf(
-            result,
-            out_dir / "E101_lighting_layout.dxf",
-            source_dxf_path=resolved_dxf,
-            discipline="lighting",
-            allowed_underlay_dir=eff_allowed_dir,
-        )
-        e102_dxf = export_disc_dxf(
-            result,
-            out_dir / "E102_power_layout.dxf",
-            source_dxf_path=resolved_dxf,
-            discipline="power",
-            allowed_underlay_dir=eff_allowed_dir,
-        )
-        e103_dxf = export_disc_dxf(
-            result,
-            out_dir / "E103_elv_layout.dxf",
-            source_dxf_path=resolved_dxf,
-            discipline="elv",
-            allowed_underlay_dir=eff_allowed_dir,
-        )
-        outputs["e101_lighting_dxf"] = e101_dxf
-        outputs["e102_power_dxf"] = e102_dxf
-        outputs["e103_elv_dxf"] = e103_dxf
     finally:
         if dwg_ctx is not None:
             dwg_ctx.cleanup()
@@ -3376,10 +3685,11 @@ def export_phase3_deliverables(
     outputs["sld_qet"] = qet_path
 
     # E-105 Paired Side-by-Side L+P A3, E-106 Roof Solar Tanks/Garden, & Per-Board E-201 SLDs
+    # Defer individual SVG->PDF passes into unified Rust SVG batch inside _export_phase3_pdfs
     cyprus_out = export_cyprus_sheets_deliverables(
         result,
         out_dir,
-        export_pdf=export_pdf,
+        export_pdf=False,
         lighting_svg=e101_svg_path.read_text(encoding="utf-8"),
         power_svg=e102_svg_path.read_text(encoding="utf-8"),
     )
@@ -3390,7 +3700,7 @@ def export_phase3_deliverables(
     outputs.update(riser_out)
 
     # E-203 Log-Log Time-Current (I-t) Selectivity & IEC 60909 Coordination Sheet
-    sel_out = export_selectivity_deliverables(result, out_dir, export_pdf=export_pdf)
+    sel_out = export_selectivity_deliverables(result, out_dir, export_pdf=False)
     outputs.update(sel_out)
 
     # E-204 Main & Secondary Distribution Board Front Elevations, IEC 61439 Specs & Door Schedules
@@ -3433,102 +3743,16 @@ def export_phase3_deliverables(
     outputs["eac_pack_html"] = pack_html_path
 
     if export_pdf:
-        calc_pdf, _ = export_html_to_pdf(outputs["html"], out_dir / "calc_report.pdf")
-        if calc_pdf is not None:
-            outputs["calc_report_pdf"] = calc_pdf
-        # Dedicated per-floor E-100 combined PDFs too
-        from cyelec.render.paper import select_schematic_paper
-
-        per_floor_e100_pdfs: list[tuple[str, Path, str]] = []
-        if include_per_floor_pdfs and len(distinct_floors) >= 2:
-            for flr in distinct_floors:
-                slug = safe_floor_slug(flr)
-                slug_l = slug.lower()
-                flr_e100_key = f"e100_combined_{slug_l}_svg"
-                if flr_e100_key in outputs:
-                    per_floor_e100_pdfs.append(
-                        (
-                            f"e100_combined_{slug_l}_pdf",
-                            outputs[flr_e100_key],
-                            f"E100_combined_{slug}.pdf",
-                        )
-                    )
-
-        pref_paper = result.design.paper_size
-        sld_paper = select_schematic_paper(
-            preferred_paper=pref_paper,
-            circuit_count=len(result.design.circuits),
-            board_count=max(1, len(result.design.din_rail_boards)),
-            sheet_kind="sld",
+        _export_phase3_pdfs(
+            result,
+            out_dir,
+            outputs=outputs,
+            pack_html_path=pack_html_path,
+            digest_cache=digest_cache,
+            include_per_floor_pdfs=include_per_floor_pdfs,
+            distinct_floors=distinct_floors,
+            per_floor_pdf_targets=per_floor_pdf_targets,
         )
-        riser_paper = select_schematic_paper(
-            preferred_paper=pref_paper,
-            board_count=max(1, len(result.design.din_rail_boards)),
-            sheet_kind="riser",
-        )
-        site_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="site")
-        det_paper = select_schematic_paper(preferred_paper=pref_paper, sheet_kind="details")
-
-        active_per_floor_targets = per_floor_pdf_targets if include_per_floor_pdfs else []
-        # Printable true-scale ISO A3/A2/A1 landscape PDF drawing sheets for site & EAC filing
-        pdf_targets: list[tuple[str, Path, str, str]] = [
-            ("e100_combined_pdf", floorplan_svg_path, "E100_combined_layout.pdf", "A3 landscape"),
-            ("e101_lighting_pdf", e101_svg_path, "E101_lighting_layout.pdf", "A3 landscape"),
-            (
-                "e101_lighting_heatmap_pdf",
-                e101_hm_path,
-                "E101_lighting_heatmap.pdf",
-                "A3 landscape",
-            ),
-            ("e102_power_pdf", e102_svg_path, "E102_power_layout.pdf", "A3 landscape"),
-            ("e103_elv_pdf", e103_svg_path, "E103_elv_layout.pdf", "A3 landscape"),
-            *[(k, p, n, "A3 landscape") for k, p, n in per_floor_e100_pdfs],
-            *[(k, p, n, "A3 landscape") for k, p, n in active_per_floor_targets],
-            (
-                "e104_site_pdf",
-                site_out["e104_site_svg"],
-                "E104_site_earthing_plan.pdf",
-                f"{site_paper.code} landscape",
-            ),
-            (
-                "e201_sld_pdf",
-                e201_svg_path,
-                "E201_single_line_diagram.pdf",
-                f"{sld_paper.code} landscape",
-            ),
-            (
-                "e202_riser_pdf",
-                riser_out["e202_riser_svg"],
-                "E202_riser_and_db_layout.pdf",
-                f"{riser_paper.code} landscape",
-            ),
-            (
-                "e301_details_pdf",
-                details_out["e301_details_svg"],
-                "E301_details_notes.pdf",
-                f"{det_paper.code} landscape",
-            ),
-        ]
-        # Bounded parallel WeasyPrint rendering (spawned process pool); falls back to the exact
-        # sequential path whenever ``export_svg_sheet_to_pdf`` or a hardening hook is patched.
-        pdf_results = export_svg_sheets_to_pdf_batch(
-            [
-                (src_svg, out_dir / out_name, pg_size)
-                for _k, src_svg, out_name, pg_size in pdf_targets
-            ],
-            sheet_exporter=export_svg_sheet_to_pdf,
-        )
-        for (key, _src, _name, _pg), pdf_p in zip(pdf_targets, pdf_results, strict=True):
-            if pdf_p is not None:
-                outputs[key] = pdf_p
-
-        pack_pdf = _export_eac_pack_pdf(result, out_dir, pack_html_path, outputs, digest_cache)
-        if pack_pdf is not None:
-            outputs["eac_pack_pdf"] = pack_pdf
-
-        from cyelec.render.eac_acroform import export_eac_acroform_pdfs
-
-        outputs.update(export_eac_acroform_pdfs(result, out_dir))
 
     manifest_path = out_dir / "manifest.json"
     write_deliverables_manifest(result, outputs, manifest_path, digest_cache=digest_cache)

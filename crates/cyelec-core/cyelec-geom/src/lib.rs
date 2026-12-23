@@ -3,6 +3,9 @@
 //! Shared across both native Python bindings (`cyelec-py`) and browser WebAssembly (`cyelec-wasm`).
 //! All rounding uses IEEE-754 banker's rounding (`f64::round_ties_even`) for exact Python 3 parity.
 
+pub mod cavity;
+pub use cavity::extract_wall_cavities_multi;
+
 use std::collections::{HashMap, HashSet};
 
 const DIST_BOUNDARY_EPS: f64 = 1e-6;
@@ -299,6 +302,50 @@ pub fn orient_edge_inward(
     round_1dp(out_ang.rem_euclid(360.0))
 }
 
+/// Exact C++ GEOS `Distance::pointToSegment` formula for bit-exact equidistant corner tie-breaks.
+#[inline]
+fn geos_point_to_segment_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len_sq = vx * vx + vy * vy;
+    if len_sq == 0.0 {
+        return (px - ax).hypot(py - ay);
+    }
+    let r = ((px - ax) * vx + (py - ay) * vy) / len_sq;
+    if r <= 0.0 {
+        (px - ax).hypot(py - ay)
+    } else if r >= 1.0 {
+        (px - bx).hypot(py - by)
+    } else {
+        let s = ((ay - py) * vx - (ax - px) * vy) / len_sq;
+        s.abs() * len_sq.sqrt()
+    }
+}
+
+#[inline]
+fn edge_is_strictly_closer(
+    px: f64,
+    py: f64,
+    edge: (f64, f64, f64, f64),
+    best_edge: Option<(f64, f64, f64, f64)>,
+    d2: f64,
+    best_d2: f64,
+) -> bool {
+    let Some(prev) = best_edge else {
+        return d2 < best_d2;
+    };
+    let tol = 1e-9 * best_d2.max(1.0);
+    if d2 < best_d2 - tol {
+        return true;
+    }
+    if d2 > best_d2 + tol {
+        return false;
+    }
+    let d_cur = geos_point_to_segment_dist(px, py, edge.0, edge.1, edge.2, edge.3);
+    let d_prev = geos_point_to_segment_dist(px, py, prev.0, prev.1, prev.2, prev.3);
+    d_cur < d_prev
+}
+
 fn local_wall_angle_for_poly(poly_xy: &[f64], x_mm: f64, y_mm: f64, face_inward: bool) -> f64 {
     let n = poly_xy.len() / 2;
     if n < 2 {
@@ -318,9 +365,10 @@ fn local_wall_angle_for_poly(poly_xy: &[f64], x_mm: f64, y_mm: f64, face_inward:
             continue;
         }
         let d2 = point_to_segment_sq(x_mm, y_mm, ax, ay, bx, by);
-        if d2 < best_d2 {
+        let edge = (ax, ay, bx, by);
+        if edge_is_strictly_closer(x_mm, y_mm, edge, best_edge, d2, best_d2) {
             best_d2 = d2;
-            best_edge = Some((ax, ay, bx, by));
+            best_edge = Some(edge);
         }
     }
     let Some((ax, ay, bx, by)) = best_edge else {
@@ -417,17 +465,19 @@ pub fn compute_smart_wall_angle_deg(
                 continue;
             }
             let d2 = point_to_segment_sq(x_mm, y_mm, ax, ay, bx, by);
-            if d2 < best_d2 {
+            let edge = (ax, ay, bx, by);
+            if edge_is_strictly_closer(x_mm, y_mm, edge, best_edge, d2, best_d2) {
                 best_d2 = d2;
                 best_room_slice = Some(rpoly);
-                best_edge = Some((ax, ay, bx, by));
+                best_edge = Some(edge);
             }
         }
     }
 
     if let (Some(rpoly), Some((ax, ay, bx, by))) = (best_room_slice, best_edge) {
         let (_, cx, cy) = polygon_area_and_centroid(rpoly);
-        return orient_edge_inward(ax, ay, bx, by, rpoly, cx, cy, false);
+        let face_inward = best_d2 <= 22_500.0;
+        return orient_edge_inward(ax, ay, bx, by, rpoly, cx, cy, face_inward);
     }
     0.0
 }

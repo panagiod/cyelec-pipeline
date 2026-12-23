@@ -18,7 +18,7 @@ import {
   type TracedRoomBox,
 } from '../types/cyelec'
 
-type ToolMode = 'select' | 'calibrate' | 'room' | 'db'
+type ToolMode = 'select' | 'pan' | 'calibrate' | 'room' | 'db'
 
 const ROOM_OPTION_LABELS: Record<RoomType, { en: string; el: string }> = {
   living_room: { en: 'Living / Family Room', el: 'Σαλόνι / Καθιστικό' },
@@ -108,21 +108,23 @@ function pointInPolygon(x: number, y: number, poly: Array<[number, number]>): bo
 }
 
 function computeRoomAreaM2(r: TracedRoomBox, mmPerPx: number | null): number | null {
-  if (r.areaM2 !== undefined && r.areaM2 > 0) return r.areaM2
-  if (!mmPerPx) return null
-  if (r.polygonPx && r.polygonPx.length >= 3) {
-    let twiceArea = 0
-    for (let i = 0; i < r.polygonPx.length; i++) {
-      const [x1, y1] = r.polygonPx[i]
-      const [x2, y2] = r.polygonPx[(i + 1) % r.polygonPx.length]
-      twiceArea += x1 * y2 - x2 * y1
+  if (mmPerPx && mmPerPx > 0) {
+    if (r.polygonPx && r.polygonPx.length >= 3) {
+      let twiceArea = 0
+      for (let i = 0; i < r.polygonPx.length; i++) {
+        const [x1, y1] = r.polygonPx[i]
+        const [x2, y2] = r.polygonPx[(i + 1) % r.polygonPx.length]
+        twiceArea += x1 * y2 - x2 * y1
+      }
+      return (Math.abs(twiceArea) * 0.5 * mmPerPx * mmPerPx) / 1_000_000
     }
-    return (Math.abs(twiceArea) * 0.5 * mmPerPx * mmPerPx) / 1_000_000
+    return (
+      ((Math.abs(r.x1Px - r.x0Px) * mmPerPx) / 1000) *
+      ((Math.abs(r.y1Px - r.y0Px) * mmPerPx) / 1000)
+    )
   }
-  return (
-    ((Math.abs(r.x1Px - r.x0Px) * mmPerPx) / 1000) *
-    ((Math.abs(r.y1Px - r.y0Px) * mmPerPx) / 1000)
-  )
+  if (r.areaM2 !== undefined && r.areaM2 > 0) return r.areaM2
+  return null
 }
 
 interface BlueprintReviewModalProps {
@@ -184,6 +186,8 @@ export function BlueprintReviewModal({
   const [calPt1, setCalPt1] = useState<{ x: number; y: number } | null>(null)
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null)
   const [dragCur, setDragCur] = useState<{ x: number; y: number } | null>(null)
+  const panOriginRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null)
+  const [roomUndoStack, setRoomUndoStack] = useState<TracedRoomBox[][]>([])
   const [statusMsg, setStatusMsg] = useState<string>('')
   const [isExporting, setIsExporting] = useState<boolean>(false)
   const [isDetectingPage, setIsDetectingPage] = useState<boolean>(false)
@@ -528,6 +532,16 @@ export function BlueprintReviewModal({
 
   const handleCanvasDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (imgDims.w === 0) return
+    if ((e.button === 1 || (e.button === 0 && mode === 'pan')) && wrapRef.current) {
+      e.preventDefault()
+      panOriginRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        sl: wrapRef.current.scrollLeft,
+        st: wrapRef.current.scrollTop,
+      }
+      return
+    }
     const pt = getImgCoords(e)
     if (mode === 'select') {
       const hit = activeFloor.rooms.find((r) => {
@@ -595,6 +609,11 @@ export function BlueprintReviewModal({
   }
 
   const handleCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (panOriginRef.current && wrapRef.current) {
+      wrapRef.current.scrollLeft = panOriginRef.current.sl - (e.clientX - panOriginRef.current.x)
+      wrapRef.current.scrollTop = panOriginRef.current.st - (e.clientY - panOriginRef.current.y)
+      return
+    }
     if (!dragStart) return
     pendingDragPtRef.current = getImgCoords(e)
     if (dragMoveRafRef.current === null) {
@@ -608,6 +627,10 @@ export function BlueprintReviewModal({
   }
 
   const handleCanvasUp = () => {
+    if (panOriginRef.current) {
+      panOriginRef.current = null
+      return
+    }
     if (dragMoveRafRef.current !== null) {
       window.cancelAnimationFrame(dragMoveRafRef.current)
       dragMoveRafRef.current = null
@@ -631,12 +654,20 @@ export function BlueprintReviewModal({
         y1Px: Math.max(dragStart.y, endPt.y),
         source: 'manual',
       }
+      setRoomUndoStack((prev) => [...prev.slice(-19), activeFloor.rooms])
       onUpdateFloor(activePageNo, (fl) => ({ ...fl, rooms: [...fl.rooms, newRoom] }))
       setSelectedRoomId(newRoom.id)
       setRoomLabel('')
     }
     setDragStart(null)
     setDragCur(null)
+  }
+
+  const handleUndoRooms = () => {
+    if (roomUndoStack.length === 0) return
+    const prevRooms = roomUndoStack[roomUndoStack.length - 1]
+    setRoomUndoStack((st) => st.slice(0, -1))
+    onUpdateFloor(activePageNo, (fl) => ({ ...fl, rooms: prevRooms }))
   }
 
   const handleRerunPageOcr = async () => {
@@ -730,7 +761,12 @@ export function BlueprintReviewModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="fs-modal">
+      <div
+        className="fs-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={dict.bpModalTitle}
+      >
         <div className="fs-hdr">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <strong style={{ fontSize: '13.5px' }}>{dict.bpModalTitle}</strong>
@@ -762,6 +798,15 @@ export function BlueprintReviewModal({
               {dict.bpModeSelect}
             </button>
             <button
+              id="btnModePan"
+              type="button"
+              className={`btn btn-xs ${mode === 'pan' ? 'btn-active' : 'btn-secondary'}`}
+              title={isEl ? 'Μετακίνηση κάτοψης (ή μεσαίο κλικ)' : 'Pan blueprint (or middle-click drag)'}
+              onClick={() => setMode('pan')}
+            >
+              {isEl ? 'Χέρι' : 'Pan'}
+            </button>
+            <button
               id="btnModeCal"
               type="button"
               className={`btn btn-xs ${mode === 'calibrate' ? 'btn-active' : 'btn-secondary'}`}
@@ -788,6 +833,17 @@ export function BlueprintReviewModal({
             >
               {dict.bpModeDb}
             </button>
+            {roomUndoStack.length > 0 && (
+              <button
+                id="btnBlueprintUndo"
+                type="button"
+                className="btn btn-secondary btn-xs"
+                title={isEl ? 'Αναίρεση τελευταίας αλλαγής δωματίων' : 'Undo last room edit'}
+                onClick={handleUndoRooms}
+              >
+                ↶ {isEl ? 'Αναίρ.' : 'Undo'}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-secondary btn-xs"

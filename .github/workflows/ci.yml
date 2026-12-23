@@ -57,12 +57,34 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Cargo test & clippy across core Rust workspace
+      - name: Cargo test, clippy & WASM32 parity check across core Rust workspace
         working-directory: crates/cyelec-core
         run: |
           cargo test --workspace --exclude cyelec-py --exclude cyelec-wasm
           cargo clippy --workspace --exclude cyelec-py --exclude cyelec-wasm -- -D warnings
           cargo build -p cyelec-wasm --target wasm32-unknown-unknown --release
+          node -e '
+            const fs = require("fs");
+            const rustSrc = fs.readFileSync("cyelec-wasm/src/lib.rs", "utf8");
+            const dts = fs.readFileSync("../../frontend/src/wasm/cyelec_wasm/cyelec_wasm.d.ts", "utf8");
+            const wasmBuf = fs.readFileSync("../../frontend/src/wasm/cyelec_wasm/cyelec_wasm_bg.wasm");
+            const rawWasmBuf = fs.readFileSync("target/wasm32-unknown-unknown/release/cyelec_wasm.wasm");
+            const mod = new WebAssembly.Module(wasmBuf);
+            const rawMod = new WebAssembly.Module(rawWasmBuf);
+            const committedExports = new Set(WebAssembly.Module.exports(mod).map((e) => e.name));
+            const rawExports = new Set(WebAssembly.Module.exports(rawMod).map((e) => e.name));
+            const expectedFns = [...rustSrc.matchAll(/pub fn ([a-z0-9_]+)\(/g)].map((m) => m[1]);
+            for (const fn of expectedFns) {
+              if (fn !== "new" && !dts.includes(fn + "(")) {
+                throw new Error("Missing TS declaration for cyelec-wasm method: " + fn);
+              }
+              const sym = "floorspatialindex_" + fn;
+              if (!committedExports.has(sym) || !rawExports.has(sym)) {
+                throw new Error("WASM export parity mismatch for symbol: " + sym);
+              }
+            }
+            console.log("WASM parity OK:", expectedFns.join(", "));
+          '
 
       - name: Set up Python 3.12 & build PyO3 cyelec_core wheel
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

@@ -65,6 +65,17 @@ class geom:
         min_spacing_mm: float = 300.0,
         max_spacing_mm: float = 900.0,
     ) -> list[int]: ...
+    @staticmethod
+    def extract_wall_cavities_multi(
+        segs: list[tuple[float, float, float, float]],
+        buffer_mms: list[float],
+        subtract_thin_mm: float = 65.0,
+        min_hole_area_mm2: float = 150000.0,
+        min_area_m2: float = 1.2,
+        max_area_m2: float = 650.0,
+        min_compactness: float = 0.12,
+        simplify_mm: float = 35.0,
+    ) -> list[list[list[tuple[float, float]]]] | None: ...
 
 class routing:
     @staticmethod
@@ -75,6 +86,14 @@ class routing:
         weights: list[float],
         queries: list[tuple[int, list[int]]],
     ) -> list[tuple[int | None, float, list[int]]]: ...
+    @staticmethod
+    def route_batch_checked(
+        num_nodes: int,
+        indptr: list[int],
+        indices: list[int],
+        weights: list[float],
+        queries: list[tuple[int, list[int]]],
+    ) -> list[tuple[int | None, float, list[int], bool]]: ...
     @staticmethod
     def compute_ring_kirchhoff(
         arg1: Any,

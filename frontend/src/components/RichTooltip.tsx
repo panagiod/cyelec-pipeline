@@ -122,7 +122,7 @@ export function InfoBadge({
 }: Omit<RichTooltipProps, 'children'>) {
   return (
     <RichTooltip title={title} description={description} badge={badge} impact={impact} side={side}>
-      <span className="info-badge-dot" tabIndex={0} aria-label={title}>
+      <span className="info-badge-dot" role="button" tabIndex={0} aria-label={title}>
         i
       </span>
     </RichTooltip>

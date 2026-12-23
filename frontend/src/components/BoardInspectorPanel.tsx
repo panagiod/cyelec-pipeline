@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { EditableLabelInput, NumericDraftInput } from './EditableFieldInputs'
 import {
   formatFloorName,
   getEffectiveBoardCode,
@@ -376,16 +377,15 @@ export function BoardInspectorPanel({
           {isEl ? 'Κωδικός / Ετικέτα Πίνακα' : 'Board Tag / Code'}
         </label>
         <div className="insp-label-input-row">
-          <input
+          <EditableLabelInput
             id="inspBoardShortLabel"
-            type="text"
             className="input mono"
             maxLength={20}
-            placeholder={boardId}
-            value={bOv.short_label ?? ''}
-            onChange={(e) =>
+            defaultValue={boardId}
+            overrideValue={bOv.short_label}
+            onCommit={(val) =>
               patch(
-                { short_label: e.target.value || undefined },
+                { short_label: val ?? undefined },
                 { coalesceKey: `text:board-short:${boardId}`, timestampMs: Date.now() },
               )
             }
@@ -406,16 +406,16 @@ export function BoardInspectorPanel({
           {isEl ? 'Όνομα / Περιγραφή Πίνακα' : 'Board Display Name'}
         </label>
         <div className="insp-label-input-row">
-          <input
+          <EditableLabelInput
             id="inspBoardDisplayName"
-            type="text"
             className="input"
             maxLength={48}
+            defaultValue={board?.display_name ?? ''}
             placeholder={isEl ? 'π.χ. Κύριος Πίνακας Ισογείου' : 'e.g. Ground Floor Main Panel'}
-            value={bOv.display_name ?? ''}
-            onChange={(e) =>
+            overrideValue={bOv.display_name}
+            onCommit={(val) =>
               patch(
-                { display_name: e.target.value || undefined },
+                { display_name: val ?? undefined },
                 { coalesceKey: `text:board-name:${boardId}`, timestampMs: Date.now() },
               )
             }
@@ -652,8 +652,12 @@ export function BoardInspectorPanel({
               }
             >
               <option value="">{isEl ? 'Αυτόματο (BS 7671)' : 'Auto (BS 7671)'}</option>
-              <option value="type_1_2">Type 1+2 (50kA)</option>
-              <option value="type_2">Type 2 (40kA)</option>
+              <option value="type_1_2">
+                {isEl ? 'Τύπος 1+2 (50kA)' : 'Type 1+2 (50kA)'}
+              </option>
+              <option value="type_2">
+                {isEl ? 'Τύπος 2 (40kA)' : 'Type 2 (40kA)'}
+              </option>
               <option value="none">{isEl ? 'Χωρίς SPD' : 'None (Disabled)'}</option>
             </select>
           </div>
@@ -693,18 +697,18 @@ export function BoardInspectorPanel({
               <label className="field-label" htmlFor="inspBoardSubmainLen">
                 {isEl ? 'Μήκος Γραμμής (m)' : 'Feeder Length (m)'}
               </label>
-              <input
+              <NumericDraftInput
                 id="inspBoardSubmainLen"
-                type="number"
-                className="input mono"
                 min={1}
                 max={300}
                 step={0.5}
-                value={String(effSubmainLen)}
-                onChange={(e) => {
-                  const n = Number.parseFloat(e.target.value)
-                  if (Number.isFinite(n) && n > 0 && n <= 300) patch({ submain_length_m: n })
-                }}
+                value={effSubmainLen}
+                onCommit={(n) =>
+                  patch(
+                    { submain_length_m: n },
+                    { coalesceKey: `num:board-submain:${boardId}`, timestampMs: Date.now() },
+                  )
+                }
               />
             </div>
           </div>
