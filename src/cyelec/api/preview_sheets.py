@@ -229,11 +229,12 @@ class SheetCache:
         self.root = root or Path(os.environ.get("CYELEC_SHEET_CACHE_DIR") or default_dir)
         self.max_bytes = max_bytes
         self._lock = threading.Lock()
+        self._gcs_lock = threading.Lock()
         self._gcs_bucket_name = (gcs_bucket or "").strip() or None
         self._gcs_project = (gcs_project or "").strip() or None
         self._gcs_client = gcs_client
         self._gcs_bucket_obj: Any | None = None
-        self._gcs_init_attempted = gcs_client is not None
+        self._gcs_unavailable = False
 
     @classmethod
     def from_env(cls) -> SheetCache:
@@ -247,32 +248,36 @@ class SheetCache:
         return cls(gcs_bucket=bucket or None, gcs_project=project or None)
 
     def _get_gcs_bucket(self) -> Any | None:
-        if not self._gcs_bucket_name:
+        if not self._gcs_bucket_name or self._gcs_unavailable:
             return None
         if self._gcs_bucket_obj is not None:
             return self._gcs_bucket_obj
-        client = self._gcs_client
-        if client is None:
-            if self._gcs_init_attempted:
-                return None
-            self._gcs_init_attempted = True
+        with self._gcs_lock:
+            if self._gcs_bucket_obj is not None or self._gcs_unavailable:
+                return self._gcs_bucket_obj
+            client = self._gcs_client
+            if client is None:
+                try:
+                    import google.cloud.storage as gcs_storage
+                except ImportError as exc:
+                    self._gcs_unavailable = True
+                    _logger.warning("SheetCache GCS library unavailable (%s).", exc)
+                    return None
+                try:
+                    kwargs: dict[str, Any] = {}
+                    if self._gcs_project:
+                        kwargs["project"] = self._gcs_project
+                    client = gcs_storage.Client(**kwargs)
+                    self._gcs_client = client
+                except Exception as exc:
+                    _logger.warning("SheetCache GCS initialization failed (%s).", exc)
+                    return None
             try:
-                import google.cloud.storage as gcs_storage
-
-                kwargs: dict[str, Any] = {}
-                if self._gcs_project:
-                    kwargs["project"] = self._gcs_project
-                client = gcs_storage.Client(**kwargs)
-                self._gcs_client = client
+                self._gcs_bucket_obj = client.bucket(self._gcs_bucket_name)
             except Exception as exc:
-                _logger.warning("SheetCache GCS initialization skipped (%s).", exc)
+                _logger.warning("SheetCache GCS bucket lookup failed (%s).", exc)
                 return None
-        try:
-            self._gcs_bucket_obj = client.bucket(self._gcs_bucket_name)
-        except Exception as exc:
-            _logger.warning("SheetCache GCS bucket lookup failed (%s).", exc)
-            return None
-        return self._gcs_bucket_obj
+            return self._gcs_bucket_obj
 
     @staticmethod
     def _tenant_dir_name(tenant_id: str) -> str:

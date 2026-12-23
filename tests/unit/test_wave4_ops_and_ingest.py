@@ -7,6 +7,7 @@ import gzip
 import json
 import logging
 import math
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -104,9 +105,7 @@ def test_structured_json_access_and_audit_logs(
     assert not any(ev["path"] == "/health" for ev in api_events)
     assert any(ev["path"] == "/v1/billing/plans" and ev["status"] == 200 for ev in api_events)
     assert any(
-        ev["event"] == "security_audit"
-        and ev["path"] == "/v1/auth/login"
-        and ev["status"] == 401
+        ev["event"] == "security_audit" and ev["path"] == "/v1/auth/login" and ev["status"] == 401
         for ev in audit_events
     )
 
@@ -192,6 +191,54 @@ def test_sheet_cache_gcs_write_through_and_cross_replica_hydration(tmp_path: Pat
     # Tenant isolation still holds across GCS hydration
     with pytest.raises(SheetNotFoundError):
         replica_b.get_result("tenant-other", token)
+
+
+def test_sheet_cache_gcs_concurrent_cold_start_init(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent cold-start requests on a fresh replica must serialize GCS client init."""
+    import concurrent.futures
+    import sys
+    import time
+    import types
+
+    shared_gcs_store: dict[str, bytes] = {}
+    replica_a = SheetCache(
+        root=tmp_path / "replica_a",
+        gcs_bucket="cyelec-test-bucket",
+        gcs_client=_FakeGcsClient(shared_gcs_store),
+    )
+    p2 = run_phase2_pipeline(build_cyprus_3bed_model())
+    token = replica_a.put_result("tenant-alpha", p2)
+
+    init_calls = 0
+    init_lock = threading.Lock()
+
+    class _SlowFakeClient(_FakeGcsClient):
+        def __init__(self, **_kwargs: object) -> None:
+            nonlocal init_calls
+            time.sleep(0.05)
+            with init_lock:
+                init_calls += 1
+            super().__init__(shared_gcs_store)
+
+    fake_google = types.ModuleType("google")
+    fake_cloud = types.ModuleType("google.cloud")
+    fake_storage_mod = types.ModuleType("google.cloud.storage")
+    fake_storage_mod.Client = _SlowFakeClient  # type: ignore[attr-defined]
+    fake_cloud.storage = fake_storage_mod  # type: ignore[attr-defined]
+    fake_google.cloud = fake_cloud  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.cloud", fake_cloud)
+    monkeypatch.setitem(sys.modules, "google.cloud.storage", fake_storage_mod)
+
+    replica_b = SheetCache(root=tmp_path / "replica_b", gcs_bucket="cyelec-test-bucket")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _i: replica_b.get_result("tenant-alpha", token), range(6)))
+
+    assert len(results) == 6
+    assert all(r.design.building.project_name == p2.design.building.project_name for r in results)
+    assert init_calls == 1
 
 
 # ---------------------------------------------------------------------------
@@ -393,9 +440,7 @@ def test_blueprint_cv_masked_stair_guard_avoids_false_positive() -> None:
     for x in range(10, 100, 12):
         roi[10:75, x : x + 2] = 1
     mask[10:25, 10:215] = True
-    tex = _classify_chamber_texture(
-        roi, mask, (10, 10, 215, 155), mm_per_px=25.0, area_m2=12.0
-    )
+    tex = _classify_chamber_texture(roi, mask, (10, 10, 215, 155), mm_per_px=25.0, area_m2=12.0)
     assert tex == "plain"
 
 

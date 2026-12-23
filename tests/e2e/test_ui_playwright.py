@@ -487,9 +487,9 @@ def test_workbench_full_interactive_regression(workbench_url: str, tmp_path: Pat
 
         browser.close()
 
+    assert http_errors == [], f"HTTP >=400 errors: {http_errors} (console={console_errors})"
     assert console_errors == [], f"Browser console errors: {console_errors}"
     assert page_errors == [], f"Uncaught page errors: {page_errors}"
-    assert http_errors == [], f"HTTP >=400 errors: {http_errors}"
 
 
 @pytest.mark.ui
@@ -704,9 +704,11 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
 
         browser.close()
 
+    assert http_errors == [], (
+        f"Greek UI HTTP >=400 errors: {http_errors} (console={console_errors})"
+    )
     assert console_errors == [], f"Greek UI console errors: {console_errors}"
     assert page_errors == [], f"Greek UI uncaught page errors: {page_errors}"
-    assert http_errors == [], f"Greek UI HTTP >=400 errors: {http_errors}"
 
 
 @pytest.mark.ui
@@ -1233,9 +1235,7 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
             }""",
             timeout=45000,
         )
-        page.screenshot(
-            path=str(shot_dir / "19_editable_labels_floorplan.png"), full_page=False
-        )
+        page.screenshot(path=str(shot_dir / "19_editable_labels_floorplan.png"), full_page=False)
         page.click("#btnExitRoomFocus")
 
         # 6. Live Knowledge DB Search Drawer
@@ -1266,6 +1266,8 @@ def test_workbench_v2_interactive_cad_features(workbench_url: str, tmp_path: Pat
 
         browser.close()
 
+    assert http_errors == [], (
+        f"Workbench v2 HTTP >=400 errors: {http_errors} (console={console_errors})"
+    )
     assert console_errors == [], f"Workbench v2 console errors: {console_errors}"
     assert page_errors == [], f"Workbench v2 uncaught page errors: {page_errors}"
-    assert http_errors == [], f"Workbench v2 HTTP >=400 errors: {http_errors}"
