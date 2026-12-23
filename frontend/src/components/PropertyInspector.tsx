@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react'
+import { Suspense, lazy, memo, useEffect, useState } from 'react'
 import { knowledgeRoomApi } from '../api/client'
 import { IconIsolate } from '../cad/LayerIcons'
 import { resolveDefaultDeviceLayerId } from '../cad/layers'
@@ -42,7 +42,10 @@ import {
   type RoomType,
   type SolvePreviewEnvelope,
 } from '../types/cyelec'
-import { BoardInspectorPanel } from './BoardInspectorPanel'
+
+const BoardInspectorPanel = lazy(() =>
+  import('./BoardInspectorPanel').then((m) => ({ default: m.BoardInspectorPanel })),
+)
 
 interface PropertyInspectorProps {
   dict: I18nDict
@@ -1545,22 +1548,30 @@ function PropertyInspectorImpl({
   // 4. EDITABLE BOARD INSPECTOR
   if (selection.kind === 'board') {
     return (
-      <BoardInspectorPanel
-        boardId={selection.boardId}
-        isEl={isEl}
-        design={design}
-        overrides={overrides}
-        onSelect={onSelect}
-        onPatchBoard={onPatchBoard}
-        onPatchCircuit={onPatchCircuit}
-        onResetBoard={onResetBoard}
-        onReorderBoardCircuits={onReorderBoardCircuits}
-        onDeleteSubBoard={onDeleteSubBoard}
-        onAddCustomCircuit={onAddCustomCircuit}
-        onDeleteCircuit={onDeleteCircuit}
-        onRelocateBoard={onRelocateBoard}
-        onOpenBoardSld={onOpenBoardSld}
-      />
+      <Suspense
+        fallback={
+          <div className="inspector-body" style={{ padding: '14px' }}>
+            {isEl ? 'Φόρτωση πίνακα…' : 'Loading board…'}
+          </div>
+        }
+      >
+        <BoardInspectorPanel
+          boardId={selection.boardId}
+          isEl={isEl}
+          design={design}
+          overrides={overrides}
+          onSelect={onSelect}
+          onPatchBoard={onPatchBoard}
+          onPatchCircuit={onPatchCircuit}
+          onResetBoard={onResetBoard}
+          onReorderBoardCircuits={onReorderBoardCircuits}
+          onDeleteSubBoard={onDeleteSubBoard}
+          onAddCustomCircuit={onAddCustomCircuit}
+          onDeleteCircuit={onDeleteCircuit}
+          onRelocateBoard={onRelocateBoard}
+          onOpenBoardSld={onOpenBoardSld}
+        />
+      </Suspense>
     )
   }
 

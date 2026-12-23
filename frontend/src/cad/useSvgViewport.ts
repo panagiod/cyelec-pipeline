@@ -61,12 +61,16 @@ export function extractRoomFocusBox(
       const idMatch = tag.match(/\bdata-room-id="([^"]+)"/)
       if (idMatch && idMatch[1] === roomId) {
         const ptsMatch = tag.match(/\bpoints="([^"]+)"/)
-        if (ptsMatch) {
-          const tokens = ptsMatch[1].trim().split(/[\s,]+/)
+        const ptsRaw = ptsMatch?.[1]
+        if (ptsRaw) {
+          const tokens = ptsRaw.trim().split(/[\s,]+/)
           const count = Math.floor(tokens.length / 2)
           for (let i = 0; i < count; i += 1) {
-            const x = Number.parseFloat(tokens[i * 2])
-            const y = Number.parseFloat(tokens[i * 2 + 1])
+            const tx = tokens[i * 2]
+            const ty = tokens[i * 2 + 1]
+            if (tx === undefined || ty === undefined) continue
+            const x = Number.parseFloat(tx)
+            const y = Number.parseFloat(ty)
             if (Number.isFinite(x) && Number.isFinite(y)) {
               if (x < minX) minX = x
               if (y < minY) minY = y
@@ -208,17 +212,18 @@ export function useSvgViewport(
     const openTag = openTagMatch ? openTagMatch[0] : ''
     const getAttr = (name: string) => {
       const m = openTag.match(new RegExp(`${name}="([^"]+)"`))
-      return m ? Number.parseFloat(m[1]) : Number.NaN
+      return m?.[1] ? Number.parseFloat(m[1]) : Number.NaN
     }
     const vbMatch = openTag.match(/viewBox="([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)"/)
-    const fullVb = vbMatch
-      ? {
-          x: Number.parseFloat(vbMatch[1]),
-          y: Number.parseFloat(vbMatch[2]),
-          w: Number.parseFloat(vbMatch[3]),
-          h: Number.parseFloat(vbMatch[4]),
-        }
-      : { x: 0, y: 0, w: 1260, h: 891 }
+    const fullVb =
+      vbMatch && vbMatch[1] && vbMatch[2] && vbMatch[3] && vbMatch[4]
+        ? {
+            x: Number.parseFloat(vbMatch[1]),
+            y: Number.parseFloat(vbMatch[2]),
+            w: Number.parseFloat(vbMatch[3]),
+            h: Number.parseFloat(vbMatch[4]),
+          }
+        : { x: 0, y: 0, w: 1260, h: 891 }
 
     const px0 = getAttr('data-plan-x0')
     const py0 = getAttr('data-plan-y0')

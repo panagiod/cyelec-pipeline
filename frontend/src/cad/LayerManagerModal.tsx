@@ -110,7 +110,9 @@ export function LayerManagerModal({
     })
     setNewName('')
     setNewCode('')
-    setNewColor(CUSTOM_COLOR_SWATCHES[(customCount + 1) % CUSTOM_COLOR_SWATCHES.length])
+    setNewColor(
+      CUSTOM_COLOR_SWATCHES[(customCount + 1) % CUSTOM_COLOR_SWATCHES.length] ?? '#0284c7',
+    )
   }
 
   return (

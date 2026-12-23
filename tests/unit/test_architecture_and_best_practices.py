@@ -239,8 +239,20 @@ def test_workbench_js_passes_node_syntax_check() -> None:
     spa_assets = _SRC_ROOT / "api" / "static" / "spa" / "app-assets"
     js_files = sorted(spa_assets.glob("*.js"))
     css_files = sorted(spa_assets.glob("*.css"))
+    legacy_woff = sorted(spa_assets.glob("*.woff"))
     assert js_files, f"No built Vite JS bundle found under {spa_assets}"
     assert css_files, f"No built Vite CSS bundle found under {spa_assets}"
+    assert legacy_woff == [], f"Legacy .woff fonts crept back into SPA build: {legacy_woff}"
+    index_chunks = [p for p in js_files if p.name.startswith("index-")]
+    assert len(index_chunks) == 1, f"Expected single entry chunk index-*.js, got {index_chunks}"
+    entry_kb = index_chunks[0].stat().st_size / 1024.0
+    assert entry_kb <= 480.0, (
+        f"Main SPA entry chunk regrew to {entry_kb:.1f} KiB "
+        "(ceiling 480 KiB — keep secondary tabs lazy-split)"
+    )
+    tsconfig_text = (_REPO_ROOT / "frontend" / "tsconfig.app.json").read_text(encoding="utf-8")
+    assert '"strict": true' in tsconfig_text
+    assert '"noUncheckedIndexedAccess": true' in tsconfig_text
     # Verify Node can parse every built ES module chunk cleanly
     node = shutil.which("node")
     if node is not None:

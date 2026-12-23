@@ -1,23 +1,39 @@
 {
+  "_cyelec-B6gxNOWL.js": {
+    "file": "app-assets/cyelec-B6gxNOWL.js",
+    "name": "cyelec"
+  },
+  "_rolldown-runtime-DRW34idl.js": {
+    "file": "app-assets/rolldown-runtime-DRW34idl.js",
+    "name": "rolldown-runtime"
+  },
   "_vendor-dompurify-Ju2d-MJq.js": {
     "file": "app-assets/vendor-dompurify-Ju2d-MJq.js",
     "name": "vendor-dompurify"
   },
-  "_vendor-react-CGdZo7tJ.js": {
-    "file": "app-assets/vendor-react-CGdZo7tJ.js",
-    "name": "vendor-react"
+  "_vendor-react-Cm2vDcyR.js": {
+    "file": "app-assets/vendor-react-Cm2vDcyR.js",
+    "name": "vendor-react",
+    "imports": [
+      "_rolldown-runtime-DRW34idl.js"
+    ]
   },
   "index.html": {
-    "file": "app-assets/index-C98j7MkX.js",
+    "file": "app-assets/index-Z9co1bz3.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js",
+      "_vendor-react-Cm2vDcyR.js",
       "_vendor-dompurify-Ju2d-MJq.js"
     ],
     "dynamicImports": [
       "src/wasm/cyelec_wasm/cyelec_wasm.js",
+      "src/components/BoardsManageBar.tsx",
+      "src/components/ProjectSetupStudio.tsx",
+      "src/components/tabs/CircuitsFlagsTabs.tsx",
+      "src/components/tabs/BoqTenderTab.tsx",
+      "src/components/tabs/ExportPackTab.tsx",
       "src/components/KnowledgeDrawerPanel.tsx",
       "src/components/SettingsPages.tsx",
       "src/components/WorkspacePanel.tsx",
@@ -27,281 +43,268 @@
       "src/components/AuthModal.tsx",
       "src/components/BlueprintReviewModal.tsx",
       "src/components/HowItWorksModal.tsx",
-      "src/cad/LayerManagerModal.tsx"
+      "src/cad/LayerManagerModal.tsx",
+      "src/components/PropertyInspector.tsx"
     ],
     "css": [
-      "app-assets/index-DY83GPtZ.css"
+      "app-assets/index-pMXFZFZE.css"
     ],
     "assets": [
       "app-assets/cyelec_wasm_bg-_8R4qcG2.wasm",
-      "app-assets/ibm-plex-sans-latin-400-normal-CDDApCn2.woff2",
-      "app-assets/ibm-plex-sans-latin-400-normal-CYLoc0-x.woff",
-      "app-assets/ibm-plex-sans-latin-500-normal-6ng42L7E.woff2",
-      "app-assets/ibm-plex-sans-latin-500-normal-BgVn5rGT.woff",
-      "app-assets/ibm-plex-sans-latin-600-normal-CuJfVYMP.woff2",
-      "app-assets/ibm-plex-sans-latin-600-normal-Cu4Hd6ag.woff",
-      "app-assets/ibm-plex-sans-latin-700-normal-Bxkt5Cjx.woff2",
-      "app-assets/ibm-plex-sans-latin-700-normal-Bth3BMcD.woff",
-      "app-assets/ibm-plex-sans-latin-ext-400-normal-C5H60-Va.woff2",
-      "app-assets/ibm-plex-sans-latin-ext-400-normal-RBey6euL.woff",
-      "app-assets/ibm-plex-sans-latin-ext-500-normal-DakdToA3.woff2",
-      "app-assets/ibm-plex-sans-latin-ext-500-normal-D0aIdm-b.woff",
-      "app-assets/ibm-plex-sans-latin-ext-600-normal-DOrvGEcy.woff2",
-      "app-assets/ibm-plex-sans-latin-ext-600-normal-DIrixKbi.woff",
-      "app-assets/ibm-plex-sans-latin-ext-700-normal-aMgXseD4.woff2",
-      "app-assets/ibm-plex-sans-latin-ext-700-normal-DZH6Xh-4.woff",
       "app-assets/ibm-plex-sans-greek-400-normal-_efipK4i.woff2",
-      "app-assets/ibm-plex-sans-greek-400-normal-D9ESIMu3.woff",
       "app-assets/ibm-plex-sans-greek-500-normal-JMMifIXV.woff2",
-      "app-assets/ibm-plex-sans-greek-500-normal-CuWXN6rf.woff",
       "app-assets/ibm-plex-sans-greek-600-normal-DzTrcv_p.woff2",
-      "app-assets/ibm-plex-sans-greek-600-normal-D-CqTdkO.woff",
       "app-assets/ibm-plex-sans-greek-700-normal-wyJ6jzdA.woff2",
-      "app-assets/ibm-plex-sans-greek-700-normal-CkZN0sRy.woff",
-      "app-assets/ibm-plex-mono-latin-400-normal-B6RhGwqP.woff2",
-      "app-assets/ibm-plex-mono-latin-400-normal-VQZwGNOI.woff",
-      "app-assets/ibm-plex-mono-latin-500-normal-DCk7SIos.woff2",
-      "app-assets/ibm-plex-mono-latin-500-normal-DRBRHyJt.woff",
-      "app-assets/ibm-plex-mono-latin-600-normal-BIgdCK9e.woff2",
-      "app-assets/ibm-plex-mono-latin-600-normal-hF_k_r_K.woff",
+      "app-assets/ibm-plex-sans-latin-ext-400-normal-C5H60-Va.woff2",
+      "app-assets/ibm-plex-sans-latin-ext-500-normal-DakdToA3.woff2",
+      "app-assets/ibm-plex-sans-latin-ext-600-normal-DOrvGEcy.woff2",
+      "app-assets/ibm-plex-sans-latin-ext-700-normal-aMgXseD4.woff2",
+      "app-assets/ibm-plex-sans-latin-400-normal-CDDApCn2.woff2",
+      "app-assets/ibm-plex-sans-latin-500-normal-6ng42L7E.woff2",
+      "app-assets/ibm-plex-sans-latin-600-normal-CuJfVYMP.woff2",
+      "app-assets/ibm-plex-sans-latin-700-normal-Bxkt5Cjx.woff2",
       "app-assets/ibm-plex-mono-latin-ext-400-normal-BAy4Vx0-.woff2",
-      "app-assets/ibm-plex-mono-latin-ext-400-normal-C-AVHoYA.woff",
       "app-assets/ibm-plex-mono-latin-ext-500-normal-DWtoqVZb.woff2",
-      "app-assets/ibm-plex-mono-latin-ext-500-normal-D1kGTuuX.woff",
       "app-assets/ibm-plex-mono-latin-ext-600-normal-Zgpisk-P.woff2",
-      "app-assets/ibm-plex-mono-latin-ext-600-normal-JWvFwMhV.woff"
+      "app-assets/ibm-plex-mono-latin-400-normal-B6RhGwqP.woff2",
+      "app-assets/ibm-plex-mono-latin-500-normal-DCk7SIos.woff2",
+      "app-assets/ibm-plex-mono-latin-600-normal-BIgdCK9e.woff2"
     ]
-  },
-  "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff": {
-    "file": "app-assets/ibm-plex-mono-latin-400-normal-VQZwGNOI.woff",
-    "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2": {
     "file": "app-assets/ibm-plex-mono-latin-400-normal-B6RhGwqP.woff2",
     "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff": {
-    "file": "app-assets/ibm-plex-mono-latin-500-normal-DRBRHyJt.woff",
-    "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2": {
     "file": "app-assets/ibm-plex-mono-latin-500-normal-DCk7SIos.woff2",
     "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff": {
-    "file": "app-assets/ibm-plex-mono-latin-600-normal-hF_k_r_K.woff",
-    "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2": {
     "file": "app-assets/ibm-plex-mono-latin-600-normal-BIgdCK9e.woff2",
     "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-400-normal.woff": {
-    "file": "app-assets/ibm-plex-mono-latin-ext-400-normal-C-AVHoYA.woff",
-    "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-400-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-400-normal.woff2": {
     "file": "app-assets/ibm-plex-mono-latin-ext-400-normal-BAy4Vx0-.woff2",
     "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-400-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-500-normal.woff": {
-    "file": "app-assets/ibm-plex-mono-latin-ext-500-normal-D1kGTuuX.woff",
-    "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-500-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-500-normal.woff2": {
     "file": "app-assets/ibm-plex-mono-latin-ext-500-normal-DWtoqVZb.woff2",
     "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-500-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-600-normal.woff": {
-    "file": "app-assets/ibm-plex-mono-latin-ext-600-normal-JWvFwMhV.woff",
-    "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-600-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-600-normal.woff2": {
     "file": "app-assets/ibm-plex-mono-latin-ext-600-normal-Zgpisk-P.woff2",
     "src": "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-600-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-400-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-greek-400-normal-D9ESIMu3.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-400-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-400-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-greek-400-normal-_efipK4i.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-400-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-500-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-greek-500-normal-CuWXN6rf.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-500-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-500-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-greek-500-normal-JMMifIXV.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-500-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-600-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-greek-600-normal-D-CqTdkO.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-600-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-600-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-greek-600-normal-DzTrcv_p.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-600-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-700-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-greek-700-normal-CkZN0sRy.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-700-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-700-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-greek-700-normal-wyJ6jzdA.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-greek-700-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-400-normal-CYLoc0-x.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-400-normal-CDDApCn2.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-500-normal-BgVn5rGT.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-500-normal-6ng42L7E.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-600-normal-Cu4Hd6ag.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-600-normal-CuJfVYMP.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-700-normal-Bth3BMcD.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-700-normal-Bxkt5Cjx.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-400-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-ext-400-normal-RBey6euL.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-400-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-400-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-ext-400-normal-C5H60-Va.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-400-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-500-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-ext-500-normal-D0aIdm-b.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-500-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-500-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-ext-500-normal-DakdToA3.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-500-normal.woff2"
   },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-600-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-ext-600-normal-DIrixKbi.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-600-normal.woff"
-  },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-600-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-ext-600-normal-DOrvGEcy.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-600-normal.woff2"
-  },
-  "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-700-normal.woff": {
-    "file": "app-assets/ibm-plex-sans-latin-ext-700-normal-DZH6Xh-4.woff",
-    "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-700-normal.woff"
   },
   "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-700-normal.woff2": {
     "file": "app-assets/ibm-plex-sans-latin-ext-700-normal-aMgXseD4.woff2",
     "src": "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-700-normal.woff2"
   },
   "src/cad/LayerManagerModal.tsx": {
-    "file": "app-assets/LayerManagerModal-S33lh5HZ.js",
+    "file": "app-assets/LayerManagerModal-Dutrn9Eb.js",
     "name": "LayerManagerModal",
     "src": "src/cad/LayerManagerModal.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js",
+      "_vendor-react-Cm2vDcyR.js",
       "index.html"
     ]
   },
   "src/components/AgentOverlayReviewModal.tsx": {
-    "file": "app-assets/AgentOverlayReviewModal-D7jqVNDn.js",
+    "file": "app-assets/AgentOverlayReviewModal-Ct9EuCys.js",
     "name": "AgentOverlayReviewModal",
     "src": "src/components/AgentOverlayReviewModal.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js",
-      "index.html"
+      "_vendor-react-Cm2vDcyR.js",
+      "_cyelec-B6gxNOWL.js"
     ]
   },
   "src/components/AuthModal.tsx": {
-    "file": "app-assets/AuthModal-lfBvCPAe.js",
+    "file": "app-assets/AuthModal-KkcZwByn.js",
     "name": "AuthModal",
     "src": "src/components/AuthModal.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js"
+      "_vendor-react-Cm2vDcyR.js"
     ]
   },
   "src/components/BlueprintReviewModal.tsx": {
-    "file": "app-assets/BlueprintReviewModal-D64pM__E.js",
+    "file": "app-assets/BlueprintReviewModal-Cilb4gz7.js",
     "name": "BlueprintReviewModal",
     "src": "src/components/BlueprintReviewModal.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js",
+      "_vendor-react-Cm2vDcyR.js",
+      "index.html",
+      "_cyelec-B6gxNOWL.js"
+    ]
+  },
+  "src/components/BoardInspectorPanel.tsx": {
+    "file": "app-assets/BoardInspectorPanel-D2VlYGLJ.js",
+    "name": "BoardInspectorPanel",
+    "src": "src/components/BoardInspectorPanel.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-Cm2vDcyR.js",
+      "src/components/PropertyInspector.tsx",
+      "index.html"
+    ]
+  },
+  "src/components/BoardsManageBar.tsx": {
+    "file": "app-assets/BoardsManageBar-C01XnVQ7.js",
+    "name": "BoardsManageBar",
+    "src": "src/components/BoardsManageBar.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-Cm2vDcyR.js",
       "index.html"
     ]
   },
   "src/components/FullscreenSvgModal.tsx": {
-    "file": "app-assets/FullscreenSvgModal-DKKfVi-6.js",
+    "file": "app-assets/FullscreenSvgModal-BCePDP6J.js",
     "name": "FullscreenSvgModal",
     "src": "src/components/FullscreenSvgModal.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js",
+      "_vendor-react-Cm2vDcyR.js",
       "index.html"
     ]
   },
   "src/components/HowItWorksModal.tsx": {
-    "file": "app-assets/HowItWorksModal-ChSyuGha.js",
+    "file": "app-assets/HowItWorksModal-DXMyF0xG.js",
     "name": "HowItWorksModal",
     "src": "src/components/HowItWorksModal.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js"
+      "_vendor-react-Cm2vDcyR.js"
     ]
   },
   "src/components/KnowledgeDrawerPanel.tsx": {
-    "file": "app-assets/KnowledgeDrawerPanel-BTGaXNiK.js",
+    "file": "app-assets/KnowledgeDrawerPanel-Bj6bOvcx.js",
     "name": "KnowledgeDrawerPanel",
     "src": "src/components/KnowledgeDrawerPanel.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js",
+      "_vendor-react-Cm2vDcyR.js",
       "index.html"
     ]
   },
+  "src/components/ProjectSetupStudio.tsx": {
+    "file": "app-assets/ProjectSetupStudio-E3sPEAFM.js",
+    "name": "ProjectSetupStudio",
+    "src": "src/components/ProjectSetupStudio.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-Cm2vDcyR.js",
+      "index.html"
+    ]
+  },
+  "src/components/PropertyInspector.tsx": {
+    "file": "app-assets/PropertyInspector-DBbvgoW2.js",
+    "name": "PropertyInspector",
+    "src": "src/components/PropertyInspector.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_rolldown-runtime-DRW34idl.js",
+      "_vendor-react-Cm2vDcyR.js",
+      "index.html",
+      "_cyelec-B6gxNOWL.js"
+    ],
+    "dynamicImports": [
+      "src/components/BoardInspectorPanel.tsx"
+    ]
+  },
   "src/components/SettingsPages.tsx": {
-    "file": "app-assets/SettingsPages-D6j9DD5o.js",
+    "file": "app-assets/SettingsPages-B6YxvhsY.js",
     "name": "SettingsPages",
     "src": "src/components/SettingsPages.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_vendor-react-CGdZo7tJ.js"
+      "_vendor-react-Cm2vDcyR.js"
     ]
   },
   "src/components/WorkspacePanel.tsx": {
-    "file": "app-assets/WorkspacePanel-EifppIIc.js",
+    "file": "app-assets/WorkspacePanel-Do67-hCU.js",
     "name": "WorkspacePanel",
     "src": "src/components/WorkspacePanel.tsx",
     "isDynamicEntry": true,
     "imports": [
-      "_vendor-react-CGdZo7tJ.js",
+      "_vendor-react-Cm2vDcyR.js",
       "index.html"
+    ]
+  },
+  "src/components/tabs/BoqTenderTab.tsx": {
+    "file": "app-assets/BoqTenderTab-n2ENN_AA.js",
+    "name": "BoqTenderTab",
+    "src": "src/components/tabs/BoqTenderTab.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-Cm2vDcyR.js",
+      "index.html"
+    ]
+  },
+  "src/components/tabs/CircuitsFlagsTabs.tsx": {
+    "file": "app-assets/CircuitsFlagsTabs-B9VRTVCm.js",
+    "name": "CircuitsFlagsTabs",
+    "src": "src/components/tabs/CircuitsFlagsTabs.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-Cm2vDcyR.js",
+      "index.html"
+    ]
+  },
+  "src/components/tabs/ExportPackTab.tsx": {
+    "file": "app-assets/ExportPackTab-n-7mUP1t.js",
+    "name": "ExportPackTab",
+    "src": "src/components/tabs/ExportPackTab.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "_vendor-react-Cm2vDcyR.js"
     ]
   },
   "src/i18n/el.json": {

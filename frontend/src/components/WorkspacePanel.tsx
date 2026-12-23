@@ -103,7 +103,7 @@ export function WorkspacePanel({
         setSelectedPid((prev) => {
           if (preferredPid) return preferredPid
           if (prev && list.some((p) => p.project_id === prev)) return prev
-          return list.length > 0 ? list[0].project_id : ''
+          return list[0]?.project_id ?? ''
         })
         onStatus(
           isEl ? `Φορτώθηκαν ${list.length} έργα χώρου εργασίας.` : `Loaded ${list.length} workspace project(s).`,
@@ -168,9 +168,11 @@ export function WorkspacePanel({
         const list = Array.isArray(body) ? body : (body.revisions ?? [])
         setRevisions(list)
         setDiffSummary('')
-        if (list.length >= 2) {
-          const a = list[list.length - 2].revision_number
-          const b = list[list.length - 1].revision_number
+        const prevRev = list[list.length - 2]
+        const latestRev = list[list.length - 1]
+        if (prevRev && latestRev) {
+          const a = prevRev.revision_number
+          const b = latestRev.revision_number
           if (Number.isFinite(a) && Number.isFinite(b)) {
             const dResp = await fetch(
               `/v1/projects/${encodeURIComponent(pid)}/diff/${a}/${b}`,

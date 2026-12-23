@@ -1,0 +1,1 @@
+var e=[`living_room`,`kitchen`,`kitchen_living`,`master_bedroom`,`bedroom`,`bathroom`,`ensuite`,`wc`,`corridor`,`common_lobby`,`stairwell`,`utility`,`veranda`,`storage`,`parking_pilotis`,`underground_garage`,`meter_room`,`plant_room`,`lift_shaft`,`open_office`,`meeting_room`,`server_room`,`retail_floor`,`warehouse`];export{e as t};

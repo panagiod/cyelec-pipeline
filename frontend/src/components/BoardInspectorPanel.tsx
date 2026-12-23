@@ -141,9 +141,11 @@ export function BoardInspectorPanel({
     const target = index + delta
     if (target < 0 || target >= orderedCircuits.length) return
     const ids = orderedCircuits.map((c) => c.spec.circuit_id)
-    const tmp = ids[index]
-    ids[index] = ids[target]
-    ids[target] = tmp
+    const curId = ids[index]
+    const targetId = ids[target]
+    if (curId === undefined || targetId === undefined) return
+    ids[index] = targetId
+    ids[target] = curId
     onReorderBoardCircuits(boardId, ids)
   }
 

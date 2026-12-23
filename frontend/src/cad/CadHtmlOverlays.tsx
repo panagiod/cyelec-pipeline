@@ -167,14 +167,11 @@ export function CadHtmlOverlays({
           if (dragMoveDev) {
             targetIds.add(dragMoveDev.deviceId)
           }
-          for (const devId of Object.keys(deviceRotationOverridesDeg)) {
+          for (const [devId, rotOverride] of Object.entries(deviceRotationOverridesDeg)) {
             const pDev = placedById.get(devId)
             if (
               pDev &&
-              Math.abs(
-                (((pDev.wall_angle_deg ?? 0) - deviceRotationOverridesDeg[devId] + 540) % 360) -
-                  180,
-              ) > 0.5
+              Math.abs((((pDev.wall_angle_deg ?? 0) - rotOverride + 540) % 360) - 180) > 0.5
             ) {
               targetIds.add(devId)
             }
@@ -384,7 +381,10 @@ export function CadHtmlOverlays({
                 const m = measureDistanceMm(movePreviewVec.from, movePreviewVec.to)
                 return `${m.m.toFixed(2)}m (Δ${movePreviewVec.to.xMm - movePreviewVec.from.xMm},${movePreviewVec.to.yMm - movePreviewVec.from.yMm})`
               })()
-            : activeTool === 'array' && arrayStart && arrayPreviewPoints.length >= 2
+            : activeTool === 'array' &&
+                arrayStart &&
+                arrayPreviewPoints[0] &&
+                arrayPreviewPoints[1]
               ? (() => {
                   const d = measureDistanceMm(arrayPreviewPoints[0], arrayPreviewPoints[1])
                   return `${arrayPreviewPoints.length}× · Δ${d.m.toFixed(2)}m · ${Math.round(liveGhostAngle)}°`

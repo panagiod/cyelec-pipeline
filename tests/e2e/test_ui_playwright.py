@@ -628,6 +628,7 @@ def test_greek_workbench_playwright_regression(workbench_url: str, tmp_path: Pat
 
         # 2. Greek BOQ sections (ΕΝΟΤΗΤΑ 01..10), localized table headers & zero mistranslations
         page.click("#rbNav_boq")
+        page.wait_for_selector("#boqBody tr.boq-sec-row", timeout=10000)
         sec_headers = page.locator("#boqBody tr.boq-sec-row").all_inner_texts()
         assert len(sec_headers) >= 7
         assert sec_headers[0].startswith("ΕΝΟΤΗΤΑ 01"), f"Greek BOQ headers: {sec_headers[:3]}"

@@ -144,8 +144,8 @@ describe('cadGeometry arrays, polyline, angles & alignment', () => {
     expect(poly.totalMm).toBe(7000)
     expect(poly.totalM).toBe(7)
     expect(poly.segments).toHaveLength(2)
-    expect(poly.segments[0].m).toBe(3)
-    expect(poly.segments[1].m).toBe(4)
+    expect(poly.segments[0]?.m).toBe(3)
+    expect(poly.segments[1]?.m).toBe(4)
 
     expect(computeAngleDeg({ xMm: 0, yMm: 0 }, { xMm: 100, yMm: 0 })).toBe(0)
     expect(computeAngleDeg({ xMm: 0, yMm: 0 }, { xMm: 0, yMm: 100 })).toBe(90)

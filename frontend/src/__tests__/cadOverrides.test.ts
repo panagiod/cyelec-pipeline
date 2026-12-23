@@ -361,7 +361,7 @@ describe('cadOverridesReducer atomic batch actions', () => {
       angleDeg: null,
     })
     expect(h.present.deviceRotationOverridesDeg['CUST_SOCK_1']).toBeUndefined()
-    expect(h.present.customDevices[0].wall_angle_deg).toBeUndefined()
+    expect(h.present.customDevices[0]?.wall_angle_deg).toBeUndefined()
 
     // Single Undo restores locked rotation
     h = cadOverridesReducer(h, { type: 'UNDO' })

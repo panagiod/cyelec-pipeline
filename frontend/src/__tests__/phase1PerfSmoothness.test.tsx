@@ -1376,18 +1376,18 @@ describe('Phase 1 Frontend P0 Smoothness (M2)', () => {
       purifySpy.mockClear()
       const items = Array.from({ length: 33 }, (_, i) => `<svg data-k="${i}"/>`)
       for (let i = 0; i < 32; i += 1) {
-        sanitizeSvgMarkup(items[i])
+        sanitizeSvgMarkup(items[i] ?? '')
       }
       expect(purifySpy).toHaveBeenCalledTimes(32)
       // Promote entry 0 to MRU
-      sanitizeSvgMarkup(items[0])
+      sanitizeSvgMarkup(items[0] ?? '')
       expect(purifySpy).toHaveBeenCalledTimes(32)
       // Inserting entry 32 (33rd) evicts entry 1 (LRU), NOT entry 0
-      sanitizeSvgMarkup(items[32])
+      sanitizeSvgMarkup(items[32] ?? '')
       expect(purifySpy).toHaveBeenCalledTimes(33)
-      sanitizeSvgMarkup(items[0])
+      sanitizeSvgMarkup(items[0] ?? '')
       expect(purifySpy).toHaveBeenCalledTimes(33)
-      sanitizeSvgMarkup(items[1])
+      sanitizeSvgMarkup(items[1] ?? '')
       expect(purifySpy).toHaveBeenCalledTimes(34)
 
       // 8 MiB UTF-16 byte budget eviction & oversized single-entry bypass (use stubbed purify to stay fast)
@@ -1495,8 +1495,8 @@ describe('Phase 1 Frontend P0 Smoothness (M2)', () => {
       const nestedSvgs = rootPaired.querySelectorAll('svg.cy-plan')
       expect(rootPaired.getAttribute('viewBox')).toBe('0 0 1260 891')
       expect(nestedSvgs).toHaveLength(2)
-      expect(nestedSvgs[0].getAttribute('viewBox')).toBe('0 0 400 300')
-      expect(nestedSvgs[1].getAttribute('viewBox')).toBe('0 0 400 300')
+      expect(nestedSvgs[0]?.getAttribute('viewBox')).toBe('0 0 400 300')
+      expect(nestedSvgs[1]?.getAttribute('viewBox')).toBe('0 0 400 300')
     })
 
     it('restores originally absent width and height attributes via removeAttribute when toggling Plan -> ISO', () => {

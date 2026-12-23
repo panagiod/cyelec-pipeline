@@ -217,7 +217,7 @@ describe('AutoCAD-Style CAD Layer Engine', () => {
     expect(payload?.layers.e_lighting?.color).toBe('#ff0066')
     expect(payload?.layers.rooms?.printable).toBe(false)
     expect(payload?.custom_layers).toHaveLength(1)
-    expect(payload?.custom_layers[0].code).toBe('E-GARDEN')
+    expect(payload?.custom_layers[0]?.code).toBe('E-GARDEN')
     expect(payload?.device_layer_overrides).toEqual({ DEV_SKT_1: customId })
     expect(payload?.apply_to_exports).toBe(true)
   })

@@ -600,7 +600,7 @@ function SvgSheetViewerImpl({
       polyPoints.length > 0 &&
       !polyClosed
     ) {
-      return polyPoints[polyPoints.length - 1]
+      return polyPoints[polyPoints.length - 1] ?? null
     }
     if (activeTool === 'move' && selection.kind === 'device') {
       return getEffectiveDeviceCoord(
@@ -1371,13 +1371,15 @@ function SvgSheetViewerImpl({
     }
     touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     const pts = Array.from(touchPointersRef.current.values())
-    if (pts.length === 2) {
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+    const p0 = pts[0]
+    const p1 = pts[1]
+    if (pts.length === 2 && p0 && p1) {
+      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y)
       pinchStateRef.current = {
         initialDist: Math.max(dist, 1),
         lastZoomAppliedDist: Math.max(dist, 1),
-        midX: (pts[0].x + pts[1].x) * 0.5,
-        midY: (pts[0].y + pts[1].y) * 0.5,
+        midX: (p0.x + p1.x) * 0.5,
+        midY: (p0.y + p1.y) * 0.5,
         sl: el.scrollLeft,
         st: el.scrollTop,
       }
@@ -1403,10 +1405,12 @@ function SvgSheetViewerImpl({
     const el = containerRef.current
     if (!el) return
     const pts = Array.from(touchPointersRef.current.values())
-    if (pts.length === 2 && pinchStateRef.current) {
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
-      const midX = (pts[0].x + pts[1].x) * 0.5
-      const midY = (pts[0].y + pts[1].y) * 0.5
+    const p0 = pts[0]
+    const p1 = pts[1]
+    if (pts.length === 2 && p0 && p1 && pinchStateRef.current) {
+      const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y)
+      const midX = (p0.x + p1.x) * 0.5
+      const midY = (p0.y + p1.y) * 0.5
       el.scrollLeft = pinchStateRef.current.sl - (midX - pinchStateRef.current.midX)
       el.scrollTop = pinchStateRef.current.st - (midY - pinchStateRef.current.midY)
       const ratio = dist / Math.max(pinchStateRef.current.lastZoomAppliedDist, 1)
@@ -1567,6 +1571,7 @@ function SvgSheetViewerImpl({
     for (const [grp, members] of groups.entries()) {
       if (members.length < 2) continue
       const hub = members.find((m) => m.isSw) ?? members[0]
+      if (!hub) continue
       for (const m of members) {
         if (m.id === hub.id) continue
         arcs.push({ key: `${grp}:${hub.id}:${m.id}`, grp, a: hub.pt, b: m.pt })

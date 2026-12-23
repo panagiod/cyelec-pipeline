@@ -176,7 +176,7 @@ export function ProjectSetupStudio({
         return ''
       case 'cad_ready':
         return stage.files.length === 1
-          ? stage.files[0].name
+          ? (stage.files[0]?.name ?? '')
           : `${stage.files.length} ${isEl ? 'αρχεία' : 'files'}: ${stage.files.map((f) => f.name).join(', ')}`
       case 'traced_cad_ready':
         return `${stage.sourcePdfName} → ${stage.files.length} .dxf (${stage.roomCount} ${isEl ? 'χώροι' : 'rooms'})`

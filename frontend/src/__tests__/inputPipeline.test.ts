@@ -207,12 +207,12 @@ describe('Input Pipeline State Machine', () => {
     const payload = buildTraceExportPayload(file.name, autoFloors.floors)
     expect(payload).not.toBeNull()
     expect(payload?.floors.map((f) => f.floor)).toEqual(['GF', '1F'])
-    expect(payload?.floors[0].rooms[0].label).toBe('LIVING ROOM')
+    expect(payload?.floors[0]?.rooms[0]?.label).toBe('LIVING ROOM')
     // Preserves all 6 vertices of the wall-hugging L-shaped polygon + 2 doorways
-    expect(payload?.floors[0].rooms[0].polygon_mm).toHaveLength(6)
-    expect(payload?.floors[0].doors_mm).toHaveLength(2)
+    expect(payload?.floors[0]?.rooms[0]?.polygon_mm).toHaveLength(6)
+    expect(payload?.floors[0]?.doors_mm).toHaveLength(2)
     // Falls back cleanly to 4-corner rect when polygon_px is omitted
-    expect(payload?.floors[1].rooms[0].polygon_mm).toHaveLength(4)
+    expect(payload?.floors[1]?.rooms[0]?.polygon_mm).toHaveLength(4)
   })
 
   it('locks primary CTA during AI reconstruction and unlocks Approve & Generate in agent_review', () => {

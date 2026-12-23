@@ -135,7 +135,7 @@ describe('Wave 1 Frontend P0 regressions', () => {
       fireEvent.click(screen.getByText('Save SVG'))
       expect(clickSpy).toHaveBeenCalledTimes(1)
       expect(blobs).toHaveLength(1)
-      const text = await blobs[0].text()
+      const text = (await blobs[0]?.text()) ?? ''
       expect(text).toContain('CyElec CAD Layer Export State')
       expect(text).toContain('[data-cad-layer="e_sockets"]')
       // Deferred revocation (not revoked synchronously during click)

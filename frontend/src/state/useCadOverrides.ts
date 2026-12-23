@@ -319,8 +319,8 @@ export function cadOverridesReducer(
   const cur = state.present
   switch (action.type) {
     case 'UNDO': {
-      if (state.past.length === 0) return state
       const previous = state.past[state.past.length - 1]
+      if (!previous) return state
       return {
         past: state.past.slice(0, -1),
         present: previous,
@@ -328,8 +328,8 @@ export function cadOverridesReducer(
       }
     }
     case 'REDO': {
-      if (state.future.length === 0) return state
       const next = state.future[0]
+      if (!next) return state
       return {
         past: [...state.past.slice(-(MAX_HISTORY - 1)), state.present],
         present: next,

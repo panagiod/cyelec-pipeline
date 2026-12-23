@@ -172,7 +172,7 @@ describe('Editable labels on boards, circuits, items, and rooms', () => {
       coalesceKey: 'text:board-name:DB1',
       timestampMs: 1000,
     })
-    expect(h.present.boardOverrides.DB1.display_name).toBe('Villa ')
+    expect(h.present.boardOverrides.DB1?.display_name).toBe('Villa ')
     h = cadOverridesReducer(h, {
       type: 'PATCH_BOARD',
       boardId: 'DB1',
@@ -180,7 +180,7 @@ describe('Editable labels on boards, circuits, items, and rooms', () => {
       coalesceKey: 'text:board-name:DB1',
       timestampMs: 1350,
     })
-    expect(h.present.boardOverrides.DB1.display_name).toBe('Villa Master')
+    expect(h.present.boardOverrides.DB1?.display_name).toBe('Villa Master')
     expect(h.past.length).toBe(1)
 
     // Rename circuit way tag + description
@@ -251,7 +251,9 @@ describe('Editable labels on boards, circuits, items, and rooms', () => {
     }
 
     expect(getEffectiveBoardCode('DB1', design.din_rail_boards, overrides)).toBe('MDB-GF')
-    expect(getEffectiveCircuitTag(design.circuits[0], overrides)).toBe('L1-DAY')
+    const firstCircuit = design.circuits[0]
+    expect(firstCircuit).toBeDefined()
+    if (firstCircuit) expect(getEffectiveCircuitTag(firstCircuit, overrides)).toBe('L1-DAY')
 
     const { container } = render(
       <>

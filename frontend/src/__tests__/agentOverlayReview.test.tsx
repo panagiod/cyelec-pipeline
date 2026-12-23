@@ -158,7 +158,9 @@ describe('AgentOverlayReviewModal', () => {
 
     // Deterministic room-type reclassification emits CriticPatchOp
     const selects = screen.getAllByRole('combobox')
-    fireEvent.change(selects[1], { target: { value: 'ensuite' } })
+    const secondSelect = selects[1]
+    expect(secondSelect).toBeDefined()
+    if (secondSelect) fireEvent.change(secondSelect, { target: { value: 'ensuite' } })
     await waitFor(() => {
       expect(onApplyPatch).toHaveBeenCalledWith([
         {

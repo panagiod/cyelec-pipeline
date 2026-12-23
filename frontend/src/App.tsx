@@ -49,10 +49,10 @@ import {
 import { CadContextOptionsBar } from './components/CadDraftingBars'
 import { CursorCoordsReadout } from './components/CursorCoordsReadout'
 import { Header, type WorkflowStage } from './components/Header'
-import { PropertyInspector } from './components/PropertyInspector'
 import { ResultsWorkspace, type LazySheetRequest } from './components/ResultsWorkspace'
 import type { ClearanceCircle } from './components/SvgSheetViewer'
 import { TopMenuBar, type RibbonTabKey } from './components/TopMenuBar'
+import { useCadKeyboardShortcuts } from './hooks/useCadKeyboardShortcuts'
 import { getDict, isDictLoaded, loadDict, type I18nDict } from './i18n'
 import {
   formatAnchorShort,
@@ -80,7 +80,6 @@ import {
 import { createCursorEmitter } from './utils/cursorEmitter'
 import { mergeLazySheetIntoEnvelope, resolveActiveSheetId } from './utils/lazySheets'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './utils/sanitize'
-import { resolveShortcutKey } from './utils/shortcuts'
 import type {
   AgentCriticPatchOp,
   AlignMode,
@@ -134,6 +133,9 @@ const HowItWorksModal = lazy(() =>
 )
 const LayerManagerModal = lazy(() =>
   import('./cad/LayerManagerModal').then((m) => ({ default: m.LayerManagerModal })),
+)
+const PropertyInspector = lazy(() =>
+  import('./components/PropertyInspector').then((m) => ({ default: m.PropertyInspector })),
 )
 
 const EMPTY_CAD_OVERRIDES_KEY = JSON.stringify(EMPTY_CAD_OVERRIDES)
@@ -595,7 +597,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         setActiveFloor('ALL')
         return
       }
-      const primary = validFloors.includes('GF') ? 'GF' : validFloors[0]
+      const primary = validFloors.includes('GF') ? 'GF' : (validFloors[0] ?? 'ALL')
       setActiveFloor((prev) => {
         if (!resetToPrimary && (prev === 'ALL' || validFloors.includes(prev))) {
           return prev
@@ -935,264 +937,55 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     )
   }, [])
 
-  // Keyboard shortcuts: single mount listener backed by ref (P2-F10) so window listener never churns.
-  // Escape cancels active CAD mode, Ctrl+Z/Y undo/redo, V/H/A/G/M/C/X/K/L/R tools,
-  // F3/F7/F8/F9 drafting aids, Delete, Arrow nudge (300 ms coalesced), Alt+Arrow room step, [/] array count.
-  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {})
-  useLayoutEffect(() => {
-    keyHandlerRef.current = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setFsModal({ title: '', svg: null })
-        setBlueprintModalOpen(false)
-        setAgentModalOpen(false)
-        setAuthModalOpen(false)
-        setHowToUseOpen(false)
-        setLayerManagerOpen(false)
-        setRelocateMode(false)
-        setCopySourceDeviceId(null)
-        setSelectedDeviceIds((prev) => (prev.length ? [] : prev))
-        setActiveTool('select')
-        return
-      }
-      const tag = (e.target as HTMLElement | null)?.tagName
-      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-      const shortcutKey = resolveShortcutKey(e)
-      if ((e.ctrlKey || e.metaKey) && shortcutKey === 'z') {
-        if (!isTyping) {
-          e.preventDefault()
-          if (e.shiftKey) cad.redo()
-          else cad.undo()
-        }
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && shortcutKey === 'y') {
-        if (!isTyping) {
-          e.preventDefault()
-          cad.redo()
-        }
-        return
-      }
-      if (isTyping || activeTab !== 'drawings') return
-
-      // Alt+ArrowLeft / Alt+ArrowRight steps rooms when in Per-Room Focus Mode
-      if (
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        focusedRoomId &&
-        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-      ) {
-        const rooms = result?.result.design.building.rooms ?? []
-        if (rooms.length > 0) {
-          const flrs = result?.floors?.length
-            ? result.floors
-            : Object.keys(result?.floor_sheets ?? {})
-          const ordered =
-            flrs.length >= 2
-              ? [...rooms].sort((a, b) => {
-                  const fa = flrs.indexOf(a.floor)
-                  const fb = flrs.indexOf(b.floor)
-                  return (fa < 0 ? 99 : fa) - (fb < 0 ? 99 : fb)
-                })
-              : rooms
-          const curIdx = ordered.findIndex((r) => r.id === focusedRoomId)
-          if (curIdx >= 0) {
-            e.preventDefault()
-            const delta = e.key === 'ArrowRight' ? 1 : -1
-            const next = ordered[(curIdx + delta + ordered.length) % ordered.length]
-            if (next) handleFocusRoom(next.id)
-          }
-        }
-        return
-      }
-
-      // AutoCAD standard function keys: F3 OSNAP, F7 Grid, F8 Ortho, F9 Snap
-      if (e.key === 'F3') {
-        e.preventDefault()
-        setDraftingAids((a) => ({ ...a, osnapEnabled: !a.osnapEnabled }))
-        return
-      }
-      if (e.key === 'F7') {
-        e.preventDefault()
-        setDraftingAids((a) => ({ ...a, gridVisible: !a.gridVisible }))
-        return
-      }
-      if (e.key === 'F8') {
-        e.preventDefault()
-        setDraftingAids((a) => ({ ...a, orthoEnabled: !a.orthoEnabled }))
-        return
-      }
-      if (e.key === 'F9') {
-        e.preventDefault()
-        setDraftingAids((a) => ({ ...a, snapEnabled: !a.snapEnabled }))
-        return
-      }
-
-      // Delete / Backspace removes selected device(s) (except polyline Backspace handled in viewer)
-      if (
-        (e.key === 'Delete' || (e.key === 'Backspace' && !(activeTool === 'measure' && measureMode === 'polyline'))) &&
-        !e.ctrlKey &&
-        !e.metaKey
-      ) {
-        const rawIds =
-          selectedDeviceIds.length > 0
-            ? selectedDeviceIds
-            : selection.kind === 'device'
-              ? [selection.deviceId]
-              : []
-        if (rawIds.length > 0) {
-          e.preventDefault()
-          const ids = filterUnlockedIds(rawIds)
-          if (ids.length === 0) return
-          if (ids.length === 1) cad.deleteDevice(ids[0])
-          else cad.deleteDevicesBatch(ids)
-          setSelectedDeviceIds([])
-          setSelection({ kind: 'none' })
-        }
-        return
-      }
-
-      // Arrow keys nudge selected device(s) by gridStepMm (or 50 mm; Shift = 5×), coalesced over 300 ms
-      if (
-        (e.key === 'ArrowLeft' ||
-          e.key === 'ArrowRight' ||
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown') &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey
-      ) {
-        const rawIds =
-          selectedDeviceIds.length > 0
-            ? selectedDeviceIds
-            : selection.kind === 'device'
-              ? [selection.deviceId]
-              : []
-        if (rawIds.length > 0 && result) {
-          e.preventDefault()
-          const ids = filterUnlockedIds(rawIds)
-          if (ids.length === 0) return
-          const base = draftingAids.snapEnabled ? draftingAids.gridStepMm : 50
-          const step = e.shiftKey ? base * 5 : base
-          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
-          const dy = e.key === 'ArrowUp' ? step : e.key === 'ArrowDown' ? -step : 0
-          const moves: Record<string, [number, number]> = {}
-          for (const id of ids) {
-            const moved = cad.overrides.movedDevicesMm[id]
-            const custom = customById.get(id)
-            const placed = placedById.get(id)
-            const cx = moved ? moved[0] : custom ? custom.x_mm : placed?.location_mm.x_mm
-            const cy = moved ? moved[1] : custom ? custom.y_mm : placed?.location_mm.y_mm
-            if (cx !== undefined && cy !== undefined) {
-              moves[id] = [Math.round(cx + dx), Math.round(cy + dy)]
-            }
-          }
-          if (Object.keys(moves).length > 0) {
-            cad.moveDevicesBatch(moves, {
-              coalesceKey: `arrow_nudge:${ids.join(',')}`,
-              timestampMs: Date.now(),
-            })
-          }
-        }
-        return
-      }
-
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (activeTool === 'array' && shortcutKey === '[') {
-          setArrayCount((n) => Math.max(2, n - 1))
-          return
-        }
-        if (activeTool === 'array' && shortcutKey === ']') {
-          setArrayCount((n) => Math.min(12, n + 1))
-          return
-        }
-        const k = shortcutKey
-        if (k === 'v') {
-          setRelocateMode(false)
-          setActiveTool('select')
-        } else if (k === 'h') {
-          setRelocateMode(false)
-          setActiveTool('pan')
-        } else if (k === 'a') {
-          setRelocateMode(false)
-          setActiveTool('place')
-          setCadDrawer('cad')
-        } else if (k === 'g') {
-          setRelocateMode(false)
-          setActiveTool('array')
-          setCadDrawer('cad')
-        } else if (k === 'm') {
-          setRelocateMode(false)
-          setActiveTool('move')
-        } else if (k === 'c') {
-          setRelocateMode(false)
-          setActiveTool('copy')
-          if (selection.kind === 'device') setCopySourceDeviceId(selection.deviceId)
-        } else if (k === 'x') {
-          setRelocateMode(false)
-          setActiveTool('erase')
-        } else if (k === 'k') {
-          setRelocateMode(false)
-          setActiveTool('circuit_brush')
-        } else if (k === 'l') {
-          setRelocateMode(false)
-          setActiveTool('switch_link')
-        } else if (k === 'r') {
-          setRelocateMode(false)
-          setActiveTool('measure')
-        } else if (k === 'q' || k === 'e' || k === 'f' || k === 'o') {
-          const isPlacing =
-            activeTool === 'place' ||
-            activeTool === 'array' ||
-            (activeTool === 'copy' && Boolean(copySourceDeviceId))
-          const step = e.shiftKey ? 45 : 90
-          const delta = k === 'q' ? step : k === 'e' ? -step : 180
-          if (isPlacing) {
-            e.preventDefault()
-            if (k === 'o') {
-              setPlaceAngleDeg(null)
-            } else {
-              setPlaceAngleDeg((prev) => normalizeAngleDeg((prev ?? 0) + delta))
-            }
-          } else {
-            const rawIds =
-              selectedDeviceIds.length > 0
-                ? selectedDeviceIds
-                : selection.kind === 'device'
-                  ? [selection.deviceId]
-                  : []
-            if (rawIds.length > 0) {
-              e.preventDefault()
-              const ids = filterUnlockedIds(rawIds)
-              if (ids.length === 0) return
-              if (k === 'o') {
-                const map: Record<string, number | null> = {}
-                for (const id of ids) map[id] = null
-                cad.setDevicesRotationBatch(map)
-              } else {
-                const map: Record<string, number | null> = {}
-                for (const id of ids) {
-                  const cur =
-                    cad.overrides.deviceRotationOverridesDeg[id] ??
-                    customById.get(id)?.wall_angle_deg ??
-                    placedById.get(id)?.wall_angle_deg ??
-                    0
-                  map[id] = normalizeAngleDeg(cur + delta)
-                }
-                cad.setDevicesRotationBatch(map)
-              }
-            }
-          }
-        }
-      }
-    }
-  })
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e)
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+  const handleDismissModals = useCallback(() => {
+    setFsModal({ title: '', svg: null })
+    setBlueprintModalOpen(false)
+    setAgentModalOpen(false)
+    setAuthModalOpen(false)
+    setHowToUseOpen(false)
+    setLayerManagerOpen(false)
   }, [])
+
+  // Idle warmup for lazy PropertyInspector so clicking a device/circuit opens with zero flash
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import('./components/PropertyInspector')
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  useCadKeyboardShortcuts({
+    activeTab,
+    activeTool,
+    measureMode,
+    copySourceDeviceId,
+    selection,
+    selectedDeviceIds,
+    focusedRoomId,
+    draftingAids,
+    result,
+    overrides: cad.overrides,
+    customById,
+    placedById,
+    filterUnlockedIds,
+    onUndo: cad.undo,
+    onRedo: cad.redo,
+    onDeleteDevice: cad.deleteDevice,
+    onDeleteDevicesBatch: cad.deleteDevicesBatch,
+    onMoveDevicesBatch: cad.moveDevicesBatch,
+    onSetDevicesRotationBatch: cad.setDevicesRotationBatch,
+    onDismissModals: handleDismissModals,
+    onFocusRoom: handleFocusRoom,
+    setActiveTool,
+    setCadDrawer,
+    setRelocateMode,
+    setCopySourceDeviceId,
+    setSelectedDeviceIds,
+    setSelection,
+    setDraftingAids,
+    setArrayCount,
+    setPlaceAngleDeg,
+  })
 
   const inspectUploadedPdf = useCallback(
     async (file: File) => {
@@ -1306,6 +1099,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       setActiveTab('setup')
 
       const first = files[0]
+      if (!first) return
       const exts = files.map((f) => fileExtLower(f.name))
       const unsupported = files.filter((f) => {
         const ext = fileExtLower(f.name)
@@ -2047,7 +1841,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     cad.addCustomDevicesBatch(drafts, targetLayerId)
     const ids = drafts.map((d) => d.device_id)
     setSelectedDeviceIds(ids)
-    setSelection({ kind: 'device', deviceId: ids[0] })
+    if (ids[0]) setSelection({ kind: 'device', deviceId: ids[0] })
     setStatus({
       msg: isEl
         ? `Τοποθετήθηκαν ${drafts.length}× ${formatDeviceType(placeDeviceType, true)} (1 βήμα Ctrl+Z)${autoSyncEnabled ? ' — αυτόματη ενημέρωση…' : ''}.`
@@ -2068,13 +1862,14 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         0
       rotations[id] = normalizeAngleDeg(cur + deltaDeg)
     }
-    if (deviceIds.length === 1) {
-      const only = deviceIds[0]
-      cad.setDeviceRotation(only, rotations[only])
+    const only = deviceIds[0]
+    if (deviceIds.length === 1 && only) {
+      const nextAngle = rotations[only] ?? null
+      cad.setDeviceRotation(only, nextAngle)
       setStatus({
         msg: isEl
-          ? `Περιστράφηκε το ${only} στις ${Math.round(rotations[only] ?? 0)}°.`
-          : `Rotated ${only} to ${Math.round(rotations[only] ?? 0)}°.`,
+          ? `Περιστράφηκε το ${only} στις ${Math.round(nextAngle ?? 0)}°.`
+          : `Rotated ${only} to ${Math.round(nextAngle ?? 0)}°.`,
         tone: 'ok',
       })
     } else {
@@ -2143,9 +1938,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     const placed = result?.result.spatial.devices ?? []
     if (selectedDeviceIds.length > 1) {
       const movableIds = filterUnlockedIds(selectedDeviceIds)
-      if (movableIds.length === 0) return
+      const firstMovable = movableIds[0]
+      if (!firstMovable) return
       const anchor = getEffectiveDeviceCoord(
-        movableIds[0],
+        firstMovable,
         placed,
         cad.overrides.customDevices,
         cad.overrides.movedDevicesMm,
@@ -2459,7 +2255,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       const next = seed.includes(deviceId)
         ? seed.filter((id) => id !== deviceId)
         : [...seed, deviceId]
-      if (next.length === 1) setSelection({ kind: 'device', deviceId: next[0] })
+      if (next.length === 1 && next[0]) setSelection({ kind: 'device', deviceId: next[0] })
       else if (next.length === 0) setSelection({ kind: 'none' })
       return next
     })
@@ -2476,7 +2272,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         .map((d) => d.device_id),
     ]
     setSelectedDeviceIds(hits)
-    if (hits.length > 0) setSelection({ kind: 'device', deviceId: hits[0] })
+    if (hits[0]) setSelection({ kind: 'device', deviceId: hits[0] })
     setStatus({
       msg: isEl
         ? `Επιλέχθηκαν ${hits.length}× ${formatDeviceType(deviceType, true)}.`
@@ -2500,7 +2296,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         .map((d) => d.device_id),
     ]
     setSelectedDeviceIds(hits)
-    if (hits.length > 0) setSelection({ kind: 'device', deviceId: hits[0] })
+    if (hits[0]) setSelection({ kind: 'device', deviceId: hits[0] })
     setStatus({
       msg: isEl
         ? `Επιλέχθηκαν ${hits.length} συσκευές στο κύκλωμα ${circuitId}.`
@@ -2518,7 +2314,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const handleCycleGridStep = () => {
     setDraftingAids((a) => {
       const idx = GRID_STEP_OPTIONS.indexOf(a.gridStepMm)
-      const next = GRID_STEP_OPTIONS[(idx + 1) % GRID_STEP_OPTIONS.length]
+      const next = GRID_STEP_OPTIONS[(idx + 1) % GRID_STEP_OPTIONS.length] ?? 100
       return { ...a, snapEnabled: true, gridStepMm: next }
     })
   }
@@ -2719,7 +2515,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         return ''
       case 'cad_ready':
         return stage.files.length === 1
-          ? stage.files[0].name
+          ? (stage.files[0]?.name ?? '')
           : `${stage.files.length} ${isEl ? 'αρχεία CAD' : 'CAD files'}`
       case 'traced_cad_ready':
         return stage.sourcePdfName
@@ -3168,9 +2964,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onToggleMultiSelect={handleToggleMultiSelect}
           onMarqueeSelect={(ids) => {
             setSelectedDeviceIds(ids)
-            if (ids.length === 1) setSelection({ kind: 'device', deviceId: ids[0] })
-            else if (ids.length > 1) {
-              setSelection({ kind: 'device', deviceId: ids[0] })
+            const firstId = ids[0]
+            if (ids.length === 1 && firstId) setSelection({ kind: 'device', deviceId: firstId })
+            else if (ids.length > 1 && firstId) {
+              setSelection({ kind: 'device', deviceId: firstId })
               setStatus({
                 msg: isEl
                   ? `Επιλέχθηκαν ${ids.length} συσκευές με πλαίσιο — χρησιμοποιήστε Ευθυγράμμιση / Κατανομή / Διαγραφή.`
@@ -3433,106 +3230,114 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               </div>
             ) : (
               <div className="right-dock-insp-wrap">
-                <PropertyInspector
-                  dict={dict}
-                  uiLang={config.uiLang}
-                  data={result}
-                  hasUploadedFile={hasUploadedFile}
-                  uploadedFileName={uploadedShortName}
-                  isSolving={isSolving}
-                  primaryButtonText={primaryButtonText}
-                  primaryDisabled={primaryAction.disabled}
-                  session={session}
-                  selection={selection}
-                  overrides={cad.overrides}
-                  layerState={layerState}
-                  pendingEditsCount={unappliedPendingCount}
-                  focusedRoomId={focusedRoomId}
-                  reviewedRoomIds={reviewedRoomIds}
-                  onFocusRoom={handleFocusRoom}
-                  onToggleRoomReviewed={handleToggleRoomReviewed}
-                  onSelect={handleSelectEntity}
-                  onSetRoomType={cad.setRoomType}
-                  onSetRoomCeiling={cad.setRoomCeiling}
-                  onSetRoomLabel={cad.setRoomLabel}
-                  onPatchCircuit={cad.patchCircuit}
-                  onPatchBoard={cad.patchBoard}
-                  onResetBoard={cad.resetBoard}
-                  onReorderBoardCircuits={cad.reorderBoardCircuits}
-                  onDeleteSubBoard={cad.deleteSubBoard}
-                  onAddCustomCircuit={cad.addCustomCircuit}
-                  onRelocateBoard={handleStartRelocateBoard}
-                  onOpenBoardSld={(boardId) => {
-                    setSelectedSldBoard(boardId)
-                    setActiveTab('sld')
-                  }}
-                  onDeleteCircuit={cad.deleteCircuit}
-                  onReassignDeviceCircuit={cad.reassignDeviceCircuit}
-                  onSetDeviceLabel={cad.setDeviceLabel}
-                  onSetDeviceLayer={cad.setDeviceLayer}
-                  onIsolateLayer={(layerId) =>
-                    dispatchLayer({ type: 'ISOLATE_LAYER', layerId, mode: 'fade' })
+                <Suspense
+                  fallback={
+                    <div className="inspector-body" style={{ padding: '14px' }}>
+                      {isEl ? 'Φόρτωση επιθεωρητή…' : 'Loading inspector…'}
+                    </div>
                   }
-                  onSetDeviceRotation={handleSetDeviceRotation}
-                  onSetSwitchGroup={cad.setSwitchGroup}
-                  onStartMoveDevice={(devId) => {
-                    const lockedLayer = getDeviceLockedLayer(devId)
-                    if (lockedLayer) {
-                      handleBlockedLockedLayer(
-                        lockedLayer.code,
-                        isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
-                      )
-                      return
+                >
+                  <PropertyInspector
+                    dict={dict}
+                    uiLang={config.uiLang}
+                    data={result}
+                    hasUploadedFile={hasUploadedFile}
+                    uploadedFileName={uploadedShortName}
+                    isSolving={isSolving}
+                    primaryButtonText={primaryButtonText}
+                    primaryDisabled={primaryAction.disabled}
+                    session={session}
+                    selection={selection}
+                    overrides={cad.overrides}
+                    layerState={layerState}
+                    pendingEditsCount={unappliedPendingCount}
+                    focusedRoomId={focusedRoomId}
+                    reviewedRoomIds={reviewedRoomIds}
+                    onFocusRoom={handleFocusRoom}
+                    onToggleRoomReviewed={handleToggleRoomReviewed}
+                    onSelect={handleSelectEntity}
+                    onSetRoomType={cad.setRoomType}
+                    onSetRoomCeiling={cad.setRoomCeiling}
+                    onSetRoomLabel={cad.setRoomLabel}
+                    onPatchCircuit={cad.patchCircuit}
+                    onPatchBoard={cad.patchBoard}
+                    onResetBoard={cad.resetBoard}
+                    onReorderBoardCircuits={cad.reorderBoardCircuits}
+                    onDeleteSubBoard={cad.deleteSubBoard}
+                    onAddCustomCircuit={cad.addCustomCircuit}
+                    onRelocateBoard={handleStartRelocateBoard}
+                    onOpenBoardSld={(boardId) => {
+                      setSelectedSldBoard(boardId)
+                      setActiveTab('sld')
+                    }}
+                    onDeleteCircuit={cad.deleteCircuit}
+                    onReassignDeviceCircuit={cad.reassignDeviceCircuit}
+                    onSetDeviceLabel={cad.setDeviceLabel}
+                    onSetDeviceLayer={cad.setDeviceLayer}
+                    onIsolateLayer={(layerId) =>
+                      dispatchLayer({ type: 'ISOLATE_LAYER', layerId, mode: 'fade' })
                     }
-                    setRelocateMode(false)
-                    setSelection({ kind: 'device', deviceId: devId })
-                    setActiveTool('move')
-                    setStatus({
-                      msg: isEl
-                        ? `Κάντε κλικ στην κάτοψη για μετακίνηση της συσκευής ${devId} (Esc για ακύρωση).`
-                        : `Click anywhere on the Floorplan to relocate device ${devId} (Esc to cancel).`,
-                      tone: '',
-                    })
-                  }}
-                  onDeleteDevice={(devId) => {
-                    const lockedLayer = getDeviceLockedLayer(devId)
-                    if (lockedLayer) {
-                      handleBlockedLockedLayer(
-                        lockedLayer.code,
-                        isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
-                      )
-                      return
-                    }
-                    cad.deleteDevice(devId)
-                    setStatus({
-                      msg: isEl
-                        ? `Διαγράφηκε το ${devId} — ${autoSyncEnabled ? 'αυτόματη ενημέρωση σχεδίου…' : `πατήστε «${dict.applyOverrides}» (ή Αναίρεση).`}`
-                        : `Deleted ${devId} — ${autoSyncEnabled ? 'updating plan automatically…' : 'click Apply & Recalculate (or Undo).'}`,
-                      tone: 'ok',
-                    })
-                  }}
-                  onApplyOverrides={() => void handlePrimaryCtaClick()}
-                  onNavigateToSetup={() => setActiveTab('setup')}
-                  onJumpToDrawings={() => setActiveTab('drawings')}
-                  onJumpToSld={() => setActiveTab('sld')}
-                  onSearchKnowledge={handleSearchKnowledge}
-                  onQuickAddSymbol={() => {
-                    setActiveTab('drawings')
-                    setCadDrawer('cad')
-                    setRelocateMode(false)
-                    setActiveTool('place')
-                  }}
-                  onQuickViewHeatmap={() => {
-                    setActiveTab('drawings')
-                    handlePlanSheetChange('heatmap')
-                  }}
-                  onQuickMeasureRuler={() => {
-                    setActiveTab('drawings')
-                    setRelocateMode(false)
-                    setActiveTool('measure')
-                  }}
-                  onQuickViewExport={() => setActiveTab('export')}
-                />
+                    onSetDeviceRotation={handleSetDeviceRotation}
+                    onSetSwitchGroup={cad.setSwitchGroup}
+                    onStartMoveDevice={(devId) => {
+                      const lockedLayer = getDeviceLockedLayer(devId)
+                      if (lockedLayer) {
+                        handleBlockedLockedLayer(
+                          lockedLayer.code,
+                          isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
+                        )
+                        return
+                      }
+                      setRelocateMode(false)
+                      setSelection({ kind: 'device', deviceId: devId })
+                      setActiveTool('move')
+                      setStatus({
+                        msg: isEl
+                          ? `Κάντε κλικ στην κάτοψη για μετακίνηση της συσκευής ${devId} (Esc για ακύρωση).`
+                          : `Click anywhere on the Floorplan to relocate device ${devId} (Esc to cancel).`,
+                        tone: '',
+                      })
+                    }}
+                    onDeleteDevice={(devId) => {
+                      const lockedLayer = getDeviceLockedLayer(devId)
+                      if (lockedLayer) {
+                        handleBlockedLockedLayer(
+                          lockedLayer.code,
+                          isEl ? lockedLayer.labelEl : lockedLayer.labelEn,
+                        )
+                        return
+                      }
+                      cad.deleteDevice(devId)
+                      setStatus({
+                        msg: isEl
+                          ? `Διαγράφηκε το ${devId} — ${autoSyncEnabled ? 'αυτόματη ενημέρωση σχεδίου…' : `πατήστε «${dict.applyOverrides}» (ή Αναίρεση).`}`
+                          : `Deleted ${devId} — ${autoSyncEnabled ? 'updating plan automatically…' : 'click Apply & Recalculate (or Undo).'}`,
+                        tone: 'ok',
+                      })
+                    }}
+                    onApplyOverrides={() => void handlePrimaryCtaClick()}
+                    onNavigateToSetup={() => setActiveTab('setup')}
+                    onJumpToDrawings={() => setActiveTab('drawings')}
+                    onJumpToSld={() => setActiveTab('sld')}
+                    onSearchKnowledge={handleSearchKnowledge}
+                    onQuickAddSymbol={() => {
+                      setActiveTab('drawings')
+                      setCadDrawer('cad')
+                      setRelocateMode(false)
+                      setActiveTool('place')
+                    }}
+                    onQuickViewHeatmap={() => {
+                      setActiveTab('drawings')
+                      handlePlanSheetChange('heatmap')
+                    }}
+                    onQuickMeasureRuler={() => {
+                      setActiveTab('drawings')
+                      setRelocateMode(false)
+                      setActiveTool('measure')
+                    }}
+                    onQuickViewExport={() => setActiveTab('export')}
+                  />
+                </Suspense>
               </div>
             )}
           </aside>

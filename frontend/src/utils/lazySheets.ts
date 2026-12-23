@@ -18,15 +18,16 @@ export function extractSheetPaperMeta(svgMarkup: string): SheetPaperMeta | null 
   const tagEnd = svgMarkup.indexOf('>', svgStart)
   const openTag = tagEnd >= 0 ? svgMarkup.slice(svgStart, tagEnd + 1) : svgMarkup.slice(svgStart, svgStart + 1024)
   const sizeMatch = openTag.match(/data-paper-size="([^"]+)"/)
-  if (!sizeMatch) return null
+  const paperCode = sizeMatch?.[1]
+  if (!paperCode) return null
   const wMatch = openTag.match(/data-paper-w-mm="([^"]+)"/)
   const hMatch = openTag.match(/data-paper-h-mm="([^"]+)"/)
   const scaleMatch = openTag.match(/data-scale-denom="([^"]+)"/)
   return {
-    code: sizeMatch[1],
-    wMm: wMatch ? Math.round(Number(wMatch[1])) : 420,
-    hMm: hMatch ? Math.round(Number(hMatch[1])) : 297,
-    scaleDenom: scaleMatch ? Math.round(Number(scaleMatch[1])) : 50,
+    code: paperCode,
+    wMm: wMatch?.[1] ? Math.round(Number(wMatch[1])) : 420,
+    hMm: hMatch?.[1] ? Math.round(Number(hMatch[1])) : 297,
+    scaleDenom: scaleMatch?.[1] ? Math.round(Number(scaleMatch[1])) : 50,
   }
 }
 
@@ -52,13 +53,30 @@ function parseSvgParts(svg: string): ParsedSvgParts | null {
   let vy = 0
   let vw = 1200
   let vh = 850
-  if (vbMatch) {
-    const nums = vbMatch[1]
+  const vbRaw = vbMatch?.[1]
+  if (vbRaw) {
+    const nums = vbRaw
       .trim()
       .split(/[\s,]+/)
       .map((n) => Number.parseFloat(n))
-    if (nums.length === 4 && nums.every((n) => Number.isFinite(n)) && nums[2] > 0 && nums[3] > 0) {
-      ;[vx, vy, vw, vh] = nums
+    const [n0, n1, n2, n3] = nums
+    if (
+      nums.length === 4 &&
+      n0 !== undefined &&
+      n1 !== undefined &&
+      n2 !== undefined &&
+      n3 !== undefined &&
+      Number.isFinite(n0) &&
+      Number.isFinite(n1) &&
+      Number.isFinite(n2) &&
+      Number.isFinite(n3) &&
+      n2 > 0 &&
+      n3 > 0
+    ) {
+      vx = n0
+      vy = n1
+      vw = n2
+      vh = n3
     }
   }
   return { openTag, inner, vx, vy, vw, vh }

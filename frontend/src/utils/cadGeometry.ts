@@ -154,31 +154,36 @@ export function extractFloorGeometryFromSvg(
     if (!ptsRaw) continue
     const tokens = ptsRaw.split(/[\s,]+/)
     const coords: number[] = []
-    for (let k = 0; k < tokens.length; k += 1) {
-      const v = Number.parseFloat(tokens[k])
+    for (const tok of tokens) {
+      const v = Number.parseFloat(tok)
       if (Number.isFinite(v)) coords.push(v)
     }
     const n = Math.floor(coords.length / 2)
     if (n < 3) continue
-    const points: PointMm[] = new Array(n)
+    const points: PointMm[] = []
     let sx = 0
     let sy = 0
     for (let i = 0; i < n; i += 1) {
-      const xMm = minx + (coords[i * 2] - padLeft) * invScale
-      const yMm = maxy - (coords[i * 2 + 1] - padTop) * invScale
-      points[i] = { xMm, yMm }
+      const cx = coords[i * 2]
+      const cy = coords[i * 2 + 1]
+      if (cx === undefined || cy === undefined) continue
+      const xMm = minx + (cx - padLeft) * invScale
+      const yMm = maxy - (cy - padTop) * invScale
+      points.push({ xMm, yMm })
       sx += xMm
       sy += yMm
     }
+    if (points.length < 3) continue
     roomPolygons.push({
       roomId: poly.getAttribute('data-room-id') ?? '',
       points,
-      cx: sx / n,
-      cy: sy / n,
+      cx: sx / points.length,
+      cy: sy / points.length,
     })
-    for (let i = 0; i < n; i += 1) {
+    for (let i = 0; i < points.length; i += 1) {
       const a = points[i]
-      const b = points[(i + 1) % n]
+      const b = points[(i + 1) % points.length]
+      if (!a || !b) continue
       pushSeg(a.xMm, a.yMm, b.xMm, b.yMm)
     }
   }
@@ -279,6 +284,7 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
 
     for (let idx = 0; idx < segments.length; idx += 1) {
       const s = segments[idx]
+      if (!s) continue
       const cMinX = Math.floor(Math.min(s.x1, s.x2) * this.invCell)
       const cMaxX = Math.floor(Math.max(s.x1, s.x2) * this.invCell)
       const cMinY = Math.floor(Math.min(s.y1, s.y2) * this.invCell)
@@ -319,24 +325,25 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
       const walls = new Float64Array(this.segments.length * 4)
       for (let i = 0; i < this.segments.length; i += 1) {
         const s = this.segments[i]
+        if (!s) continue
         walls[i * 4] = s.x1
         walls[i * 4 + 1] = s.y1
         walls[i * 4 + 2] = s.x2
         walls[i * 4 + 3] = s.y2
       }
       let totalVerts = 0
-      for (let i = 0; i < this.roomPolys.length; i += 1) {
-        totalVerts += this.roomPolys[i].points.length
+      for (const rp of this.roomPolys) {
+        totalVerts += rp.points.length
       }
       const roomXy = new Float64Array(totalVerts * 2)
       const roomOffsets = new Uint32Array(this.roomPolys.length + 1)
       let vCursor = 0
       for (let i = 0; i < this.roomPolys.length; i += 1) {
         roomOffsets[i] = vCursor
-        const pts = this.roomPolys[i].points
-        for (let j = 0; j < pts.length; j += 1) {
-          roomXy[vCursor * 2] = pts[j].xMm
-          roomXy[vCursor * 2 + 1] = pts[j].yMm
+        const pts = this.roomPolys[i]?.points ?? []
+        for (const pt of pts) {
+          roomXy[vCursor * 2] = pt.xMm
+          roomXy[vCursor * 2 + 1] = pt.yMm
           vCursor += 1
         }
       }
@@ -377,8 +384,10 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
     if (!this.wasmHandle) return
     const buf = new Float64Array(this.devicePoints.length * 2)
     for (let i = 0; i < this.devicePoints.length; i += 1) {
-      buf[i * 2] = this.devicePoints[i].xMm
-      buf[i * 2 + 1] = this.devicePoints[i].yMm
+      const dp = this.devicePoints[i]
+      if (!dp) continue
+      buf[i * 2] = dp.xMm
+      buf[i * 2 + 1] = dp.yMm
     }
     this.wasmHandle.set_devices(buf)
   }
@@ -411,11 +420,11 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
       for (let cy = cy0 - rCells; cy <= cy0 + rCells; cy += 1) {
         const bucket = this.segGrid.get(`${cx},${cy}`)
         if (!bucket) continue
-        for (let i = 0; i < bucket.length; i += 1) {
-          const idx = bucket[i]
+        for (const idx of bucket) {
           if (!seen.has(idx)) {
             seen.add(idx)
-            out.push(this.segments[idx])
+            const seg = this.segments[idx]
+            if (seg) out.push(seg)
           }
         }
       }
@@ -446,8 +455,14 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
         toleranceMm,
         this.wasmOut,
       )
-      const kindCode = Math.round(this.wasmOut[2])
-      const orthoCode = Math.round(this.wasmOut[5])
+      const outX = this.wasmOut[0] ?? raw.xMm
+      const outY = this.wasmOut[1] ?? raw.yMm
+      const outKind = this.wasmOut[2] ?? 0
+      const outGx = this.wasmOut[3] ?? Number.NaN
+      const outGy = this.wasmOut[4] ?? Number.NaN
+      const outOrtho = this.wasmOut[5] ?? 0
+      const kindCode = Math.round(outKind)
+      const orthoCode = Math.round(outOrtho)
       const orthoLocked: 'h' | 'v' | undefined =
         orthoCode === 1 ? 'h' : orthoCode === 2 ? 'v' : undefined
       const kindMap: SnapKind[] = ['none', 'grid', 'wall', 'mid', 'end', 'align']
@@ -469,12 +484,12 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
                     ? 'ORTHO'
                     : ''
       return {
-        xMm: this.wasmOut[0],
-        yMm: this.wasmOut[1],
+        xMm: outX,
+        yMm: outY,
         kind,
         label,
-        guideXMm: Number.isFinite(this.wasmOut[3]) ? this.wasmOut[3] : undefined,
-        guideYMm: Number.isFinite(this.wasmOut[4]) ? this.wasmOut[4] : undefined,
+        guideXMm: Number.isFinite(outGx) ? outGx : undefined,
+        guideYMm: Number.isFinite(outGy) ? outGy : undefined,
         orthoLocked,
       }
     }
@@ -497,8 +512,9 @@ export class TsFloorSpatialIndex implements SpatialIndexBackend {
   findContainingRoom(pt: PointMm): RoomPolyMm | null {
     for (let i = 0; i < this.roomPolys.length; i += 1) {
       const b = this.roomBounds[i]
+      const rp = this.roomPolys[i]
+      if (!b || !rp) continue
       if (pt.xMm >= b.minX && pt.xMm <= b.maxX && pt.yMm >= b.minY && pt.yMm <= b.maxY) {
-        const rp = this.roomPolys[i]
         if (pointInPolygonMm(pt.xMm, pt.yMm, rp.points)) {
           return rp
         }
@@ -569,8 +585,7 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
     const midTolSq = (tol * 0.85) ** 2
     const wallTolSq = (tol * 0.85) ** 2
 
-    for (let i = 0; i < candidateSegs.length; i += 1) {
-      const seg = candidateSegs[i]
+    for (const seg of candidateSegs) {
       const dx1 = x - seg.x1
       const dy1 = y - seg.y1
       const d1Sq = dx1 * dx1 + dy1 * dy1
@@ -628,8 +643,7 @@ export function resolveSnappedPoint(raw: PointMm, opts: ResolveSnapOptions): Sna
     const alignTol = Math.min(140, tol * 0.65)
     let bestGx: { val: number; dist: number } | null = null
     let bestGy: { val: number; dist: number } | null = null
-    for (let i = 0; i < devicePoints.length; i += 1) {
-      const dp = devicePoints[i]
+    for (const dp of devicePoints) {
       const dx = Math.abs(x - dp.xMm)
       const dy = Math.abs(y - dp.yMm)
       if (dx <= alignTol && (!bestGx || dx < bestGx.dist) && orthoLocked !== 'v') {
@@ -732,6 +746,7 @@ export function computePolylineLengthMm(points: PointMm[]): {
   for (let i = 1; i < points.length; i += 1) {
     const a = points[i - 1]
     const b = points[i]
+    if (!a || !b) continue
     const segMm = Math.round(Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm))
     totalMm += segMm
     segments.push({
@@ -784,21 +799,31 @@ export function computeAlignedCoords(
   }
   if (mode === 'dist_h' && items.length >= 3) {
     const sorted = [...items].sort((a, b) => a.xMm - b.xMm)
-    const x0 = sorted[0].xMm
-    const x1 = sorted[sorted.length - 1].xMm
+    const first = sorted[0]
+    const last = sorted[sorted.length - 1]
+    if (!first || !last) return out
+    const x0 = first.xMm
+    const x1 = last.xMm
     for (let i = 0; i < sorted.length; i += 1) {
+      const item = sorted[i]
+      if (!item) continue
       const nx = Math.round(x0 + ((x1 - x0) * i) / (sorted.length - 1))
-      out[sorted[i].deviceId] = [nx, Math.round(sorted[i].yMm)]
+      out[item.deviceId] = [nx, Math.round(item.yMm)]
     }
     return out
   }
   if (mode === 'dist_v' && items.length >= 3) {
     const sorted = [...items].sort((a, b) => a.yMm - b.yMm)
-    const y0 = sorted[0].yMm
-    const y1 = sorted[sorted.length - 1].yMm
+    const first = sorted[0]
+    const last = sorted[sorted.length - 1]
+    if (!first || !last) return out
+    const y0 = first.yMm
+    const y1 = last.yMm
     for (let i = 0; i < sorted.length; i += 1) {
+      const item = sorted[i]
+      if (!item) continue
       const ny = Math.round(y0 + ((y1 - y0) * i) / (sorted.length - 1))
-      out[sorted[i].deviceId] = [Math.round(sorted[i].xMm), ny]
+      out[item.deviceId] = [Math.round(item.xMm), ny]
     }
     return out
   }
@@ -848,17 +873,21 @@ export function extractRoomPolygonsFromSvg(
     let sx = 0
     let sy = 0
     for (let i = 0; i < n; i += 1) {
-      const xMm = meta.minx + (nums[i * 2] - meta.padLeft) / meta.scale
-      const yMm = meta.maxy - (nums[i * 2 + 1] - meta.padTop) / meta.scale
+      const nx = nums[i * 2]
+      const ny = nums[i * 2 + 1]
+      if (nx === undefined || ny === undefined) continue
+      const xMm = meta.minx + (nx - meta.padLeft) / meta.scale
+      const yMm = meta.maxy - (ny - meta.padTop) / meta.scale
       points.push({ xMm, yMm })
       sx += xMm
       sy += yMm
     }
+    if (points.length < 3) continue
     out.push({
       roomId: poly.getAttribute('data-room-id') ?? '',
       points,
-      cx: sx / n,
-      cy: sy / n,
+      cx: sx / points.length,
+      cy: sy / points.length,
     })
   }
   return out
@@ -867,10 +896,13 @@ export function extractRoomPolygonsFromSvg(
 function pointInPolygonMm(px: number, py: number, pts: PointMm[]): boolean {
   let inside = false
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
-    const xi = pts[i].xMm
-    const yi = pts[i].yMm
-    const xj = pts[j].xMm
-    const yj = pts[j].yMm
+    const pi = pts[i]
+    const pj = pts[j]
+    if (!pi || !pj) continue
+    const xi = pi.xMm
+    const yi = pi.yMm
+    const xj = pj.xMm
+    const yj = pj.yMm
     const intersect =
       yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi
     if (intersect) inside = !inside
@@ -936,6 +968,7 @@ export function computeSmartWallAngleMm(
     for (let i = 0; i < pts.length; i += 1) {
       const a = pts[i]
       const b = pts[(i + 1) % pts.length]
+      if (!a || !b) continue
       if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 20) continue
       const seg: WallSegmentMm = { x1: a.xMm, y1: a.yMm, x2: b.xMm, y2: b.yMm }
       const d = projectPointToSegment(pt.xMm, pt.yMm, seg).dist
@@ -958,6 +991,7 @@ export function computeSmartWallAngleMm(
     for (let i = 0; i < pts.length; i += 1) {
       const a = pts[i]
       const b = pts[(i + 1) % pts.length]
+      if (!a || !b) continue
       if (Math.hypot(b.xMm - a.xMm, b.yMm - a.yMm) < 20) continue
       const seg: WallSegmentMm = { x1: a.xMm, y1: a.yMm, x2: b.xMm, y2: b.yMm }
       const d = projectPointToSegment(pt.xMm, pt.yMm, seg).dist

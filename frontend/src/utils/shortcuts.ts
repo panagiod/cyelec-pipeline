@@ -6,7 +6,7 @@ export function resolveShortcutKey(e: Pick<KeyboardEvent, 'code' | 'key'>): stri
   const code = e.code
   if (code) {
     if (code.startsWith('Key') && code.length === 4) {
-      return code[3].toLowerCase()
+      return code.slice(3, 4).toLowerCase()
     }
     if (code === 'BracketLeft') return '['
     if (code === 'BracketRight') return ']'

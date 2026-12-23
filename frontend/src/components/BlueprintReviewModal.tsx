@@ -99,8 +99,11 @@ const SOURCE_STYLE: Record<
 function pointInPolygon(x: number, y: number, poly: Array<[number, number]>): boolean {
   let inside = false
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i]
-    const [xj, yj] = poly[j]
+    const pi = poly[i]
+    const pj = poly[j]
+    if (!pi || !pj) continue
+    const [xi, yi] = pi
+    const [xj, yj] = pj
     const intersect = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-9) + xi
     if (intersect) inside = !inside
   }
@@ -112,8 +115,11 @@ function computeRoomAreaM2(r: TracedRoomBox, mmPerPx: number | null): number | n
     if (r.polygonPx && r.polygonPx.length >= 3) {
       let twiceArea = 0
       for (let i = 0; i < r.polygonPx.length; i++) {
-        const [x1, y1] = r.polygonPx[i]
-        const [x2, y2] = r.polygonPx[(i + 1) % r.polygonPx.length]
+        const p1 = r.polygonPx[i]
+        const p2 = r.polygonPx[(i + 1) % r.polygonPx.length]
+        if (!p1 || !p2) continue
+        const [x1, y1] = p1
+        const [x2, y2] = p2
         twiceArea += x1 * y2 - x2 * y1
       }
       return (Math.abs(twiceArea) * 0.5 * mmPerPx * mmPerPx) / 1_000_000
@@ -387,12 +393,14 @@ export function BlueprintReviewModal({
 
       // Draw excluded double-height voids (OPEN DOWN / ATRIUM) with dashed outline
       for (const vPoly of activeFloor.voidPolygonsPx ?? []) {
-        if (vPoly.length < 3) continue
+        const v0 = vPoly[0]
+        if (!v0 || vPoly.length < 3) continue
         ctx.save()
         ctx.beginPath()
-        ctx.moveTo(vPoly[0][0] * sx, vPoly[0][1] * sy)
+        ctx.moveTo(v0[0] * sx, v0[1] * sy)
         for (let i = 1; i < vPoly.length; i++) {
-          ctx.lineTo(vPoly[i][0] * sx, vPoly[i][1] * sy)
+          const vp = vPoly[i]
+          if (vp) ctx.lineTo(vp[0] * sx, vp[1] * sy)
         }
         ctx.closePath()
         ctx.fillStyle = 'rgba(100, 116, 139, 0.14)'
@@ -418,11 +426,13 @@ export function BlueprintReviewModal({
         ctx.strokeStyle = isSel ? '#0f4c81' : st.stroke
         ctx.lineWidth = isSel ? 3 : 2
 
-        if (r.polygonPx && r.polygonPx.length >= 3) {
+        const poly0 = r.polygonPx?.[0]
+        if (r.polygonPx && poly0 && r.polygonPx.length >= 3) {
           ctx.beginPath()
-          ctx.moveTo(r.polygonPx[0][0] * sx, r.polygonPx[0][1] * sy)
+          ctx.moveTo(poly0[0] * sx, poly0[1] * sy)
           for (let i = 1; i < r.polygonPx.length; i++) {
-            ctx.lineTo(r.polygonPx[i][0] * sx, r.polygonPx[i][1] * sy)
+            const rp = r.polygonPx[i]
+            if (rp) ctx.lineTo(rp[0] * sx, rp[1] * sy)
           }
           ctx.closePath()
           ctx.fill()
@@ -664,8 +674,8 @@ export function BlueprintReviewModal({
   }
 
   const handleUndoRooms = () => {
-    if (roomUndoStack.length === 0) return
     const prevRooms = roomUndoStack[roomUndoStack.length - 1]
+    if (!prevRooms) return
     setRoomUndoStack((st) => st.slice(0, -1))
     onUpdateFloor(activePageNo, (fl) => ({ ...fl, rooms: prevRooms }))
   }

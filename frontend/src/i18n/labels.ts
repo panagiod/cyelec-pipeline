@@ -376,12 +376,13 @@ export function formatRoomLabel(
 function stripBilingualEnglish(text: string): string {
   if (!text.includes(' / ') || !HAS_GREEK_RE.test(text)) return text
   const parenMatch = /^([^(]*)\(([^)]+)\)(.*)$/.exec(text)
-  if (parenMatch && parenMatch[2].includes(' / ') && HAS_GREEK_RE.test(parenMatch[2])) {
-    const g = parenMatch[2]
+  const innerParen = parenMatch?.[2]
+  if (parenMatch && innerParen && innerParen.includes(' / ') && HAS_GREEK_RE.test(innerParen)) {
+    const g = innerParen
       .split(' / ')
       .map((p) => p.trim())
       .filter((p) => HAS_GREEK_RE.test(p))
-    if (g.length > 0) return `${parenMatch[1]}(${g.join(' / ')})${parenMatch[3]}`
+    if (g.length > 0) return `${parenMatch[1] ?? ''}(${g.join(' / ')})${parenMatch[3] ?? ''}`
   }
   for (const dash of [' — ', ' - ']) {
     const idx = text.indexOf(dash)

@@ -545,7 +545,10 @@ async function mapWithConcurrency<T, R>(
     while (nextIdx < items.length) {
       const idx = nextIdx
       nextIdx += 1
-      results[idx] = await worker(items[idx], idx)
+      const item = items[idx]
+      if (item !== undefined) {
+        results[idx] = await worker(item, idx)
+      }
     }
   })
   await Promise.all(runners)
@@ -732,10 +735,12 @@ export async function combineFilesToPdfApi(
   })
   if (!resp.ok) throw new ApiError(resp.status, await parseErrorDetail(resp))
   const blob = await resp.blob()
+  const firstFile = files[0]
+  const firstStem = (firstFile?.name ?? 'plan').replace(/\.[^.]+$/, '')
   const baseStem =
     files.length === 1
-      ? files[0].name.replace(/\.[^.]+$/, '')
-      : `${files[0].name.replace(/\.[^.]+$/, '')}_combined_${files.length}files`
+      ? firstStem
+      : `${firstStem}_combined_${files.length}files`
   return new File([blob], `${baseStem}.pdf`, { type: 'application/pdf' })
 }
 
@@ -839,7 +844,9 @@ export async function solveCadFilesApi(
     )
   }
 
-  await appendFileOrStagedUpload(fd, files[0], session, signal)
+  const singleFile = files[0]
+  if (!singleFile) throw new ApiError(400, 'No architectural CAD file selected.')
+  await appendFileOrStagedUpload(fd, singleFile, session, signal)
   fd.append('overrides_json', JSON.stringify(overrides))
   if (Object.keys(layerMapping).length > 0) {
     fd.append('layer_mapping_json', JSON.stringify(layerMapping))
@@ -910,7 +917,9 @@ export async function downloadBundleApi(
   } else {
     const fd = new FormData()
     const layerMapping = buildLayerMappingPayload(mode.layerChoices)
-    await appendFileOrStagedUpload(fd, mode.files[0], session, signal)
+    const singleCadFile = mode.files[0]
+    if (!singleCadFile) throw new ApiError(400, 'No architectural CAD file selected.')
+    await appendFileOrStagedUpload(fd, singleCadFile, session, signal)
     fd.append('overrides_json', JSON.stringify(overrides))
     if (Object.keys(layerMapping).length > 0) {
       fd.append('layer_mapping_json', JSON.stringify(layerMapping))
