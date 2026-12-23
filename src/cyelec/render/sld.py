@@ -92,7 +92,7 @@ def _render_sld_spd_block(
         else f"In 20kA · Uc=275V · Up≤1.5kV · {spd_conn}"
     )
     spd_sub2 = (
-        "10mm² L / 6mm² E · IEC 62305-2"
+        "16mm² Cu PE · IEC 62305-2"
         if lps_req
         else t_pair(
             "10mm² L / 6mm² E · Reg 443.4",
@@ -274,7 +274,11 @@ def _render_sld_incomer(
     )
 
     if show_tt_rcd_s:
-        rcd_ma = result.tt_main_rcd_ma
+        rcd_ma = (
+            300
+            if (result.sub_mains and result.ze_or_ra_ohm <= 166.0 and result.tt_main_rcd_ma < 300)
+            else result.tt_main_rcd_ma
+        )
         rcd_s_lbl = t_pair(
             f"MAIN RCD {rcd_ma}mA TYPE-S",
             f"ΚΥΡΙΟΣ ΔΔΕ {rcd_ma}mA ΤΥΠΟΥ S",
@@ -303,7 +307,17 @@ def _render_sld_incomer(
             "TT INSULATED TAIL ENTRY — ALL-RCBO NON-COMBUSTIBLE DB</text>"
         )
 
-    _render_sld_spd_block(parts, cx_incomer, iso_y, eac.supply_phases, lps_req, lang)
+    main_din = next(
+        (b for b in result.din_rail_boards if b.board_id == result.building.db_anchor.id),
+        None,
+    )
+    show_main_spd = True
+    if main_din is not None and main_din.board_role != "meter_bank":
+        show_main_spd = any(
+            sl.kind == "spd" for row in main_din.rows for sl in row.slots
+        )
+    if show_main_spd:
+        _render_sld_spd_block(parts, cx_incomer, iso_y, eac.supply_phases, lps_req, lang)
 
     # Complete Earthing & Equipotential Bonding Block (MET + 16mm² MEC + 10mm² Bonding)
     earth_x = margin_x + 135
@@ -580,16 +594,39 @@ def _render_sld_busbar_and_submains(
         )
 
     # ------------------------------------------------------------------
-    # 2b. Optional Hierarchical Sub-Distribution Boards (MDB -> DB-GF / DB-1F)
+    # 2b. Optional Hierarchical Sub-Distribution Boards (MDB -> Tier 1 -> Tier 2+)
     # ------------------------------------------------------------------
     if result.sub_mains:
         span = bus_x1 - bus_x0
         step_x = span / max(1, n)
-        sub_y = bus_y + 72
+        depths = _submain_tier_depths(result.sub_mains, result.building.db_anchor.id)
+        sm_by_id = {sm.board_id: sm for sm in result.sub_mains}
+        # Map each sub-board to all circuit column indices in its subtree
+        children_map: dict[str, list[str]] = {sm.board_id: [] for sm in result.sub_mains}
         for sm in result.sub_mains:
-            indices = [i for i, c in enumerate(circuits) if c.spec.board_id == sm.board_id]
+            if sm.parent_board_id in sm_by_id and sm.parent_board_id != sm.board_id:
+                children_map[sm.parent_board_id].append(sm.board_id)
+
+        def _subtree_indices(bid: str, visited: set[str] | None = None) -> list[int]:
+            seen = set() if visited is None else visited
+            if bid in seen:
+                return []
+            seen.add(bid)
+            idxs = [i for i, c in enumerate(circuits) if c.spec.board_id == bid]
+            for cid in children_map.get(bid, []):
+                idxs.extend(_subtree_indices(cid, seen))
+            return idxs
+
+        ordered_sms = sorted(
+            result.sub_mains, key=lambda s: (depths.get(s.board_id, 1), s.board_id)
+        )
+        for sm in ordered_sms:
+            indices = _subtree_indices(sm.board_id)
             if not indices:
                 continue
+            tier = depths.get(sm.board_id, 1)
+            sub_y = bus_y + 72 + (tier - 1) * 118
+            parent_bus_y = (bus_y + 12) if tier == 1 else (bus_y + 72 + (tier - 2) * 118 + 34)
             sx0 = int(bus_x0 + step_x * min(indices) + 10)
             sx1 = int(bus_x0 + step_x * (max(indices) + 1) - 10)
             scx = (sx0 + sx1) // 2
@@ -608,7 +645,7 @@ def _render_sld_busbar_and_submains(
             parts.extend(
                 [
                     (
-                        f'  <line x1="{scx}" y1="{bus_y + 12}" x2="{scx}" y2="{sub_y - 26}" '
+                        f'  <line x1="{scx}" y1="{parent_bus_y}" x2="{scx}" y2="{sub_y - 26}" '
                         'stroke="#1b365d" stroke-width="2.4" />'
                     ),
                     f'  <g data-board-id="{_esc(sm.board_id)}" style="cursor:pointer;">',
@@ -647,6 +684,7 @@ def _render_sld_busbar_and_submains(
         # Optional Direct MDB Feeders header (for circuits connected straight to MDB)
         direct_indices = [i for i, c in enumerate(circuits) if c.spec.board_id not in sub_board_ids]
         if direct_indices:
+            tier1_sub_y = bus_y + 72
             dx0 = int(bus_x0 + step_x * min(direct_indices) + 10)
             dx1 = int(bus_x0 + step_x * (max(direct_indices) + 1) - 10)
             dcx = (dx0 + dx1) // 2
@@ -654,16 +692,35 @@ def _render_sld_busbar_and_submains(
             parts.extend(
                 [
                     (
-                        f'  <rect x="{dcx - d_w // 2}" y="{sub_y - 14}" width="{d_w}" height="24" '
-                        'rx="4" fill="#edf2f7" stroke="#4a5568" stroke-width="1.2" '
+                        f'  <rect x="{dcx - d_w // 2}" y="{tier1_sub_y - 14}" width="{d_w}" '
+                        'height="24" rx="4" fill="#edf2f7" stroke="#4a5568" stroke-width="1.2" '
                         'stroke-dasharray="4,2" />'
                     ),
                     (
-                        f'  <text x="{dcx}" y="{sub_y + 2}" text-anchor="middle" class="sm">'
+                        f'  <text x="{dcx}" y="{tier1_sub_y + 2}" text-anchor="middle" class="sm">'
                         f"DIRECT {_esc(result.building.db_anchor.id)} OUTGOING FEEDERS</text>"
                     ),
                 ]
             )
+
+
+def _submain_tier_depths(
+    sub_mains: list[SolvedSubMain],
+    root_board_id: str,
+) -> dict[str, int]:
+    """Compute 1-based tree depth of every sub-main (1=child of MDB, 2=grandchild, etc.)."""
+    by_id = {sm.board_id: sm for sm in sub_mains}
+    depths: dict[str, int] = {}
+    for sm in sub_mains:
+        d = 1
+        cur = sm.parent_board_id
+        seen: set[str] = {sm.board_id}
+        while cur in by_id and cur != root_board_id and cur not in seen:
+            seen.add(cur)
+            d += 1
+            cur = by_id[cur].parent_board_id
+        depths[sm.board_id] = d
+    return depths
 
 
 def _render_sld_final_feeders(
@@ -692,14 +749,16 @@ def _render_sld_final_feeders(
     dev_y = 435 + sub_offset_y
     cable_y = 540 + sub_offset_y
     load_y = 660 + sub_offset_y
-    pill_y = (bus_y + 114) if result.sub_mains else (bus_y + 34)
+    depths = _submain_tier_depths(result.sub_mains, result.building.db_anchor.id)
+    pill_y = (bus_y + sub_offset_y - 4) if result.sub_mains else (bus_y + 34)
 
     for idx, circ in enumerate(circuits):
         s = circ.spec
         cx = int(bus_x0 + step_x * (idx + 0.5))
         p_color = _PHASE_HEX.get(circ.phase, "#1b365d")
         if result.sub_mains and s.board_id in sub_board_ids:
-            bus_tap_y = bus_y + 106
+            tier = depths.get(s.board_id, 1)
+            bus_tap_y = bus_y + 72 + (tier - 1) * 118 + 34
         else:
             bus_tap_y = (
                 bus_y - 12
@@ -1050,7 +1109,11 @@ def render_sld_svg(result: ElectricalDesignResult) -> str:
     col_w = 112
     margin_x = 56
     width = max(1580, margin_x * 2 + n * col_w)
-    sub_offset_y = 118 if result.sub_mains else 0
+    max_tier = max(
+        _submain_tier_depths(result.sub_mains, result.building.db_anchor.id).values(),
+        default=0,
+    )
+    sub_offset_y = 118 * max_tier
     height = 1045 + sub_offset_y
 
     bus_x0 = margin_x + 30

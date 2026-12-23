@@ -17,6 +17,7 @@ from cyelec.models.electrical import (
     CircuitCategory,
     ElectricalDesignResult,
     ReviewSeverity,
+    SolvedCircuit,
 )
 from cyelec.models.spatial import Phase2DesignResult
 from cyelec.render.pdf_export import (
@@ -243,7 +244,21 @@ def render_eac_edd516_acroform_html(result: Phase2DesignResult | ElectricalDesig
     meter_count = sum(1 for sb in b.sub_boards if sb.independent_eac_meter) if is_apt_bank else 1
     is_ug = (meta.supply_connection_type if meta else "underground") == "underground"
     has_pv = b.pv_capacity_kva > 0.0
-    has_ev = b.ev_charger_kw > 0.0
+    ev_kw_eff = (
+        design.residential_brief.ev_charger_kw
+        if design.residential_brief.ev_charger_kw is not None
+        else b.ev_charger_kw
+    )
+    has_ev = (
+        ev_kw_eff > 0.0
+        or any(c.spec.category == CircuitCategory.EV_CHARGER for c in design.circuits)
+        or any(bd.board_role == "secondary_ev" for bd in design.din_rail_boards)
+    )
+    ev_lbl = (
+        f"EV Charger / DB-EV ({ev_kw_eff:g} kW)"
+        if ev_kw_eff > 0.0
+        else ("EV-Ready Parking Sub-DB (DB-EV)" if has_ev else "EV Charger (0 kW)")
+    )
     has_bess = design.residential_brief.battery_storage_kwh > 0.0
     has_lift = any(c.spec.category == CircuitCategory.LIFT for c in design.circuits)
     has_fa = any(c.spec.category == CircuitCategory.FIRE_ALARM for c in design.circuits)
@@ -397,7 +412,7 @@ def render_eac_edd516_acroform_html(result: Phase2DesignResult | ElectricalDesig
             f"PV RES Own Consumption ({b.pv_capacity_kva:g} kVA)",
         )}
         {_chk("has_bess", has_bess, f"BESS ({design.residential_brief.battery_storage_kwh:g} kWh)")}
-        {_chk("has_ev", has_ev, f"EV Charger ({b.ev_charger_kw:g} kW)")}
+        {_chk("has_ev", has_ev, ev_lbl)}
         {_chk("has_lift", has_lift, "Ανελκυστήρας / Lift")}
         {_chk("has_fa", has_fa, "Πυρανίχνευση / Fire Alarm")}
         {_chk("has_em", has_em, "Φωτισμός Ασφαλείας / Emergency")}
@@ -497,30 +512,106 @@ def render_hmy_58_18_1_acroform_html(result: Phase2DesignResult | ElectricalDesi
         f"{meta.measured_rcd_5x_ms:.1f}" if (meta and meta.measured_rcd_5x_ms is not None) else ""
     )
 
-    sched_rows: list[str] = []
+    from cyelec.standards_loader import load_standards
+
+    std_prof = load_standards().eac_rules.profiles.get(eac.eac_profile)
+    excl_m = std_prof.bathroom_socket_exclusion_m if std_prof is not None else 3.0
+
+    def _wiring_code(method: str, ins: str) -> str:
+        if ins == "fp_cwz":
+            return "F"
+        if method == "D":
+            return "H"
+        if method in ("E", "F"):
+            return "G"
+        if method == "C":
+            return "A"
+        return "B"
+
+    by_board: dict[str, list[SolvedCircuit]] = {}
     for c in design.circuits:
-        cid = c.spec.circuit_id
-        bid = c.spec.board_id
-        way = c.board_way_ref or cid
-        dev_str = f"{c.breaker_in_a}A {c.breaker_curve.value}"
-        cbl_str = c.cable_spec_label or f"{c.cable_mm2:g}/{c.cpc_mm2:g} mm²"
+        by_board.setdefault(c.spec.board_id, []).append(c)
+
+    sched_rows: list[str] = []
+    for bid, board_ckts in by_board.items():
         sched_rows.append(
-            f"<tr>"
-            f"<td><strong>{esc(bid)}</strong>/{esc(way)}</td>"
-            f"<td><strong>{esc(cid)}</strong> · {esc(c.spec.description[:44])}</td>"
-            f"<td class='ctr'>{esc(c.phase.value)}</td>"
-            f"<td>{esc(dev_str)}</td>"
-            f"<td>{esc(cbl_str)}</td>"
-            f"<td class='num'>{c.spec.design_current_ib_a:.1f}</td>"
-            f"<td class='num'>{c.voltage_drop_pct:.2f}%</td>"
-            f"<td>{_inp(f'r1r2_{cid}', '', placeholder=f'{c.r1_plus_r2_ohm:.2f}')}</td>"
-            f"<td>{_inp(f'ir_{cid}', '', placeholder='>200')}</td>"
-            f"<td>{_inp(f'zs_{cid}', '', placeholder=f'{c.zs_ohm:.2f}')}</td>"
-            f"<td>{_inp(f'rcd1_{cid}', '', placeholder='<300')}</td>"
-            f"<td>{_inp(f'rcd5_{cid}', '', placeholder='<40')}</td>"
-            f"<td class='ctr'><input type='checkbox' name='pol_{esc(cid)}' value='ok' /></td>"
-            f"</tr>"
+            f"<tr style='background:#edf2f7;'>"
+            f"<td colspan='16'><strong>ΠΙΝΑΚΑΣ / BOARD: {esc(bid)}</strong> "
+            f"({len(board_ckts)} circuits)</td></tr>"
         )
+        for c in board_ckts:
+            cid = c.spec.circuit_id
+            way = c.board_way_ref or cid
+            wcode = _wiring_code(c.spec.installation_method, c.spec.insulation_type)
+            dev_str = f"{c.breaker_in_a}A {c.breaker_curve.value}"
+            idn_str = (
+                f"{c.spec.rcd_idn_ma}"
+                if (c.spec.rcd_protected and c.spec.rcd_idn_ma is not None)
+                else "—"
+            )
+            cbl_str = c.cable_spec_label or f"{c.cable_mm2:g}/{c.cpc_mm2:g} mm²"
+            ring_ph = "r1/rn/r2" if c.spec.topology.value == "ring_final" else "N/A"
+            sched_rows.append(
+                f"<tr>"
+                f"<td><strong>{esc(way)}</strong></td>"
+                f"<td><strong>{esc(cid)}</strong> · {esc(c.spec.description[:38])}</td>"
+                f"<td class='ctr'>{esc(wcode)}</td>"
+                f"<td class='ctr'>{esc(c.phase.value)}</td>"
+                f"<td>{esc(dev_str)}</td>"
+                f"<td class='ctr'>{esc(idn_str)}</td>"
+                f"<td>{esc(cbl_str)}</td>"
+                f"<td class='num'>{c.spec.design_current_ib_a:.1f}</td>"
+                f"<td class='num'>{c.voltage_drop_pct:.2f}%</td>"
+                f"<td class='num'>{c.zs_max_ohm:.2f}</td>"
+                f"<td>{_inp(f'ring_{cid}', '', placeholder=ring_ph)}</td>"
+                f"<td>{_inp(f'r1r2_{cid}', '', placeholder=f'{c.r1_plus_r2_ohm:.2f}')}</td>"
+                f"<td>{_inp(f'ir_{cid}', '', placeholder='>200')}</td>"
+                f"<td>{_inp(f'zs_{cid}', '', placeholder=f'{c.zs_ohm:.2f}')}</td>"
+                f"<td>{_inp(f'rcd1_{cid}', '', placeholder='<=200')}</td>"
+                f"<td class='ctr'>{_inp(f'rcd5_{cid}', '', placeholder='<=40')} "
+                f"<input type='checkbox' name='pol_{esc(cid)}' value='ok' /></td>"
+                f"</tr>"
+            )
+
+    for brd in design.din_rail_boards:
+        if brd.board_role not in ("secondary_pool", "secondary_ev"):
+            continue
+        sub_ways = [
+            lr
+            for lr in brd.door_legend
+            if lr.circuit_id.startswith(("P", "EV")) and not lr.circuit_id.startswith(("Q-", "SPD"))
+        ]
+        if not sub_ways:
+            continue
+        sched_rows.append(
+            f"<tr style='background:#edf2f7;'>"
+            f"<td colspan='16'><strong>ΥΠΟΠΙΝΑΚΑΣ / SUB-BOARD: {esc(brd.board_id)}</strong> "
+            f"({esc(brd.floor)} · {len(sub_ways)} sub-ways)</td></tr>"
+        )
+        for lr in sub_ways:
+            wid = lr.circuit_id
+            sched_rows.append(
+                f"<tr>"
+                f"<td><strong>{esc(wid)}</strong></td>"
+                f"<td><strong>{esc(wid)}</strong> · {esc(lr.description[:38])}</td>"
+                f"<td class='ctr'>B</td>"
+                f"<td class='ctr'>{esc(lr.phase)}</td>"
+                f"<td>{esc(lr.device_spec[:18])}</td>"
+                f"<td class='ctr'>30</td>"
+                f"<td>{esc(lr.cable_spec[:18])}</td>"
+                f"<td class='num'>—</td>"
+                f"<td class='num'>—</td>"
+                f"<td class='num'>—</td>"
+                f"<td>{_inp(f'ring_{brd.board_id}_{wid}', '', placeholder='N/A')}</td>"
+                f"<td>{_inp(f'r1r2_{brd.board_id}_{wid}', '', placeholder='Ω')}</td>"
+                f"<td>{_inp(f'ir_{brd.board_id}_{wid}', '', placeholder='>200')}</td>"
+                f"<td>{_inp(f'zs_{brd.board_id}_{wid}', '', placeholder='Ω')}</td>"
+                f"<td>{_inp(f'rcd1_{brd.board_id}_{wid}', '', placeholder='<=200')}</td>"
+                f"<td class='ctr'>{_inp(f'rcd5_{brd.board_id}_{wid}', '', placeholder='<=40')} "
+                f"<input type='checkbox' name='pol_{esc(brd.board_id)}_{esc(wid)}' value='ok' />"
+                f"</td>"
+                f"</tr>"
+            )
 
     return f"""<!DOCTYPE html>
 <html lang="el">
@@ -568,7 +659,7 @@ def render_hmy_58_18_1_acroform_html(result: Phase2DesignResult | ElectricalDesi
     </tr>
     <tr>
       <td class="lbl">Κύρια Ισοδυναμική (Ω)</td>
-      <td>{_inp("hmy_bonding", meas_bond, placeholder="<= 0.05 Ω")}</td>
+      <td>{_inp("hmy_bonding", meas_bond, placeholder="<= 0.5 Ω")}</td>
       <td class="lbl">Κύριο RCD 5×IΔn (ms)</td>
       <td>{_inp("hmy_rcd5x", meas_rcd5, placeholder="<= 40 ms")}</td>
       <td class="lbl">Όργανο Ελέγχου / S/N</td>
@@ -576,37 +667,45 @@ def render_hmy_58_18_1_acroform_html(result: Phase2DesignResult | ElectricalDesi
     </tr>
   </table>
 
-  <h2>2. ΟΠΤΙΚΟΣ ΕΛΕΓΧΟΣ BS 7671 PART 6 &amp; Κ.Δ.Π. 168/2017 / INSPECTION CHECKLIST</h2>
+  <h2>2. ΠΙΝΑΚΑΣ Β — ΟΠΤΙΚΟΣ ΕΛΕΓΧΟΣ BS 7671 PART 6 &amp; Κ.Δ.Π. 168/2017 /
+    INSPECTION CHECKLIST</h2>
   <table>
     <tr>
       <td>
         {_chk("chk_polarity", False, "Ορθή Πολικότητα / Polarity Verified")}
-        {_chk("chk_sec701", False, "Ζώνες Λουτρού Τμ. 701 (3.0m) / Wet Zones OK")}
-        {_chk("chk_bonding", False, "Γείωση & Ισοδυναμικές / Earthing & Bonding OK")}
+        {_chk("chk_sec701", False, f"Ζώνες Λουτρού Τμ. 701 ({excl_m:g}m) / Wet Zones OK")}
+        {_chk("chk_bonding", False, "Γείωση & Ισοδυναμικές (<=0.5Ω) / Earthing & Bonding OK")}
         {_chk("chk_rcd_sel", False, "Επιλεκτικότητα RCD / RCD Selectivity OK")}
         {_chk("chk_labels", False, "Σήμανση & Υπόμνημα Πινάκων / Door Legends OK")}
         {_chk("chk_firestop", False, "Πυροφραγές & Καλώδια CWZ / Fire Stopping OK")}
+        {_chk("chk_spd", False, "Προστασία Υπερτάσεων SPD / Surge Protection OK")}
+        {_chk("chk_ip_wet", False, "Βαθμός IP Λουτρών & Εξωτερικών / IP Ratings OK")}
+        {_chk("chk_isolation", False, "Μέσα Απομόνωσης & Κλειδώματος / Isolators OK")}
+        {_chk("chk_earth_elec", False, "Φρεάτιο & Ηλεκτρόδιο Γείωσης / Earth Electrode OK")}
       </td>
     </tr>
   </table>
 
-  <h2>3. ΠΙΝΑΚΑΣ ΜΕΤΡΗΣΕΩΝ ΚΥΚΛΩΜΑΤΩΝ / PER-CIRCUIT SITE TEST RESULTS (FILLABLE)</h2>
+  <h2>3. ΠΙΝΑΚΑΣ Α — ΜΕΤΡΗΣΕΙΣ ΚΥΚΛΩΜΑΤΩΝ / PER-CIRCUIT SITE TEST RESULTS (FILLABLE)</h2>
   <table class="sched">
     <thead>
       <tr>
-        <th style="width:9%">Board/Way</th>
-        <th style="width:22%">Circuit ID &amp; Description</th>
-        <th class="ctr" style="width:4%">Ph</th>
-        <th style="width:8%">Device</th>
-        <th style="width:13%">Cable</th>
-        <th class="num" style="width:5%">Ib (A)</th>
-        <th class="num" style="width:5%">ΔV%</th>
-        <th style="width:6%">R1+R2 (Ω)</th>
+        <th style="width:5%">Way</th>
+        <th style="width:17%">Circuit ID &amp; Description</th>
+        <th class="ctr" style="width:3%">WC</th>
+        <th class="ctr" style="width:3%">Ph</th>
+        <th style="width:7%">Device</th>
+        <th class="ctr" style="width:4%">IΔn</th>
+        <th style="width:10%">Cable</th>
+        <th class="num" style="width:4%">Ib</th>
+        <th class="num" style="width:4%">ΔV%</th>
+        <th class="num" style="width:5%">Max Zs</th>
+        <th style="width:6%">r1/rn/r2</th>
+        <th style="width:6%">R1+R2</th>
         <th style="width:6%">IR (MΩ)</th>
-        <th style="width:6%">Zs/Ra (Ω)</th>
-        <th style="width:6%">RCD 1× (ms)</th>
-        <th style="width:6%">RCD 5× (ms)</th>
-        <th class="ctr" style="width:4%">Pol✓</th>
+        <th style="width:6%">Zs (Ω)</th>
+        <th style="width:6%">RCD 1×</th>
+        <th class="ctr" style="width:8%">5× / Pol✓</th>
       </tr>
     </thead>
     <tbody>

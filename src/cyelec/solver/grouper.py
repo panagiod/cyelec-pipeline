@@ -222,6 +222,7 @@ def _build_shared_stair_and_life_safety_circuits(
             ),
             1,
         )
+        use_fp_emg = is_commercial or is_apt_block or is_communal
         circuits.append(
             CircuitSpec(
                 circuit_id=_alloc_cid(next_id),
@@ -241,6 +242,8 @@ def _build_shared_stair_and_life_safety_circuits(
                     primary_db, emg_rooms, defaults.vertical_drop_allowance_m
                 ),
                 installation_method=method,
+                insulation_type="fp_cwz" if use_fp_emg else "pvc_70c",
+                fire_resistant_cwz=use_fp_emg,
                 ambient_temp_c=_resolve_ambient_c(emg_rooms, standards, overrides),
                 grouping_count=1,
                 preferred_curve=BreakerCurve.B,
@@ -254,9 +257,10 @@ def _build_shared_stair_and_life_safety_circuits(
     if is_commercial or is_apt_block or has_lift_shaft or has_ug_garage:
         fa_w = ls_pol.fire_alarm_min_load_w
         fa_desc = (
-            "Communal Fire Alarm Panel & Lift Fire Recall Spur (BS 5839-1 — Dedicated RCBO)"
+            "Communal Fire Alarm Panel & Lift Fire Recall Spur "
+            "(BS 5839-1 — FP200 CWZ, Dedicated 100mA Type-S)"
             if (is_apt_block or (not is_commercial and has_lift_shaft))
-            else "Fire Alarm Panel Dedicated Spur (BS 5839 — Dedicated RCBO)"
+            else "Fire Alarm Panel Dedicated Spur (BS 5839-1 — FP200 CWZ, 100mA Type-S)"
         )
         circuits.append(
             CircuitSpec(
@@ -275,13 +279,16 @@ def _build_shared_stair_and_life_safety_circuits(
                 is_three_phase=False,
                 length_m=12.0,
                 installation_method=method,
+                insulation_type="fp_cwz",
+                fire_resistant_cwz=True,
                 ambient_temp_c=_resolve_ambient_c(building.rooms[:1], standards, overrides),
                 grouping_count=1,
                 preferred_curve=BreakerCurve.B,
                 min_breaker_in_a=6,
                 min_cable_mm2=1.5,
                 rcd_protected=True,
-                rcd_idn_ma=rcd_idn,
+                # BS 5839-1 life-safety circuit: 100mA Type-S avoids 30mA nuisance trip on TT
+                rcd_idn_ma=100,
                 vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
             )
         )

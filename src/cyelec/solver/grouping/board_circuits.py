@@ -530,10 +530,25 @@ def _build_board_ac_shutter_appliance_circuits(
                 emitted_keys.add(app.key)
             div_w = round(app.connected_w * app.diversity, 1)
             v_nom = ul if app.is_three_phase else u0
+            # Dedicated single fixed appliances size final circuit Ib at 100% rated load
+            # (BS 7671 Reg 433.1); multi-element COOKER legally uses OSG Table A2 diversity.
+            ib_load_w = (
+                app.connected_w
+                if app.category
+                in (
+                    CircuitCategory.WATER_HEATER,
+                    CircuitCategory.OVEN,
+                    CircuitCategory.APPLIANCE,
+                    CircuitCategory.HEAT_PUMP,
+                    CircuitCategory.HVAC_3P,
+                    CircuitCategory.WATER_PUMP,
+                )
+                else div_w
+            )
             ib = round(
-                div_w / (math.sqrt(3.0) * v_nom * app.power_factor)
+                ib_load_w / (math.sqrt(3.0) * v_nom * app.power_factor)
                 if app.is_three_phase
-                else div_w / (v_nom * app.power_factor),
+                else ib_load_w / (v_nom * app.power_factor),
                 2,
             )
             circuits.append(
@@ -573,7 +588,7 @@ def _build_board_ac_shutter_appliance_circuits(
             emitted_keys.add("commercial_kitchenette_boiler")
             kb_w = 2500.0
             kb_div = round(kb_w * 0.80, 1)
-            kb_ib = round(kb_div / u0, 2)
+            kb_ib = round(kb_w / u0, 2)
             circuits.append(
                 CircuitSpec(
                     circuit_id=_alloc_cid(next_id),

@@ -541,6 +541,40 @@ def is_spd_type12_required(design: ElectricalDesignResult) -> bool:
     return lps_req or is_overhead
 
 
+def _min_icu_for_ipf_ka(ipf_ka: float, *, ct_metering: bool = False) -> float:
+    """Return required IEC 60898 / 60947-2 switchgear breaking capacity Icu (kA) for Ipf."""
+    if ipf_ka > 15.0:
+        return 36.0
+    if ipf_ka > 10.0:
+        return 15.0
+    if ipf_ka > 6.0 or ct_metering:
+        return 10.0
+    return 6.0
+
+
+def _pv_ac_feeder_spec(pv_kva: float, is_3p: bool) -> tuple[int, str]:
+    """Size PV bidirectional AC RCBO/isolator rating (A) & Cu cable spec from inverter kVA."""
+    import math
+
+    use_3p = is_3p and pv_kva > 4.2
+    i_pv = (pv_kva * 1000.0) / (math.sqrt(3.0) * 400.0) if use_3p else (pv_kva * 1000.0) / 230.0
+    req_a = i_pv * 1.25
+    rating_a = next((r for r in (16, 20, 25, 32, 40, 50, 63, 80, 100, 125) if r >= req_a), 125)
+    if rating_a <= 25:
+        cable = "4/4 mm² Cu"
+    elif rating_a <= 32:
+        cable = "6/6 mm² Cu"
+    elif rating_a <= 50:
+        cable = "10/10 mm² Cu"
+    elif rating_a <= 63:
+        cable = "16/16 mm² Cu"
+    elif rating_a <= 80:
+        cable = "25/16 mm² Cu"
+    else:
+        cable = "35/16 mm² Cu"
+    return rating_a, cable
+
+
 @dataclass(frozen=True)
 class _DinBoardContext:
     """Shared supply and fault context for IEC 61439 main & secondary board builders."""
@@ -560,3 +594,4 @@ class _DinBoardContext:
     w_main: int
     spd_t12_default: bool = False
     board_overrides: dict[str, BoardOverride] = field(default_factory=dict)
+    eps_circuit_ids: frozenset[str] = field(default_factory=frozenset)

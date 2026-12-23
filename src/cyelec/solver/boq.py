@@ -169,6 +169,8 @@ def _add_boq_cables_and_containment(
             base_rate = round(base_rate * 0.62, 2)
         elif ins_type == "fp_cwz":
             base_rate = round(base_rate * 1.45, 2)
+        elif is_swa:
+            base_rate = round(base_rate * 1.25, 2)
         unit_rate = round(base_rate * rates.three_phase_cable_multiplier, 2) if is_3p else base_rate
         cores = "5-core (3P+N+PE)" if is_3p else "3-core (L+N+PE)"
         cores_el = "5-αγωγο (3Φ+N+PE)" if is_3p else "3-αγωγο (L+N+PE)"
@@ -342,6 +344,45 @@ def _add_boq_boards_and_switchgear(
         1,
         sw["main_isolator_4p"] if is_3p_supply else sw["main_isolator_2p"],
     )
+    # Bill secondary board local main isolators & cascading SPDs (skipping main, meter_bank, and
+    # DB-EV which is billed as a turnkey kit below)
+    sec_isol_4p = 0
+    sec_isol_2p = 0
+    sec_spd_3p = 0
+    sec_spd_1p = 0
+    for brd in design.din_rail_boards:
+        if brd.board_role in ("main", "meter_bank", "secondary_ev"):
+            continue
+        for row in brd.rows:
+            for sl in row.slots:
+                if sl.kind == "incomer":
+                    if sl.phase == "3P" or sl.width_m >= 4:
+                        sec_isol_4p += 1
+                    else:
+                        sec_isol_2p += 1
+                elif sl.kind == "spd":
+                    if sl.phase == "3P" or sl.width_m >= 4:
+                        sec_spd_3p += 1
+                    else:
+                        sec_spd_1p += 1
+    if sec_isol_4p > 0:
+        _add(
+            "Switchgear",
+            "Secondary Board Local Main Switch-Disconnector 4P (IEC 60947-3)",
+            "Τοπικός Διακόπτης Απομόνωσης Υποπίνακα 4P (IEC 60947-3)",
+            "no.",
+            sec_isol_4p,
+            sw["main_isolator_4p"],
+        )
+    if sec_isol_2p > 0:
+        _add(
+            "Switchgear",
+            "Secondary Board Local Main Switch-Disconnector 2P (IEC 60947-3)",
+            "Τοπικός Διακόπτης Απομόνωσης Υποπίνακα 2P (IEC 60947-3)",
+            "no.",
+            sec_isol_2p,
+            sw["main_isolator_2p"],
+        )
     if has_main_spd and needs_lps_spd:
         _add(
             "Switchgear",
@@ -362,6 +403,24 @@ def _add_boq_boards_and_switchgear(
             "no.",
             1,
             sw["spd_type2_3p"] if is_3p_supply else sw["spd_type2_1p"],
+        )
+    if sec_spd_3p > 0:
+        _add(
+            "Switchgear",
+            "Secondary Board Cascading SPD Type 2 (3P+N, BS 7671 Reg 534.4.7)",
+            "Τοπικό SPD Τύπου 2 Υποπίνακα (3P+N, Καν. 534.4.7)",
+            "no.",
+            sec_spd_3p,
+            sw["spd_type2_3p"],
+        )
+    if sec_spd_1p > 0:
+        _add(
+            "Switchgear",
+            "Secondary Board Cascading SPD Type 2 (1P+N, BS 7671 Reg 534.4.7)",
+            "Τοπικό SPD Τύπου 2 Υποπίνακα (1P+N, Καν. 534.4.7)",
+            "no.",
+            sec_spd_1p,
+            sw["spd_type2_1p"],
         )
 
     if eac.ct_metering_required:
@@ -483,6 +542,10 @@ def _add_boq_boards_and_switchgear(
                 mccb_250 += 1
             else:
                 mccb_400 += 1
+        elif sm.is_three_phase:
+            mcb_3p += 1
+        else:
+            mcb_1p += 1
 
     _add(
         "Switchgear",
@@ -549,6 +612,17 @@ def _add_boq_boards_and_switchgear(
         sw.get("mccb_3p_400a", 780.0),
     )
 
+    _add_boq_auxiliary_switchgear(_add, design, sw, is_3p_supply=is_3p_supply)
+
+
+def _add_boq_auxiliary_switchgear(
+    _add: _AddBoqItem,
+    design: ElectricalDesignResult,
+    sw: dict[str, float],
+    *,
+    is_3p_supply: bool,
+) -> None:
+    """Add selective Type-S RCDs, DIN timers, multi-unit meter bank & EV DLM switchgear."""
     type_s_4p = sum(1 for sm in design.sub_mains if sm.rcd_selective_type_s and sm.is_three_phase)
     type_s_2p = sum(
         1 for sm in design.sub_mains if sm.rcd_selective_type_s and not sm.is_three_phase
@@ -768,7 +842,12 @@ def _add_boq_accessories_and_points(
     n_emg_circ = sum(
         1 for c in design.circuits if c.spec.category == CircuitCategory.EMERGENCY_LIGHTING
     )
-    if n_emg_circ > 0:
+    placed_emg = (
+        dev_counts[DeviceType.EMERGENCY_LUMINAIRE]
+        if (spatial is not None and spatial.devices)
+        else 0
+    )
+    if n_emg_circ > 0 and placed_emg == 0:
         n_emg_pts = max(4, len(design.building.rooms))
         _add(
             "Accessories",
@@ -796,7 +875,7 @@ def _add_boq_earthing_pv_ev(
     design: ElectricalDesignResult,
     rates: CyprusBoqRates,
 ) -> None:
-    """Append BOQ Section 5: earthing, main bonding, PV AC kit & EV equipment."""
+    """Append BOQ Section 5: earthing, main bonding, PV AC/DC kit, BESS & EV equipment."""
     acc = rates.accessories_eur
     if design.earthing_system == EarthingSystem.TT:
         _add(
@@ -816,6 +895,7 @@ def _add_boq_earthing_pv_ev(
         acc.get("main_equipotential_bonding_10mm", 120.0),
     )
 
+    pvs = design.pv_storage_design
     if design.building.pv_capacity_kva > 0.0:
         _add(
             "Specialist",
@@ -831,37 +911,57 @@ def _add_boq_earthing_pv_ev(
             1,
             acc.get("pv_ac_isolator_meter_kit", 240.0),
         )
-        pvs = design.pv_storage_design
-        if pvs is not None and pvs.battery_enabled:
+        if pvs is not None and pvs.strings_count > 0:
+            _add(
+                "Specialist",
+                f"PV DC Load-Break Isolator & DC SPD Box ({pvs.dc_isolator_spec} + "
+                f"{pvs.dc_spd_spec})",
+                f"Κυτίο DC Φ/Β με Απομονωτή Φορτίου & DC SPD ({pvs.strings_count}× στοιχειοσειρές)",
+                "set",
+                pvs.strings_count,
+                acc.get("pv_dc_isolator_spd_kit", 195.0),
+            )
+            dc_cable_total_m = round(pvs.strings_count * 2.0 * pvs.dc_run_length_m * 1.1, 1)
+            _add(
+                "Cables",
+                f"EN 50618 H1Z2Z2-K {pvs.dc_cable_mm2:g} mm² Solar PV DC Cable "
+                f"(2-pole × {pvs.strings_count} strings, incl. 10% wastage)",
+                f"Ηλιακό Καλώδιο DC Φ/Β EN 50618 {pvs.dc_cable_mm2:g} mm² "
+                f"({pvs.strings_count}× στοιχειοσειρές, +10% φύρα)",
+                "m",
+                dc_cable_total_m,
+                acc.get("pv_dc_solar_cable_per_m", 2.40),
+            )
+    if pvs is not None and pvs.battery_enabled:
+        _add(
+            "Specialist",
+            (
+                f"Battery Energy Storage System {pvs.battery_nominal_kwh:g} kWh LiFePO4 "
+                f"({pvs.battery_bus_voltage_v}V DC) + {pvs.battery_dc_breaker_spec} & DC Cables"
+            ),
+            (
+                f"Σύστημα Αποθήκευσης Ενέργειας (BESS) {pvs.battery_nominal_kwh:g} kWh "
+                f"LiFePO4 ({pvs.battery_bus_voltage_v}V DC) με Προστασία DC"
+            ),
+            "kWh",
+            pvs.battery_nominal_kwh,
+            acc.get("bess_lfp_per_kwh", 420.0),
+        )
+        if pvs.eps_backup_enabled:
             _add(
                 "Specialist",
                 (
-                    f"Battery Energy Storage System {pvs.battery_nominal_kwh:g} kWh LiFePO4 "
-                    f"({pvs.battery_bus_voltage_v}V DC) + {pvs.battery_dc_breaker_spec} & DC Cables"
+                    "EPS Automatic Transfer Switch (ATS) & Critical-Load "
+                    "Backup Sub-Busbar (EAC 2026 Annex 2)"
                 ),
                 (
-                    f"Σύστημα Αποθήκευσης Ενέργειας (BESS) {pvs.battery_nominal_kwh:g} kWh "
-                    f"LiFePO4 ({pvs.battery_bus_voltage_v}V DC) με Προστασία DC"
+                    "Αυτόματος Μεταγωγέας Εφεδρικής Τροφοδοσίας (EPS / ATS) "
+                    "& Υποζυγός Κρίσιμων Φορτίων (ΑΗΚ 2026 Παρ. 2)"
                 ),
-                "kWh",
-                pvs.battery_nominal_kwh,
-                acc.get("bess_lfp_per_kwh", 420.0),
+                "no.",
+                1,
+                acc.get("eps_backup_ats_kit", 680.0),
             )
-            if pvs.eps_backup_enabled:
-                _add(
-                    "Specialist",
-                    (
-                        "EPS Automatic Transfer Switch (ATS) & Critical-Load "
-                        "Backup Sub-Busbar (EAC 2026 Annex 2)"
-                    ),
-                    (
-                        "Αυτόματος Μεταγωγέας Εφεδρικής Τροφοδοσίας (EPS / ATS) "
-                        "& Υποζυγός Κρίσιμων Φορτίων (ΑΗΚ 2026 Παρ. 2)"
-                    ),
-                    "no.",
-                    1,
-                    acc.get("eps_backup_ats_kit", 680.0),
-                )
 
     effective_ev_kw = (
         design.residential_brief.ev_charger_kw

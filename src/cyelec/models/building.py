@@ -118,7 +118,7 @@ class PlumbingFixture(BaseModel):
 
     id: str
     room_id: str
-    fixture_type: Literal["bathtub", "shower_tray", "basin", "wc", "sink"]
+    fixture_type: Literal["bathtub", "shower_tray", "walk_in_shower", "basin", "wc", "sink"]
     polygon_mm: list[Point2D] = Field(min_length=3)
 
 

@@ -12,6 +12,8 @@ from cyelec.solver.engineering.enclosures import (
     _DinBoardContext,
     _finalize_board,
     _meter_tails_spec,
+    _min_icu_for_ipf_ka,
+    _pv_ac_feeder_spec,
     _resolve_board_spd,
 )
 
@@ -264,15 +266,18 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
             "Three-Phase CT Metering & Power Analyzer",
         )
     if design.include_tt_main_rcd_s and not is_pb:
+        # 3-tier TT selectivity: 300mA Type-S on MDB F0 -> 100mA Type-S sub-mains -> 30mA finals
+        # (Ra * 0.3A <= 50V holds whenever Ra <= 166 Ohm, BS 7671 Reg 411.5.3 & 536.4.1.4)
+        mdb_rcd_ma = 300 if (design.sub_mains and design.ze_or_ra_ohm <= 166.0) else 100
         mdb_slots.append(
             (
-                "MAIN RCD 100mA TYPE-S",
+                f"MAIN RCD {mdb_rcd_ma}mA TYPE-S",
                 BoardModuleSlot(
                     slot_start_m=1,
                     width_m=w_main,
                     kind="rcd_s",
                     code="F0",
-                    label="100mA-S",
+                    label=f"{mdb_rcd_ma}mA-S",
                     phase=incomer_ph,
                     rating_a=main_in,
                     power_loss_w=_device_power_loss_w("rcd_s", main_in, is_3p),
@@ -280,7 +285,7 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
             )
         )
         mdb_extra["F0"] = (
-            f"{main_in}A {poles_lbl} 100mA Type-S RCCB (IEC 61008-1)",
+            f"{main_in}A {poles_lbl} {mdb_rcd_ma}mA Type-S RCCB (IEC 61008-1)",
             "Internal Busbar",
             "Upstream Time-Delayed Selective RCD (TT Earthing)",
         )
@@ -305,9 +310,10 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
             "Transient Overvoltage Surge Protection (Reg 443)",
         )
     if design.building.pv_capacity_kva > 0:
+        pv_a, pv_cbl = _pv_ac_feeder_spec(design.building.pv_capacity_kva, is_3p)
         mdb_slots.append(
             (
-                "PV AC RCBO/ISOL",
+                f"PV AC RCBO/ISOL {pv_a}A",
                 BoardModuleSlot(
                     slot_start_m=1,
                     width_m=w_main,
@@ -315,17 +321,22 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
                     code="Q-PV",
                     label=f"PV {design.building.pv_capacity_kva:g}kVA",
                     phase=incomer_ph,
-                    rating_a=32,
-                    power_loss_w=_device_power_loss_w("pv_isol", 32, is_3p),
+                    rating_a=pv_a,
+                    power_loss_w=_device_power_loss_w("pv_isol", pv_a, is_3p),
                 ),
             )
         )
         mdb_extra["Q-PV"] = (
-            f"Lockable AC Isolator + Bidirectional RCBO ({design.building.pv_capacity_kva:g} kVA)",
-            "6/6 mm² Cu",
+            f"{pv_a}A Lockable AC Isolator + Bidirectional RCBO "
+            f"({design.building.pv_capacity_kva:g} kVA)",
+            pv_cbl,
             "RES Own Consumption PV Bidirectional Feeder (EAC 2026 Annex 1)",
         )
+    sub_board_id_set = {sb.board_id for sb in design.building.sub_boards}
     for sm in design.sub_mains:
+        # Only mount direct children of MDB on MDB; deeper tiers mount on their parent sub-board
+        if sm.parent_board_id in sub_board_id_set and sm.parent_board_id != board_id:
+            continue
         fcode = f"Q-{sm.board_id}"
         fw = 4 if sm.is_three_phase else 2
         mdb_slots.append(
@@ -348,7 +359,11 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
             f"{sm.cable_mm2:g}/{sm.cpc_mm2:g} mm² Cu ({sm.length_m:g}m)",
             f"Sub-Main Feeder to Secondary Board {sm.board_id} ({sm.floor})",
         )
-    mdb_direct = [c for c in design.circuits if c.spec.board_id == board_id]
+    mdb_direct = [
+        c
+        for c in design.circuits
+        if c.spec.board_id == board_id and c.spec.circuit_id not in ctx.eps_circuit_ids
+    ]
     prot_mode = (
         ov.protection_mode
         if (ov is not None and ov.protection_mode is not None)
@@ -360,8 +375,13 @@ def _build_standard_mdb_board(ctx: _DinBoardContext) -> DinRailBoardLayout:
     max_sm_in = max((sm.breaker_in_a for sm in design.sub_mains), default=40)
     sel_ratio = main_in / max(max_sm_in, 1)
     sel_pass = sel_ratio >= 1.25 or design.include_tt_main_rcd_s
+    mdb_rcd_lbl = (
+        "300mA Type-S (Δt>=40ms)"
+        if (design.sub_mains and design.ze_or_ra_ohm <= 166.0)
+        else "100mA Type-S (Δt>=40ms)"
+    )
     sel_note = (
-        f"Upstream {main_in}A + 100mA Type-S (Δt>=40ms) -> "
+        f"Upstream {main_in}A + {mdb_rcd_lbl} -> "
         f"Sub-mains <= {max_sm_in}A -> {final_prot_lbl}: "
         f"{'Time+Current Selective' if sel_pass else 'VERIFY DISCRIMINATION'}"
     )
@@ -469,13 +489,16 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 ),
             )
         }
-        # Independently metered boards require their own local Type 2 SPD (Reg 443),
-        # or engineer may explicitly add/remove a local SPD via BoardOverride.spd_mode.
-        default_sb_spd = bool(sb.independent_eac_meter and meter_bank is not None)
+        # Independently metered boards OR sub-boards >10m downstream of main SPD require
+        # cascading Type 2 SPD protection (BS 7671 Reg 534.4.7), unless overridden to "none".
+        is_long_submain = sub_m is not None and sub_m.length_m > 10.0
+        default_sb_spd = bool(
+            (sb.independent_eac_meter and meter_bank is not None) or is_long_submain
+        )
         sb_inc_spd, sb_spd_txt, sb_spd_lbl = _resolve_board_spd(
             sb_ov,
             default_present=default_sb_spd,
-            default_t12=ctx.spd_t12_default,
+            default_t12=(ctx.spd_t12_default if sb.independent_eac_meter else False),
         )
         if sb_inc_spd:
             sb_slots.append(
@@ -498,8 +521,42 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                 (
                     f"Local Transient Surge Protection on {sb.eac_meter_id} Service (Reg 443)"
                     if (sb.independent_eac_meter and sb.eac_meter_id)
-                    else f"Local Transient Surge Protection on {sb.board_id} (Reg 443)"
+                    else (
+                        f"Cascading Local Type 2 SPD on {sb.board_id} "
+                        "(Sub-main >10m, BS 7671 Reg 534.4.7)"
+                        if is_long_submain
+                        else f"Local Transient Surge Protection on {sb.board_id} (Reg 443)"
+                    )
                 ),
+            )
+        # Mount any downstream child sub-main feeders fed directly from this sub-board (multi-tier)
+        for child_sm in design.sub_mains:
+            if child_sm.parent_board_id != sb.board_id:
+                continue
+            cf_code = f"Q-{child_sm.board_id}"
+            cf_w = 4 if child_sm.is_three_phase else 2
+            sb_slots.append(
+                (
+                    f"FEEDER {child_sm.board_id} {child_sm.breaker_in_a}A "
+                    f"{child_sm.breaker_curve.value}",
+                    BoardModuleSlot(
+                        slot_start_m=1,
+                        width_m=cf_w,
+                        kind="feeder",
+                        code=cf_code,
+                        label=f"{child_sm.board_id} {child_sm.breaker_in_a}A",
+                        phase="3P" if child_sm.is_three_phase else "L1",
+                        rating_a=child_sm.breaker_in_a,
+                        power_loss_w=_device_power_loss_w(
+                            "feeder", child_sm.breaker_in_a, child_sm.is_three_phase
+                        ),
+                    ),
+                )
+            )
+            sb_extra[cf_code] = (
+                child_sm.device_label,
+                f"{child_sm.cable_mm2:g}/{child_sm.cpc_mm2:g} mm² Cu ({child_sm.length_m:g}m)",
+                f"Sub-Main Feeder to Child Board {child_sm.board_id} ({child_sm.floor})",
             )
         # Apartment block communal PV ties strictly to DB-COM (M-COM), never to a mixed MDB
         if (
@@ -507,9 +564,12 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             and sb.board_id == "DB-COM"
             and design.building.pv_capacity_kva > 0
         ):
+            pv_a, pv_cbl = _pv_ac_feeder_spec(
+                design.building.pv_capacity_kva, sb.is_three_phase
+            )
             sb_slots.append(
                 (
-                    "COMMUNAL PV AC RCBO/ISOL",
+                    f"COMMUNAL PV AC RCBO/ISOL {pv_a}A",
                     BoardModuleSlot(
                         slot_start_m=1,
                         width_m=sb_w,
@@ -517,18 +577,22 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
                         code="Q-PV",
                         label=f"PV {design.building.pv_capacity_kva:g}kVA",
                         phase="3P" if sb.is_three_phase else "L1",
-                        rating_a=32,
-                        power_loss_w=_device_power_loss_w("pv_isol", 32, sb.is_three_phase),
+                        rating_a=pv_a,
+                        power_loss_w=_device_power_loss_w("pv_isol", pv_a, sb.is_three_phase),
                     ),
                 )
             )
             sb_extra["Q-PV"] = (
-                f"Lockable AC Isolator + Bidirectional RCBO "
+                f"{pv_a}A Lockable AC Isolator + Bidirectional RCBO "
                 f"({design.building.pv_capacity_kva:g} kVA on M-COM)",
-                "6/6 mm² Cu",
+                pv_cbl,
                 "Communal Own-Consumption PV Tied Strictly to M-COM (EAC 2026 Annex 1)",
             )
-        board_circs = [c for c in design.circuits if c.spec.board_id == sb.board_id]
+        board_circs = [
+            c
+            for c in design.circuits
+            if c.spec.board_id == sb.board_id and c.spec.circuit_id not in ctx.eps_circuit_ids
+        ]
         sb_aux_slots: list[tuple[str, BoardModuleSlot]] = []
         if brief.include_knx and sb.floor == knx_floor:
             for k_code, k_title, k_lbl, k_desc in (
@@ -611,7 +675,7 @@ def _build_multifloor_din_boards(ctx: _DinBoardContext) -> list[DinRailBoardLayo
             if (sub_m and sub_m.downstream_ipf_ka)
             else max(1.5, ipf_origin * 0.7)
         )
-        sb_icu = 10.0 if sb_ipf > 6.0 else 6.0
+        sb_icu = _min_icu_for_ipf_ka(sb_ipf)
         max_fin = max((c.breaker_in_a for c in board_circs), default=32)
         up_in = sub_m.breaker_in_a if sub_m else main_in
         sel_ok = up_in >= max_fin

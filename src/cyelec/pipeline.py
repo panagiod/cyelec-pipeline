@@ -597,6 +597,124 @@ def _evaluate_board_override_flags(
     return flags
 
 
+def _solve_submains_multitier(
+    *,
+    active_sub_boards: list[SubBoardSpec],
+    effective_specs: list[CircuitSpec],
+    standards: StandardsBundle,
+    earthing_system: EarthingSystem,
+    ze_or_ra_ohm: float,
+    origin_ipf_ka: float,
+    board_overrides: dict[str, BoardOverride],
+) -> tuple[
+    dict[str, SolvedSubMain],
+    dict[str, float],
+    dict[str, float],
+    dict[str, float],
+]:
+    """Topologically solve multi-tier sub-main trees (bottom-up loads, top-down VD/Zs/Ipf)."""
+    sb_by_id = {sb.board_id: sb for sb in active_sub_boards}
+    children_by_parent: dict[str, list[str]] = {sb.board_id: [] for sb in active_sub_boards}
+    for sb in active_sub_boards:
+        if sb.parent_board_id in sb_by_id and sb.parent_board_id != sb.board_id:
+            children_by_parent[sb.parent_board_id].append(sb.board_id)
+
+    # Topological depth from root (cycle-safe)
+    depth_map: dict[str, int] = {}
+    for sb in active_sub_boards:
+        d = 1
+        cur = sb.parent_board_id
+        seen: set[str] = {sb.board_id}
+        while cur in sb_by_id and cur not in seen:
+            seen.add(cur)
+            d += 1
+            cur = sb_by_id[cur].parent_board_id
+        depth_map[sb.board_id] = d
+
+    # Pass 1 (Bottom-Up): leaves -> intermediate parents -> Tier-1 boards
+    # Aggregates child board connected/diversified kVA and max child breaker into parent sub-mains.
+    bottom_up_ids = sorted(
+        sb_by_id.keys(),
+        key=lambda bid: (-depth_map[bid], bid),
+    )
+    prelim: dict[str, SolvedSubMain] = {}
+    specs_by_board: dict[str, list[CircuitSpec]] = {}
+    for s in effective_specs:
+        specs_by_board.setdefault(s.board_id, []).append(s)
+
+    for bid in bottom_up_ids:
+        sb = sb_by_id[bid]
+        b_specs = specs_by_board.get(bid, [])
+        child_solved = [prelim[cid] for cid in children_by_parent.get(bid, []) if cid in prelim]
+        if not b_specs and not child_solved:
+            continue
+        extra_conn = round(sum(cs.connected_kva for cs in child_solved), 3)
+        extra_div = round(sum(cs.diversified_kva for cs in child_solved), 3)
+        min_child_in = max((cs.breaker_in_a for cs in child_solved), default=0)
+        prelim[bid] = solve_submain(
+            sb,
+            b_specs,
+            standards,
+            earthing_system=earthing_system,
+            ze_or_ra_ohm=ze_or_ra_ohm,
+            origin_ipf_ka=origin_ipf_ka,
+            board_override=board_overrides.get(bid),
+            extra_connected_kva=extra_conn,
+            extra_diversified_kva=extra_div,
+            min_downstream_breaker_a=min_child_in,
+        )
+
+    # Pass 2 (Top-Down): propagate cumulative VD, cumulative R1+R2 (TN), and attenuated Ipf
+    # from parent sub-boards into Tier-2+ child sub-boards (re-solving with attenuated Ipf).
+    top_down_ids = sorted(
+        prelim.keys(),
+        key=lambda bid: (depth_map[bid], bid),
+    )
+    cum_vd: dict[str, float] = {}
+    cum_r1r2: dict[str, float] = {}
+    eff_ipf: dict[str, float] = {}
+
+    for bid in top_down_ids:
+        sb = sb_by_id[bid]
+        parent_id = sb.parent_board_id
+        if parent_id in prelim:
+            parent_vd = cum_vd.get(parent_id, prelim[parent_id].voltage_drop_pct)
+            parent_r1r2 = cum_r1r2.get(parent_id, prelim[parent_id].r1_plus_r2_ohm)
+            parent_ipf = eff_ipf.get(
+                parent_id,
+                prelim[parent_id].downstream_ipf_ka or origin_ipf_ka,
+            )
+            child_ze = (
+                round(ze_or_ra_ohm + parent_r1r2, 4)
+                if earthing_system != EarthingSystem.TT
+                else ze_or_ra_ohm
+            )
+            child_solved = [
+                prelim[cid] for cid in children_by_parent.get(bid, []) if cid in prelim
+            ]
+            prelim[bid] = solve_submain(
+                sb,
+                specs_by_board.get(bid, []),
+                standards,
+                earthing_system=earthing_system,
+                ze_or_ra_ohm=child_ze,
+                origin_ipf_ka=parent_ipf,
+                board_override=board_overrides.get(bid),
+                extra_connected_kva=round(sum(cs.connected_kva for cs in child_solved), 3),
+                extra_diversified_kva=round(sum(cs.diversified_kva for cs in child_solved), 3),
+                min_downstream_breaker_a=max((cs.breaker_in_a for cs in child_solved), default=0),
+            )
+            cum_vd[bid] = round(parent_vd + prelim[bid].voltage_drop_pct, 2)
+            cum_r1r2[bid] = round(parent_r1r2 + prelim[bid].r1_plus_r2_ohm, 4)
+        else:
+            cum_vd[bid] = prelim[bid].voltage_drop_pct
+            cum_r1r2[bid] = prelim[bid].r1_plus_r2_ohm
+        down_ipf = prelim[bid].downstream_ipf_ka
+        eff_ipf[bid] = down_ipf if down_ipf is not None else origin_ipf_ka
+
+    return prelim, cum_vd, cum_r1r2, eff_ipf
+
+
 def run_phase1_pipeline(
     building: BuildingModel,
     *,
@@ -716,26 +834,30 @@ def run_phase1_pipeline(
         effective_building, active_sub_boards, board_overrides
     )
     prelim_sub_mains: dict[str, SolvedSubMain] = {}
+    cum_vd_by_board: dict[str, float] = {}
+    cum_r1r2_by_board: dict[str, float] = {}
+    eff_ipf_by_board: dict[str, float] = {}
+    is_comm_ipf = effective_building.building_type in _COMMERCIAL_BUILDING_TYPES
+    origin_ipf_ka = (
+        overrides.prospective_fault_current_ka
+        if (overrides is not None and overrides.prospective_fault_current_ka is not None)
+        else (10.0 if is_comm_ipf else 6.0)
+    )
     if active_sub_boards:
-        is_comm_ipf = effective_building.building_type in _COMMERCIAL_BUILDING_TYPES
-        origin_ipf_ka = (
-            overrides.prospective_fault_current_ka
-            if (overrides is not None and overrides.prospective_fault_current_ka is not None)
-            else (10.0 if is_comm_ipf else 6.0)
+        (
+            prelim_sub_mains,
+            cum_vd_by_board,
+            cum_r1r2_by_board,
+            eff_ipf_by_board,
+        ) = _solve_submains_multitier(
+            active_sub_boards=active_sub_boards,
+            effective_specs=effective_specs,
+            standards=standards,
+            earthing_system=earthing_system,
+            ze_or_ra_ohm=ze_or_ra_ohm,
+            origin_ipf_ka=origin_ipf_ka,
+            board_overrides=board_overrides,
         )
-        for sb in active_sub_boards:
-            b_specs = [s for s in effective_specs if s.board_id == sb.board_id]
-            if not b_specs:
-                continue
-            prelim_sub_mains[sb.board_id] = solve_submain(
-                sb,
-                b_specs,
-                standards,
-                earthing_system=earthing_system,
-                ze_or_ra_ohm=ze_or_ra_ohm,
-                origin_ipf_ka=origin_ipf_ka,
-                board_override=board_overrides.get(sb.board_id),
-            )
 
     # 3. BS 7671 deterministic sizing & compliance verification for each circuit
     cpc_mode = overrides.cpc_sizing_mode if overrides is not None else "standard"
@@ -766,14 +888,19 @@ def run_phase1_pipeline(
         )
         sub_m = prelim_sub_mains.get(raw_spec.board_id)
         if sub_m is not None:
-            # Enforce BS 7671 cumulative ΔV: ΔV_submain + ΔV_final <= 3% (lighting) / 5% (power)
-            remaining_vd = max(0.5, round(raw_spec.vd_limit_pct - sub_m.voltage_drop_pct, 2))
+            # Enforce BS 7671 cumulative ΔV across ALL upstream tiers:
+            # Σ ΔV_submains + ΔV_final <= 3% (lighting) / 5% (power)
+            total_sub_vd = cum_vd_by_board.get(raw_spec.board_id, sub_m.voltage_drop_pct)
+            remaining_vd = max(0.5, round(raw_spec.vd_limit_pct - total_sub_vd, 2))
             circuit_spec_for_solve = circuit_spec_for_solve.model_copy(
                 update={"vd_limit_pct": remaining_vd}
             )
             if earthing_system != EarthingSystem.TT:
-                board_ze_ra = round(ze_or_ra_ohm + sub_m.r1_plus_r2_ohm, 4)
-            if sub_m.downstream_ipf_ka is not None:
+                total_r1r2 = cum_r1r2_by_board.get(raw_spec.board_id, sub_m.r1_plus_r2_ohm)
+                board_ze_ra = round(ze_or_ra_ohm + total_r1r2, 4)
+            if raw_spec.board_id in eff_ipf_by_board:
+                board_ik3_ka = eff_ipf_by_board[raw_spec.board_id]
+            elif sub_m.downstream_ipf_ka is not None:
                 board_ik3_ka = sub_m.downstream_ipf_ka
 
         solved = solve_circuit(
@@ -787,14 +914,19 @@ def run_phase1_pipeline(
         )
         solved_circuits.append(solved)
 
-    # Finalize cumulative ΔV check per sub-board
+    # Finalize cumulative ΔV check per sub-board (including upstream tiers for multi-tier trees)
     solved_sub_mains: list[SolvedSubMain] = []
     for sb in active_sub_boards:
         prelim = prelim_sub_mains.get(sb.board_id)
         if prelim is None:
             continue
         board_solved = [c for c in solved_circuits if c.spec.board_id == sb.board_id]
-        solved_sub_mains.append(finalize_submain_cumulative_vd(prelim, board_solved, standards))
+        upstream_vd = cum_vd_by_board.get(sb.parent_board_id, 0.0)
+        solved_sub_mains.append(
+            finalize_submain_cumulative_vd(
+                prelim, board_solved, standards, upstream_vd_pct=upstream_vd
+            )
+        )
 
     # Assign official per-board HMY 58.18-1 circuit way references (1L1, 1L2, ..., TP1)
     solved_circuits = _assign_board_way_refs(
@@ -1168,16 +1300,110 @@ _DEFAULT_CUSTOM_HEIGHT_MM: dict[DeviceType, float] = {
 }
 
 
+_SOCKET_WET_EXCLUDED_TYPES: frozenset[DeviceType] = frozenset(
+    {
+        DeviceType.SOCKET_TWIN,
+        DeviceType.EXTERIOR_SOCKET_IP65,
+    }
+)
+_SWITCH_ZONE2_EXCLUDED_TYPES: frozenset[DeviceType] = frozenset(
+    {
+        DeviceType.SWITCH,
+        DeviceType.DIMMER_SWITCH,
+        DeviceType.SPLIT_AC,
+        DeviceType.SHUTTER_SWITCH,
+        DeviceType.WATER_HEATER_DP_SWITCH,
+        DeviceType.HEATER_DP_SWITCH,
+        DeviceType.COOKER_CONTROL_UNIT,
+        DeviceType.KITCHEN_FCU,
+        DeviceType.ROOM_THERMOSTAT,
+    }
+)
+_LUMINAIRE_ZONE1_EXCLUDED_TYPES: frozenset[DeviceType] = frozenset(
+    {
+        DeviceType.LUMINAIRE,
+        DeviceType.PENDANT_LIGHT,
+        DeviceType.WALL_SCONCE,
+    }
+)
+
+
+def _check_wet_zone_override_violation(
+    dev: PlacedDevice,
+    prepared_by_room: dict[str, object],
+    *,
+    action_verb: str,
+) -> ReviewFlag | None:
+    """Validate an engineer-moved/added device against BS 7671 Section 701 wet zones."""
+    from cyelec.spatial.wet_zones import PreparedWetZone
+
+    pwz = prepared_by_room.get(dev.room_id)
+    if not isinstance(pwz, PreparedWetZone):
+        return None
+    zclass = pwz.classify_xy(dev.location_mm.x_mm, dev.location_mm.y_mm)
+    if zclass == "outside":
+        return None
+    dt = dev.device_type
+    if dt in _SOCKET_WET_EXCLUDED_TYPES and zclass in (
+        "zone_0",
+        "zone_1",
+        "zone_2",
+        "socket_exclusion",
+    ):
+        return ReviewFlag(
+            code="WET_ZONE_OVERRIDE_VIOLATION",
+            severity=ReviewSeverity.BLOCKER,
+            category="bs7671",
+            regulation_ref="BS 7671 Section 701 / Reg 701.512.3",
+            message=(
+                f"Engineer {action_verb} socket '{dev.device_id}' ({dt.value}) inside "
+                f"bathroom {zclass.replace('_', ' ')} in room {dev.room_id}; standard "
+                "230V socket-outlets are prohibited inside the Section 701 exclusion zone."
+            ),
+            requires_etek_signoff=True,
+        )
+    if dt in _SWITCH_ZONE2_EXCLUDED_TYPES and zclass in ("zone_0", "zone_1", "zone_2"):
+        return ReviewFlag(
+            code="WET_ZONE_OVERRIDE_VIOLATION",
+            severity=ReviewSeverity.BLOCKER,
+            category="bs7671",
+            regulation_ref="BS 7671 Reg 701.512.3",
+            message=(
+                f"Engineer {action_verb} switchgear/accessory '{dev.device_id}' ({dt.value}) "
+                f"inside bathroom {zclass.replace('_', ' ')} in room {dev.room_id}; "
+                "relocate outside Zone 2 or use SELV/pull-cord."
+            ),
+            requires_etek_signoff=True,
+        )
+    if dt in _LUMINAIRE_ZONE1_EXCLUDED_TYPES and zclass in ("zone_0", "zone_1"):
+        return ReviewFlag(
+            code="WET_ZONE_OVERRIDE_VIOLATION",
+            severity=ReviewSeverity.BLOCKER,
+            category="bs7671",
+            regulation_ref="BS 7671 Reg 701.512.2",
+            message=(
+                f"Engineer {action_verb} luminaire '{dev.device_id}' ({dt.value}) inside "
+                f"bathroom {zclass.replace('_', ' ')} in room {dev.room_id}; verify IPX4/SELV "
+                "Zone 1 luminaire rating or relocate outside Zone 1."
+            ),
+            requires_etek_signoff=True,
+        )
+    return None
+
+
 def _apply_device_overrides(
     building: BuildingModel,
     placed_devices: list[PlacedDevice],
     overrides: DesignOverrides | None,
+    *,
+    wet_zones: list[RoomWetZones] | None = None,
 ) -> tuple[list[PlacedDevice], dict[str, str], list[ReviewFlag]]:
     """Apply interactive CAD device delete, move, add & circuit reassignment overrides."""
     if overrides is None:
         return placed_devices, {}, []
 
     from cyelec.spatial.placing.decollision import compute_smart_wall_angle_deg
+    from cyelec.spatial.wet_zones import prepare_wet_zone
 
     flags: list[ReviewFlag] = []
     explicit_circuit_map: dict[str, str] = dict(overrides.device_circuit_overrides)
@@ -1185,6 +1411,9 @@ def _apply_device_overrides(
     deleted_set = set(overrides.deleted_device_ids)
     moved_map = overrides.moved_devices_mm
     rooms_by_id = {r.id: r for r in building.rooms}
+    prepared_wz_by_room: dict[str, object] = (
+        {wz.room_id: prepare_wet_zone(wz) for wz in wet_zones} if wet_zones else {}
+    )
 
     out: list[PlacedDevice] = []
     removed_ids: list[str] = []
@@ -1211,17 +1440,21 @@ def _apply_device_overrides(
                 new_ang = compute_smart_wall_angle_deg(
                     building, new_room, new_pt.x_mm, new_pt.y_mm, floor_filter=orig_floor
                 )
-            out.append(
-                dev.model_copy(
-                    update={
-                        "location_mm": new_pt,
-                        "room_id": new_rid,
-                        "wall_angle_deg": new_ang,
-                        "rotation_is_manual": has_rot_ovr,
-                    }
-                )
+            moved_dev = dev.model_copy(
+                update={
+                    "location_mm": new_pt,
+                    "room_id": new_rid,
+                    "wall_angle_deg": new_ang,
+                    "rotation_is_manual": has_rot_ovr,
+                }
             )
+            out.append(moved_dev)
             moved_ids.append(dev.device_id)
+            wz_flag = _check_wet_zone_override_violation(
+                moved_dev, prepared_wz_by_room, action_verb="moved"
+            )
+            if wz_flag is not None:
+                flags.append(wz_flag)
         elif has_rot_ovr:
             new_ang = round(float(rotation_map[dev.device_id]) % 360.0, 1)
             out.append(
@@ -1330,6 +1563,11 @@ def _apply_device_overrides(
         )
         out.append(placed)
         added_ids.append(dev_id)
+        wz_flag = _check_wet_zone_override_violation(
+            placed, prepared_wz_by_room, action_verb="placed"
+        )
+        if wz_flag is not None:
+            flags.append(wz_flag)
         if spec.circuit_id:
             explicit_circuit_map[dev_id] = spec.circuit_id
 
@@ -1980,7 +2218,7 @@ def _compute_s3_stage(
     s3_overrides = overrides.model_copy(update=s3_updates) if overrides is not None else None
 
     placed_devices, explicit_circuit_map, dev_ov_flags = _apply_device_overrides(
-        s2.building_s2, list(s2.placed_devices), s3_overrides
+        s2.building_s2, list(s2.placed_devices), s3_overrides, wet_zones=list(s2.wet_zones)
     )
     rot_flag_index = len(s2.s2_flags) + _count_pre_rotation_dev_flags(dev_ov_flags)
     flags: list[ReviewFlag] = [*s2.s2_flags, *dev_ov_flags]
@@ -2496,7 +2734,7 @@ def _run_phase2_uncached(
     spatial_flags.extend(placement_flags)
 
     placed_devices, explicit_circuit_map, dev_ov_flags = _apply_device_overrides(
-        building, placed_devices, overrides
+        building, placed_devices, overrides, wet_zones=wet_zones
     )
     spatial_flags.extend(dev_ov_flags)
 

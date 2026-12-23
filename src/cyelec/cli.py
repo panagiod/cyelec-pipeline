@@ -131,7 +131,7 @@ def solve_synth(
     profile: Annotated[
         EacProfile,
         typer.Option("--profile", help="Cyprus EAC BS 7671 edition profile."),
-    ] = EacProfile.EAC_18TH_A2,
+    ] = EacProfile.EAC_17TH_A3,
     earthing: Annotated[
         EarthingSystem,
         typer.Option("--earthing", help="Site earthing system (Cyprus default: TT)."),
@@ -265,7 +265,7 @@ def solve_dxf(
     profile: Annotated[
         EacProfile,
         typer.Option("--profile", help="Cyprus EAC BS 7671 edition profile."),
-    ] = EacProfile.EAC_18TH_A2,
+    ] = EacProfile.EAC_17TH_A3,
     earthing: Annotated[
         EarthingSystem,
         typer.Option("--earthing", help="Site earthing system (Cyprus default: TT)."),
@@ -358,7 +358,7 @@ def solve_eac(
     profile: Annotated[
         EacProfile,
         typer.Option("--profile", help="Cyprus EAC BS 7671 edition profile."),
-    ] = EacProfile.EAC_18TH_A2,
+    ] = EacProfile.EAC_17TH_A3,
     earthing: Annotated[
         EarthingSystem,
         typer.Option("--earthing", help="Site earthing system (Cyprus default: TT)."),
@@ -494,7 +494,7 @@ def solve_multifloor(
     profile: Annotated[
         EacProfile,
         typer.Option("--profile", help="Cyprus EAC BS 7671 edition profile."),
-    ] = EacProfile.EAC_18TH_A2,
+    ] = EacProfile.EAC_17TH_A3,
     earthing: Annotated[
         EarthingSystem,
         typer.Option("--earthing", help="Site earthing system (Cyprus default: TT)."),
@@ -637,7 +637,7 @@ def eval_compare(
     profile: Annotated[
         EacProfile,
         typer.Option("--profile", help="Cyprus EAC BS 7671 edition profile."),
-    ] = EacProfile.EAC_18TH_A2,
+    ] = EacProfile.EAC_17TH_A3,
     earthing: Annotated[
         EarthingSystem,
         typer.Option("--earthing", help="Site earthing system (Cyprus default: TT)."),

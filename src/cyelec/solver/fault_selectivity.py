@@ -24,12 +24,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from cyelec.models.electrical import (
     BoardFaultAndSelectivity,
     BreakerCurve,
+    CircuitCategory,
     EarthingSystem,
     ElectricalDesignResult,
     ReviewFlag,
     ReviewSeverity,
     SelectivityAnalysisResult,
     SolvedCircuit,
+    SolvedSubMain,
 )
 from cyelec.standards_loader import load_standards, resolve_standards_dir
 
@@ -279,9 +281,30 @@ def evaluate_fault_and_selectivity(
     boards: list[BoardFaultAndSelectivity] = []
     flags: list[ReviewFlag] = []
 
-    rcd_sel_pass = True
-    if design.earthing_system == EarthingSystem.TT and not design.include_tt_main_rcd_s:
-        rcd_sel_pass = True
+    # Determine effective main incomer TT selective RCD rating (300mA S when sub-mains present
+    # and Ra <= 166 Ohm, else design.tt_main_rcd_ma)
+    main_rcd_ma: int | None = None
+    if design.earthing_system == EarthingSystem.TT and design.include_tt_main_rcd_s:
+        main_rcd_ma = (
+            300
+            if (design.sub_mains and design.ze_or_ra_ohm <= 166.0 and design.tt_main_rcd_ma < 300)
+            else design.tt_main_rcd_ma
+        )
+
+    # Check if secondary sub-DB feeders (DB-POOL, DB-EV) mistakenly use instantaneous 30mA
+    # upstream of their own local 30mA RCBOs.
+    series_30ma_feeders: dict[str, list[str]] = {}
+    for c in design.circuits:
+        s = c.spec
+        is_sub_feeder = (
+            (s.category == CircuitCategory.POOL and design.residential_brief.include_pool)
+            or (
+                s.category == CircuitCategory.EV_CHARGER
+                and "sub-db" in s.description.lower()
+            )
+        )
+        if is_sub_feeder and s.rcd_protected and (s.rcd_idn_ma or 0) <= 30:
+            series_30ma_feeders.setdefault(s.board_id, []).append(s.circuit_id)
 
     for bid in board_ids:
         b_ckts = by_board.get(bid, [])
@@ -302,13 +325,23 @@ def evaluate_fault_and_selectivity(
             )
             parent_id = None
         else:
-            mat = sm.conductor_material
-            r20 = cables_std.get_r20_mohm_per_m(sm.cable_mm2, mat) / float(max(1, sm.parallel_runs))
-            x50 = cables_std.get_x_mohm_per_m(sm.cable_mm2, mat) / float(max(1, sm.parallel_runs))
-            r_sub = (r20 * sm.length_m) / 1000.0
-            x_sub = (x50 * sm.length_m) / 1000.0
-            r_tot = r_origin_ohm + r_sub
-            x_tot = x_origin_ohm + x_sub
+            # Walk ancestor chain so multi-tier sub-boards (e.g. MDB -> DB-1F -> DB-ROOF)
+            # accumulate true upstream impedance
+            r_chain = 0.0
+            x_chain = 0.0
+            cur_sm: SolvedSubMain | None = sm
+            seen_ids: set[str] = set()
+            while cur_sm is not None and cur_sm.board_id not in seen_ids:
+                seen_ids.add(cur_sm.board_id)
+                mat = cur_sm.conductor_material
+                runs = float(max(1, cur_sm.parallel_runs))
+                r20 = cables_std.get_r20_mohm_per_m(cur_sm.cable_mm2, mat) / runs
+                x50 = cables_std.get_x_mohm_per_m(cur_sm.cable_mm2, mat) / runs
+                r_chain += (r20 * cur_sm.length_m) / 1000.0
+                x_chain += (x50 * cur_sm.length_m) / 1000.0
+                cur_sm = sub_by_id.get(cur_sm.parent_board_id)
+            r_tot = r_origin_ohm + r_chain
+            x_tot = x_origin_ohm + x_chain
             z_tot_ohm = math.hypot(r_tot, x_tot)
             z_tot_mohm = round(z_tot_ohm * 1000.0, 2)
             rx_val = round(r_tot / max(x_tot, 1e-6), 2)
@@ -317,7 +350,7 @@ def evaluate_fault_and_selectivity(
             ik3_ka = (
                 round(sm.downstream_ipf_ka, 2) if sm.downstream_ipf_ka is not None else ik3_calc
             )
-            z_ln_sub = math.hypot(r_origin_ohm + 2.0 * r_sub * 1.2, x_origin_ohm + 2.0 * x_sub)
+            z_ln_sub = math.hypot(r_origin_ohm + 2.0 * r_chain * 1.2, x_origin_ohm + 2.0 * x_chain)
             ik1_ka = round((0.95 * u0_v) / max(z_ln_sub * 1000.0, 1e-3), 2)
             up_lbl = f"{sm.parent_board_id} {sm.device_label}"
             disc_is_ka = _estimate_mccb_mcb_discrimination_ka(
@@ -330,6 +363,39 @@ def evaluate_fault_and_selectivity(
             )
             vendor_ref = f"{up_fam} -> Acti9/Hager {max_in}A RCBO ({min_icu_ka:g}kA)"
             parent_id = sm.parent_board_id
+
+        # Real BS 7671 Reg 536.4.1.4 vertical RCD selectivity check per board
+        board_rcd_sel_pass = True
+        rcd_fail_reason = ""
+        bad_feeders = series_30ma_feeders.get(bid, [])
+        if bad_feeders:
+            board_rcd_sel_pass = False
+            rcd_fail_reason = (
+                f"Instantaneous 30mA RCD on sub-DB feeder(s) {', '.join(bad_feeders)} "
+                "in series with downstream 30mA RCBOs."
+            )
+        elif sm is not None and sm.rcd_selective_type_s:
+            min_down_idn = min(
+                (c.spec.rcd_idn_ma for c in b_ckts if c.spec.rcd_protected and c.spec.rcd_idn_ma),
+                default=30,
+            )
+            if 3 * min_down_idn > 100:
+                board_rcd_sel_pass = False
+                rcd_fail_reason = (
+                    f"Sub-main 100mA Type-S RCD lacks 3:1 selectivity against downstream "
+                    f"{min_down_idn}mA RCD (BS 7671 Reg 536.4.1.4)."
+                )
+            elif (
+                parent_id == design.building.db_anchor.id
+                and main_rcd_ma is not None
+                and main_rcd_ma < 300
+                and not sm.independent_eac_meter
+            ):
+                board_rcd_sel_pass = False
+                rcd_fail_reason = (
+                    f"Upstream MDB {main_rcd_ma}mA Type-S RCD lacks 3:1 selectivity over "
+                    f"{bid} 100mA Type-S sub-main RCD; upgrade MDB F0 to 300mA Type-S."
+                )
 
         icu_pass = min_icu_ka >= ik3_ka - 1e-6
         sel_type: Literal["total", "partial", "check_required"]
@@ -352,6 +418,49 @@ def evaluate_fault_and_selectivity(
                 f"Ik3={ik3_ka:.2f} kA (Z={z_tot_mohm:.1f} mΩ); upgrade sub-main to selective "
                 "MCCB or BS 88-2 gG switch-fuse for full discrimination."
             )
+        if not board_rcd_sel_pass and rcd_fail_reason:
+            note = f"{note} RCD selectivity issue: {rcd_fail_reason}"
+
+        if not icu_pass:
+            flags.append(
+                ReviewFlag(
+                    code="BOARD_BREAKING_CAPACITY_EXCEEDED",
+                    severity=ReviewSeverity.BLOCKER,
+                    category="bs7671",
+                    regulation_ref="BS 7671 Reg 434.5.1 / IEC 60947-2",
+                    message=(
+                        f"Board {bid} prospective fault current Ik3={ik3_ka:.2f} kA exceeds "
+                        f"specified switchgear breaking capacity Icu={min_icu_ka:g} kA."
+                    ),
+                    requires_etek_signoff=True,
+                )
+            )
+        if sel_type == "check_required":
+            flags.append(
+                ReviewFlag(
+                    code="BOARD_SELECTIVITY_CHECK_REQUIRED",
+                    severity=ReviewSeverity.WARNING,
+                    category="bs7671",
+                    regulation_ref="BS 7671 Reg 536.4.1 / IEC 60947-2 Annex A",
+                    message=(
+                        f"Board {bid} upstream/downstream discrimination limit "
+                        f"Is={disc_is_ka:.1f} kA is below Ik3={ik3_ka:.2f} kA; verify "
+                        "manufacturer cascading/selectivity tables or upgrade to selective MCCB."
+                    ),
+                    requires_etek_signoff=True,
+                )
+            )
+        if not board_rcd_sel_pass:
+            flags.append(
+                ReviewFlag(
+                    code="RCD_SELECTIVITY_VIOLATION",
+                    severity=ReviewSeverity.BLOCKER,
+                    category="bs7671",
+                    regulation_ref="BS 7671 Reg 536.4.1.4 / IEC 61008-1",
+                    message=f"Board {bid}: {rcd_fail_reason}",
+                    requires_etek_signoff=True,
+                )
+            )
 
         boards.append(
             BoardFaultAndSelectivity(
@@ -367,7 +476,7 @@ def evaluate_fault_and_selectivity(
                 breaking_capacity_pass=icu_pass,
                 discrimination_limit_is_ka=round(disc_is_ka, 2),
                 selectivity_type=sel_type,
-                rcd_selectivity_pass=rcd_sel_pass,
+                rcd_selectivity_pass=board_rcd_sel_pass,
                 vendor_coordination_ref=vendor_ref,
                 note=note,
             )
@@ -375,7 +484,9 @@ def evaluate_fault_and_selectivity(
 
     all_icu = all(b.breaking_capacity_pass for b in boards)
     all_inst = all(c.instantaneous_trip_pass for c in design.circuits)
-    all_sel = all(b.selectivity_type in ("total", "partial") for b in boards)
+    all_sel = all(
+        b.selectivity_type in ("total", "partial") and b.rcd_selectivity_pass for b in boards
+    )
 
     for c in design.circuits:
         if not c.instantaneous_trip_pass:

@@ -175,7 +175,19 @@ def _write_load_schedule_sheet(wb: Any, result: ElectricalDesignResult) -> None:
             else (s.length_m / 4.0 if s.topology.value == "ring_final" else s.length_m)
         )
         vd_dist = s.distributed_vd_factor if s.distributed_vd_factor is not None else 1.0
-        r2_ohm = _compute_circuit_r2_ohm(circ.r1_plus_r2_ohm, circ.cable_mm2, circ.cpc_mm2)
+        r2_ohm = _compute_circuit_r2_ohm(
+            circ.r1_plus_r2_ohm,
+            circ.cable_mm2,
+            circ.cpc_mm2,
+            material=circ.conductor_material,
+        )
+        iz_extra = ""
+        if abs(circ.cs - 1.0) > 1e-6:
+            iz_extra += f"*{circ.cs:g}"
+        if abs(circ.ch_harmonic - 1.0) > 1e-6:
+            iz_extra += f"*{circ.ch_harmonic:g}"
+        if circ.parallel_runs > 1:
+            iz_extra += f"*{circ.parallel_runs}"
 
         row_values: list[str | int | float] = [
             _safe_xlsx_text(circ.custom_tag or s.circuit_id),
@@ -200,7 +212,7 @@ def _write_load_schedule_sheet(wb: Any, result: ElectricalDesignResult) -> None:
             circ.cg,
             circ.ci,
             circ.it_tabulated_a,
-            f"=V{r}*S{r}*T{r}*U{r}",
+            f"=V{r}*S{r}*T{r}*U{r}{iz_extra}",
             circ.required_iz_a,
             f'=IF(W{r}>=X{r},"PASS","FAIL")',
             circ.mv_per_a_per_m,

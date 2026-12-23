@@ -77,34 +77,67 @@ def _room_polygon(room: Room) -> Polygon:
     return poly
 
 
+WALK_IN_SHOWER_ZONE_1_RADIUS_MM = 1200.0
+
+
+def _is_basinless_walk_in_shower(fixture: object) -> bool:
+    """Return True when a wet fixture represents a basinless walk-in shower (Reg 701.32.3)."""
+    ftype = str(getattr(fixture, "fixture_type", "")).lower()
+    fid = str(getattr(fixture, "id", "")).lower()
+    if ftype == "walk_in_shower":
+        return True
+    return ftype == "shower_tray" and any(
+        tok in fid for tok in ("walk_in", "walkin", "basinless", "wetroom", "wet_room")
+    )
+
+
 def compute_room_wet_zones(
     room: Room,
     *,
     exclusion_radius_m: float,
 ) -> RoomWetZones | None:
     """Compute BS 7671 Section 701 Zone 0/1/2 and EAC socket exclusion polygons for one room."""
-    wet_fixtures = [f for f in room.fixtures if f.fixture_type in ("bathtub", "shower_tray")]
+    wet_fixtures = [
+        f for f in room.fixtures if f.fixture_type in ("bathtub", "shower_tray", "walk_in_shower")
+    ]
     if not wet_fixtures:
         return None
 
     room_poly = _room_polygon(room)
-    fixture_polys = [
-        _valid_polygon(f.polygon_mm).intersection(room_poly)
-        for f in wet_fixtures
-    ]
-    fixture_polys = [g for g in fixture_polys if not g.is_empty]
-    if not fixture_polys:
+    standard_polys: list[BaseGeometry] = []
+    walk_in_polys: list[BaseGeometry] = []
+    for f in wet_fixtures:
+        clipped = _valid_polygon(f.polygon_mm).intersection(room_poly)
+        if clipped.is_empty:
+            continue
+        if _is_basinless_walk_in_shower(f):
+            walk_in_polys.append(clipped)
+        else:
+            standard_polys.append(clipped)
+
+    all_polys = standard_polys + walk_in_polys
+    if not all_polys:
         return None
-    zone0_geom = unary_union(fixture_polys)
-    # In 2D plan view, Zone 1 directly overlays bathtub / shower tray footprint
-    zone1_geom = zone0_geom
-    # Zone 2 extends 600 mm horizontally from Zone 1, clipped strictly to room walls
-    zone2_geom = (
-        zone1_geom.buffer(ZONE_2_RADIUS_MM, quad_segs=16)
-        .intersection(room_poly)
-        .difference(zone1_geom)
-    )
-    # EAC / BS 7671 Reg 701.512.3 socket exclusion: 2.5 m (18th A2) or 3.0 m (17th A3) from Zone 1
+    zone0_geom = unary_union(all_polys)
+    # Standard bathtub/shower tray: Zone 1 overlays footprint; Zone 2 extends 600 mm horizontally.
+    # Basinless walk-in shower (BS 7671 Reg 701.32.3): Zone 1 extends 1200 mm horizontally from
+    # shower head/drain footprint and there is NO Zone 2 for that basinless shower.
+    zone1_parts: list[BaseGeometry] = list(standard_polys)
+    for wp in walk_in_polys:
+        zone1_parts.append(
+            wp.buffer(WALK_IN_SHOWER_ZONE_1_RADIUS_MM, quad_segs=16).intersection(room_poly)
+        )
+    zone1_geom = unary_union(zone1_parts)
+    if standard_polys:
+        std_union = unary_union(standard_polys)
+        zone2_geom = (
+            std_union.buffer(ZONE_2_RADIUS_MM, quad_segs=16)
+            .intersection(room_poly)
+            .difference(zone1_geom)
+        )
+    else:
+        zone2_geom = Polygon()
+    # EAC / BS 7671 Reg 701.512.3 socket exclusion: 2.5m (18th A2/A3) or 3.0m (17th A3) from Z1
     excl_mm = exclusion_radius_m * 1000.0
     excl_geom = zone1_geom.buffer(excl_mm, quad_segs=16).intersection(room_poly)
 

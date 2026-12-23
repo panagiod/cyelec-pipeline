@@ -361,14 +361,15 @@ def build_communal_parking_and_plant_circuits(
                         primary_db, [pr], defaults.vertical_drop_allowance_m
                     ),
                     installation_method=method,
-                    insulation_type="xlpe_90c",
+                    insulation_type="fp_cwz",
+                    fire_resistant_cwz=True,
                     ambient_temp_c=_resolve_ambient_c([pr], standards, overrides),
                     grouping_count=1,
                     preferred_curve=BreakerCurve.D,
                     min_breaker_in_a=20,
                     min_cable_mm2=4.0,
                     rcd_protected=True,
-                    rcd_idn_ma=rcd_idn,
+                    rcd_idn_ma=100,
                     vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
                 )
             )
@@ -418,7 +419,8 @@ def build_communal_parking_and_plant_circuits(
                 min_breaker_in_a=63 if high_cap else 32,
                 min_cable_mm2=16.0 if high_cap else 6.0,
                 rcd_protected=True,
-                rcd_idn_ma=rcd_idn,
+                # 100mA Type-S selective upstream of DB-EV local 30mA Type-A+6mA DC RCBOs
+                rcd_idn_ma=100,
                 vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
             )
         )

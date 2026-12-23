@@ -1,11 +1,12 @@
 # Electricity Authority of Cyprus (EAC / ΑΗΚ) & Cyprus Wiring Regulations Rules
-# Supports dual profiles:
+# Supports triple profiles:
 #   - cyprus_eac_17th_a3: BS 7671:2008+A3:2015 (Statutory Cyprus Law Κ.Δ.Π. 168/2017, 3.0 m bath excl.)
 #   - cyprus_eac_18th_a2: BS 7671:2018+A2:2022 (Opt-in Enhanced Profile, 2.5 m bath excl., Reg 701.512.3)
+#   - cyprus_eac_18th_a3: BS 7671:2018+A3:2024 (18th Ed. + A3 Bidirectional PV/BESS Reg 530.3.201)
 
 schema_version: "1.0"
-standards_version: "EAC-CYPRUS-RULES-2026.1"
-source_reference: "Electricity Authority of Cyprus (EAC / ΑΗΚ) Rules, Κ.Δ.Π. 168/2017 & BS 7671:2008+A3:2015 (17th Ed. Statutory) / BS 7671:2018+A2:2022 (Opt-in)"
+standards_version: "EAC-CYPRUS-RULES-2026.2"
+source_reference: "Electricity Authority of Cyprus (EAC / ΑΗΚ) Rules, Κ.Δ.Π. 168/2017 & BS 7671:2008+A3:2015 (17th Ed. Statutory) / BS 7671:2018+A2:2022 / +A3:2024 (Opt-in)"
 
 default_profile: "cyprus_eac_17th_a3"
 
@@ -16,6 +17,10 @@ profiles:
     rcd_socket_max_rating_a: 20
   cyprus_eac_18th_a2:
     standard_ref: "BS 7671:2018+A2:2022 (18th Ed. A2 Opt-in / Enhanced)"
+    bathroom_socket_exclusion_m: 2.5
+    rcd_socket_max_rating_a: 32
+  cyprus_eac_18th_a3:
+    standard_ref: "BS 7671:2018+A3:2024 (18th Ed. A3 Opt-in · Bidirectional Reg 530.3.201)"
     bathroom_socket_exclusion_m: 2.5
     rcd_socket_max_rating_a: 32
 

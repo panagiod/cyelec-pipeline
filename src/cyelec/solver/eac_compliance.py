@@ -197,8 +197,11 @@ def _append_ipf_afdd_and_communal_flags(
     substation_consultation_required: bool,
     total_diversified_kva: float,
     flags: list[ReviewFlag],
+    residential_brief: ResidentialSystemsBrief | None = None,
+    circuits: list[SolvedCircuit] | None = None,
+    rcd_socket_max_rating_a: int = 20,
 ) -> None:
-    """Append BS 7671 Ipf breaking capacity, AFDD, substation & multi-unit communal flags."""
+    """Append BS 7671 Ipf breaking capacity, AFDD, socket RCD, substation & communal flags."""
     # Prospective Fault Current (Ipf) Breaking Capacity Check (BS 7671 Reg 434.5.1)
     is_commercial = building.building_type in (
         BuildingType.OFFICE,
@@ -238,19 +241,60 @@ def _append_ipf_afdd_and_communal_flags(
             )
         )
 
-    # BS 7671:2018+A2 Reg 421.1.7 AFDD advisory for residential sleeping accommodation
+    # BS 7671 Reg 411.3.3: 30 mA RCD protection mandatory on socket circuits up to profile limit
+    # (<=20 A on 17th+A3 statutory Cyprus profile; <=32 A on 18th+A2 / 18th+A3 profiles).
+    for c in circuits or []:
+        if c.spec.category not in (CircuitCategory.SOCKET_RING, CircuitCategory.SOCKET_RADIAL):
+            continue
+        if (
+            c.breaker_in_a <= rcd_socket_max_rating_a
+            and (not c.spec.rcd_protected or (c.spec.rcd_idn_ma or 999) > 30)
+        ):
+            flags.append(
+                ReviewFlag(
+                    code="BS7671_SOCKET_RCD_REQUIRED",
+                    severity=ReviewSeverity.BLOCKER,
+                    category="bs7671",
+                    circuit_id=c.spec.circuit_id,
+                    regulation_ref="BS 7671 Reg 411.3.3",
+                    message=(
+                        f"Socket circuit {c.spec.circuit_id} ({c.breaker_in_a} A <= "
+                        f"{rcd_socket_max_rating_a} A under {active_profile.value}) lacks "
+                        "mandatory 30 mA additional RCD protection."
+                    ),
+                )
+            )
+
+    # BS 7671:2018+A2/A3 Reg 421.1.7 AFDD requirement (mandatory in HRRBs >=18 m)
     has_sleeping = any(
         r.normalized_type in (RoomType.BEDROOM, RoomType.MASTER_BEDROOM) for r in building.rooms
     )
-    if active_profile == EacProfile.EAC_18TH_A2 and has_sleeping:
+    is_18th = active_profile in (EacProfile.EAC_18TH_A2, EacProfile.EAC_18TH_A3)
+    bldg_h_m = residential_brief.building_height_m if residential_brief is not None else 0.0
+    if is_18th and has_sleeping and bldg_h_m >= 18.0:
+        flags.append(
+            ReviewFlag(
+                code="BS7671_AFDD_MANDATORY_HRRB",
+                severity=ReviewSeverity.WARNING,
+                category="bs7671",
+                regulation_ref="BS 7671:2018+A2/A3 Reg 421.1.7",
+                message=(
+                    f"Higher-Risk Residential Building (H={bldg_h_m:.1f} m >= 18.0 m) with "
+                    "sleeping accommodation: AFDDs (BS EN 62606) are MANDATORY on all single-phase "
+                    "AC final socket circuits <=32 A."
+                ),
+                requires_etek_signoff=True,
+            )
+        )
+    elif is_18th and has_sleeping:
         flags.append(
             ReviewFlag(
                 code="BS7671_AFDD_ADVISORY_421_1_7",
                 severity=ReviewSeverity.INFO,
                 category="bs7671",
-                regulation_ref="BS 7671:2018+A2 Reg 421.1.7",
+                regulation_ref="BS 7671:2018+A2/A3 Reg 421.1.7",
                 message=(
-                    "Sleeping accommodation detected under 18th+A2 profile: AFDDs are mandatory "
+                    "Sleeping accommodation detected under 18th Ed. profile: AFDDs are mandatory "
                     "on AC socket final circuits in HRRBs (>=18 m), HMOs, and care homes, and "
                     "recommended for residential bedroom socket circuits."
                 ),
@@ -887,7 +931,7 @@ def evaluate_eac_compliance(
             )
         )
 
-    # BS 7671:2018+A2:2022 Reg 530.3.201 (bidirectional RCBO) & Reg 551.7.2 (busbar backfeed)
+    # BS 7671:2018+A3:2024 Reg 530.3.201 (bidirectional RCBO) & Reg 551.7.2 (busbar backfeed)
     if pv_kva > 0.0:
         pv_i_a = (
             (pv_kva * 1000.0) / (math.sqrt(3.0) * eac_rules.system_nominal.ul_v)
@@ -901,7 +945,7 @@ def evaluate_eac_compliance(
                 code="BS7671_PV_BIDIRECTIONAL_AND_BUSBAR_CHECK",
                 severity=ReviewSeverity.WARNING if busbar_warn else ReviewSeverity.INFO,
                 category="bs7671",
-                regulation_ref="BS 7671:2018+A2 Reg 530.3.201 & Reg 551.7.2",
+                regulation_ref="BS 7671:2018+A3:2024 Reg 530.3.201 & Reg 551.7.2",
                 message=(
                     f"PV backfeed ({pv_kva:.1f} kVA = {pv_i_a:.1f} A/phase): specify a "
                     "bidirectional RCBO/RCD on the PV circuit and verify DB busbar rating >= "
@@ -933,6 +977,9 @@ def evaluate_eac_compliance(
         substation_consultation_required=substation_consultation_required,
         total_diversified_kva=substation_eval_kva,
         flags=flags,
+        residential_brief=residential_brief,
+        circuits=circuits,
+        rcd_socket_max_rating_a=profile_spec.rcd_socket_max_rating_a,
     )
 
     return EacComplianceResult(

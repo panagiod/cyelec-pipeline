@@ -110,8 +110,97 @@ def compute_pv_and_storage_engineering(
     and optional LiFePO4 battery storage DC protection & EPS backup changeover per
     2026 EAC Technical Guides Annex 1 (PV 2026) & Annex 2 (Storage 2026.3).
     """
-    if pv_capacity_kva <= 0.0:
+    batt_kwh = round(brief.battery_storage_kwh, 2)
+    battery_enabled = batt_kwh > 0.0
+    if pv_capacity_kva <= 0.0 and not battery_enabled:
         return None, []
+
+    if pv_capacity_kva <= 0.0 and battery_enabled:
+        # Standalone AC-coupled BESS (no PV array) per EAC 2026 Annex 2 Storage Guide
+        inv_phases_sa: Literal[1, 3] = 3 if (supply_phases == 3 and batt_kwh > 10.0) else 1
+        is_hv_sa = inv_phases_sa == 3 or batt_kwh > 10.0
+        battery_bus_v_sa = 384 if is_hv_sa else 51
+        v_min_dis_sa = 340.0 if is_hv_sa else 48.0
+        max_cap_kw = 15.0 if inv_phases_sa == 3 else 5.0
+        batt_max_kw_sa = round(max(2.5, min(max_cap_kw, batt_kwh * 0.5)), 2)
+        batt_max_i_sa = round((batt_max_kw_sa * 1000.0) / v_min_dis_sa, 1)
+        req_bkr_sa = batt_max_i_sa * 1.25
+        std_dc_sa = (25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250)
+        dc_bkr_sa = next((r for r in std_dc_sa if r >= req_bkr_sa), 250)
+        if is_hv_sa:
+            b_mm2 = 6.0 if dc_bkr_sa <= 32 else (10.0 if dc_bkr_sa <= 50 else 16.0)
+            b_bkr_spec = f"2P DC MCCB / NH00 gG Fuse {dc_bkr_sa}A 500V DC (Icu≥10kA DC)"
+            b_cbl_spec = f"2×{b_mm2:g}mm² HV DC Battery Cable (Double Insulated)"
+        else:
+            b_mm2 = (
+                25.0
+                if dc_bkr_sa <= 80
+                else (35.0 if dc_bkr_sa <= 125 else (50.0 if dc_bkr_sa <= 160 else 70.0))
+            )
+            b_bkr_spec = f"2P DC MCCB / NH00 gG Fuse {dc_bkr_sa}A 125V DC (Icu≥20kA DC)"
+            b_cbl_spec = f"2×{b_mm2:g}mm² Flexible Battery DC Cable (H07V-K / Class 5)"
+        eps_en_sa = bool(brief.include_eps_backup)
+        eps_spec_sa = (
+            f"{'4P' if inv_phases_sa == 3 else '2P'} Motorized Automatic Transfer Switch "
+            "(ATS / Break-Before-Make) + Critical-Load Sub-Busbar + Dedicated Islanding "
+            "TT Earth Reference (BS 7671 Sec. 551 / EAC 2026 Annex 2 Storage Guide)"
+            if eps_en_sa
+            else ""
+        )
+        res_sa = PvStorageEngineeringResult(
+            inverter_ac_kva=batt_max_kw_sa,
+            inverter_phases=inv_phases_sa,
+            inverter_max_dc_v=500 if is_hv_sa else 125,
+            mppt_min_v=0,
+            mppt_max_v=0,
+            module_wp=brief.pv_module_wp,
+            module_count=0,
+            array_dc_kwp=0.0,
+            dc_ac_ratio=0.0,
+            strings_count=0,
+            modules_per_string=0,
+            string_voc_stc_v=0.0,
+            string_voc_cold_0c_v=0.0,
+            string_vmp_stc_v=0.0,
+            string_vmp_hot_70c_v=0.0,
+            string_isc_max_a=0.0,
+            dc_cable_mm2=b_mm2,
+            dc_cable_spec=b_cbl_spec,
+            dc_run_length_m=4.0,
+            dc_voltage_drop_pct=0.0,
+            dc_isolator_spec=b_bkr_spec,
+            dc_spd_spec="N/A (AC-Coupled Standalone BESS — AC Type 2 SPD at MDB)",
+            voc_cold_pass=True,
+            mppt_window_pass=True,
+            dc_vd_pass=True,
+            battery_enabled=True,
+            battery_nominal_kwh=batt_kwh,
+            battery_usable_kwh=round(batt_kwh * 0.90, 2),
+            battery_bus_voltage_v=battery_bus_v_sa,
+            battery_max_power_kw=batt_max_kw_sa,
+            battery_max_current_a=batt_max_i_sa,
+            battery_dc_breaker_spec=b_bkr_spec,
+            battery_dc_cable_spec=b_cbl_spec,
+            eps_backup_enabled=eps_en_sa,
+            eps_changeover_spec=eps_spec_sa,
+        )
+        flags_sa = [
+            ReviewFlag(
+                code="EAC_2026_BESS_STORAGE_ENGINEERED",
+                severity=ReviewSeverity.INFO,
+                category="eac",
+                regulation_ref=(
+                    "EAC 2026 Annex 2 — Technical Guide for Storage Systems (Ed. 2026.3)"
+                ),
+                message=(
+                    f"Standalone AC-coupled BESS {batt_kwh:g} kWh LiFePO4 "
+                    f"({battery_bus_v_sa}V DC, max {batt_max_kw_sa:g} kW / {batt_max_i_sa:g} A, "
+                    f"{b_bkr_spec}) sized with EAC R1/R2 ripple-control interface."
+                ),
+                requires_etek_signoff=False,
+            )
+        ]
+        return res_sa, flags_sa
 
     inv_phases: Literal[1, 3] = 3 if (supply_phases == 3 and pv_capacity_kva > 4.2) else 1
     if inv_phases == 3:
@@ -191,8 +280,6 @@ def compute_pv_and_storage_engineering(
     dc_vd_pass = dc_vd_pct <= 1.5
 
     # Optional Battery Energy Storage System (BESS) per 2026 EAC Annex 2 (Storage Guide 2026.3)
-    batt_kwh = round(brief.battery_storage_kwh, 2)
-    battery_enabled = batt_kwh > 0.0
     battery_usable_kwh = 0.0
     battery_bus_v = 0
     battery_max_kw = 0.0

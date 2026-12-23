@@ -1336,11 +1336,17 @@ def _build_pdf_rooms_and_walls(
         rooms, shifted_segs_lw, heavy_wall_lw=door_wall_lw
     )
 
-    # Detect geometric architectural signs (stair treads, lift X, tubs, beds, desks, tables)
+    # Detect geometric architectural signs (stair treads, lift X, tubs, beds, desks, tables).
+    # Always inspect wet rooms even when text-locked so BS 7671 Sec 701 tub/shower fixtures attach!
     signs_by_room: dict[str, list[ArchitecturalSign]] = {}
-    if shifted_segs and len(locked_room_ids) < len(rooms):
+    if shifted_segs:
         for r in rooms:
-            if r.id in locked_room_ids:
+            is_wet_candidate = r.is_wet_room or r.normalized_type in (
+                RoomType.BATHROOM,
+                RoomType.ENSUITE,
+                RoomType.WC,
+            )
+            if r.id in locked_room_ids and not is_wet_candidate:
                 continue
             rpoly = room_polys_map.get(r.id)
             if rpoly is None:

@@ -42,6 +42,10 @@ cables:
     method_f_3p_a: 19.0
     xlpe_method_a_1p_a: 19.0
     xlpe_method_a_3p_a: 17.0
+    xlpe_method_b_1p_a: 23.0
+    xlpe_method_b_3p_a: 20.0
+    xlpe_method_c_1p_a: 25.0
+    xlpe_method_c_3p_a: 22.0
     xlpe_method_d_1p_a: 26.0
     xlpe_method_d_3p_a: 22.0
     xlpe_method_e_1p_a: 26.0
@@ -68,6 +72,10 @@ cables:
     method_f_3p_a: 26.0
     xlpe_method_a_1p_a: 25.0
     xlpe_method_a_3p_a: 23.0
+    xlpe_method_b_1p_a: 31.0
+    xlpe_method_b_3p_a: 28.0
+    xlpe_method_c_1p_a: 33.0
+    xlpe_method_c_3p_a: 30.0
     xlpe_method_d_1p_a: 34.0
     xlpe_method_d_3p_a: 29.0
     xlpe_method_e_1p_a: 36.0
@@ -94,6 +102,10 @@ cables:
     method_f_3p_a: 35.0
     xlpe_method_a_1p_a: 33.0
     xlpe_method_a_3p_a: 30.0
+    xlpe_method_b_1p_a: 42.0
+    xlpe_method_b_3p_a: 37.0
+    xlpe_method_c_1p_a: 45.0
+    xlpe_method_c_3p_a: 40.0
     xlpe_method_d_1p_a: 44.0
     xlpe_method_d_3p_a: 37.0
     xlpe_method_e_1p_a: 49.0
@@ -120,6 +132,10 @@ cables:
     method_f_3p_a: 45.0
     xlpe_method_a_1p_a: 43.0
     xlpe_method_a_3p_a: 39.0
+    xlpe_method_b_1p_a: 54.0
+    xlpe_method_b_3p_a: 48.0
+    xlpe_method_c_1p_a: 58.0
+    xlpe_method_c_3p_a: 52.0
     xlpe_method_d_1p_a: 56.0
     xlpe_method_d_3p_a: 46.0
     xlpe_method_e_1p_a: 62.0
@@ -146,6 +162,10 @@ cables:
     method_f_3p_a: 62.0
     xlpe_method_a_1p_a: 58.0
     xlpe_method_a_3p_a: 52.0
+    xlpe_method_b_1p_a: 75.0
+    xlpe_method_b_3p_a: 66.0
+    xlpe_method_c_1p_a: 80.0
+    xlpe_method_c_3p_a: 71.0
     xlpe_method_d_1p_a: 73.0
     xlpe_method_d_3p_a: 61.0
     xlpe_method_e_1p_a: 85.0
@@ -172,6 +192,10 @@ cables:
     method_f_3p_a: 83.0
     xlpe_method_a_1p_a: 77.0
     xlpe_method_a_3p_a: 70.0
+    xlpe_method_b_1p_a: 100.0
+    xlpe_method_b_3p_a: 88.0
+    xlpe_method_c_1p_a: 107.0
+    xlpe_method_c_3p_a: 96.0
     xlpe_method_d_1p_a: 95.0
     xlpe_method_d_3p_a: 79.0
     xlpe_method_e_1p_a: 115.0
@@ -198,6 +222,10 @@ cables:
     method_f_3p_a: 110.0
     xlpe_method_a_1p_a: 101.0
     xlpe_method_a_3p_a: 90.0
+    xlpe_method_b_1p_a: 133.0
+    xlpe_method_b_3p_a: 117.0
+    xlpe_method_c_1p_a: 138.0
+    xlpe_method_c_3p_a: 119.0
     xlpe_method_d_1p_a: 121.0
     xlpe_method_d_3p_a: 101.0
     xlpe_method_e_1p_a: 146.0
@@ -449,22 +477,22 @@ cables:
     r20_mohm_per_m: 0.0754
     x_mohm_per_m: 0.072
 
-# BS 7671 Tables 4J4A & 4J4B: Aluminium 90°C XLPE/SWA armoured cables (>= 16 mm² per Table 52.3)
+# BS 7671 Tables 4H4A (70°C PVC) & 4J4A/4J4B (90°C XLPE/SWA): Aluminium cables (>= 16 mm² per Table 52.3)
 aluminium_cables:
   - size_mm2: 16.0
     default_cpc_mm2: 16.0
-    method_a_1p_a: 60.0
-    method_a_3p_a: 54.0
-    method_b_1p_a: 74.0
-    method_b_3p_a: 66.0
-    method_c_1p_a: 84.0
-    method_c_3p_a: 74.0
-    method_d_1p_a: 74.0
-    method_d_3p_a: 62.0
-    method_e_1p_a: 89.0
-    method_e_3p_a: 77.0
-    method_f_1p_a: 90.0
-    method_f_3p_a: 79.0
+    method_a_1p_a: 48.0
+    method_a_3p_a: 43.0
+    method_b_1p_a: 60.0
+    method_b_3p_a: 53.0
+    method_c_1p_a: 66.0
+    method_c_3p_a: 58.0
+    method_d_1p_a: 61.0
+    method_d_3p_a: 51.0
+    method_e_1p_a: 71.0
+    method_e_3p_a: 61.0
+    method_f_1p_a: 72.0
+    method_f_3p_a: 63.0
     xlpe_method_a_1p_a: 60.0
     xlpe_method_a_3p_a: 54.0
     xlpe_method_b_1p_a: 74.0
@@ -483,18 +511,18 @@ aluminium_cables:
     x_mohm_per_m: 0.095
   - size_mm2: 25.0
     default_cpc_mm2: 25.0
-    method_a_1p_a: 78.0
-    method_a_3p_a: 70.0
-    method_b_1p_a: 96.0
-    method_b_3p_a: 86.0
-    method_c_1p_a: 112.0
-    method_c_3p_a: 98.0
-    method_d_1p_a: 95.0
-    method_d_3p_a: 79.0
-    method_e_1p_a: 118.0
-    method_e_3p_a: 102.0
-    method_f_1p_a: 121.0
-    method_f_3p_a: 105.0
+    method_a_1p_a: 63.0
+    method_a_3p_a: 57.0
+    method_b_1p_a: 78.0
+    method_b_3p_a: 69.0
+    method_c_1p_a: 89.0
+    method_c_3p_a: 78.0
+    method_d_1p_a: 78.0
+    method_d_3p_a: 65.0
+    method_e_1p_a: 93.0
+    method_e_3p_a: 80.0
+    method_f_1p_a: 96.0
+    method_f_3p_a: 84.0
     xlpe_method_a_1p_a: 78.0
     xlpe_method_a_3p_a: 70.0
     xlpe_method_b_1p_a: 96.0
@@ -513,18 +541,18 @@ aluminium_cables:
     x_mohm_per_m: 0.085
   - size_mm2: 35.0
     default_cpc_mm2: 25.0
-    method_a_1p_a: 96.0
-    method_a_3p_a: 86.0
-    method_b_1p_a: 119.0
-    method_b_3p_a: 106.0
-    method_c_1p_a: 138.0
-    method_c_3p_a: 120.0
-    method_d_1p_a: 114.0
-    method_d_3p_a: 96.0
-    method_e_1p_a: 145.0
-    method_e_3p_a: 126.0
-    method_f_1p_a: 150.0
-    method_f_3p_a: 131.0
+    method_a_1p_a: 77.0
+    method_a_3p_a: 69.0
+    method_b_1p_a: 96.0
+    method_b_3p_a: 85.0
+    method_c_1p_a: 109.0
+    method_c_3p_a: 96.0
+    method_d_1p_a: 94.0
+    method_d_3p_a: 78.0
+    method_e_1p_a: 115.0
+    method_e_3p_a: 99.0
+    method_f_1p_a: 119.0
+    method_f_3p_a: 104.0
     xlpe_method_a_1p_a: 96.0
     xlpe_method_a_3p_a: 86.0
     xlpe_method_b_1p_a: 119.0
@@ -543,18 +571,18 @@ aluminium_cables:
     x_mohm_per_m: 0.082
   - size_mm2: 50.0
     default_cpc_mm2: 25.0
-    method_a_1p_a: 117.0
-    method_a_3p_a: 104.0
-    method_b_1p_a: 145.0
-    method_b_3p_a: 129.0
-    method_c_1p_a: 169.0
-    method_c_3p_a: 147.0
-    method_d_1p_a: 135.0
-    method_d_3p_a: 113.0
-    method_e_1p_a: 176.0
-    method_e_3p_a: 153.0
-    method_f_1p_a: 184.0
-    method_f_3p_a: 160.0
+    method_a_1p_a: 93.0
+    method_a_3p_a: 84.0
+    method_b_1p_a: 117.0
+    method_b_3p_a: 104.0
+    method_c_1p_a: 133.0
+    method_c_3p_a: 117.0
+    method_d_1p_a: 111.0
+    method_d_3p_a: 93.0
+    method_e_1p_a: 140.0
+    method_e_3p_a: 119.0
+    method_f_1p_a: 145.0
+    method_f_3p_a: 127.0
     xlpe_method_a_1p_a: 117.0
     xlpe_method_a_3p_a: 104.0
     xlpe_method_b_1p_a: 145.0
@@ -573,18 +601,18 @@ aluminium_cables:
     x_mohm_per_m: 0.080
   - size_mm2: 70.0
     default_cpc_mm2: 35.0
-    method_a_1p_a: 149.0
-    method_a_3p_a: 133.0
-    method_b_1p_a: 186.0
-    method_b_3p_a: 165.0
-    method_c_1p_a: 215.0
-    method_c_3p_a: 187.0
-    method_d_1p_a: 166.0
-    method_d_3p_a: 139.0
-    method_e_1p_a: 224.0
-    method_e_3p_a: 195.0
-    method_f_1p_a: 237.0
-    method_f_3p_a: 206.0
+    method_a_1p_a: 118.0
+    method_a_3p_a: 106.0
+    method_b_1p_a: 150.0
+    method_b_3p_a: 133.0
+    method_c_1p_a: 171.0
+    method_c_3p_a: 150.0
+    method_d_1p_a: 137.0
+    method_d_3p_a: 115.0
+    method_e_1p_a: 179.0
+    method_e_3p_a: 151.0
+    method_f_1p_a: 188.0
+    method_f_3p_a: 164.0
     xlpe_method_a_1p_a: 149.0
     xlpe_method_a_3p_a: 133.0
     xlpe_method_b_1p_a: 186.0
@@ -603,18 +631,18 @@ aluminium_cables:
     x_mohm_per_m: 0.078
   - size_mm2: 95.0
     default_cpc_mm2: 50.0
-    method_a_1p_a: 180.0
-    method_a_3p_a: 160.0
-    method_b_1p_a: 226.0
-    method_b_3p_a: 201.0
-    method_c_1p_a: 261.0
-    method_c_3p_a: 227.0
-    method_d_1p_a: 198.0
-    method_d_3p_a: 165.0
-    method_e_1p_a: 271.0
-    method_e_3p_a: 236.0
-    method_f_1p_a: 289.0
-    method_f_3p_a: 253.0
+    method_a_1p_a: 142.0
+    method_a_3p_a: 128.0
+    method_b_1p_a: 183.0
+    method_b_3p_a: 161.0
+    method_c_1p_a: 207.0
+    method_c_3p_a: 181.0
+    method_d_1p_a: 164.0
+    method_d_3p_a: 137.0
+    method_e_1p_a: 218.0
+    method_e_3p_a: 186.0
+    method_f_1p_a: 231.0
+    method_f_3p_a: 202.0
     xlpe_method_a_1p_a: 180.0
     xlpe_method_a_3p_a: 160.0
     xlpe_method_b_1p_a: 226.0
@@ -633,18 +661,18 @@ aluminium_cables:
     x_mohm_per_m: 0.076
   - size_mm2: 120.0
     default_cpc_mm2: 70.0
-    method_a_1p_a: 208.0
-    method_a_3p_a: 185.0
-    method_b_1p_a: 263.0
-    method_b_3p_a: 233.0
-    method_c_1p_a: 303.0
-    method_c_3p_a: 263.0
-    method_d_1p_a: 225.0
-    method_d_3p_a: 188.0
-    method_e_1p_a: 314.0
-    method_e_3p_a: 274.0
-    method_f_1p_a: 336.0
-    method_f_3p_a: 296.0
+    method_a_1p_a: 164.0
+    method_a_3p_a: 147.0
+    method_b_1p_a: 212.0
+    method_b_3p_a: 187.0
+    method_c_1p_a: 240.0
+    method_c_3p_a: 210.0
+    method_d_1p_a: 186.0
+    method_d_3p_a: 156.0
+    method_e_1p_a: 253.0
+    method_e_3p_a: 216.0
+    method_f_1p_a: 269.0
+    method_f_3p_a: 236.0
     xlpe_method_a_1p_a: 208.0
     xlpe_method_a_3p_a: 185.0
     xlpe_method_b_1p_a: 263.0
@@ -663,18 +691,18 @@ aluminium_cables:
     x_mohm_per_m: 0.075
   - size_mm2: 150.0
     default_cpc_mm2: 70.0
-    method_a_1p_a: 239.0
-    method_a_3p_a: 213.0
-    method_b_1p_a: 301.0
-    method_b_3p_a: 267.0
-    method_c_1p_a: 348.0
-    method_c_3p_a: 302.0
-    method_d_1p_a: 254.0
-    method_d_3p_a: 212.0
-    method_e_1p_a: 361.0
-    method_e_3p_a: 315.0
-    method_f_1p_a: 389.0
-    method_f_3p_a: 343.0
+    method_a_1p_a: 189.0
+    method_a_3p_a: 169.0
+    method_b_1p_a: 245.0
+    method_b_3p_a: 215.0
+    method_c_1p_a: 278.0
+    method_c_3p_a: 243.0
+    method_d_1p_a: 210.0
+    method_d_3p_a: 176.0
+    method_e_1p_a: 290.0
+    method_e_3p_a: 250.0
+    method_f_1p_a: 311.0
+    method_f_3p_a: 274.0
     xlpe_method_a_1p_a: 239.0
     xlpe_method_a_3p_a: 213.0
     xlpe_method_b_1p_a: 301.0
@@ -693,18 +721,18 @@ aluminium_cables:
     x_mohm_per_m: 0.074
   - size_mm2: 185.0
     default_cpc_mm2: 95.0
-    method_a_1p_a: 273.0
-    method_a_3p_a: 243.0
-    method_b_1p_a: 344.0
-    method_b_3p_a: 305.0
-    method_c_1p_a: 398.0
-    method_c_3p_a: 345.0
-    method_d_1p_a: 286.0
-    method_d_3p_a: 239.0
-    method_e_1p_a: 412.0
-    method_e_3p_a: 359.0
-    method_f_1p_a: 446.0
-    method_f_3p_a: 394.0
+    method_a_1p_a: 215.0
+    method_a_3p_a: 193.0
+    method_b_1p_a: 280.0
+    method_b_3p_a: 246.0
+    method_c_1p_a: 317.0
+    method_c_3p_a: 277.0
+    method_d_1p_a: 236.0
+    method_d_3p_a: 198.0
+    method_e_1p_a: 331.0
+    method_e_3p_a: 285.0
+    method_f_1p_a: 357.0
+    method_f_3p_a: 315.0
     xlpe_method_a_1p_a: 273.0
     xlpe_method_a_3p_a: 243.0
     xlpe_method_b_1p_a: 344.0
@@ -723,18 +751,18 @@ aluminium_cables:
     x_mohm_per_m: 0.073
   - size_mm2: 240.0
     default_cpc_mm2: 120.0
-    method_a_1p_a: 321.0
-    method_a_3p_a: 286.0
-    method_b_1p_a: 405.0
-    method_b_3p_a: 360.0
-    method_c_1p_a: 468.0
-    method_c_3p_a: 406.0
-    method_d_1p_a: 329.0
-    method_d_3p_a: 275.0
-    method_e_1p_a: 484.0
-    method_e_3p_a: 422.0
-    method_f_1p_a: 527.0
-    method_f_3p_a: 468.0
+    method_a_1p_a: 252.0
+    method_a_3p_a: 227.0
+    method_b_1p_a: 330.0
+    method_b_3p_a: 290.0
+    method_c_1p_a: 374.0
+    method_c_3p_a: 327.0
+    method_d_1p_a: 273.0
+    method_d_3p_a: 228.0
+    method_e_1p_a: 389.0
+    method_e_3p_a: 336.0
+    method_f_1p_a: 422.0
+    method_f_3p_a: 374.0
     xlpe_method_a_1p_a: 321.0
     xlpe_method_a_3p_a: 286.0
     xlpe_method_b_1p_a: 405.0

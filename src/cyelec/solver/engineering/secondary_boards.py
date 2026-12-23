@@ -22,10 +22,39 @@ from cyelec.solver.engineering.enclosures import (
     _DinBoardContext,
     _finalize_board,
     _meter_tails_spec,
+    _min_icu_for_ipf_ka,
+    _pv_ac_feeder_spec,
     _resolve_board_spd,
     is_spd_type12_required,
 )
 from cyelec.solver.engineering.multifloor_boards import _build_multifloor_din_boards
+
+
+def _select_eps_circuits(design: ElectricalDesignResult) -> list[SolvedCircuit]:
+    """Select up to 8 essential/life-safety circuits exclusively backed by DB-EPS."""
+    eps_cats = frozenset(
+        {
+            CircuitCategory.ELV_POWER,
+            CircuitCategory.KNX_BUS,
+            CircuitCategory.UPS_SERVER,
+            CircuitCategory.SMOKE_DETECTION,
+            CircuitCategory.WATER_PUMP,
+            CircuitCategory.FIRE_ALARM,
+            CircuitCategory.EMERGENCY_LIGHTING,
+        }
+    )
+    eps_circs: list[SolvedCircuit] = [c for c in design.circuits if c.spec.category in eps_cats]
+    first_light = next(
+        (c for c in design.circuits if c.spec.category == CircuitCategory.LIGHTING), None
+    )
+    if first_light is not None and first_light not in eps_circs:
+        eps_circs.insert(0, first_light)
+    first_ring = next(
+        (c for c in design.circuits if c.spec.category == CircuitCategory.SOCKET_RING), None
+    )
+    if first_ring is not None and first_ring not in eps_circs:
+        eps_circs.append(first_ring)
+    return eps_circs[:8]
 
 
 def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
@@ -116,9 +145,10 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             "Transient Overvoltage Surge Protection (Reg 443)",
         )
     if design.building.pv_capacity_kva > 0:
+        pv_a, pv_cbl = _pv_ac_feeder_spec(design.building.pv_capacity_kva, is_3p)
         db_slots.append(
             (
-                "PV AC RCBO/ISOL",
+                f"PV AC RCBO/ISOL {pv_a}A",
                 BoardModuleSlot(
                     slot_start_m=1,
                     width_m=w_main,
@@ -126,14 +156,15 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
                     code="Q-PV",
                     label=f"PV {design.building.pv_capacity_kva:g}kVA",
                     phase=incomer_ph,
-                    rating_a=32,
-                    power_loss_w=_device_power_loss_w("pv_isol", 32, is_3p),
+                    rating_a=pv_a,
+                    power_loss_w=_device_power_loss_w("pv_isol", pv_a, is_3p),
                 ),
             )
         )
         db_extra["Q-PV"] = (
-            f"Lockable AC Isolator + Bidirectional RCBO ({design.building.pv_capacity_kva:g} kVA)",
-            "6/6 mm² Cu",
+            f"{pv_a}A Lockable AC Isolator + Bidirectional RCBO "
+            f"({design.building.pv_capacity_kva:g} kVA)",
+            pv_cbl,
             "RES Own Consumption PV Bidirectional Feeder (EAC 2026 Annex 1)",
         )
     db_aux_slots: list[tuple[str, BoardModuleSlot]] = []
@@ -217,7 +248,12 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             "Communal Stairwell & Landing Timed Push-Button Lighting Controller",
         )
 
-    max_fin = max((c.breaker_in_a for c in design.circuits), default=32)
+    main_circs = (
+        [c for c in design.circuits if c.spec.circuit_id not in ctx.eps_circuit_ids]
+        if ctx.eps_circuit_ids
+        else design.circuits
+    )
+    max_fin = max((c.breaker_in_a for c in main_circs), default=32)
     sel_ok = main_in >= max_fin
     prot_mode = (
         ov.protection_mode
@@ -236,7 +272,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             board_role="main",
             parent_board_id=None,
             raw_slots=db_slots,
-            circuits=design.circuits,
+            circuits=main_circs,
             extra_legend=db_extra,
             incoming_supply_spec=_meter_tails_spec(supply_in, is_3p),
             incoming_ipf_ka=ipf_origin,
@@ -248,7 +284,7 @@ def _build_single_main_db(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             ),
             busbar_req_a=main_in,
             is_commercial=is_commercial,
-            per_phase_circuits=design.circuits,
+            per_phase_circuits=main_circs,
             aux_slots=db_aux_slots,
             protection_mode=prot_mode,
             is_three_phase_board=is_3p,
@@ -401,6 +437,7 @@ def _build_pool_secondary_board(
         (pool_feeder.ik1_min_a / 1000.0) if pool_feeder.ik1_min_a else max(0.8, ipf_origin * 0.45),
         2,
     )
+    pool_icu = _min_icu_for_ipf_ka(max(0.5, pool_ipf))
     layouts.append(
         _finalize_board(
             board_id="DB-POOL",
@@ -412,11 +449,12 @@ def _build_pool_secondary_board(
             extra_legend=pool_extra,
             incoming_supply_spec=pool_supply,
             incoming_ipf_ka=max(0.5, pool_ipf),
-            min_device_icu_ka=6.0,
+            min_device_icu_ka=pool_icu,
             selectivity_pass=True,
             selectivity_note=(
-                f"Feeder {pool_feeder.spec.circuit_id} ({pool_feeder.breaker_in_a}A) -> "
-                f"Local 30mA RCBOs + Sec. 702 Bonding (Ipf={max(0.5, pool_ipf):.2f} kA <= 6 kA)"
+                f"Feeder {pool_feeder.spec.circuit_id} ({pool_feeder.breaker_in_a}A 100mA Type-S) "
+                f"-> Local 30mA RCBOs + Sec. 702 Bonding "
+                f"(Ipf={max(0.5, pool_ipf):.2f} kA <= {pool_icu:g} kA)"
             ),
             busbar_req_a=max(63, pool_in),
             is_outdoor_ip65=True,
@@ -441,29 +479,7 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     poles_lbl = ctx.poles_lbl
     w_main = ctx.w_main
     layouts: list[DinRailBoardLayout] = []
-    eps_cats = frozenset(
-        {
-            CircuitCategory.ELV_POWER,
-            CircuitCategory.KNX_BUS,
-            CircuitCategory.UPS_SERVER,
-            CircuitCategory.SMOKE_DETECTION,
-            CircuitCategory.WATER_PUMP,
-            CircuitCategory.FIRE_ALARM,
-            CircuitCategory.EMERGENCY_LIGHTING,
-        }
-    )
-    eps_circs: list[SolvedCircuit] = [c for c in design.circuits if c.spec.category in eps_cats]
-    # Add primary day lighting + primary kitchen/fridge socket circuit if present
-    first_light = next(
-        (c for c in design.circuits if c.spec.category == CircuitCategory.LIGHTING), None
-    )
-    if first_light is not None and first_light not in eps_circs:
-        eps_circs.insert(0, first_light)
-    first_ring = next(
-        (c for c in design.circuits if c.spec.category == CircuitCategory.SOCKET_RING), None
-    )
-    if first_ring is not None and first_ring not in eps_circs:
-        eps_circs.append(first_ring)
+    eps_selected = _select_eps_circuits(design)
 
     eps_in = (
         ov.main_isolator_a if (ov is not None and ov.main_isolator_a is not None) else 40
@@ -535,7 +551,6 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
             "16mm² Cu PE (<0.5m)",
             "EPS Backup Board Surge Protection (Reg 443)",
         )
-    eps_selected = eps_circs[:8]
     if ov is not None and ov.circuit_order:
         from cyelec.solver.engineering.enclosures import _sort_circuits_by_order
 
@@ -543,7 +558,7 @@ def _build_eps_backup_board(ctx: _DinBoardContext) -> list[DinRailBoardLayout]:
     for c in eps_selected:
         eps_slots.append(_circuit_slot(c))
     eps_ipf = round(max(1.2, ipf_origin * 0.65), 2)
-    eps_icu = 10.0 if eps_ipf > 6.0 else 6.0
+    eps_icu = _min_icu_for_ipf_ka(eps_ipf)
     layouts.append(
         _finalize_board(
             board_id="DB-EPS",
@@ -683,6 +698,7 @@ def _build_ev_parking_secondary_board(
         (ev_feeder.ik1_min_a / 1000.0) if ev_feeder.ik1_min_a else max(1.0, ipf_origin * 0.55),
         2,
     )
+    ev_icu = _min_icu_for_ipf_ka(max(0.6, ev_ipf))
     return [
         _finalize_board(
             board_id="DB-EV",
@@ -694,11 +710,11 @@ def _build_ev_parking_secondary_board(
             extra_legend=ev_extra,
             incoming_supply_spec=ev_supply,
             incoming_ipf_ka=max(0.6, ev_ipf),
-            min_device_icu_ka=10.0 if ev_ipf > 6.0 else 6.0,
+            min_device_icu_ka=ev_icu,
             selectivity_pass=True,
             selectivity_note=(
-                f"Feeder {ev_feeder.spec.circuit_id} ({ev_feeder.breaker_in_a}A 3P) -> "
-                f"DLM Controller + {n_ways}x 32A Type A+6mA DC EV RCBOs (BS 7671 Sec. 722)"
+                f"Feeder {ev_feeder.spec.circuit_id} ({ev_feeder.breaker_in_a}A 3P 100mA Type-S) "
+                f"-> DLM Controller + {n_ways}x 32A Type A+6mA DC EV RCBOs (BS 7671 Sec. 722)"
             ),
             busbar_req_a=max(63, ev_in),
             is_outdoor_ip65=True,
@@ -720,14 +736,28 @@ def compute_din_rail_layouts(
     is_3p = eac.supply_phases == 3
     spd_t12 = is_spd_type12_required(design)
     ipf_origin = design.prospective_fault_current_ka
+    if (
+        design.power_source_design is not None
+        and design.power_source_design.transformer_ik3_ka is not None
+    ):
+        ipf_origin = max(ipf_origin, design.power_source_design.transformer_ik3_ka)
     supply_in = eac.recommended_main_breaker_a
     din_main_in = iec_din_incomer_rating_a(supply_in)
+    eps_active = bool(
+        design.residential_brief.include_eps_backup
+        and design.residential_brief.battery_storage_kwh > 0
+    )
+    eps_ids = (
+        frozenset(c.spec.circuit_id for c in _select_eps_circuits(design))
+        if eps_active
+        else frozenset()
+    )
     ctx = _DinBoardContext(
         design=design,
         is_3p=is_3p,
         brief=design.residential_brief,
         ipf_origin=ipf_origin,
-        min_icu=10.0 if ipf_origin > 6.0 else 6.0,
+        min_icu=_min_icu_for_ipf_ka(ipf_origin, ct_metering=eac.ct_metering_required),
         is_commercial=design.building.building_type in _COMMERCIAL_BUILDING_TYPES,
         supply_in=supply_in,
         main_in=din_main_in,
@@ -738,6 +768,7 @@ def compute_din_rail_layouts(
         w_main=4 if is_3p else 2,
         spd_t12_default=spd_t12,
         board_overrides=dict(board_overrides) if board_overrides else {},
+        eps_circuit_ids=eps_ids,
     )
 
     if design.building.sub_boards:
@@ -765,7 +796,7 @@ def compute_din_rail_layouts(
     if ev_sub_feeder is not None:
         layouts.extend(_build_ev_parking_secondary_board(ctx, ev_sub_feeder))
 
-    if ctx.brief.include_eps_backup and ctx.brief.battery_storage_kwh > 0:
+    if eps_active:
         layouts.extend(_build_eps_backup_board(ctx))
 
     return layouts

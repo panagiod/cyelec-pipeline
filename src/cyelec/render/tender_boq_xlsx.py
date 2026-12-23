@@ -65,6 +65,12 @@ def _map_item_section(item: BoqItem) -> str:
         return "01"
     if "cable" in cat or "containment" in cat or "conduit" in cat:
         return "02"
+    if any(k in desc for k in ("transfer switch", "switch-disconnector")):
+        return "01"
+    if any(k in desc for k in ("switched socket", "heater switch", "cooker control")):
+        return "04"
+    if "isolator switch" in desc and "exhaust fan" not in desc:
+        return "05"
     if "lighting" in cat or any(
         k in desc
         for k in (
@@ -95,6 +101,7 @@ def _map_item_section(item: BoqItem) -> str:
                 "pool",
                 "ev charger",
                 "pv ac",
+                "pv dc",
             )
         )
     ):

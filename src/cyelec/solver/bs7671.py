@@ -57,6 +57,10 @@ class _CandidateEval:
     cpc_min_mm2: float
     cpc_adiabatic_pass: bool
     live_adiabatic_pass: bool
+    ik1_min_a: float
+    ipe_min_a: float
+    mag_max_a: float
+    instantaneous_trip_pass: bool
 
     @property
     def all_pass(self) -> bool:
@@ -67,6 +71,7 @@ class _CandidateEval:
             and self.earth_fault_pass
             and self.cpc_adiabatic_pass
             and self.live_adiabatic_pass
+            and self.instantaneous_trip_pass
         )
 
 
@@ -254,6 +259,33 @@ def _resolve_derating_factors(
     return ca, cg, ci, cs, cg_exceeded
 
 
+def _effective_mv_per_a_per_m(
+    entry: CableEntry,
+    *,
+    is_three_phase: bool,
+    insulation_type: InsulationType,
+    power_factor: float,
+    temp_70c: float,
+    temp_90c: float,
+    parallel_runs: int,
+) -> float:
+    """Compute BS 7671 Appendix 4 Sec. 6.2 mV/A/m with 90°C XLPE temp factor and AC reactance."""
+    is_xlpe = insulation_type == "xlpe_90c"
+    temp_mult = temp_90c if is_xlpe else temp_70c
+    pf = min(1.0, max(0.1, power_factor))
+    if entry.x_mohm_per_m > 0.0 and pf < 0.99:
+        r_eff = entry.r20_mohm_per_m * temp_mult
+        x_eff = entry.x_mohm_per_m
+        sin_phi = math.sqrt(max(0.0, 1.0 - pf * pf))
+        k_ph = math.sqrt(3.0) if is_three_phase else 2.0
+        mv_single = k_ph * (r_eff * pf + x_eff * sin_phi)
+    else:
+        mv_single = _mv_per_a_per_m(entry, is_three_phase)
+        if is_xlpe:
+            mv_single *= temp_90c / max(temp_70c, 1e-6)
+    return mv_single / float(parallel_runs)
+
+
 def _evaluate_cable(
     *,
     entry: CableEntry,
@@ -270,6 +302,10 @@ def _evaluate_cable(
     ze_or_ra_ohm: float,
     zs_max_ohm: float,
     i2t_a2s: float,
+    breaker_in_a: int,
+    curve: BreakerCurve,
+    origin_ik3_ka: float = 6.0,
+    cap_it_at_70c: bool = False,
 ) -> _CandidateEval:
     cables_std = standards.cables
     eac_std = standards.eac_rules
@@ -279,13 +315,22 @@ def _evaluate_cable(
     cg_eff, _ = cables_std.get_cg(eff_group, arrangement=spec.grouping_arrangement)
     effective_derating = ca * cg_eff * ci * cs * ch_harmonic
 
-    it_a = _tabulated_current(
-        entry, spec.installation_method, spec.is_three_phase, spec.insulation_type
-    )
+    # BS 7671 Reg 512.1.5: circuits <=63 A on standard 70°C MCB/RCBO terminals use 70°C base It
+    # consistently across all installation methods A-F unless >63 A MCCB/lugs permit 90°C It.
+    it_insulation: InsulationType = "pvc_70c" if cap_it_at_70c else spec.insulation_type
+    it_a = _tabulated_current(entry, spec.installation_method, spec.is_three_phase, it_insulation)
     iz_a = it_a * effective_derating * parallel_runs
     thermal_pass = iz_a >= required_iz_a - 1e-9
 
-    mv_a_m = _mv_per_a_per_m(entry, spec.is_three_phase) / float(parallel_runs)
+    mv_a_m = _effective_mv_per_a_per_m(
+        entry,
+        is_three_phase=spec.is_three_phase,
+        insulation_type=spec.insulation_type,
+        power_factor=spec.power_factor,
+        temp_70c=cables_std.constants.temp_resistance_multiplier_70c,
+        temp_90c=cables_std.constants.temp_resistance_multiplier_90c,
+        parallel_runs=parallel_runs,
+    )
     if spec.electrical_path_length_m is not None:
         effective_length_m = spec.electrical_path_length_m
     else:
@@ -336,6 +381,21 @@ def _evaluate_cable(
     # BS 7671 Reg 434.5.2: live phase conductor short-circuit adiabatic withstand (k²·S² >= I²t)
     live_adiabatic_pass = entry.size_mm2 >= cpc_min_mm2 - 1e-9
 
+    x1_eff = entry.x_mohm_per_m / float(parallel_runs)
+    ik1_min_a, ipe_min_a, mag_max_a, inst_pass = compute_circuit_fault_currents(
+        u0_v=eac_std.system_nominal.u0_v,
+        ze_or_ra_ohm=ze_or_ra_ohm,
+        earthing_system=earthing_system,
+        r1_mohm_m=r1_mohm_m,
+        r2_mohm_m=r2_mohm_m,
+        effective_length_m=effective_length_m,
+        temp_mult=temp_mult,
+        breaker_in_a=breaker_in_a,
+        curve=curve,
+        origin_ik3_ka=origin_ik3_ka,
+        x1_mohm_m=x1_eff,
+    )
+
     return _CandidateEval(
         cable_mm2=entry.size_mm2,
         cpc_mm2=cpc_mm2,
@@ -360,6 +420,10 @@ def _evaluate_cable(
         cpc_min_mm2=cpc_min_mm2,
         cpc_adiabatic_pass=cpc_adiabatic_pass,
         live_adiabatic_pass=live_adiabatic_pass,
+        ik1_min_a=ik1_min_a,
+        ipe_min_a=ipe_min_a,
+        mag_max_a=mag_max_a,
+        instantaneous_trip_pass=inst_pass,
     )
 
 
@@ -443,6 +507,25 @@ def _apply_circuit_override(
     return spec.model_copy(update=updates)
 
 
+def _scale_let_through_i2t(
+    base_i2t_a2s: float,
+    *,
+    breaker_in_a: int,
+    curve: BreakerCurve,
+    origin_ik3_ka: float,
+    max_mcb_rating_a: int,
+) -> float:
+    """Scale tabulated protective-device I²t when prospective fault current exceeds baseline."""
+    is_mccb_or_fuse = curve in (BreakerCurve.MCCB, BreakerCurve.BS88) or (
+        breaker_in_a > max_mcb_rating_a
+    )
+    baseline_ka = 10.0 if is_mccb_or_fuse else 6.0
+    if origin_ik3_ka <= baseline_ka:
+        return base_i2t_a2s
+    ratio = float(origin_ik3_ka / baseline_ka)
+    return float(round(base_i2t_a2s * (ratio**1.15), 1))
+
+
 def _select_protective_device(
     eff_spec: CircuitSpec,
     standards: StandardsBundle,
@@ -450,14 +533,16 @@ def _select_protective_device(
     override: CircuitOverride | None,
     earthing_system: EarthingSystem,
     flags: list[ReviewFlag],
-) -> tuple[int, BreakerCurve, str, float, float]:
-    """Select protective device rating/curve/label and emit EV/XLPE device flags."""
+    origin_ik3_ka: float = 6.0,
+) -> tuple[int, BreakerCurve, str, float, float, bool]:
+    """Select protective device rating/curve/label and emit EV/HP/XLPE device flags."""
     devices_std = standards.devices
+    max_mcb_a = max(devices_std.standard_ratings_a)
     curve: BreakerCurve = eff_spec.preferred_curve
     allow_mccb = (
         eff_spec.is_three_phase
         or curve in (BreakerCurve.MCCB, BreakerCurve.BS88)
-        or eff_spec.design_current_ib_a > max(devices_std.standard_ratings_a)
+        or eff_spec.design_current_ib_a > max_mcb_a
     )
     if override is not None and override.breaker_in_a is not None:
         breaker_in_a = override.breaker_in_a
@@ -470,7 +555,7 @@ def _select_protective_device(
             allow_mccb=allow_mccb,
         )
 
-    if breaker_in_a > max(devices_std.standard_ratings_a) and curve not in (
+    if breaker_in_a > max_mcb_a and curve not in (
         BreakerCurve.MCCB,
         BreakerCurve.BS88,
     ):
@@ -478,35 +563,54 @@ def _select_protective_device(
 
     device_spec = devices_std.get_device(curve, breaker_in_a)
     zs_max_ohm = device_spec.zs_max_ohm
-    i2t_a2s = device_spec.i2t_a2s
+    i2t_a2s = _scale_let_through_i2t(
+        device_spec.i2t_a2s,
+        breaker_in_a=breaker_in_a,
+        curve=curve,
+        origin_ik3_ka=origin_ik3_ka,
+        max_mcb_rating_a=max_mcb_a,
+    )
+
+    is_selective_rcd = bool(
+        eff_spec.rcd_protected and eff_spec.rcd_idn_ma is not None and eff_spec.rcd_idn_ma >= 100
+    )
+    rcd_type_s_tag = " Type S Selective" if is_selective_rcd else ""
 
     if curve == BreakerCurve.BS88:
         rcd_suffix = (
-            f" + {eff_spec.rcd_idn_ma}mA RCD"
+            f" + {eff_spec.rcd_idn_ma}mA{rcd_type_s_tag} RCD"
             if (eff_spec.rcd_protected and eff_spec.rcd_idn_ma is not None)
             else ""
         )
         device_label = f"{breaker_in_a}A BS 88-2 gG Fuse{rcd_suffix}"
-    elif curve == BreakerCurve.MCCB or breaker_in_a > max(devices_std.standard_ratings_a):
+    elif curve == BreakerCurve.MCCB or breaker_in_a > max_mcb_a:
         rcd_suffix = (
-            f" + {eff_spec.rcd_idn_ma}mA RCD"
+            f" + {eff_spec.rcd_idn_ma}mA{rcd_type_s_tag} RCD"
             if (eff_spec.rcd_protected and eff_spec.rcd_idn_ma is not None)
             else ""
         )
         device_label = f"{breaker_in_a}A MCCB{rcd_suffix}"
     elif eff_spec.rcd_protected and eff_spec.rcd_idn_ma is not None:
-        if eff_spec.category == CircuitCategory.EV_CHARGER:
+        if is_selective_rcd:
+            device_label = (
+                f"{breaker_in_a}A Type {curve.value} MCB + "
+                f"{eff_spec.rcd_idn_ma}mA Type S Selective RCD"
+            )
+        elif eff_spec.category == CircuitCategory.EV_CHARGER:
             device_label = (
                 f"{breaker_in_a}A Type {curve.value} RCBO {eff_spec.rcd_idn_ma}mA (Type A + 6mA DC)"
+            )
+        elif eff_spec.category == CircuitCategory.HEAT_PUMP and eff_spec.is_three_phase:
+            device_label = (
+                f"{breaker_in_a}A Type {curve.value} RCBO {eff_spec.rcd_idn_ma}mA (Type F/B)"
             )
         else:
             device_label = f"{breaker_in_a}A Type {curve.value} RCBO {eff_spec.rcd_idn_ma}mA"
     else:
         device_label = f"{breaker_in_a}A Type {curve.value} MCB"
 
-    if eff_spec.insulation_type == "xlpe_90c" and breaker_in_a <= max(
-        devices_std.standard_ratings_a
-    ):
+    cap_it_at_70c = eff_spec.insulation_type == "xlpe_90c" and breaker_in_a <= max_mcb_a
+    if cap_it_at_70c:
         flags.append(
             ReviewFlag(
                 code="XLPE_CONSERVATIVE_70C_BASE_IT",
@@ -517,6 +621,25 @@ def _select_protective_device(
                 message=(
                     f"Circuit {eff_spec.circuit_id} uses 90°C XLPE Ca/k factors against "
                     "conservative 70°C accessory-limited base It ratings."
+                ),
+            )
+        )
+
+    if (
+        eff_spec.category == CircuitCategory.HEAT_PUMP
+        and eff_spec.is_three_phase
+        and eff_spec.rcd_protected
+    ):
+        flags.append(
+            ReviewFlag(
+                code="HEAT_PUMP_RCD_TYPE_FB_REQUIRED",
+                severity=ReviewSeverity.INFO,
+                category="bs7671",
+                circuit_id=eff_spec.circuit_id,
+                regulation_ref="BS 7671 Reg 531.3.3",
+                message=(
+                    f"3-phase inverter heat pump circuit {eff_spec.circuit_id} requires Type F "
+                    "or Type B 30 mA RCD (per manufacturer frequency-converter specification)."
                 ),
             )
         )
@@ -549,7 +672,7 @@ def _select_protective_device(
                     ),
                 )
             )
-    return breaker_in_a, curve, device_label, zs_max_ohm, i2t_a2s
+    return breaker_in_a, curve, device_label, zs_max_ohm, i2t_a2s, cap_it_at_70c
 
 
 def _select_cable_candidate(
@@ -566,6 +689,10 @@ def _select_cable_candidate(
     resolved_ze_ra: float,
     zs_max_ohm: float,
     i2t_a2s: float,
+    breaker_in_a: int,
+    curve: BreakerCurve,
+    origin_ik3_ka: float,
+    cap_it_at_70c: bool,
     flags: list[ReviewFlag],
 ) -> tuple[_CandidateEval, list[str]]:
     """Select smallest compliant conductor CSA (and parallel runs if required)."""
@@ -653,6 +780,10 @@ def _select_cable_candidate(
                     ze_or_ra_ohm=resolved_ze_ra,
                     zs_max_ohm=zs_max_ohm,
                     i2t_a2s=i2t_a2s,
+                    breaker_in_a=breaker_in_a,
+                    curve=curve,
+                    origin_ik3_ka=origin_ik3_ka,
+                    cap_it_at_70c=cap_it_at_70c,
                 )
                 chosen = ev
                 if ev.all_pass:
@@ -678,6 +809,8 @@ def _select_cable_candidate(
                     upsize_reasons.append("cpc_adiabatic")
                 if not ev.live_adiabatic_pass and "live_adiabatic" not in upsize_reasons:
                     upsize_reasons.append("live_adiabatic")
+                if not ev.instantaneous_trip_pass and "magnetic_trip" not in upsize_reasons:
+                    upsize_reasons.append("magnetic_trip")
                 if (
                     earthing_system == EarthingSystem.TT
                     and ev.thermal_pass
@@ -685,6 +818,7 @@ def _select_cable_candidate(
                     and ev.starting_vd_pass
                     and ev.cpc_adiabatic_pass
                     and ev.live_adiabatic_pass
+                    and ev.instantaneous_trip_pass
                     and not ev.earth_fault_pass
                 ):
                     return ev, upsize_reasons
@@ -954,6 +1088,23 @@ def _append_circuit_compliance_flags(
             )
         )
 
+    if not chosen.instantaneous_trip_pass:
+        flags.append(
+            ReviewFlag(
+                code="MAGNETIC_TRIP_INSUFFICIENT",
+                severity=ReviewSeverity.BLOCKER,
+                category="bs7671",
+                circuit_id=eff_spec.circuit_id,
+                regulation_ref="BS 7671 Reg 434.5.2 / IEC 60909",
+                message=(
+                    f"Circuit {eff_spec.circuit_id} far-end minimum short-circuit current "
+                    f"Ik1_min={chosen.ik1_min_a:.1f} A (Ipe_min={chosen.ipe_min_a:.1f} A) is "
+                    f"below {breaker_in_a}A Type {curve.value} instantaneous magnetic trip "
+                    f"threshold ({chosen.mag_max_a:.1f} A); upsize cable or lower breaker curve."
+                ),
+            )
+        )
+
 
 def solve_circuit(
     spec: CircuitSpec,
@@ -1001,12 +1152,15 @@ def solve_circuit(
             )
         )
 
-    breaker_in_a, curve, device_label, zs_max_ohm, i2t_a2s = _select_protective_device(
-        eff_spec,
-        standards,
-        override=override,
-        earthing_system=earthing_system,
-        flags=flags,
+    breaker_in_a, curve, device_label, zs_max_ohm, i2t_a2s, cap_it_at_70c = (
+        _select_protective_device(
+            eff_spec,
+            standards,
+            override=override,
+            earthing_system=earthing_system,
+            flags=flags,
+            origin_ik3_ka=origin_ik3_ka,
+        )
     )
 
     if eff_spec.topology == CircuitTopology.RING_FINAL:
@@ -1032,6 +1186,10 @@ def solve_circuit(
         resolved_ze_ra=resolved_ze_ra,
         zs_max_ohm=zs_max_ohm,
         i2t_a2s=i2t_a2s,
+        breaker_in_a=breaker_in_a,
+        curve=curve,
+        origin_ik3_ka=origin_ik3_ka,
+        cap_it_at_70c=cap_it_at_70c,
         flags=flags,
     )
 
@@ -1074,13 +1232,6 @@ def solve_circuit(
     )
 
     material = eff_spec.conductor_material
-    chosen_entry = cables_std.get_cable(chosen.cable_mm2, material)
-    is_xlpe_final = eff_spec.insulation_type == "xlpe_90c"
-    temp_mult_final = (
-        cables_std.constants.temp_resistance_multiplier_90c
-        if is_xlpe_final
-        else cables_std.constants.temp_resistance_multiplier_70c
-    )
     eff_path_m = (
         eff_spec.electrical_path_length_m
         if eff_spec.electrical_path_length_m is not None
@@ -1090,22 +1241,10 @@ def solve_circuit(
             else eff_spec.length_m
         )
     )
-    x1_eff = chosen_entry.x_mohm_per_m / float(chosen.parallel_runs)
-    ik1_min_a, ipe_min_a, mag_max_a, inst_pass = compute_circuit_fault_currents(
-        u0_v=eac_std.system_nominal.u0_v,
-        ze_or_ra_ohm=resolved_ze_ra,
-        earthing_system=earthing_system,
-        r1_mohm_m=chosen_entry.r20_mohm_per_m / float(chosen.parallel_runs),
-        r2_mohm_m=(
-            cables_std.get_r20_mohm_per_m(chosen.cpc_mm2, material) / float(chosen.parallel_runs)
-        ),
-        effective_length_m=eff_path_m,
-        temp_mult=temp_mult_final,
-        breaker_in_a=breaker_in_a,
-        curve=curve,
-        origin_ik3_ka=origin_ik3_ka,
-        x1_mohm_m=x1_eff,
-    )
+    ik1_min_a = chosen.ik1_min_a
+    ipe_min_a = chosen.ipe_min_a
+    mag_max_a = chosen.mag_max_a
+    inst_pass = chosen.instantaneous_trip_pass
     fault_z_mohm = (
         round((0.95 * eac_std.system_nominal.u0_v * 1000.0) / max(ik1_min_a, 1.0), 1)
         if ik1_min_a > 0

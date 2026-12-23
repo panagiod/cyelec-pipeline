@@ -50,7 +50,8 @@ def _build_stage5_hvac_and_plant_circuits(
     if brief.hvac_mode == "heat_pump_ufh":
         hp_w = round(brief.heat_pump_kw * 1000.0, 1)
         hp_div = round(hp_w * 0.90, 1)
-        hp_ib = round(hp_div / (math.sqrt(3.0) * ul * 0.90), 2)
+        # Dedicated single-appliance final circuit sized at 100% continuous rated current
+        hp_ib = round(hp_w / (math.sqrt(3.0) * ul * 0.90), 2)
         circuits.append(
             CircuitSpec(
                 circuit_id=_alloc_cid(next_id),
@@ -114,7 +115,8 @@ def _build_stage5_hvac_and_plant_circuits(
     elif brief.hvac_mode == "vrv":
         vrv_w = round(brief.vrv_outdoor_kw * 1000.0, 1)
         vrv_div = round(vrv_w * 0.85, 1)
-        vrv_ib = round(vrv_div / (math.sqrt(3.0) * ul * 0.90), 2)
+        # Dedicated single-appliance final circuit sized at 100% continuous rated current
+        vrv_ib = round(vrv_w / (math.sqrt(3.0) * ul * 0.90), 2)
         circuits.append(
             CircuitSpec(
                 circuit_id=_alloc_cid(next_id),
@@ -192,7 +194,7 @@ def _build_stage5_hvac_and_plant_circuits(
                 diversity_factor=0.85,
                 diversified_load_w=blr_div,
                 power_factor=0.90,
-                design_current_ib_a=round(blr_div / (u0 * 0.90), 2),
+                design_current_ib_a=round(blr_w / (u0 * 0.90), 2),
                 nominal_voltage_v=u0,
                 is_three_phase=False,
                 length_m=_estimate_radial_length_m(
@@ -303,7 +305,7 @@ def _build_cyprus_appliances_and_roof_db_circuits(
                 diversity_factor=0.70,
                 diversified_load_w=mw_div,
                 power_factor=0.95,
-                design_current_ib_a=round(mw_div / (u0 * 0.95), 2),
+                design_current_ib_a=round(mw_w / (u0 * 0.95), 2),
                 nominal_voltage_v=u0,
                 is_three_phase=False,
                 length_m=_estimate_radial_length_m(
@@ -344,7 +346,7 @@ def _build_cyprus_appliances_and_roof_db_circuits(
                 diversity_factor=0.80,
                 diversified_load_w=wd_div,
                 power_factor=0.85,
-                design_current_ib_a=round(wd_div / (u0 * 0.85), 2),
+                design_current_ib_a=round(wd_w / (u0 * 0.85), 2),
                 nominal_voltage_v=u0,
                 is_three_phase=False,
                 length_m=_estimate_radial_length_m(
@@ -376,7 +378,7 @@ def _build_cyprus_appliances_and_roof_db_circuits(
                 diversity_factor=0.80,
                 diversified_load_w=round(sf_w * 0.80, 1),
                 power_factor=0.90,
-                design_current_ib_a=round((sf_w * 0.80) / (u0 * 0.90), 2),
+                design_current_ib_a=round(sf_w / (u0 * 0.90), 2),
                 nominal_voltage_v=u0,
                 is_three_phase=False,
                 length_m=_estimate_radial_length_m(
@@ -475,7 +477,7 @@ def _build_cyprus_appliances_and_roof_db_circuits(
                     diversity_factor=0.80,
                     diversified_load_w=round(sf_w * 0.80, 1),
                     power_factor=0.90,
-                    design_current_ib_a=round((sf_w * 0.80) / (u0 * 0.90), 2),
+                    design_current_ib_a=round(sf_w / (u0 * 0.90), 2),
                     nominal_voltage_v=u0,
                     is_three_phase=False,
                     length_m=14.0,
@@ -607,7 +609,8 @@ def _build_stage5_elv_site_and_knx_circuits(
                 min_breaker_in_a=20,
                 min_cable_mm2=4.0,
                 rcd_protected=True,
-                rcd_idn_ma=rcd_idn,
+                # 100mA Type-S selective upstream of DB-POOL local 30mA RCBOs
+                rcd_idn_ma=100,
                 vd_limit_pct=eac_std.voltage_drop_limits_pct.power,
             )
         )

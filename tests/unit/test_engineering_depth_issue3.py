@@ -116,9 +116,12 @@ def test_motor_starting_vd_auto_upsizes_dol_and_passes_vfd() -> None:
     assert "motor_starting_vd" in dol.upsize_reasons
     assert any(f.code == "MOTOR_STARTING_VD_UPSIZED" for f in dol.flags)
 
-    # Same motor with VFD inverter (1.5×): 4mm² stays compliant at 3.0% starting ΔV
+    # Same motor with VFD inverter (1.5× soft start -> Curve C 25A, I_mag=250A <= Ik1_min):
+    # 4mm² stays compliant on both magnetic trip and starting ΔV (3.0%)!
     vfd = solve_circuit(
-        spec.model_copy(update={"motor_starting_mode": "vfd_inverter"}),
+        spec.model_copy(
+            update={"motor_starting_mode": "vfd_inverter", "preferred_curve": BreakerCurve.C}
+        ),
         standards,
         earthing_system=EarthingSystem.TT,
     )

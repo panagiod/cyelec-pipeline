@@ -43,10 +43,11 @@ class EarthingSystem(StrEnum):
 
 
 class EacProfile(StrEnum):
-    """Dual EAC / BS 7671 edition profiles supported in Cyprus."""
+    """Cyprus EAC / BS 7671 edition profiles (17th A3 statutory, 18th A2 & 18th A3 opt-in)."""
 
     EAC_17TH_A3 = "cyprus_eac_17th_a3"
     EAC_18TH_A2 = "cyprus_eac_18th_a2"
+    EAC_18TH_A3 = "cyprus_eac_18th_a3"
 
 
 class CircuitCategory(StrEnum):
@@ -320,11 +321,11 @@ class PvStorageEngineeringResult(BaseModel):
     mppt_min_v: int
     mppt_max_v: int
     module_wp: int
-    module_count: int = Field(ge=1)
-    array_dc_kwp: float = Field(gt=0.0)
-    dc_ac_ratio: float = Field(gt=0.0)
-    strings_count: int = Field(ge=1)
-    modules_per_string: int = Field(ge=1)
+    module_count: int = Field(ge=0)
+    array_dc_kwp: float = Field(ge=0.0)
+    dc_ac_ratio: float = Field(ge=0.0)
+    strings_count: int = Field(ge=0)
+    modules_per_string: int = Field(ge=0)
     string_voc_stc_v: float
     string_voc_cold_0c_v: float
     string_vmp_stc_v: float

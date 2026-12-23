@@ -795,8 +795,10 @@ def render_board_designs_dxf(result: Phase2DesignResult | ElectricalDesignResult
     hdr_h = 13.0 + (len(title_lines) - 1) * 5.6
     # Compute every board block (full-length wrapped text) so all boards stack cleanly
     blocks: list[tuple[list[str], list[str], list[list[str]], float, float]] = []
+    lang = design.report_language
     for brd in boards:
-        role_lbl = _ROLE_META.get(brd.board_role, ("BOARD", "#1b365d"))[0]
+        role_key = _ROLE_META.get(brd.board_role, ("e204_role_main", "#1b365d"))[0]
+        role_lbl = t(role_key, lang)
         dxf_code = brd.short_label or brd.board_id
         dxf_b_title = (
             f"{dxf_code} — {brd.display_name} ({brd.floor})"

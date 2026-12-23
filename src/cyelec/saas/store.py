@@ -383,29 +383,32 @@ class WorkspaceStore:
                 """
             )
             # Safe idempotent migrations for pre-existing SQLite databases
+            def _add_column_if_missing(
+                table: str, existing: set[str], col: str, col_def: str
+            ) -> None:
+                if col in existing:
+                    return
+                try:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
+
             cols = {
                 str(r["name"]) for r in self._conn.execute("PRAGMA table_info(tenants)").fetchall()
             }
-            if "api_key_prefix" not in cols:
-                self._conn.execute("ALTER TABLE tenants ADD COLUMN api_key_prefix TEXT")
-            if "boq_rate_overrides_json" not in cols:
-                self._conn.execute("ALTER TABLE tenants ADD COLUMN boq_rate_overrides_json TEXT")
-            if "subscription_status" not in cols:
-                self._conn.execute(
-                    "ALTER TABLE tenants ADD COLUMN subscription_status "
-                    "TEXT NOT NULL DEFAULT 'active'"
-                )
-            if "stripe_customer_id" not in cols:
-                self._conn.execute("ALTER TABLE tenants ADD COLUMN stripe_customer_id TEXT")
-            if "stripe_subscription_id" not in cols:
-                self._conn.execute("ALTER TABLE tenants ADD COLUMN stripe_subscription_id TEXT")
-            if "monthly_quota_override" not in cols:
-                self._conn.execute("ALTER TABLE tenants ADD COLUMN monthly_quota_override INTEGER")
+            _add_column_if_missing("tenants", cols, "api_key_prefix", "TEXT")
+            _add_column_if_missing("tenants", cols, "boq_rate_overrides_json", "TEXT")
+            _add_column_if_missing(
+                "tenants", cols, "subscription_status", "TEXT NOT NULL DEFAULT 'active'"
+            )
+            _add_column_if_missing("tenants", cols, "stripe_customer_id", "TEXT")
+            _add_column_if_missing("tenants", cols, "stripe_subscription_id", "TEXT")
+            _add_column_if_missing("tenants", cols, "monthly_quota_override", "INTEGER")
             user_cols = {
                 str(r["name"]) for r in self._conn.execute("PRAGMA table_info(users)").fetchall()
             }
-            if "password_updated_at_ms" not in user_cols:
-                self._conn.execute("ALTER TABLE users ADD COLUMN password_updated_at_ms INTEGER")
+            _add_column_if_missing("users", user_cols, "password_updated_at_ms", "INTEGER")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tenants_key_prefix ON tenants(api_key_prefix)"
             )
