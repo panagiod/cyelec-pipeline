@@ -77,9 +77,9 @@ def _tenant_cache_ttl_s() -> float:
 @functools.cache
 def _shared_storage_client(project_id: str | None) -> Any:
     """Process-wide lazy ``storage.Client`` (ADC credentials resolved once, P2-R7)."""
-    from google.cloud import storage
+    import google.cloud.storage as gcs_storage
 
-    return storage.Client(project=project_id) if project_id else storage.Client()
+    return gcs_storage.Client(project=project_id) if project_id else gcs_storage.Client()
 
 
 def _not_found_errors() -> tuple[type[BaseException], ...]:

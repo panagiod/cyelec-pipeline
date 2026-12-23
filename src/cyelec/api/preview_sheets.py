@@ -257,12 +257,12 @@ class SheetCache:
                 return None
             self._gcs_init_attempted = True
             try:
-                from google.cloud import storage
+                import google.cloud.storage as gcs_storage
 
                 kwargs: dict[str, Any] = {}
                 if self._gcs_project:
                     kwargs["project"] = self._gcs_project
-                client = storage.Client(**kwargs)
+                client = gcs_storage.Client(**kwargs)
                 self._gcs_client = client
             except Exception as exc:
                 _logger.warning("SheetCache GCS initialization skipped (%s).", exc)

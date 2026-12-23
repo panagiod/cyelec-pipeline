@@ -370,13 +370,15 @@ class GcsStagedUploadStore:
             self._client: Any = storage_client
         else:
             try:
-                from google.cloud import storage
+                import google.cloud.storage as gcs_storage
             except ImportError as exc:
                 raise ImportError(
                     "GCS staged upload requires optional 'gcp' extra: "
                     "pip install 'cyelec-pipeline[gcp]'"
                 ) from exc
-            self._client = storage.Client(project=project_id) if project_id else storage.Client()
+            self._client = (
+                gcs_storage.Client(project=project_id) if project_id else gcs_storage.Client()
+            )
         self._bucket: Any = self._client.bucket(bucket_name)
         self._credentials_provider: Any = credentials_provider
 

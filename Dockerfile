@@ -37,7 +37,7 @@ RUN apt-get update \
     && rm -rf /tmp/dwg
 
 # Stage 2b: Pinned official Rust toolchain (reproducible, zero curl|sh supply-chain risk)
-FROM rust:1.85-slim-bookworm AS rust-toolchain
+FROM rust:1.100-slim-bookworm AS rust-toolchain
 
 # Stage 2c: Build native Rust cyelec_core PyO3 wheel (zero Rust/Cargo in final runtime image)
 FROM python:3.12-slim-bookworm AS rust-builder
