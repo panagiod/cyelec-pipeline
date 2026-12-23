@@ -36,27 +36,32 @@ RUN apt-get update \
     && cp programs/dwg2dxf /usr/local/bin/dwg2dxf \
     && rm -rf /tmp/dwg
 
-# Stage 2b: Build native Rust cyelec_core PyO3 wheel (zero Rust/Cargo in final runtime image)
-FROM python:3.12-slim AS rust-builder
+# Stage 2b: Pinned official Rust toolchain (reproducible, zero curl|sh supply-chain risk)
+FROM rust:1.85-slim-bookworm AS rust-toolchain
+
+# Stage 2c: Build native Rust cyelec_core PyO3 wheel (zero Rust/Cargo in final runtime image)
+FROM python:3.12-slim-bookworm AS rust-builder
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
         ca-certificates \
-        curl \
     && rm -rf /var/lib/apt/lists/* \
-    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --profile minimal --default-toolchain stable \
     && pip install --no-cache-dir maturin
 
-ENV PATH="/root/.cargo/bin:${PATH}"
+COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
+COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
+
+ENV RUSTUP_HOME="/usr/local/rustup" \
+    CARGO_HOME="/usr/local/cargo" \
+    PATH="/usr/local/cargo/bin:${PATH}"
 
 WORKDIR /build
 COPY crates/cyelec-core ./crates/cyelec-core
 RUN maturin build --release -m crates/cyelec-core/cyelec-py/Cargo.toml -o /wheels
 
 # Stage 3: Slim non-root EU Cloud Run runtime (DejaVu fonts + Rust cyelec_core + WeasyPrint + Tesseract + IFC + dwg2dxf)
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
     QT_QPA_PLATFORM=offscreen \
@@ -95,11 +100,12 @@ COPY src ./src
 COPY --from=frontend-builder /build/src/cyelec/api/static/spa ./src/cyelec/api/static/spa
 
 # Install FastAPI + Rust cyelec_core + GCP Firestore/GCS + IFC BIM + WeasyPrint PDF + Apache-2.0 google-genai (zero AGPLv3)
+# Keep /app root-owned read-only so runtime user 'cyelec' can never tamper with code or templates.
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir /tmp/wheels/cyelec_core-*.whl ".[api,gcp,bim,render,agent]" \
     && rm -rf /tmp/wheels \
     && python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
-    && chown -R cyelec:cyelec /app
+    && chmod -R a-w /app
 
 # Cold-start: bytecode is precompiled above (root-owned, read-only for the runtime user), so
 # disable further .pyc writes only AFTER pip install + compileall.

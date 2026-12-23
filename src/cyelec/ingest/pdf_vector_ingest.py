@@ -27,7 +27,7 @@ from shapely.geometry import (
 from shapely.geometry import (
     box as shapely_box,
 )
-from shapely.ops import unary_union
+from shapely.ops import polygonize, unary_union
 from shapely.prepared import prep
 
 from cyelec.ingest.arch_room_geometry import (
@@ -39,6 +39,7 @@ from cyelec.ingest.arch_room_geometry import (
 from cyelec.ingest.arch_symbols import ArchitecturalSign, detect_room_vector_signs
 from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understanding
 from cyelec.ingest.dxf.geometry import _infer_building_type
+from cyelec.ingest.floor_combiner import combine_floor_models
 from cyelec.ingest.messy_cad_recovery import (
     bridge_nearby_wall_endpoints,
     extract_parallel_double_wall_lines,
@@ -47,6 +48,7 @@ from cyelec.ingest.messy_cad_recovery import (
 )
 from cyelec.ingest.pdf_arch_recovery import (
     attach_appliance_markers_to_rooms,
+    calibrate_brochure_scale_from_dims,
     extract_cyprus_appliance_markers,
     extract_glazing_opening_bridges,
     filter_brochure_schedule_tables,
@@ -903,10 +905,81 @@ def _polygonize_pdf_wall_subset(
     )
     if not raw_polys:
         raw_polys = tight_polys or bridged_polys
+    if raw_polys and bridging_thin:
+        raw_polys = _restore_thin_clipped_alcoves(raw_polys, struct_lines, combined_lines)
     if len(raw_polys) > 150:
         raw_polys.sort(key=lambda p: p.area, reverse=True)
         raw_polys = raw_polys[:150]
     return raw_polys, filtered_labels, len(struct_segs)
+
+
+def _restore_thin_clipped_alcoves(
+    raw_polys: list[Polygon],
+    struct_lines: list[LineString],
+    combined_lines: list[LineString],
+) -> list[Polygon]:
+    """Merge discarded thin-bounded pockets (0.30..1.2 m²) back into adjacent small/wet rooms."""
+    small_indices = [i for i, p in enumerate(raw_polys) if 1.2 <= (p.area / 1_000_000.0) <= 14.0]
+    if not small_indices or not combined_lines or not struct_lines:
+        return raw_polys
+
+    # Restrict polygonization to line segments near small rooms to keep overhead negligible
+    search_boxes = [raw_polys[i].buffer(2200.0) for i in small_indices]
+    search_region = prep(unary_union(search_boxes))
+    local_lines = [ln for ln in combined_lines if search_region.intersects(ln)]
+    if len(local_lines) < 4:
+        return raw_polys
+
+    try:
+        noded = unary_union(local_lines)
+        cand_pockets = [
+            p
+            for p in polygonize(noded)
+            if isinstance(p, Polygon)
+            and p.is_valid
+            and 0.30 <= (p.area / 1_000_000.0) < 1.2
+        ]
+    except Exception:
+        return raw_polys
+
+    if not cand_pockets:
+        return raw_polys
+
+    existing_union = unary_union(raw_polys)
+    struct_buf = _safe_lines_buffer(
+        [ln for ln in struct_lines if search_region.intersects(ln)], 160.0
+    )
+    updated = list(raw_polys)
+
+    for pkt in cand_pockets:
+        # Ignore pockets already covered by an existing room
+        if pkt.intersection(existing_union).area > pkt.area * 0.25:
+            continue
+        pkt_buf = pkt.buffer(200.0)
+        best_idx = -1
+        best_shared_len = 380.0
+        for idx in small_indices:
+            room_p = updated[idx]
+            if not room_p.intersects(pkt_buf):
+                continue
+            shared = room_p.boundary.intersection(pkt_buf)
+            slen = float(shared.length)
+            if slen <= best_shared_len:
+                continue
+            # Only merge when the separating edge is NOT a structural wall (<40% structural cover)
+            struct_cover = (
+                float(shared.intersection(struct_buf).length) if not struct_buf.is_empty else 0.0
+            )
+            if struct_cover / max(slen, 1.0) < 0.40:
+                best_shared_len = slen
+                best_idx = idx
+        if best_idx >= 0:
+            merged = unary_union([updated[best_idx], pkt])
+            if isinstance(merged, Polygon) and merged.is_valid and not merged.is_empty:
+                updated[best_idx] = merged
+                existing_union = unary_union([existing_union, pkt])
+
+    return updated
 
 
 def _count_distinct_labeled_rooms(polys: list[Polygon], room_hint_pts: list[Point]) -> int:
@@ -1679,6 +1752,148 @@ def _maybe_rescue_outlined_words(
     return [*words, *rescued]
 
 
+_FLOOR_TITLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("B1", re.compile(r"\b(?:basement|b1|sub.?ground|υπογει\w*)", re.IGNORECASE)),
+    (
+        "GF",
+        re.compile(
+            r"\b(?:ground\s+floor|ground\s+level|gf|ισογει\w*|level\s*0|floor\s*0)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("MZ", re.compile(r"\b(?:mezzanine|μεσοπατ\w*)", re.IGNORECASE)),
+    (
+        "1F",
+        re.compile(
+            r"\b(?:first\s+floor|1st\s+floor|1f|1ος\s+οροφ\w*|α['’]?\s*οροφ\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "2F",
+        re.compile(
+            r"\b(?:second\s+floor|2nd\s+floor|2f|2ος\s+οροφ\w*|β['’]?\s*οροφ\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "3F",
+        re.compile(
+            r"\b(?:third\s+floor|3rd\s+floor|3f|3ος\s+οροφ\w*|γ['’]?\s*οροφ\w*)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("RF", re.compile(r"\b(?:roof\s+plan|roof\s+garden|δωμα\w*)\b", re.IGNORECASE)),
+)
+_FLOOR_SORT_ORDER = {
+    "B2": -2,
+    "B1": -1,
+    "GF": 0,
+    "MZ": 1,
+    "1F": 2,
+    "2F": 3,
+    "3F": 4,
+    "4F": 5,
+    "RF": 9,
+}
+
+
+def _detect_pdf_page_floor_code(words: list[dict[str, Any]]) -> str | None:
+    """Detect canonical Cyprus floor code (B1/GF/1F/2F/3F/MZ/RF) from a PDF page's words."""
+    if not words:
+        return None
+    joined = " ".join(_clean_pdf_word(str(w.get("text", ""))) for w in words[:400])
+    norm = normalize_label(joined)
+    for code, pat in _FLOOR_TITLE_PATTERNS:
+        if pat.search(joined) or pat.search(norm):
+            return code
+    return None
+
+
+def _find_multifloor_vector_pages(doc: pdfium.PdfDocument) -> list[tuple[str, int]]:
+    """Return distinct `(floor_code, page_index)` pairs for multi-page architectural PDFs."""
+    n_pages = min(len(doc), 25)
+    if n_pages < 2:
+        return []
+    best_by_floor: dict[str, tuple[int, int]] = {}  # floor -> (score, page_idx)
+    for idx in range(n_pages):
+        pg = doc[idx]
+        try:
+            stats = inspect_pdfium_page(pg)
+        finally:
+            pg.close()
+        if stats.max_image_coverage >= 0.40 and stats.segment_count < 250:
+            continue
+        if stats.segment_count < 25:
+            continue
+        fl_code = _detect_pdf_page_floor_code(stats.text_words)
+        if fl_code is None:
+            continue
+        cleaned = [_clean_pdf_word(str(w.get("text", ""))) for w in stats.text_words]
+        norm_all = " ".join(normalize_label(t) for t in cleaned if t)
+        room_hits = sum(1 for t in cleaned if _is_room_hint_word(t))
+        uniq_room_stems = len(
+            {stem for t in cleaned for stem in _ROOM_HINT_STEMS if stem in normalize_label(t)}
+        )
+        has_plan_title = any(tok in norm_all for tok in _PLAN_TITLE_TOKENS)
+        score = (
+            uniq_room_stems * 35
+            + room_hits * 12
+            + (25 if has_plan_title else 0)
+            + (20 if stats.thick_segment_count >= 40 else 0)
+            + min(30, stats.segment_count // 20)
+        )
+        if score < 45:
+            continue
+        prev = best_by_floor.get(fl_code)
+        if prev is None or score > prev[0]:
+            best_by_floor[fl_code] = (score, idx)
+    if len(best_by_floor) < 2:
+        return []
+    ordered = sorted(
+        ((fl, pg_i) for fl, (_sc, pg_i) in best_by_floor.items()),
+        key=lambda item: (_FLOOR_SORT_ORDER.get(item[0], 50), item[1]),
+    )
+    return ordered[:8]
+
+
+def _ingest_multifloor_vector_pdf(
+    pdf_path: Path,
+    mf_pages: list[tuple[str, int]],
+    *,
+    std: StandardsBundle,
+    project_name: str | None,
+    building_type: BuildingType | None,
+    pv_capacity_kva: float,
+) -> tuple[BuildingModel, list[ReviewFlag]] | None:
+    """Ingest multiple distinct floor pages from a vector PDF and merge into one BuildingModel."""
+    floor_entries: list[tuple[str, BuildingModel, list[ReviewFlag], Path | None]] = []
+    for fl_code, pg_idx in mf_pages:
+        try:
+            f_model, f_flags = ingest_vector_pdf(
+                pdf_path,
+                standards=std,
+                project_name=project_name,
+                building_type=building_type,
+                pv_capacity_kva=pv_capacity_kva,
+                page_index=pg_idx,
+                merge_floors=False,
+            )
+            floor_entries.append((fl_code, f_model, f_flags, pdf_path))
+        except ValueError:
+            continue
+    if len(floor_entries) < 2:
+        return None
+    return combine_floor_models(
+        floor_entries,
+        project_name=project_name or pdf_path.stem.replace("_", " ").title(),
+        building_type=building_type,
+        pv_capacity_kva=pv_capacity_kva,
+        flag_code="MULTIFLOOR_PDF_COMBINED",
+        source_kind_label="PDF",
+    )
+
+
 def ingest_vector_pdf(
     pdf_path: Path,
     *,
@@ -1688,12 +1903,35 @@ def ingest_vector_pdf(
     building_type: BuildingType | None = None,
     pv_capacity_kva: float = 0.0,
     page_index: int | None = None,
+    merge_floors: bool = False,
 ) -> tuple[BuildingModel, list[ReviewFlag]]:
     """Ingest a CAD-exported vector architectural PDF directly into a BuildingModel."""
     if not pdf_path.is_file():
         raise FileNotFoundError(f"PDF file not found: {pdf_path}")
 
     std = standards or load_standards(standards_dir)
+    if merge_floors and page_index is None:
+        try:
+            with PDFIUM_LOCK:
+                mf_doc = pdfium.PdfDocument(str(pdf_path))
+                try:
+                    mf_pages = _find_multifloor_vector_pages(mf_doc)
+                finally:
+                    mf_doc.close()
+        except Exception:
+            mf_pages = []
+        if len(mf_pages) >= 2:
+            merged = _ingest_multifloor_vector_pdf(
+                pdf_path,
+                mf_pages,
+                std=std,
+                project_name=project_name,
+                building_type=building_type,
+                pv_capacity_kva=pv_capacity_kva,
+            )
+            if merged is not None:
+                return merged
+
     sha256 = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
     flags: list[ReviewFlag] = []
 
@@ -1751,11 +1989,22 @@ def ingest_vector_pdf(
         )
 
     scale_n, scale_detected = _detect_pdf_scale(words)
+    dim_scale: int | None = None
+    if not scale_detected:
+        dim_scale = calibrate_brochure_scale_from_dims(words, raw_segs_pt, page_h_pt)
     raw_polys: list[Polygon] = []
     labels: list[tuple[str, Point2D, bool]] = []
     wall_method = ""
     chosen_segs_mm: list[tuple[Point2D, Point2D, float]] = []
-    candidate_scales = [scale_n] if scale_detected else [100, 50, 75, 200, 250]
+    if scale_detected:
+        candidate_scales = [scale_n]
+    else:
+        base_scales = [100, 50, 75, 200, 250]
+        candidate_scales = (
+            [dim_scale, *[s for s in base_scales if s != dim_scale]]
+            if dim_scale is not None
+            else base_scales
+        )
     last_err: ValueError | None = None
     best_score = -1e12
     for cand_sc in candidate_scales:
@@ -1784,8 +2033,14 @@ def ingest_vector_pdf(
                 )
                 scale_n = cand_sc
                 best_score = cand_score
-            # Fast early exit when explicit scale matched OR unscaled 1:100 looks completely sane
-            if scale_detected or (12.0 <= tot_m2 <= 360.0 and habitable_ok and max_m2 <= 65.0):
+            # Fast early exit when explicit scale matched OR unscaled candidate looks sane and
+            # agrees with printed brochure dimensions (if calibrated) within 15%.
+            dim_disagrees = (
+                dim_scale is not None and abs(cand_sc - dim_scale) / max(dim_scale, 1) > 0.15
+            )
+            if scale_detected or (
+                not dim_disagrees and 12.0 <= tot_m2 <= 360.0 and habitable_ok and max_m2 <= 65.0
+            ):
                 break
         except ValueError as exc:
             last_err = exc

@@ -18,7 +18,11 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
-from cyelec.ingest.agent.schemas import SemanticBuildingSpec, SemanticFloorSpec
+from cyelec.ingest.agent.schemas import (
+    SemanticBuildingSpec,
+    SemanticFloorSpec,
+    SemanticRoomSpec,
+)
 from cyelec.ingest.agent.snap_axes import CroppedPlanContext, WallAxis
 from cyelec.models.building import (
     BuildingModel,
@@ -33,7 +37,7 @@ from cyelec.models.building import (
     WallSegment,
     WindowOpening,
 )
-from cyelec.synth.sample_plan import render_building_to_dxf
+from cyelec.render.building_dxf import render_building_to_dxf
 
 _WET_ROOM_TYPES: frozenset[RoomType] = frozenset({RoomType.BATHROOM, RoomType.ENSUITE, RoomType.WC})
 
@@ -426,6 +430,7 @@ def reconstruct_building_model(
         counters["wall"] += len(f_walls)
         all_walls.extend(f_walls)
 
+        doors_before = len(all_doors)
         _attach_doors_and_windows(
             fspec,
             floor_rooms,
@@ -437,8 +442,15 @@ def reconstruct_building_model(
             counters,
             snap_mode,
         )
+        floor_doors = all_doors[doors_before:]
 
-        db_pt = _resolve_floor_db_anchor(fspec, floor_rooms, _grid_to_cad)
+        db_pt = _resolve_floor_db_anchor(
+            fspec,
+            floor_rooms,
+            _grid_to_cad,
+            room_polys=room_polys,
+            floor_doors=floor_doors,
+        )
         if f_idx == 0:
             db_anchor = DistributionBoardAnchor(
                 id="MDB" if len(spec.floors) > 1 else "DB1", location_mm=db_pt
@@ -509,29 +521,47 @@ def _build_floor_rooms(
     counters: dict[str, int],
     snap_mode: Literal["none", "neuro_symbolic"],
 ) -> tuple[list[Room], list[Polygon], dict[str, str]]:
-    placed_union: Polygon | None = None
-    floor_rooms: list[Room] = []
-    room_polys: list[Polygon] = []
-    id_map: dict[str, str] = {}
-
-    for rm, p_mm in zip(fspec.rooms, polys_mm, strict=True):
+    prepared_items: list[tuple[int, SemanticRoomSpec, Polygon]] = []
+    for orig_idx, (rm, p_mm) in enumerate(zip(fspec.rooms, polys_mm, strict=True)):
         shifted = [(round(x - f_min_x + x_offset_mm, 1), round(y - f_min_y, 1)) for x, y in p_mm]
         poly = make_valid(Polygon(shifted))
         if poly.geom_type == "MultiPolygon":
             poly = max(poly.geoms, key=lambda g: g.area)
+        if poly.geom_type == "Polygon" and poly.area >= 400_000.0:
+            prepared_items.append((orig_idx, rm, poly))
+
+    # Process smaller polygons first in neuro-symbolic mode so nested rooms (e.g. en-suite
+    # bathroom inside a master bedroom) carve cleanly out of the parent instead of disappearing.
+    order = (
+        sorted(prepared_items, key=lambda item: (item[2].area, item[0]))
+        if snap_mode == "neuro_symbolic"
+        else prepared_items
+    )
+
+    placed_union: Polygon | None = None
+    resolved_by_idx: list[tuple[int, SemanticRoomSpec, Polygon]] = []
+    for orig_idx, rm, raw_poly in order:
+        cur_poly = raw_poly
         if (
             snap_mode == "neuro_symbolic"
             and placed_union is not None
-            and poly.intersects(placed_union)
+            and cur_poly.intersects(placed_union)
         ):
-            diff = poly.difference(placed_union)
+            diff = cur_poly.difference(placed_union)
             if diff.geom_type == "MultiPolygon":
                 diff = max(diff.geoms, key=lambda g: g.area)
             if diff.geom_type == "Polygon" and diff.area >= 400_000.0:
-                poly = diff
-        if poly.geom_type != "Polygon" or poly.area < 400_000.0:
+                cur_poly = diff
+        if cur_poly.geom_type != "Polygon" or cur_poly.area < 400_000.0:
             continue
-        placed_union = poly if placed_union is None else unary_union([placed_union, poly])
+        placed_union = cur_poly if placed_union is None else unary_union([placed_union, cur_poly])
+        resolved_by_idx.append((orig_idx, rm, cur_poly))
+
+    resolved_by_idx.sort(key=lambda item: item[0])
+    floor_rooms: list[Room] = []
+    room_polys: list[Polygon] = []
+    id_map: dict[str, str] = {}
+    for _orig_idx, rm, poly in resolved_by_idx:
         rid = f"R{counters['room']}"
         counters["room"] += 1
         id_map[rm.id] = rid
@@ -771,17 +801,23 @@ def _resolve_floor_db_anchor(
     fspec: SemanticFloorSpec,
     floor_rooms: list[Room],
     grid_to_cad: Callable[[float, float], Point2D],
+    *,
+    room_polys: list[Polygon] | None = None,
+    floor_doors: list[DoorOpening] | None = None,
 ) -> Point2D:
     if fspec.db_hint is not None:
         return grid_to_cad(fspec.db_hint[0], fspec.db_hint[1])
-    dry = [r for r in floor_rooms if not r.is_wet_room and not r.is_outdoor]
-    pref = [
-        r
-        for r in dry
-        if r.normalized_type in (RoomType.CORRIDOR, RoomType.COMMON_LOBBY, RoomType.UTILITY)
-    ]
-    chosen = pref[0] if pref else (dry[0] if dry else floor_rooms[0])
-    return chosen.centroid_mm()
+    from cyelec.ingest.plan_splitter import select_accessible_db_location
+
+    polys = (
+        room_polys
+        if room_polys is not None and len(room_polys) == len(floor_rooms)
+        else [Polygon([(p.x_mm, p.y_mm) for p in r.polygon_mm]) for r in floor_rooms]
+    )
+    _host, db_loc = select_accessible_db_location(
+        floor_rooms, polys, [], doors=floor_doors or []
+    )
+    return db_loc
 
 
 def export_clean_recreated_dxf_text(model: BuildingModel) -> str:

@@ -57,6 +57,11 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Cache Cargo registry & Rust build artifacts
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          workspaces: crates/cyelec-core
+
       - name: Cargo test, clippy & WASM32 parity check across core Rust workspace
         working-directory: crates/cyelec-core
         run: |
@@ -132,10 +137,10 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install package with API, BIM (IfcOpenShell), Render (WeasyPrint) & dev dependencies
+      - name: Install package with API, BIM (IfcOpenShell), Render (WeasyPrint), GCP & dev deps
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[api,dev,bim,render]"
+          pip install -e ".[api,dev,bim,render,gcp]"
 
       - name: Lint with ruff
         run: ruff check src tests scripts
@@ -200,11 +205,25 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install package, Playwright & Chromium
+      - name: Install package & Playwright
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[api,dev,ui]"
-          python -m playwright install --with-deps chromium
+
+      - name: Cache Playwright Chromium binaries
+        id: pw-cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+
+      - name: Install Playwright Chromium & OS deps
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            python -m playwright install --with-deps chromium
+          else
+            python -m playwright install-deps chromium
+          fi
 
       - name: Run Playwright UI regression suite (1440 / 768 / 390px + Scanned PDF + EN/EL)
         env:

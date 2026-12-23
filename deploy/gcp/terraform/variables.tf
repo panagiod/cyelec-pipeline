@@ -221,3 +221,46 @@ variable "agent_max_rph_staging" {
   type        = number
   default     = 5
 }
+
+variable "email_provider" {
+  description = "Optional transactional email provider ('resend', 'smtp', or empty for disabled)."
+  type        = string
+  default     = ""
+}
+
+variable "email_from" {
+  description = "Optional transactional email sender address (CYELEC_EMAIL_FROM)."
+  type        = string
+  default     = ""
+}
+
+variable "resend_api_key_secret_id" {
+  description = "Optional Secret Manager secret ID containing CYELEC_RESEND_API_KEY (prod only)."
+  type        = string
+  default     = ""
+}
+
+variable "smtp_host" {
+  description = "Optional SMTP server hostname (CYELEC_SMTP_HOST)."
+  type        = string
+  default     = ""
+}
+
+variable "smtp_port" {
+  description = "Optional SMTP port (CYELEC_SMTP_PORT, e.g. '587')."
+  type        = string
+  default     = ""
+}
+
+variable "smtp_user" {
+  description = "Optional SMTP username (CYELEC_SMTP_USER)."
+  type        = string
+  default     = ""
+}
+
+variable "smtp_pass_secret_id" {
+  description = "Optional Secret Manager secret ID containing CYELEC_SMTP_PASS (prod only)."
+  type        = string
+  default     = ""
+}
+

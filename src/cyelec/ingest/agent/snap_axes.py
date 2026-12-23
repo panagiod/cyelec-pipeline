@@ -17,7 +17,6 @@ from typing import Any, Literal
 
 import numpy as np
 import pypdfium2 as pdfium
-from ezdxf.filemanagement import readfile as read_dxf
 from PIL import Image, ImageDraw, ImageOps
 from scipy import ndimage
 
@@ -227,7 +226,9 @@ def render_raster_crop_context(
 def _collect_dxf_primitives(
     dxf_path: Path,
 ) -> tuple[list[tuple[float, float, float, float, str]], list[tuple[float, float, str]]]:
-    doc = read_dxf(str(dxf_path))
+    from cyelec.ingest.dxf_sanitize import read_dxf_resilient
+
+    doc, _was_recovered, _recover_errs = read_dxf_resilient(dxf_path)
     msp = doc.modelspace()
     segs: list[tuple[float, float, float, float, str]] = []
     texts: list[tuple[float, float, str]] = []

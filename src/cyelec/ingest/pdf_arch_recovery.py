@@ -527,7 +527,105 @@ def filter_brochure_schedule_tables(
     return kept or polys
 
 
-_METRIC_DIM_RE = re.compile(r"^\d{1,2}[,.]\d{2}$")
+_METRIC_DIM_RE = re.compile(r"^(\d{1,2})[,.](\d{2})\s*m?$", re.IGNORECASE)
+_MM_DIM_RE = re.compile(r"^(\d{4,5})\s*mm$", re.IGNORECASE)
+_CM_DIM_RE = re.compile(r"^(\d{3,4})\s*cm$", re.IGNORECASE)
+_STD_ARCH_SCALES = (25, 50, 75, 100, 125, 150, 200, 250)
+
+
+def _parse_printed_dim_mm(text: str) -> float | None:
+    """Parse a printed metric dimension label (m, cm, or mm) into millimetres."""
+    cleaned = text.strip()
+    m = _METRIC_DIM_RE.match(cleaned)
+    if m:
+        val_m = float(f"{m.group(1)}.{m.group(2)}")
+        if 1.2 <= val_m <= 30.0:
+            return val_m * 1000.0
+        return None
+    m_mm = _MM_DIM_RE.match(cleaned)
+    if m_mm:
+        val_mm = float(m_mm.group(1))
+        if 1200.0 <= val_mm <= 30000.0:
+            return val_mm
+        return None
+    m_cm = _CM_DIM_RE.match(cleaned)
+    if m_cm:
+        val_cm = float(m_cm.group(1))
+        if 120.0 <= val_cm <= 3000.0:
+            return val_cm * 10.0
+    return None
+
+
+def calibrate_brochure_scale_from_dims(
+    words: list[dict[str, Any]],
+    raw_segs_pt: list[tuple[tuple[float, float], tuple[float, float], float]],
+    page_h_pt: float,
+) -> int | None:
+    """Estimate scale denominator 1:N by matching printed dims to nearby line spans."""
+    if not words or not raw_segs_pt or page_h_pt <= 0.0:
+        return None
+
+    # Pre-filter axis-aligned dimension/wall segments in PDF points (15..650 pt)
+    h_segs: list[tuple[float, float, float, float]] = []  # (min_x, max_x, y, length)
+    v_segs: list[tuple[float, float, float, float]] = []  # (min_y, max_y, x, length)
+    for (x0, y0), (x1, y1), _lw in raw_segs_pt[:12000]:
+        dx, dy = abs(x1 - x0), abs(y1 - y0)
+        if dx >= 15.0 and dx <= 650.0 and dy <= 2.5:
+            h_segs.append((min(x0, x1), max(x0, x1), (y0 + y1) * 0.5, dx))
+        elif dy >= 15.0 and dy <= 650.0 and dx <= 2.5:
+            v_segs.append((min(y0, y1), max(y0, y1), (x0 + x1) * 0.5, dy))
+
+    if not h_segs and not v_segs:
+        return None
+
+    pt_to_mm = 25.4 / 72.0
+    estimates: list[float] = []
+    for w in words:
+        dim_mm = _parse_printed_dim_mm(str(w.get("text", "")))
+        if dim_mm is None:
+            continue
+        x0, x1 = float(w.get("x0", 0.0)), float(w.get("x1", 0.0))
+        top, bot = float(w.get("top", 0.0)), float(w.get("bottom", 0.0))
+        cx, cy = (x0 + x1) * 0.5, (top + bot) * 0.5
+
+        best_len: float | None = None
+        best_dist = 24.0
+        for sx0, sx1, sy, slen in h_segs:
+            if sx0 - 6.0 <= cx <= sx1 + 6.0:
+                d = abs(cy - sy)
+                # Prefer segments roughly centered on the dimension text
+                center_err = abs(cx - (sx0 + sx1) * 0.5) / max(slen, 1.0)
+                if d < best_dist and center_err <= 0.35:
+                    best_dist = d
+                    best_len = slen
+        for sy0, sy1, sx, slen in v_segs:
+            if sy0 - 6.0 <= cy <= sy1 + 6.0:
+                d = abs(cx - sx)
+                center_err = abs(cy - (sy0 + sy1) * 0.5) / max(slen, 1.0)
+                if d < best_dist and center_err <= 0.35:
+                    best_dist = d
+                    best_len = slen
+
+        if best_len is not None and best_len > 0.0:
+            est_n = dim_mm / (best_len * pt_to_mm)
+            if 20.0 <= est_n <= 400.0:
+                estimates.append(est_n)
+
+    if len(estimates) < 2:
+        return None
+
+    estimates.sort()
+    mid = estimates[len(estimates) // 2]
+    inliers = [e for e in estimates if abs(e - mid) / max(mid, 1.0) <= 0.15]
+    if len(inliers) < 2:
+        return None
+
+    inliers.sort()
+    median_n = inliers[len(inliers) // 2]
+    for std_n in _STD_ARCH_SCALES:
+        if abs(median_n - std_n) / float(std_n) <= 0.04:
+            return std_n
+    return max(20, min(400, round(median_n)))
 
 
 def score_unscaled_brochure_candidate(

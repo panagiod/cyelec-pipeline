@@ -33,8 +33,8 @@ from cyelec.models.building import (
     RoomType,
     WallSegment,
 )
+from cyelec.render.building_dxf import render_building_to_dxf
 from cyelec.standards_loader import load_standards, normalize_label
-from cyelec.synth.sample_plan import render_building_to_dxf
 
 _SAFE_FLOOR_RE = re.compile(r"[^A-Z0-9_-]")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]")

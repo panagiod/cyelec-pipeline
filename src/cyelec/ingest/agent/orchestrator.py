@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import logging
 import tempfile
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import pypdfium2 as pdfium
 from PIL import Image
@@ -46,7 +49,6 @@ from cyelec.ingest.agent.snap_axes import (
     draw_ruler_grid,
     render_dxf_crop_context,
     render_pdf_crop_context,
-    render_pdf_overview,
     render_raster_crop_context,
 )
 from cyelec.ingest.agent.vlm_provider import (
@@ -133,7 +135,7 @@ def _render_overview_for_triage(
 ) -> tuple[Image.Image, list[str]]:
     if ext == ".pdf":
         ctx = render_pdf_crop_context(active_path, page_index=page_index, max_dim=1400)
-        return render_pdf_overview(active_path, page_index=page_index, max_dim=1400), ctx.text_hints
+        return ctx.image, ctx.text_hints
     if ext == ".dxf":
         ctx = render_dxf_crop_context(active_path, max_dim=1400)
         return ctx.image, ctx.text_hints
@@ -348,14 +350,26 @@ def reconstruct_plan_agentic(
         rejected_views: list[str] = []
         detected_btype = building_type or BuildingType.INDEPENDENT_HOUSE
 
-        for idx, pg in enumerate(pages):
-            pct = 10 + int(20 * (idx / max(len(pages), 1)))
-            _emit(on_progress, "triage", f"Triaging sheet page {pg + 1}/{len(pages)}...", pct)
+        def _triage_one(pg: int) -> tuple[int, Any]:
             ov_img, ov_hints = _render_overview_for_triage(active_path, ext, pg)
             ov_grid = draw_ruler_grid(ov_img, step=100)
             triage = active_provider.triage_sheet(
                 ov_grid, page_index=pg, filename=display_name, text_hints=ov_hints
             )
+            return pg, triage
+
+        if len(pages) > 1:
+            _emit(on_progress, "triage", f"Triaging {len(pages)} sheet pages in parallel...", 12)
+            with ThreadPoolExecutor(max_workers=min(3, len(pages))) as pool:
+                triage_results = list(pool.map(_triage_one, pages))
+        else:
+            triage_results = []
+            for idx, pg in enumerate(pages):
+                pct = 10 + int(20 * (idx / max(len(pages), 1)))
+                _emit(on_progress, "triage", f"Triaging sheet page {pg + 1}/{len(pages)}...", pct)
+                triage_results.append(_triage_one(pg))
+
+        for pg, triage in triage_results:
             rejected_views.extend(triage.rejected_views)
             if building_type is None and triage.is_architectural_floorplan:
                 detected_btype = triage.building_type
@@ -371,19 +385,10 @@ def reconstruct_plan_agentic(
         viewports = _deduplicate_floor_codes(viewports[: cfg.max_floors])
 
         # Stage 2: Per-Floor Semantic Extraction + Wall-Axis Extraction
-        floor_specs: list[SemanticFloorSpec] = []
-        floor_contexts: dict[str, CroppedPlanContext] = {}
-        for idx, vp in enumerate(viewports):
-            pct = 32 + int(35 * (idx / max(len(viewports), 1)))
-            _emit(
-                on_progress,
-                "extract",
-                f"Extracting walls, rooms & fixtures for floor {vp.floor}...",
-                pct,
-                floor=vp.floor,
-            )
+        def _extract_one(
+            vp: FloorViewportHint,
+        ) -> tuple[FloorViewportHint, CroppedPlanContext, SemanticFloorSpec]:
             ctx = _render_floor_context(active_path, ext, vp.page_index, vp.crop_norm)
-            floor_contexts[vp.floor] = ctx
             grid_img = draw_ruler_grid(ctx.image, step=50)
             fspec = active_provider.extract_floor(grid_img, viewport=vp, text_hints=ctx.text_hints)
             fspec = fspec.model_copy(
@@ -394,6 +399,34 @@ def reconstruct_plan_agentic(
                     "explicit_scale_denom": fspec.explicit_scale_denom or vp.explicit_scale_denom,
                 }
             )
+            return vp, ctx, fspec
+
+        floor_specs: list[SemanticFloorSpec] = []
+        floor_contexts: dict[str, CroppedPlanContext] = {}
+        if len(viewports) > 1:
+            _emit(
+                on_progress,
+                "extract",
+                f"Extracting walls, rooms & fixtures across {len(viewports)} floors in parallel...",
+                35,
+            )
+            with ThreadPoolExecutor(max_workers=min(3, len(viewports))) as pool:
+                extracted_items = list(pool.map(_extract_one, viewports))
+        else:
+            extracted_items = []
+            for idx, vp in enumerate(viewports):
+                pct = 32 + int(35 * (idx / max(len(viewports), 1)))
+                _emit(
+                    on_progress,
+                    "extract",
+                    f"Extracting walls, rooms & fixtures for floor {vp.floor}...",
+                    pct,
+                    floor=vp.floor,
+                )
+                extracted_items.append(_extract_one(vp))
+
+        for vp, ctx, fspec in extracted_items:
+            floor_contexts[vp.floor] = ctx
             floor_specs.append(fspec)
 
         spec = SemanticBuildingSpec(
@@ -410,6 +443,7 @@ def reconstruct_plan_agentic(
         defects_by_floor: dict[str, list[str]] = {}
         critic_rounds_run = 0
         escalated = False
+        escalation_lock = threading.Lock()
 
         for r_idx in range(cfg.max_critic_rounds):
             critic_rounds_run += 1
@@ -421,25 +455,35 @@ def reconstruct_plan_agentic(
                 pct,
                 round=r_idx + 1,
             )
-            round_patches: list[CriticPatchOp] = []
-            all_passed = True
 
-            for fspec in spec.floors:
-                diag = diagnostics.get(fspec.floor)
-                floor_ctx = floor_contexts.get(fspec.floor)
-                if diag is None or floor_ctx is None:
-                    continue
-                use_escalation = (
-                    not escalated
-                    and diag.wall_ink_alignment_pct < cfg.escalation_align_threshold_pct
-                    and cfg.escalation_model != cfg.critic_model
-                )
-                model_override = cfg.escalation_model if use_escalation else None
-                if use_escalation:
-                    escalated = True
+            eligible_floors = [
+                fspec
+                for fspec in spec.floors
+                if fspec.floor in diagnostics and fspec.floor in floor_contexts
+            ]
+
+            def _critique_one(
+                fspec: SemanticFloorSpec,
+                *,
+                cur_model: BuildingModel = model,
+                cur_diags: dict[str, FloorReconstructionDiagnostics] = diagnostics,
+            ) -> tuple[str, Any]:
+                nonlocal escalated
+                diag = cur_diags[fspec.floor]
+                floor_ctx = floor_contexts[fspec.floor]
+                model_override: str | None = None
+                with escalation_lock:
+                    use_escalation = (
+                        not escalated
+                        and diag.wall_ink_alignment_pct < cfg.escalation_align_threshold_pct
+                        and cfg.escalation_model != cfg.critic_model
+                    )
+                    if use_escalation:
+                        escalated = True
+                        model_override = cfg.escalation_model
                 orig_grid = draw_ruler_grid(floor_ctx.image, step=50)
                 ov_grid = render_verification_overlay_pil(
-                    model, diag, fspec.floor, floor_ctx, with_grid=True
+                    cur_model, diag, fspec.floor, floor_ctx, with_grid=True
                 )
                 try:
                     audit = active_provider.critique_overlay(
@@ -463,7 +507,8 @@ def reconstruct_plan_agentic(
                         exc,
                         cfg.critic_model,
                     )
-                    escalated = False
+                    with escalation_lock:
+                        escalated = False
                     audit = active_provider.critique_overlay(
                         orig_grid,
                         ov_grid,
@@ -472,11 +517,22 @@ def reconstruct_plan_agentic(
                         scale_residual_pct=diag.scale_residual_pct,
                         model_override=None,
                     )
-                defects_by_floor[fspec.floor] = list(audit.visual_defects)
+                return fspec.floor, audit
+
+            if len(eligible_floors) > 1:
+                with ThreadPoolExecutor(max_workers=min(3, len(eligible_floors))) as pool:
+                    critic_results = list(pool.map(_critique_one, eligible_floors))
+            else:
+                critic_results = [_critique_one(fspec) for fspec in eligible_floors]
+
+            round_patches: list[CriticPatchOp] = []
+            all_passed = True
+            for floor_code, audit in critic_results:
+                defects_by_floor[floor_code] = list(audit.visual_defects)
                 if not audit.alignment_pass:
                     all_passed = False
                     for p in audit.patches:
-                        round_patches.append(p.model_copy(update={"floor": fspec.floor}))
+                        round_patches.append(p.model_copy(update={"floor": floor_code}))
 
             if all_passed or not round_patches:
                 break

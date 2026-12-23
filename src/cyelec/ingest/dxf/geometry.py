@@ -52,7 +52,28 @@ def _is_default_ocs(entity: DXFGraphic) -> bool:
 
 
 def _lwpolyline_points_wcs(entity: LWPolyline, scale: float = 1.0) -> list[tuple[float, float]]:
-    """Return scaled 2D WCS vertices of a DXF LWPOLYLINE (correctly handling mirrored OCS)."""
+    """Return scaled 2D WCS vertices of a DXF LWPOLYLINE (with arc flattening & mirrored OCS)."""
+    if getattr(entity, "has_arc", False):
+        try:
+            from ezdxf import path as ezpath
+
+            tol = max(1.0, 15.0 / max(scale, 1e-6))
+            # ezdxf.path.make_path already transforms OCS -> WCS for mirrored extrusions
+            flat = [
+                (float(pt.x) * scale, float(pt.y) * scale)
+                for pt in ezpath.make_path(entity).flattening(distance=tol)
+            ]
+            if (
+                getattr(entity, "closed", False)
+                and len(flat) >= 2
+                and math.hypot(flat[0][0] - flat[-1][0], flat[0][1] - flat[-1][1]) < 1e-4
+            ):
+                flat.pop()
+            if len(flat) >= 2:
+                return flat
+        except Exception:
+            _logger.debug("Falling back to raw LWPOLYLINE vertices after arc flattening error.")
+
     raw = list(entity.get_points("xy"))
     if _is_default_ocs(entity):
         return [(float(x) * scale, float(y) * scale) for x, y in raw]

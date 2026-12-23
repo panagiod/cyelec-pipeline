@@ -250,7 +250,11 @@ def _classify_chamber_texture(
 
     if _has_lift_diagonal_cross(sub, area_m2):
         return "lift_x"
-    if mm_per_px > 0.0 and 2.5 <= area_m2 <= 22.0 and _has_periodic_stair_treads(sub, mm_per_px):
+    if (
+        mm_per_px > 0.0
+        and 2.5 <= area_m2 <= 22.0
+        and _has_periodic_stair_treads(sub * m.astype(np.float32), mm_per_px)
+    ):
         return "stair"
 
     ink = float(sub[m].mean())
@@ -276,10 +280,10 @@ def _classify_chamber_texture(
         return "veranda_hatch"
     aspect = max(sub.shape) / max(min(sub.shape), 1)
     if (
-        (mm_per_px <= 0.0 or 3.0 <= area_m2 <= 16.0)
-        and aspect >= 1.35
-        and orth_score > max(0.08, diag_score * 1.65)
-        and ink > 0.24
+        (mm_per_px <= 0.0 or 3.0 <= area_m2 <= 14.0)
+        and aspect >= 1.50
+        and orth_score > max(0.11, diag_score * 1.90)
+        and ink > 0.28
     ):
         return "stair"
     return "plain"
@@ -627,14 +631,35 @@ def orthogonal_partition_chamber(
     return _split(mask, labels)
 
 
+_DIM_COMMA_OR_DOT_RE = re.compile(r"(?<![+±-])\b(\d{1,2}[.,]\d{2})\b")
+_DIM_EXPLICIT_MM_RE = re.compile(r"(?<![+±-])\b(\d{4,5})\s*mm\b", re.IGNORECASE)
+_DIM_EXPLICIT_CM_RE = re.compile(r"(?<![+±-])\b(\d{3,4})\s*cm\b", re.IGNORECASE)
+_DIM_BARE_INT_RE = re.compile(r"(?<![+±\-/.,])\b(\d{3,5})\b(?![.,]\d)")
+
+
 def extract_printed_max_span_m(raw_ocr_texts: list[str]) -> float | None:
     """Extract the largest plausible overall building dimension (6.0-60.0 m) printed on the plan."""
     dims: list[float] = []
+    has_cm_hint = any(re.search(r"\bcm\b", t, re.IGNORECASE) for t in raw_ocr_texts)
     for txt in raw_ocr_texts:
-        for m in _DIM_NUMBER_RE.finditer(txt):
-            val = float(m.group(1))
+        for m in _DIM_COMMA_OR_DOT_RE.finditer(txt):
+            val = float(m.group(1).replace(",", "."))
             if 6.0 <= val <= 60.0:
                 dims.append(val)
+        for m in _DIM_EXPLICIT_MM_RE.finditer(txt):
+            val_m = float(m.group(1)) / 1000.0
+            if 6.0 <= val_m <= 60.0:
+                dims.append(val_m)
+        for m in _DIM_EXPLICIT_CM_RE.finditer(txt):
+            val_m = float(m.group(1)) / 100.0
+            if 6.0 <= val_m <= 60.0:
+                dims.append(val_m)
+        for m in _DIM_BARE_INT_RE.finditer(txt):
+            iv = int(m.group(1))
+            if 6000 <= iv <= 60000 and iv % 5 == 0:
+                dims.append(iv / 1000.0)
+            elif has_cm_hint and 600 <= iv <= 5995 and iv % 5 == 0 and not (1900 <= iv <= 2100):
+                dims.append(iv / 100.0)
     return round(max(dims), 2) if dims else None
 
 

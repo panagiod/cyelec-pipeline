@@ -153,7 +153,7 @@ def _extract_path_object_segments(
     cbox: _PageCoordBox,
     out_segs: list[_SegmentPt],
     *,
-    max_segs_per_path: int = 128,
+    max_segs_per_path: int = 256,
     min_seg_len_pt: float = 1.5,
 ) -> None:
     """Extract stroked or solid-filled CAD wall segments from one FPDF_PAGEOBJ_PATH."""
@@ -218,9 +218,12 @@ def _extract_path_object_segments(
     px = ctypes.c_float()
     py = ctypes.c_float()
 
-    def _emit(p0: tuple[float, float], p1: tuple[float, float]) -> None:
+    def _emit(
+        p0: tuple[float, float], p1: tuple[float, float], *, min_len: float | None = None
+    ) -> None:
         seg_len = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-        if min_seg_len_pt <= seg_len <= max_edge_pt:
+        floor_len = min_seg_len_pt if min_len is None else min_len
+        if floor_len <= seg_len <= max_edge_pt:
             out_segs.append((p0, p1, eff_lw))
 
     for i in range(n_segs):
@@ -255,8 +258,8 @@ def _extract_path_object_segments(
                     mid_x = 0.125 * cur_pt[0] + 0.375 * c1[0] + 0.375 * c2[0] + 0.125 * end_pt[0]
                     mid_y = 0.125 * cur_pt[1] + 0.375 * c1[1] + 0.375 * c2[1] + 0.125 * end_pt[1]
                     mid_pt = (mid_x, mid_y)
-                    _emit(cur_pt, mid_pt)
-                    _emit(mid_pt, end_pt)
+                    _emit(cur_pt, mid_pt, min_len=0.6)
+                    _emit(mid_pt, end_pt, min_len=0.6)
                 cur_pt = end_pt
                 bezier_buf.clear()
                 if is_closed and sub_start is not None:

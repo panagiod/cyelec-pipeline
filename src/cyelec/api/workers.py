@@ -391,10 +391,12 @@ async def parse_multifloor_uploads(
     for label, src in zip(labels, files, strict=True):
         fname = src[0] if isinstance(src, tuple) else (src.filename or f"{label}.dxf")
         sfx = Path(fname).suffix.lower()
-        if sfx not in (".dxf", ".dwg"):
+        if sfx not in (".dxf", ".dwg", ".pdf"):
             raise HTTPException(
                 status_code=400,
-                detail=f"Multi-floor combiner supports .dxf or .dwg uploads (got '{fname}').",
+                detail=(
+                    f"Multi-floor combiner supports .dxf, .dwg, or .pdf uploads (got '{fname}')."
+                ),
             )
         blob = src[1] if isinstance(src, tuple) else await read_upload_bounded(src)
         total_bytes += len(blob)
@@ -748,6 +750,7 @@ def _run_multifloor_in_dir(
 ) -> Phase2DesignResult:
     floor_files: list[tuple[str, Path]] = []
     dwg_flags = []
+    has_pdf = any(suffix == ".pdf" for _label, _data, suffix in floor_blobs)
     for idx, (label, data, suffix) in enumerate(floor_blobs):
         safe_label = _SAFE_FLOOR_RE.sub("", label.upper())[:16] or f"F{idx}"
         # Never interpolate user-supplied labels into filesystem paths
@@ -763,20 +766,51 @@ def _run_multifloor_in_dir(
             floor_files.append((safe_label, conv_p))
         else:
             floor_files.append((safe_label, raw_p))
-    model, mf_flags = get_or_ingest_multifloor_dxf(
-        floor_files,
-        ingest_fn=ingest_multi_floor_dxf,
-        orig_ingest_fn=_ORIG_INGEST_MULTI_FLOOR_DXF,
-        submain_lengths_m=submain_lengths_m,
-        building_type=building_type,
-        pv_capacity_kva=(
-            overrides.pv_capacity_kva
-            if (overrides is not None and overrides.pv_capacity_kva is not None)
-            else 0.0
-        ),
-        layer_mapping=layer_mapping,
-        use_cache=dxf_ingest.ingest_dxf is _ORIG_INGEST_DXF,
+
+    pv_kva = (
+        overrides.pv_capacity_kva
+        if (overrides is not None and overrides.pv_capacity_kva is not None)
+        else 0.0
     )
+    if has_pdf:
+        from cyelec.ingest.floor_combiner import combine_floor_models
+        from cyelec.ingest.pdf_vector_ingest import ingest_vector_pdf
+
+        floor_entries = []
+        for safe_label, fpath in floor_files:
+            if fpath.suffix.lower() == ".pdf":
+                f_model, f_flags = ingest_vector_pdf(
+                    fpath,
+                    building_type=building_type,
+                    pv_capacity_kva=pv_kva,
+                )
+            else:
+                f_model, f_flags = dxf_ingest.ingest_dxf(
+                    fpath,
+                    building_type=building_type,
+                    layer_mapping=layer_mapping,
+                    auto_split_multi_plan=False,
+                )
+            floor_entries.append((safe_label, f_model, f_flags, fpath))
+        model, mf_flags = combine_floor_models(
+            floor_entries,
+            submain_lengths_m=submain_lengths_m,
+            building_type=building_type,
+            pv_capacity_kva=pv_kva,
+            flag_code="MULTIFLOOR_PDF_COMBINED",
+            source_kind_label="PDF/CAD",
+        )
+    else:
+        model, mf_flags = get_or_ingest_multifloor_dxf(
+            floor_files,
+            ingest_fn=ingest_multi_floor_dxf,
+            orig_ingest_fn=_ORIG_INGEST_MULTI_FLOOR_DXF,
+            submain_lengths_m=submain_lengths_m,
+            building_type=building_type,
+            pv_capacity_kva=pv_kva,
+            layer_mapping=layer_mapping,
+            use_cache=dxf_ingest.ingest_dxf is _ORIG_INGEST_DXF,
+        )
     return run_phase2_pipeline(model, overrides=overrides, extra_flags=[*dwg_flags, *mf_flags])
 
 

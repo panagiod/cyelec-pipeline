@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
+import logging
 import os
 import re
 import secrets
@@ -19,7 +21,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from cyelec.floors import ordered_building_floors
 from cyelec.models.spatial import Phase2DesignResult
@@ -38,6 +40,8 @@ from cyelec.render.selectivity_svg import render_selectivity_curves_svg
 from cyelec.render.site_plan_dxf import render_site_plan_svg
 from cyelec.render.sld import render_board_sld_svg, render_sld_svg
 from cyelec.text_clean import clean_utf8_text
+
+_logger = logging.getLogger(__name__)
 
 SheetsMode = Literal["all", "active"]
 
@@ -63,10 +67,20 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _SHEET_ID_RE = re.compile(r"^[a-z_]{2,16}$")
 _BOARD_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _CACHE_MAX_BYTES = 64 * 1024 * 1024
+_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024
 
 
 class SheetNotFoundError(LookupError):
     """Unknown token/sheet/floor/board (always mapped to HTTP 404, never leaking existence)."""
+
+
+def _safe_gzip_decompress(data: bytes, max_bytes: int = _MAX_DECOMPRESSED_BYTES) -> bytes:
+    """Decompress gzip bytes with a hard streaming ceiling to defeat gzip-bomb OOM attacks."""
+    with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gz:
+        out = gz.read(max_bytes + 1)
+    if len(out) > max_bytes:
+        raise ValueError(f"Gzip payload exceeded {max_bytes} byte ceiling.")
+    return out
 
 
 @dataclass(frozen=True)
@@ -200,17 +214,72 @@ def active_envelope_fields(p2: Phase2DesignResult, opts: PreviewOptions) -> dict
 
 
 class SheetCache:
-    """Bounded tenant-scoped disk cache of solved results and rendered lazy sheets."""
+    """Bounded tenant-scoped disk cache with optional GCS write-through for Cloud Run."""
 
-    def __init__(self, root: Path | None = None, max_bytes: int = _CACHE_MAX_BYTES) -> None:
+    def __init__(
+        self,
+        root: Path | None = None,
+        max_bytes: int = _CACHE_MAX_BYTES,
+        *,
+        gcs_bucket: str | None = None,
+        gcs_project: str | None = None,
+        gcs_client: Any | None = None,
+    ) -> None:
         default_dir = Path(tempfile.gettempdir()) / "cyelec_sheet_cache"
         self.root = root or Path(os.environ.get("CYELEC_SHEET_CACHE_DIR") or default_dir)
         self.max_bytes = max_bytes
         self._lock = threading.Lock()
+        self._gcs_bucket_name = (gcs_bucket or "").strip() or None
+        self._gcs_project = (gcs_project or "").strip() or None
+        self._gcs_client = gcs_client
+        self._gcs_bucket_obj: Any | None = None
+        self._gcs_init_attempted = gcs_client is not None
+
+    @classmethod
+    def from_env(cls) -> SheetCache:
+        """Create a SheetCache with GCS write-through enabled automatically on Firestore."""
+        backend = os.environ.get("CYELEC_STORE_BACKEND", "").strip().lower()
+        bucket = os.environ.get("CYELEC_GCS_BUCKET", "").strip() if backend == "firestore" else ""
+        project = (
+            os.environ.get("CYELEC_GCP_PROJECT", "").strip()
+            or os.environ.get("GOOGLE_CLOUD_PROJECT", "").strip()
+        )
+        return cls(gcs_bucket=bucket or None, gcs_project=project or None)
+
+    def _get_gcs_bucket(self) -> Any | None:
+        if not self._gcs_bucket_name:
+            return None
+        if self._gcs_bucket_obj is not None:
+            return self._gcs_bucket_obj
+        client = self._gcs_client
+        if client is None:
+            if self._gcs_init_attempted:
+                return None
+            self._gcs_init_attempted = True
+            try:
+                from google.cloud import storage
+
+                kwargs: dict[str, Any] = {}
+                if self._gcs_project:
+                    kwargs["project"] = self._gcs_project
+                client = storage.Client(**kwargs)
+                self._gcs_client = client
+            except Exception as exc:
+                _logger.warning("SheetCache GCS initialization skipped (%s).", exc)
+                return None
+        try:
+            self._gcs_bucket_obj = client.bucket(self._gcs_bucket_name)
+        except Exception as exc:
+            _logger.warning("SheetCache GCS bucket lookup failed (%s).", exc)
+            return None
+        return self._gcs_bucket_obj
 
     @staticmethod
     def _tenant_dir_name(tenant_id: str) -> str:
         return hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:24]
+
+    def _gcs_result_key(self, tenant_id: str, token: str) -> str:
+        return f"sheet_cache/{self._tenant_dir_name(tenant_id)}/{token}/result.json.gz"
 
     def _token_dir(self, tenant_id: str, token: str) -> Path:
         if not _TOKEN_RE.fullmatch(token):
@@ -218,20 +287,46 @@ class SheetCache:
         return self.root / self._tenant_dir_name(tenant_id) / token
 
     def put_result(self, tenant_id: str, p2: Phase2DesignResult) -> str:
-        """Persist the solved result (gzip JSON) and return a fresh unguessable token."""
+        """Persist the solved result (gzip JSON) locally and to GCS (if configured)."""
         token = secrets.token_urlsafe(18)
         tdir = self._token_dir(tenant_id, token)
         tdir.mkdir(parents=True, exist_ok=True)
         blob = gzip.compress(p2.model_dump_json().encode("utf-8"), compresslevel=3)
         self._atomic_write(tdir / "result.json.gz", blob)
         self._evict()
+        bucket = self._get_gcs_bucket()
+        if bucket is not None:
+            try:
+                bucket.blob(self._gcs_result_key(tenant_id, token)).upload_from_string(
+                    blob, content_type="application/gzip"
+                )
+            except Exception as exc:
+                _logger.warning("SheetCache GCS write-through failed for %s: %s", token[:8], exc)
         return token
 
     def get_result(self, tenant_id: str, token: str) -> Phase2DesignResult:
-        path = self._token_dir(tenant_id, token) / "result.json.gz"
+        tdir = self._token_dir(tenant_id, token)
+        path = tdir / "result.json.gz"
+        gz_bytes: bytes | None = None
         try:
-            raw = gzip.decompress(path.read_bytes())
-        except (OSError, EOFError) as exc:
+            gz_bytes = path.read_bytes()
+        except OSError:
+            bucket = self._get_gcs_bucket()
+            if bucket is not None:
+                try:
+                    gcs_blob = bucket.blob(self._gcs_result_key(tenant_id, token))
+                    if gcs_blob.exists():
+                        gz_bytes = bytes(gcs_blob.download_as_bytes())
+                        tdir.mkdir(parents=True, exist_ok=True)
+                        self._atomic_write(path, gz_bytes)
+                        self._evict()
+                except Exception as exc:
+                    _logger.warning("SheetCache GCS hydration failed for %s: %s", token[:8], exc)
+        if gz_bytes is None:
+            raise SheetNotFoundError(token)
+        try:
+            raw = _safe_gzip_decompress(gz_bytes)
+        except (OSError, EOFError, ValueError) as exc:
             raise SheetNotFoundError(token) from exc
         return Phase2DesignResult.model_validate_json(raw)
 

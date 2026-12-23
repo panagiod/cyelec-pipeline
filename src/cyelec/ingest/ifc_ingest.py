@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -18,6 +19,7 @@ from cyelec.ingest.arch_understanding import enhance_rooms_with_arch_understandi
 from cyelec.ingest.dxf.geometry import _infer_building_type, _polygonize_rooms_from_walls
 from cyelec.ingest.ifc_geometry import (
     build_ifc_storey_codes,
+    extract_ifc_element_xy_mm,
     extract_ifc_mesh_footprint_mm,
     extract_ifc_semantic_elements,
     extract_ifc_stair_footprints_by_storey,
@@ -204,8 +206,9 @@ def build_model_from_ifc_records(
     spaces: list[IfcSpaceRecord],
     fixtures: list[IfcFixtureRecord] | None = None,
     element_signs: list[tuple[str, ArchitecturalSign]] | None = None,
-    ifc_doors: list[tuple[str, Point2D, float]] | None = None,
-    ifc_windows: list[tuple[str, Point2D]] | None = None,
+    ifc_doors: Sequence[tuple[str, Point2D, float] | tuple[str, Point2D, float, float]]
+    | None = None,
+    ifc_windows: Sequence[tuple[str, Point2D] | tuple[str, Point2D, Point2D]] | None = None,
     db_location_mm: Point2D | None = None,
     project_name: str = "IFC Architectural Model",
     building_type: BuildingType | None = None,
@@ -321,7 +324,12 @@ def build_model_from_ifc_records(
 
     # Build shifted IFC DoorOpening and WindowOpening models
     doors: list[DoorOpening] = []
-    for d_idx, (fl, d_pt, w_mm) in enumerate(ifc_doors or [], start=1):
+    for d_idx, d_rec in enumerate(ifc_doors or [], start=1):
+        if len(d_rec) == 4:
+            fl, d_pt, w_mm, d_ang = d_rec
+        else:
+            fl, d_pt, w_mm = d_rec
+            d_ang = 0.0
         dx, dy = floor_offsets.get(fl, (0.0, 0.0))
         shifted_pt = Point2D(x_mm=round(d_pt.x_mm + dx, 1), y_mm=round(d_pt.y_mm + dy, 1))
         target_rid = _map_ifc_point_to_room(
@@ -339,14 +347,24 @@ def build_model_from_ifc_records(
                 room_id=target_rid,
                 hinge=shifted_pt,
                 width_mm=w_mm,
-                angle_deg=0.0,
+                angle_deg=round(float(d_ang) % 360.0, 1),
             )
         )
 
     windows: list[WindowOpening] = []
-    for w_idx, (fl, w_pt) in enumerate(ifc_windows or [], start=1):
-        dx, dy = floor_offsets.get(fl, (0.0, 0.0))
-        wx, wy = round(w_pt.x_mm + dx, 1), round(w_pt.y_mm + dy, 1)
+    for w_idx, w_rec in enumerate(ifc_windows or [], start=1):
+        if len(w_rec) == 3:
+            fl, ws_pt, we_pt = w_rec
+            dx, dy = floor_offsets.get(fl, (0.0, 0.0))
+            w_start = Point2D(x_mm=round(ws_pt.x_mm + dx, 1), y_mm=round(ws_pt.y_mm + dy, 1))
+            w_end = Point2D(x_mm=round(we_pt.x_mm + dx, 1), y_mm=round(we_pt.y_mm + dy, 1))
+            wx, wy = (w_start.x_mm + w_end.x_mm) * 0.5, (w_start.y_mm + w_end.y_mm) * 0.5
+        else:
+            fl, w_pt = w_rec
+            dx, dy = floor_offsets.get(fl, (0.0, 0.0))
+            wx, wy = round(w_pt.x_mm + dx, 1), round(w_pt.y_mm + dy, 1)
+            w_start = Point2D(x_mm=wx - 450.0, y_mm=wy)
+            w_end = Point2D(x_mm=wx + 450.0, y_mm=wy)
         target_rid = _map_ifc_point_to_room(
             Point(wx, wy),
             fl,
@@ -360,8 +378,8 @@ def build_model_from_ifc_records(
             WindowOpening(
                 id=f"IFC-WIN{w_idx}",
                 room_id=target_rid,
-                start=Point2D(x_mm=wx - 450.0, y_mm=wy),
-                end=Point2D(x_mm=wx + 450.0, y_mm=wy),
+                start=w_start,
+                end=w_end,
             )
         )
 
@@ -575,6 +593,9 @@ def _file_sha256(path: Path) -> str:
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
+_MAX_IFC_FILE_BYTES = 120 * 1024 * 1024
+
+
 def ingest_ifc(
     ifc_path: Path,
     *,
@@ -584,6 +605,8 @@ def ingest_ifc(
     building_type: BuildingType | None = None,
     pv_capacity_kva: float = 0.0,
     tier2_fallback: RoomClassifierFallback | None = None,
+    max_spaces: int = 250,
+    max_sanitary: int = 400,
 ) -> tuple[BuildingModel, list[ReviewFlag]]:
     """Ingest an IFC2x3/IFC4/IFC4X3 file using optional LGPLv3 ifcopenshell."""
     try:
@@ -598,6 +621,12 @@ def ingest_ifc(
 
     if not ifc_path.is_file():
         raise FileNotFoundError(f"IFC file not found: {ifc_path}")
+    file_bytes = ifc_path.stat().st_size
+    if file_bytes > _MAX_IFC_FILE_BYTES:
+        raise ValueError(
+            f"Uploaded IFC '{ifc_path.name}' ({file_bytes // (1024 * 1024)} MB) exceeds the "
+            f"maximum supported size of {_MAX_IFC_FILE_BYTES // (1024 * 1024)} MB."
+        )
 
     std = standards or load_standards(standards_dir)
     sha256 = _file_sha256(ifc_path)
@@ -615,8 +644,23 @@ def ingest_ifc(
     extra_flags: list[ReviewFlag] = []
 
     spaces: list[IfcSpaceRecord] = []
-    ifc_spaces = list(safe_ifc_by_type(ifc_file, "IfcSpace"))
-    sanitary = list(find_ifc_sanitary_entities(ifc_file))
+    all_ifc_spaces = list(safe_ifc_by_type(ifc_file, "IfcSpace"))
+    ifc_spaces = all_ifc_spaces[:max_spaces]
+    all_sanitary = list(find_ifc_sanitary_entities(ifc_file))
+    sanitary = all_sanitary[:max_sanitary]
+    if len(all_ifc_spaces) > max_spaces or len(all_sanitary) > max_sanitary:
+        extra_flags.append(
+            ReviewFlag(
+                code="IFC_ENTITY_CAP_APPLIED",
+                severity=ReviewSeverity.WARNING,
+                category="geometry",
+                message=(
+                    f"IFC model contained {len(all_ifc_spaces)} spaces and {len(all_sanitary)} "
+                    f"sanitary fixtures; bounded ingestion to {max_spaces} spaces and "
+                    f"{max_sanitary} fixtures to stay within compute budget."
+                ),
+            )
+        )
     mesh_cache = _prefetch_ifc_meshes(
         ifcopenshell.geom, settings, ifc_file, ifc_spaces + [t for t, _h in sanitary]
     )
@@ -824,15 +868,9 @@ def ingest_ifc(
     for board in safe_ifc_by_type(
         ifc_file, "IfcElectricDistributionBoard", "IfcElectricDistributionPoint"
     ):
-        placement = getattr(board, "ObjectPlacement", None)
-        rel = getattr(placement, "RelativePlacement", None)
-        loc = getattr(rel, "Location", None)
-        coords = getattr(loc, "Coordinates", None)
-        if coords and len(coords) >= 2:
-            db_loc = Point2D(
-                x_mm=round(float(coords[0]) * to_mm, 2),
-                y_mm=round(float(coords[1]) * to_mm, 2),
-            )
+        world_pt = extract_ifc_element_xy_mm(board, to_mm)
+        if world_pt is not None:
+            db_loc = world_pt
             break
 
     raw_proj = project_name or ifc_path.stem.replace("_", " ").title()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import logging
 import os
 import time
@@ -20,6 +21,7 @@ from cyelec.api.workers import SAFE_ID_RE, env_flag, security_headers
 from cyelec.saas.auth import AuthPrincipal, Role, verify_access_token
 
 _logger = logging.getLogger("cyelec.api")
+_audit_logger = logging.getLogger("cyelec.audit")
 _MAX_RATE_BUCKETS = 4096
 
 _PUBLIC_V1_PATHS = frozenset(
@@ -31,6 +33,15 @@ _PUBLIC_V1_PATHS = frozenset(
         "/v1/auth/reset-password",
         "/v1/billing/plans",
         "/v1/billing/webhook",
+    }
+)
+
+_AUTH_BRUTE_FORCE_PATHS = frozenset(
+    {
+        "/v1/auth/login",
+        "/v1/auth/forgot-password",
+        "/v1/auth/reset-password",
+        "/v1/auth/register",
     }
 )
 
@@ -64,11 +75,82 @@ def _is_agent_ai_route(method: str, path: str) -> bool:
 
 
 def _is_rate_limited_route(method: str, path: str) -> bool:
-    return method == "POST" and (
-        path.startswith(("/v1/solve/", "/v1/admin/", "/v1/auth/", "/v1/ingest/agent/"))
-        or path in ("/v1/dxf/layers", "/v1/tenants/me/api-key", "/v1/uploads/init")
-        or "/revisions" in path
+    if method == "POST":
+        return (
+            path.startswith(
+                (
+                    "/v1/solve/",
+                    "/v1/admin/",
+                    "/v1/auth/",
+                    "/v1/ingest/agent/",
+                    "/v1/pdf/",
+                    "/v1/billing/",
+                )
+            )
+            or path in ("/v1/dxf/layers", "/v1/tenants/me/api-key", "/v1/uploads/init")
+            or "/revisions" in path
+        )
+    if method == "PUT" and path.startswith("/v1/uploads/") and path.endswith("/chunk"):
+        return True
+    return bool(method == "GET" and path.startswith("/v1/preview/") and "/sheets/" in path)
+
+
+def _is_audit_route(method: str, path: str) -> bool:
+    """Return True for security, GDPR, RBAC, and billing actions requiring audit logging."""
+    return (
+        path.startswith(("/v1/auth/", "/v1/admin/", "/v1/team/members"))
+        or path in ("/v1/tenants/me", "/v1/tenants/me/api-key", "/v1/tenants/me/export")
+        or (method == "POST" and path in ("/v1/billing/checkout", "/v1/billing/portal"))
+        or (method == "POST" and path == "/v1/billing/webhook")
     )
+
+
+def _trusted_client_ip(request: Request) -> str:
+    xff_parts = [
+        part.strip()
+        for part in request.headers.get("X-Forwarded-For", "").split(",")
+        if part.strip()
+    ]
+    # Cloud Run / Google Front End appends the real client IP on the right
+    return xff_parts[-1] if xff_parts else (request.client.host if request.client else "unknown")
+
+
+def _emit_structured_http_log(
+    *,
+    method: str,
+    path: str,
+    status: int,
+    latency_ms: float,
+    req_id: str,
+    tenant_id: str | None,
+    auth_method: str | None,
+    client_ip: str,
+) -> None:
+    """Emit Cloud Logging compatible JSON access and security/GDPR audit records."""
+    if path == "/health" and status < 400:
+        return
+    severity = "ERROR" if status >= 500 else ("WARNING" if status >= 400 else "INFO")
+    record = {
+        "severity": severity,
+        "event": "http_request",
+        "req_id": req_id,
+        "tenant_id": tenant_id or "anonymous",
+        "method": method,
+        "path": path,
+        "status": status,
+        "latency_ms": round(latency_ms, 1),
+    }
+    level = logging.ERROR if status >= 500 else (logging.WARNING if status >= 400 else logging.INFO)
+    _logger.log(level, json.dumps(record, separators=(",", ":")))
+
+    if _is_audit_route(method, path) or status in (401, 403, 429):
+        audit_record = {
+            **record,
+            "event": "security_audit",
+            "auth_method": auth_method or "none",
+            "client_ip": client_ip,
+        }
+        _audit_logger.log(level, json.dumps(audit_record, separators=(",", ":")))
 
 
 def _error_response(
@@ -228,16 +310,7 @@ def _check_access_control(
 
 
 def _trusted_client_bucket_key(request: Request, auth_tenant: str | None) -> str:
-    xff_parts = [
-        part.strip()
-        for part in request.headers.get("X-Forwarded-For", "").split(",")
-        if part.strip()
-    ]
-    # Cloud Run / Google Front End appends the real client IP on the right
-    trusted_ip = (
-        xff_parts[-1] if xff_parts else (request.client.host if request.client else "unknown")
-    )
-    return auth_tenant or trusted_ip
+    return auth_tenant or _trusted_client_ip(request)
 
 
 def _check_sliding_bucket(
@@ -264,6 +337,40 @@ def _check_sliding_bucket(
     return None
 
 
+def _check_auth_brute_force_limit(
+    ctx: AppContext,
+    request: Request,
+    path: str,
+    req_id: str,
+    *,
+    is_https: bool,
+) -> JSONResponse | None:
+    """Enforce tight per-IP sliding cap on login/reset endpoints (default 20/min when RL active)."""
+    if request.method != "POST" or path not in _AUTH_BRUTE_FORCE_PATHS:
+        return None
+    auth_raw = os.environ.get("CYELEC_AUTH_RATE_LIMIT_RPM", "").strip()
+    if auth_raw.isdigit():
+        auth_limit = int(auth_raw)
+    else:
+        rpm_raw = os.environ.get("CYELEC_RATE_LIMIT_RPM", "0").strip()
+        rpm_limit = int(rpm_raw) if rpm_raw.isdigit() else 0
+        auth_limit = min(20, rpm_limit) if rpm_limit > 0 else 0
+    if auth_limit <= 0:
+        return None
+
+    client_ip = _trusted_client_ip(request)
+    retry_after = _check_sliding_bucket(ctx.auth_rate_buckets, client_ip, auth_limit, 60.0)
+    if retry_after is not None:
+        return _error_response(
+            429,
+            f"Too many authentication attempts ({auth_limit}/min). Retry shortly.",
+            req_id,
+            is_https=is_https,
+            extra={"Retry-After": str(retry_after)},
+        )
+    return None
+
+
 def _check_rate_limit(
     ctx: AppContext,
     request: Request,
@@ -273,7 +380,7 @@ def _check_rate_limit(
     *,
     is_https: bool,
 ) -> JSONResponse | None:
-    """Apply bounded sliding-window per-minute rate limiting on compute & auth POST routes."""
+    """Apply bounded sliding-window per-minute rate limiting on compute & auth routes."""
     rpm_raw = os.environ.get("CYELEC_RATE_LIMIT_RPM", "0").strip()
     rpm_limit = int(rpm_raw) if rpm_raw.isdigit() else 0
     if rpm_limit <= 0 or not _is_rate_limited_route(request.method, path):
@@ -416,16 +523,29 @@ class SecurityObservabilityMiddleware:
         )
         is_https = raw_proto == "https"
         path = request.url.path
+        client_ip = _trusted_client_ip(request)
 
         principal, auth_tenant, supplied_key = await _resolve_principal(ctx, request)
+        auth_method = principal.auth_method if principal is not None else None
         early = (
             _check_access_control(request, path, principal, supplied_key, req_id, is_https=is_https)
+            or _check_auth_brute_force_limit(ctx, request, path, req_id, is_https=is_https)
             or _check_rate_limit(ctx, request, path, auth_tenant, req_id, is_https=is_https)
             or _check_agent_hourly_rate_limit(
                 ctx, request, path, auth_tenant, req_id, is_https=is_https
             )
         )
         if early is not None:
+            _emit_structured_http_log(
+                method=request.method,
+                path=path,
+                status=early.status_code,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                req_id=req_id,
+                tenant_id=auth_tenant,
+                auth_method=auth_method,
+                client_ip=client_ip,
+            )
             await early(scope, receive, send)
             return
 
@@ -433,6 +553,16 @@ class SecurityObservabilityMiddleware:
             ctx, request, path, auth_tenant, req_id, is_https=is_https
         )
         if quota_err is not None:
+            _emit_structured_http_log(
+                method=request.method,
+                path=path,
+                status=quota_err.status_code,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                req_id=req_id,
+                tenant_id=quota_tid or auth_tenant,
+                auth_method=auth_method,
+                client_ip=client_ip,
+            )
             await quota_err(scope, receive, send)
             return
 
@@ -460,6 +590,16 @@ class SecurityObservabilityMiddleware:
                 )
                 for hk, hv in sec_hdrs.items():
                     headers[hk] = hv
+                _emit_structured_http_log(
+                    method=request.method,
+                    path=path,
+                    status=status,
+                    latency_ms=elapsed_ms,
+                    req_id=req_id,
+                    tenant_id=auth_tenant or quota_tid,
+                    auth_method=auth_method,
+                    client_ip=client_ip,
+                )
             await send(message)
 
         try:
@@ -467,6 +607,16 @@ class SecurityObservabilityMiddleware:
         except Exception as exc:
             if started:
                 raise
+            _emit_structured_http_log(
+                method=request.method,
+                path=path,
+                status=500,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+                req_id=req_id,
+                tenant_id=auth_tenant or quota_tid,
+                auth_method=auth_method,
+                client_ip=client_ip,
+            )
             _logger.exception(
                 "Unhandled exception on %s %s [req_id=%s]: %s",
                 request.method,

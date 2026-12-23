@@ -241,7 +241,14 @@ jobs:
             -var="stripe_price_pro=${{ vars.CYELEC_STRIPE_PRICE_PRO || '' }}" \
             -var="stripe_price_enterprise=${{ vars.CYELEC_STRIPE_PRICE_ENTERPRISE || '' }}" \
             -var="jwt_secret_id=${{ vars.CYELEC_JWT_SECRET_ID || '' }}" \
-            -var="pilot_invite_secret_id=${{ vars.PILOT_INVITE_SECRET_ID || '' }}"
+            -var="pilot_invite_secret_id=${{ vars.PILOT_INVITE_SECRET_ID || '' }}" \
+            -var="email_provider=${{ vars.CYELEC_EMAIL_PROVIDER || '' }}" \
+            -var="email_from=${{ vars.CYELEC_EMAIL_FROM || '' }}" \
+            -var="resend_api_key_secret_id=${{ vars.CYELEC_RESEND_API_KEY_SECRET_ID || '' }}" \
+            -var="smtp_host=${{ vars.CYELEC_SMTP_HOST || '' }}" \
+            -var="smtp_port=${{ vars.CYELEC_SMTP_PORT || '' }}" \
+            -var="smtp_user=${{ vars.CYELEC_SMTP_USER || '' }}" \
+            -var="smtp_pass_secret_id=${{ vars.CYELEC_SMTP_PASS_SECRET_ID || '' }}"
           SERVICE_URL="$(terraform output -raw service_url)"
           echo "service_url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
 

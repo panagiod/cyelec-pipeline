@@ -16,6 +16,7 @@ from ezdxf.layouts.layout import Modelspace
 from ezdxf.lldxf.const import DXFError
 
 from cyelec.models.spatial import Phase2DesignResult
+from cyelec.render.building_dxf import render_building_to_dxf
 from cyelec.render.dxf_layout.blocks import _ensure_iec_blocks
 from cyelec.render.dxf_layout.paper_space import (
     _add_dxf_border_and_paper_space,
@@ -38,7 +39,6 @@ from cyelec.render.dxf_layout.underlay import (
     _resolve_original_dxf_path,
 )
 from cyelec.render.layers import apply_cad_layers_to_dxf_doc, ensure_custom_dxf_layers
-from cyelec.synth.sample_plan import render_building_to_dxf
 from cyelec.text_clean import clean_utf8_text
 
 _Box = tuple[float, float, float, float]

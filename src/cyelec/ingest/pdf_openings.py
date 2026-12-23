@@ -70,9 +70,9 @@ def extract_pdf_doors_and_windows(
         if lw <= 0.0 or lw > max_door_lw:
             continue
         length = _seg_len(p0, p1)
-        if 580.0 <= length <= 3200.0:
+        if 520.0 <= length <= 3600.0:
             thin_segs.append((p0, p1, length, _edge_angle_deg(p0, p1)))
-        elif 45.0 <= length < 580.0 and lw <= 0.45:
+        elif 45.0 <= length < 520.0 and lw <= 0.45:
             # Swing arc chords (Bezier tessellations) near door leaf tips validate oblique leaves
             arc_chords.append(((p0.x_mm + p1.x_mm) * 0.5, (p0.y_mm + p1.y_mm) * 0.5))
 
@@ -85,20 +85,25 @@ def extract_pdf_doors_and_windows(
         return any(math.hypot(x - ex, y - ey) <= tol for ex, ey in pts)
 
     def _has_swing_arc_near(tip: Point2D, hinge: Point2D, radius: float) -> bool:
-        hits = 0
+        ring_hits = 0
+        near_tip = False
         for ax, ay in arc_chords:
-            if math.hypot(ax - tip.x_mm, ay - tip.y_mm) <= radius * 0.55:
+            d_tip = math.hypot(ax - tip.x_mm, ay - tip.y_mm)
+            if d_tip <= radius * 1.18:
                 d_h = math.hypot(ax - hinge.x_mm, ay - hinge.y_mm)
                 if 0.62 * radius <= d_h <= 1.22 * radius:
-                    hits += 1
-                    if hits >= 2:
+                    ring_hits += 1
+                    if d_tip <= radius * 0.55:
+                        near_tip = True
+                    if ring_hits >= 2 and near_tip:
                         return True
         return False
 
-    # 1. Door leaf detection: a thin segment (620..1220 mm) with one endpoint anchored on a room
-    #    boundary wall (<= 270 mm for 250 mm Cyprus masonry walls) and oriented 72-90° OR 32-72°
-    #    with a confirming swing arc (standard Cyprus/EU partially-open door drafting!).
-    for r, rpoly in room_polys:
+    # 1. Door leaf detection: a thin segment (620..1220 mm, or 520..1100 mm paired double-leaf)
+    #    with one endpoint anchored on a room boundary wall (<= 270 mm for 250 mm Cyprus masonry)
+    #    and oriented 72-90° OR 32-72° with a confirming swing arc. Outward-swinging WC/entry
+    #    doors are accepted when a confirming swing arc validates the leaf outside the room.
+    for r_idx, (r, rpoly) in enumerate(room_polys):
         bx0, by0, bx1, by1 = rpoly.bounds
         pad = 380.0
         r_pts = r.polygon_mm
@@ -113,10 +118,11 @@ def extract_pdf_doors_and_windows(
 
         room_door_count = 0
         rpoly_buf_prep = prep(rpoly.buffer(160.0))
+        double_leaf_cands: list[tuple[Point2D, Point2D, float, float, int]] = []
         for p0, p1, seg_l, seg_ang in thin_segs:
             if room_door_count >= 5:
                 break
-            if not (620.0 <= seg_l <= 1220.0):
+            if not (520.0 <= seg_l <= 1220.0):
                 continue
             if (
                 max(p0.x_mm, p1.x_mm) < bx0 - pad
@@ -135,25 +141,39 @@ def extract_pdf_doors_and_windows(
 
             hinge_pt = p0 if d0 <= d1 else p1
             tip_pt = p1 if d0 <= d1 else p0
-            if not rpoly_buf_prep.contains(Point(tip_pt.x_mm, tip_pt.y_mm)):
-                continue
+            in_room = rpoly_buf_prep.contains(Point(tip_pt.x_mm, tip_pt.y_mm))
+            has_arc: bool | None = None
+            if not in_room:
+                has_arc = _has_swing_arc_near(tip_pt, hinge_pt, seg_l)
+                if not has_arc:
+                    continue
 
             # Find closest wall edge at the hinge point and check perpendicular or oblique leaf
             h_shapely = Point(hinge_pt.x_mm, hinge_pt.y_mm)
             best_edge: tuple[LineString, float] | None = None
+            best_eidx = -1
             best_ed = 285.0
-            for eline, eang in edges:
+            for e_i, (eline, eang) in enumerate(edges):
                 ed = float(eline.distance(h_shapely))
                 if ed < best_ed:
                     best_ed = ed
                     best_edge = (eline, eang)
+                    best_eidx = e_i
             if best_edge is None:
                 continue
             valid_ang, is_oblique = _is_door_leaf_angle(seg_ang, best_edge[1])
             if not valid_ang:
                 continue
-            if is_oblique and not _has_swing_arc_near(tip_pt, hinge_pt, seg_l):
+            if is_oblique:
+                if has_arc is None:
+                    has_arc = _has_swing_arc_near(tip_pt, hinge_pt, seg_l)
+                if not has_arc:
+                    continue
+
+            if seg_l < 620.0:
+                double_leaf_cands.append((hinge_pt, tip_pt, seg_l, best_edge[1], best_eidx))
                 continue
+
             if _near_existing(hinge_pt.x_mm, hinge_pt.y_mm, seen_door_pts, 550.0):
                 continue
 
@@ -170,11 +190,44 @@ def extract_pdf_doors_and_windows(
                 )
             )
 
-        # 2. Exterior glazing / window detection: 2+ parallel closely-spaced thin segments
-        #    (650..3000 mm, 15..160 mm apart) aligned with a room exterior wall edge.
+        # Pair narrow symmetric double-leaf doors (520..620 mm each, hinges 1000..2200 mm apart)
+        used_dl: set[int] = set()
+        for i in range(len(double_leaf_cands)):
+            if room_door_count >= 5 or i in used_dl:
+                continue
+            h1, _t1, l1, ang1, e1 = double_leaf_cands[i]
+            for j in range(i + 1, len(double_leaf_cands)):
+                if j in used_dl:
+                    continue
+                h2, _t2, l2, _ang2, e2 = double_leaf_cands[j]
+                if e1 != e2 or abs(l1 - l2) > 120.0:
+                    continue
+                span = _seg_len(h1, h2)
+                if 1000.0 <= span <= 2200.0 and not _near_existing(
+                    h1.x_mm, h1.y_mm, seen_door_pts, 550.0
+                ):
+                    used_dl.add(i)
+                    used_dl.add(j)
+                    seen_door_pts.append((h1.x_mm, h1.y_mm))
+                    seen_door_pts.append((h2.x_mm, h2.y_mm))
+                    room_door_count += 1
+                    doors.append(
+                        DoorOpening(
+                            id=f"PDF-D{len(doors) + 1}",
+                            room_id=r.id,
+                            hinge=h1,
+                            width_mm=round(span, 1),
+                            angle_deg=ang1,
+                            swing_dir="ccw",
+                        )
+                    )
+                    break
+
+        # 2. Exterior glazing / window & interior/veranda sliding-door detection:
+        #    2+ parallel closely-spaced thin segments aligned with a room boundary wall edge.
         win_cands: list[tuple[Point2D, Point2D, float, float]] = []
         for p0, p1, seg_l, seg_ang in thin_segs:
-            if not (650.0 <= seg_l <= 3000.0):
+            if not (650.0 <= seg_l <= 3600.0):
                 continue
             if (
                 max(p0.x_mm, p1.x_mm) < bx0 - 240.0
@@ -195,8 +248,8 @@ def extract_pdf_doors_and_windows(
             amx, amy = (a0.x_mm + a1.x_mm) * 0.5, (a0.y_mm + a1.y_mm) * 0.5
             if _near_existing(amx, amy, seen_win_pts, 750.0):
                 continue
-            # Check for a paired parallel glazing line (double-pane / sill-frame lines)
-            has_pair = False
+            # Check for a paired parallel glazing/panel line
+            pair_sep: float | None = None
             for j in range(i + 1, len(win_cands)):
                 b0, b1, lb, ab = win_cands[j]
                 if abs(la - lb) > max(220.0, 0.25 * la):
@@ -205,10 +258,10 @@ def extract_pdf_doors_and_windows(
                     continue
                 bmx, bmy = (b0.x_mm + b1.x_mm) * 0.5, (b0.y_mm + b1.y_mm) * 0.5
                 sep = math.hypot(amx - bmx, amy - bmy)
-                if 15.0 <= sep <= 190.0:
-                    has_pair = True
+                if 10.0 <= sep <= 190.0:
+                    pair_sep = sep
                     break
-            if not has_pair:
+            if pair_sep is None:
                 continue
             # Ensure parallel to a boundary wall edge (not interior furniture/stair treads!)
             am_pt = Point(amx, amy)
@@ -217,6 +270,38 @@ def extract_pdf_doors_and_windows(
                 for el, eang in edges
             )
             if not aligned_edge:
+                continue
+
+            # Sliding/pocket door: 1200..3600 mm parallel pair (10..120 mm apart) shared between
+            # two adjacent room polygons (interior partition or indoor-to-veranda slider).
+            is_shared_wall = any(
+                other_idx != r_idx and float(other_poly.exterior.distance(am_pt)) <= 260.0
+                for other_idx, (_other_r, other_poly) in enumerate(room_polys)
+            )
+            if (
+                is_shared_wall
+                and 1200.0 <= la <= 3600.0
+                and 10.0 <= pair_sep <= 120.0
+                and room_door_count < 5
+                and not _near_existing(a0.x_mm, a0.y_mm, seen_door_pts, 750.0)
+                and not _near_existing(amx, amy, seen_door_pts, 750.0)
+            ):
+                seen_door_pts.append((a0.x_mm, a0.y_mm))
+                seen_win_pts.append((amx, amy))
+                room_door_count += 1
+                doors.append(
+                    DoorOpening(
+                        id=f"PDF-D{len(doors) + 1}",
+                        room_id=r.id,
+                        hinge=a0,
+                        width_mm=round(min(la, 2400.0), 1),
+                        angle_deg=aa,
+                        swing_dir="ccw",
+                    )
+                )
+                continue
+
+            if la > 3000.0 or pair_sep < 15.0:
                 continue
             seen_win_pts.append((amx, amy))
             room_win_count += 1

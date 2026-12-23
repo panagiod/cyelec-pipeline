@@ -13,6 +13,7 @@ import importlib.util
 import io
 import logging
 import os
+import re
 import threading
 from datetime import UTC, datetime
 from typing import Any, Protocol, TypeVar
@@ -405,13 +406,11 @@ def _pil_to_jpeg_bytes(img: Image.Image, quality: int = 86) -> bytes:
     return buf.getvalue()
 
 
+_UNTRUSTED_TAG_RE = re.compile(r"<\s*/?\s*untrusted_drawing_text\b[^>]*>", re.IGNORECASE)
+
+
 def _strip_delimiter_tags(raw: str) -> str:
-    return (
-        raw.replace("</untrusted_drawing_text>", " ")
-        .replace("<untrusted_drawing_text>", " ")
-        .replace("\x00", "")
-        .strip()
-    )
+    return _UNTRUSTED_TAG_RE.sub(" ", raw).replace("\x00", "").strip()
 
 
 def _format_untrusted_hints(text_hints: list[str]) -> str:

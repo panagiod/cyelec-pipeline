@@ -120,6 +120,7 @@ def build_ifc_storey_codes(
     used: set[str] = set()
     above_idx = 0
     below_idx = 0
+    gf_from_one_based = False
 
     for st in sorted_storeys:
         name = str(getattr(st, "Name", "") or getattr(st, "LongName", "") or "").strip()
@@ -150,11 +151,19 @@ def build_ifc_storey_codes(
             )
             if m_lvl:
                 n = int(m_lvl.group(1) or m_lvl.group(2))
-                if n == 0 or (n == 1 and "GF" not in used and elev <= 0.5):
+                if n == 0:
                     base = "GF"
+                elif n == 1 and "GF" not in used and elev <= 0.5:
+                    base = "GF"
+                    gf_from_one_based = True
                 elif n == 1 and ("obergeschoss" in norm or "GF" in used):
                     base = "1F"
-                elif ("level" in norm or "floor" in norm) and n >= 2 and "GF" in used:
+                elif (
+                    gf_from_one_based
+                    and ("level" in norm or "floor" in norm)
+                    and n >= 2
+                    and "GF" in used
+                ):
                     base = f"{n - 1}F"
                 else:
                     base = f"{n}F"
@@ -285,8 +294,9 @@ def find_ifc_sanitary_entities(ifc_file: Any) -> list[tuple[Any, str]]:
         ).strip()
         found.append((term, hint or "USERDEFINED"))
 
-    # IFC2x3 lacks IfcSanitaryTerminal; sanitary fixtures appear as IfcFlowTerminal
-    for term in safe_ifc_by_type(ifc_file, "IfcFlowTerminal"):
+    # IFC2x3 lacks IfcSanitaryTerminal; sanitary fixtures appear as IfcFlowTerminal or
+    # custom ArchiCAD/Revit IfcBuildingElementProxy objects.
+    for term in safe_ifc_by_type(ifc_file, "IfcFlowTerminal", "IfcBuildingElementProxy"):
         eid = int(term.id())
         if eid in seen:
             continue
@@ -353,8 +363,8 @@ def extract_ifc_wall_segments_by_storey(
     return dict(by_storey)
 
 
-def extract_ifc_element_xy_mm(elem: Any, to_mm: float) -> Point2D | None:
-    """Fast world-space 2D XY placement extraction (microseconds, no 3D mesh required)."""
+def extract_ifc_element_pose_mm(elem: Any, to_mm: float) -> tuple[Point2D, float] | None:
+    """Fast world-space 2D XY placement + local X-axis orientation (degrees) extraction."""
     placement = getattr(elem, "ObjectPlacement", None)
     if placement is None:
         return None
@@ -362,20 +372,36 @@ def extract_ifc_element_xy_mm(elem: Any, to_mm: float) -> Point2D | None:
         import ifcopenshell.util.placement
 
         mat = ifcopenshell.util.placement.get_local_placement(placement)
-        return Point2D(
+        pt = Point2D(
             x_mm=round(float(mat[0][3]) * to_mm, 1),
             y_mm=round(float(mat[1][3]) * to_mm, 1),
         )
+        ang = round(math.degrees(math.atan2(float(mat[1][0]), float(mat[0][0]))) % 360.0, 1)
+        return pt, ang
     except Exception:
         rel = getattr(placement, "RelativePlacement", None)
         loc = getattr(rel, "Location", None)
         coords = getattr(loc, "Coordinates", None)
         if coords and len(coords) >= 2:
-            return Point2D(
+            pt = Point2D(
                 x_mm=round(float(coords[0]) * to_mm, 1),
                 y_mm=round(float(coords[1]) * to_mm, 1),
             )
+            ref_dir = getattr(rel, "RefDirection", None)
+            d_ratios = getattr(ref_dir, "DirectionRatios", None)
+            ang = (
+                round(math.degrees(math.atan2(float(d_ratios[1]), float(d_ratios[0]))) % 360.0, 1)
+                if d_ratios and len(d_ratios) >= 2
+                else 0.0
+            )
+            return pt, ang
     return None
+
+
+def extract_ifc_element_xy_mm(elem: Any, to_mm: float) -> Point2D | None:
+    """Fast world-space 2D XY placement extraction (microseconds, no 3D mesh required)."""
+    pose = extract_ifc_element_pose_mm(elem, to_mm)
+    return pose[0] if pose is not None else None
 
 
 def _ifc_elem_label(elem: Any) -> str:
@@ -392,13 +418,13 @@ def extract_ifc_semantic_elements(
     to_mm: float,
 ) -> tuple[
     list[tuple[str, ArchitecturalSign]],
-    list[tuple[str, Point2D, float]],
-    list[tuple[str, Point2D]],
+    list[tuple[str, Point2D, float, float]],
+    list[tuple[str, Point2D, Point2D]],
 ]:
     """Extract architectural signs (furniture/stairs/lifts/sanitary), doors & windows from IFC."""
     signs: list[tuple[str, ArchitecturalSign]] = []
-    doors: list[tuple[str, Point2D, float]] = []
-    windows: list[tuple[str, Point2D]] = []
+    doors: list[tuple[str, Point2D, float, float]] = []
+    windows: list[tuple[str, Point2D, Point2D]] = []
 
     elem_to_floor: dict[int, str] = {}
     for rel in safe_ifc_by_type(ifc_file, "IfcRelContainedInSpatialStructure"):
@@ -456,7 +482,12 @@ def extract_ifc_semantic_elements(
 
     # 3. Furnishing & FlowTerminal elements -> Desks, Beds, Sofas, Sanitary, Elevators, Kitchens
     for ent in safe_ifc_by_type(
-        ifc_file, "IfcFurnishingElement", "IfcFurniture", "IfcFlowTerminal", "IfcSanitaryTerminal"
+        ifc_file,
+        "IfcFurnishingElement",
+        "IfcFurniture",
+        "IfcFlowTerminal",
+        "IfcSanitaryTerminal",
+        "IfcBuildingElementProxy",
     )[:1200]:
         pt = extract_ifc_element_xy_mm(ent, to_mm)
         if pt is None:
@@ -468,16 +499,17 @@ def extract_ifc_semantic_elements(
         if s is not None:
             signs.append((_floor_for(ent), s))
 
-    # 4. Doors (+ toilet partition doors as WC signs!)
+    # 4. Doors (+ toilet partition doors as WC signs!) with real world-space rotation
     for d_ent in safe_ifc_by_type(ifc_file, "IfcDoor")[:800]:
-        pt = extract_ifc_element_xy_mm(d_ent, to_mm)
-        if pt is None:
+        pose = extract_ifc_element_pose_mm(d_ent, to_mm)
+        if pose is None:
             continue
+        pt, ang_deg = pose
         fl = _floor_for(d_ent)
         raw_w = getattr(d_ent, "OverallWidth", None)
         w_mm = float(raw_w) * to_mm if isinstance(raw_w, (int, float)) and raw_w > 0 else 900.0
         w_mm = max(550.0, min(2400.0, w_mm))
-        doors.append((fl, pt, round(w_mm, 1)))
+        doors.append((fl, pt, round(w_mm, 1), ang_deg))
         lbl = _ifc_elem_label(d_ent)
         if lbl:
             s = classify_arch_block_or_element(lbl, pt)
@@ -488,12 +520,23 @@ def extract_ifc_semantic_elements(
             ):
                 signs.append((fl, s))
 
-    # 5. Windows (daylight indicator)
+    # 5. Windows (real OverallWidth & placement X-axis orientation)
     for w_ent in safe_ifc_by_type(ifc_file, "IfcWindow")[:800]:
-        pt = extract_ifc_element_xy_mm(w_ent, to_mm)
-        if pt is None:
+        pose = extract_ifc_element_pose_mm(w_ent, to_mm)
+        if pose is None:
             continue
-        windows.append((_floor_for(w_ent), pt))
+        pt, ang_deg = pose
+        raw_ww = getattr(w_ent, "OverallWidth", None)
+        ww_mm = (
+            float(raw_ww) * to_mm if isinstance(raw_ww, (int, float)) and raw_ww > 0 else 900.0
+        )
+        ww_mm = max(400.0, min(4500.0, ww_mm))
+        rad = math.radians(ang_deg)
+        half_dx = 0.5 * ww_mm * math.cos(rad)
+        half_dy = 0.5 * ww_mm * math.sin(rad)
+        w_start = Point2D(x_mm=round(pt.x_mm - half_dx, 1), y_mm=round(pt.y_mm - half_dy, 1))
+        w_end = Point2D(x_mm=round(pt.x_mm + half_dx, 1), y_mm=round(pt.y_mm + half_dy, 1))
+        windows.append((_floor_for(w_ent), w_start, w_end))
 
     return signs, doors, windows
 

@@ -35,12 +35,14 @@ class AppContext:
         default_factory=build_staged_upload_store_from_env
     )
     rate_buckets: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
+    # Tight per-IP sliding buckets for login/password-reset brute-force protection.
+    auth_rate_buckets: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
     # Dedicated sliding 1-hour buckets for paid AI reconstruction endpoints (CYELEC_AGENT_MAX_RPH).
     agent_rate_buckets: dict[str, deque[float]] = field(default_factory=lambda: defaultdict(deque))
     # Bounded 60s TTL cache mapping SHA-256(api_key) -> (tenant_id, expires_monotonic)
     auth_cache: dict[str, tuple[str, float]] = field(default_factory=dict)
-    # Bounded tenant-scoped disk cache backing ``?sheets=active`` lazy sheet fetches (P2-R1).
-    sheet_cache: SheetCache = field(default_factory=SheetCache)
+    # Bounded tenant-scoped disk (+ GCS on Cloud Run) cache backing lazy sheet fetches (P2-R1).
+    sheet_cache: SheetCache = field(default_factory=SheetCache.from_env)
     # Optional custom VLM provider override for agentic architectural plan reconstruction.
     agent_provider: PlanVisionProvider | None = None
 

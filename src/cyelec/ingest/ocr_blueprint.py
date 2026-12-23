@@ -1541,8 +1541,91 @@ def _build_rooms_from_chambers(
             )
         )
 
+    built_rooms = _absorb_unlabeled_habitable_slivers(built_rooms, px_area_m2)
     final_rooms = _merge_adjacent_verandas(built_rooms, seg.roi, px_area_m2)
     return final_rooms, void_polygons, voids_area_m2
+
+
+_HABITABLE_SLIVER_HOSTS: frozenset[RoomType] = frozenset(
+    {
+        RoomType.BEDROOM,
+        RoomType.MASTER_BEDROOM,
+        RoomType.LIVING_ROOM,
+        RoomType.KITCHEN,
+        RoomType.KITCHEN_LIVING,
+        RoomType.OPEN_OFFICE,
+    }
+)
+
+
+def _absorb_unlabeled_habitable_slivers(
+    built_rooms: list[tuple[AutoDetectedRoom, np.ndarray | None]],
+    px_area_m2: float,
+) -> list[tuple[AutoDetectedRoom, np.ndarray | None]]:
+    """Absorb tiny unlabeled slivers (1.0..3.5 m²) sharing >=35% perimeter with a habitable room."""
+    from scipy import ndimage
+
+    hosts = [
+        i
+        for i, (rm, mk) in enumerate(built_rooms)
+        if rm.source.startswith("ocr_")
+        and rm.room_type in _HABITABLE_SLIVER_HOSTS
+        and mk is not None
+    ]
+    if not hosts:
+        return built_rooms
+
+    updated = list(built_rooms)
+    drop_indices: set[int] = set()
+    for idx, (rm, mk) in enumerate(updated):
+        if (
+            rm.source != "wall_inferred"
+            or mk is None
+            or not (1.0 <= rm.area_m2 <= 3.5)
+            or rm.room_type in (RoomType.STAIRWELL, RoomType.LIFT_SHAFT, RoomType.VERANDA)
+        ):
+            continue
+        border = mk & (~ndimage.binary_erosion(mk))
+        border_px = int(border.sum())
+        if border_px < 10:
+            continue
+
+        best_host = -1
+        best_ratio = 0.35
+        for h_idx in hosts:
+            _h_rm, h_mk = updated[h_idx]
+            if h_mk is None:
+                continue
+            h_dil = ndimage.binary_dilation(h_mk, iterations=6)
+            shared_ratio = float((border & h_dil).sum()) / float(border_px)
+            if shared_ratio >= best_ratio:
+                best_ratio = shared_ratio
+                best_host = h_idx
+
+        if best_host >= 0:
+            h_rm, h_mk = updated[best_host]
+            if h_mk is None:
+                continue
+            merged_mk = h_mk | mk
+            ys, xs = np.where(merged_mk)
+            merged_area = round(max(1.0, float(merged_mk.sum()) * px_area_m2), 2)
+            merged_poly = mask_to_orthogonal_polygon(merged_mk)
+            updated[best_host] = (
+                h_rm.model_copy(
+                    update={
+                        "x0_px": float(xs.min()),
+                        "y0_px": float(ys.min()),
+                        "x1_px": float(xs.max()),
+                        "y1_px": float(ys.max()),
+                        "polygon_px": merged_poly,
+                        "area_m2": merged_area,
+                    }
+                ),
+                merged_mk,
+            )
+            drop_indices.add(idx)
+
+    return [item for i, item in enumerate(updated) if i not in drop_indices]
 
 
 _AREA_SUFFIX_RE = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:m2|m²|sq\.?\s*m|sqm)\b", re.IGNORECASE)
@@ -1911,6 +1994,24 @@ def detect_floor_rooms_on_page(
 
     assigned_label_ids = _map_labels_to_chambers(seg, all_labels, canvas_w, canvas_h)
 
+    printed_span_m = extract_printed_max_span_m(all_raw_tokens)
+    if (
+        emb_scale is None
+        and printed_span_m is not None
+        and seg.measured_footprint_span_m is not None
+        and seg.measured_footprint_span_m > 0.5
+        and seg.chambers
+    ):
+        ratio = printed_span_m / seg.measured_footprint_span_m
+        if abs(ratio - 1.0) > 0.40 and 0.45 <= ratio <= 2.2:
+            cand_total_m2 = sum(c.area_m2 for c in seg.chambers) * (ratio * ratio)
+            if 25.0 <= cand_total_m2 <= 900.0:
+                mm_per_px = round(mm_per_px * ratio, 3)
+                px_per_m = 1000.0 / max(mm_per_px, 1.0)
+                for ch in seg.chambers:
+                    ch.area_m2 = round(ch.area_m2 * (ratio * ratio), 2)
+                seg.measured_footprint_span_m = round(seg.measured_footprint_span_m * ratio, 2)
+
     # 3. Build polygonal wall-aligned rooms, exclude double-height voids & merge verandas
     final_rooms, void_polygons, voids_area_m2 = _build_rooms_from_chambers(
         seg,
@@ -1963,7 +2064,7 @@ def detect_floor_rooms_on_page(
         unassigned_chambers=unassigned,
         detected_features=sorted(detected_features),
         measured_footprint_span_m=seg.measured_footprint_span_m,
-        printed_max_span_m=extract_printed_max_span_m(all_raw_tokens),
+        printed_max_span_m=printed_span_m,
     )
 
     db_px: tuple[float, float] | None = None

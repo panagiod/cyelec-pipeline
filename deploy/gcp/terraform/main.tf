@@ -57,7 +57,7 @@ resource "google_storage_bucket" "revision_blobs" {
   lifecycle_rule {
     condition {
       age            = 1
-      matches_prefix = ["uploads/"]
+      matches_prefix = ["uploads/", "sheet_cache/"]
     }
     action {
       type = "Delete"
@@ -69,7 +69,7 @@ resource "google_storage_bucket" "revision_blobs" {
     content {
       condition {
         days_since_noncurrent_time = 1
-        matches_prefix             = ["uploads/"]
+        matches_prefix             = ["uploads/", "sheet_cache/"]
       }
       action {
         type = "Delete"
@@ -172,6 +172,8 @@ locals {
     var.stripe_webhook_secret_id != "" ? { "STRIPE_WEBHOOK_SECRET" = var.stripe_webhook_secret_id } : {},
     var.jwt_secret_id != "" ? { "CYELEC_JWT_SECRET" = var.jwt_secret_id } : {},
     var.pilot_invite_secret_id != "" ? { "CYELEC_PILOT_INVITE_CODE" = var.pilot_invite_secret_id } : {},
+    var.resend_api_key_secret_id != "" ? { "CYELEC_RESEND_API_KEY" = var.resend_api_key_secret_id } : {},
+    var.smtp_pass_secret_id != "" ? { "CYELEC_SMTP_PASS" = var.smtp_pass_secret_id } : {},
   ) : {}
 
   optional_plain_envs = merge(
@@ -180,6 +182,11 @@ locals {
     var.stripe_price_pilot != "" ? { "STRIPE_PRICE_PILOT" = var.stripe_price_pilot } : {},
     var.stripe_price_pro != "" ? { "STRIPE_PRICE_PRO" = var.stripe_price_pro } : {},
     var.stripe_price_enterprise != "" ? { "STRIPE_PRICE_ENTERPRISE" = var.stripe_price_enterprise } : {},
+    var.email_provider != "" ? { "CYELEC_EMAIL_PROVIDER" = var.email_provider } : {},
+    var.email_from != "" ? { "CYELEC_EMAIL_FROM" = var.email_from } : {},
+    var.smtp_host != "" ? { "CYELEC_SMTP_HOST" = var.smtp_host } : {},
+    var.smtp_port != "" ? { "CYELEC_SMTP_PORT" = var.smtp_port } : {},
+    var.smtp_user != "" ? { "CYELEC_SMTP_USER" = var.smtp_user } : {},
     local.is_prod && var.pilot_invite_secret_id == "" && var.pilot_invite_code != "" ? { "CYELEC_PILOT_INVITE_CODE" = var.pilot_invite_code } : {},
   )
 }
@@ -258,6 +265,10 @@ resource "google_cloud_run_v2_service" "api" {
       env {
         name  = "CYELEC_RATE_LIMIT_RPM"
         value = tostring(local.effective_rate_limit)
+      }
+      env {
+        name  = "CYELEC_PDF_WORKERS"
+        value = "1"
       }
       env {
         name  = "CYELEC_ENFORCE_QUOTAS"
@@ -624,4 +635,61 @@ resource "google_monitoring_alert_policy" "prod_uptime" {
     }
   }
 }
+
+resource "google_monitoring_alert_policy" "prod_5xx" {
+  count                 = local.is_prod && (var.enable_monitoring || var.alert_email != "") ? 1 : 0
+  project               = var.project_id
+  display_name          = "CyElec Prod Cloud Run 5xx Spike"
+  combiner              = "OR"
+  notification_channels = var.alert_email != "" ? [google_monitoring_notification_channel.ops_email[0].name] : []
+
+  conditions {
+    display_name = "Cloud Run HTTP 5xx responses > 5 over 5 min"
+    condition_threshold {
+      filter          = "metric.type=\"run.googleapis.com/request_count\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${local.service_name}\" AND metric.labels.response_code_class=\"5xx\""
+      duration        = "300s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 5
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+}
+
+resource "google_monitoring_alert_policy" "prod_p95_latency" {
+  count                 = local.is_prod && (var.enable_monitoring || var.alert_email != "") ? 1 : 0
+  project               = var.project_id
+  display_name          = "CyElec Prod Cloud Run p95 Latency > 15s"
+  combiner              = "OR"
+  notification_channels = var.alert_email != "" ? [google_monitoring_notification_channel.ops_email[0].name] : []
+
+  conditions {
+    display_name = "Cloud Run request latency p95 > 15000 ms for 5 min"
+    condition_threshold {
+      filter          = "metric.type=\"run.googleapis.com/request_latencies\" AND resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${local.service_name}\""
+      duration        = "300s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 15000
+
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_PERCENTILE_95"
+        cross_series_reducer = "REDUCE_MAX"
+      }
+
+      trigger {
+        count = 1
+      }
+    }
+  }
+}
+
 

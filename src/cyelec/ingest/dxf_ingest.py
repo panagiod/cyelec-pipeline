@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from collections import Counter
 from pathlib import Path
@@ -36,16 +35,10 @@ from cyelec.models.building import (
     BuildingModel,
     BuildingType,
     DistributionBoardAnchor,
-    DoorOpening,
     DxfLayerMapping,
-    FloorUnderlayRef,
-    FurnitureItem,
-    PlumbingFixture,
     Point2D,
     Room,
     SubBoardSpec,
-    WallSegment,
-    WindowOpening,
 )
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
 from cyelec.standards_loader import StandardsBundle, load_standards
@@ -516,10 +509,6 @@ def ingest_dxf(
     return model, flags
 
 
-def _shift_point(pt: Point2D, dx_mm: float) -> Point2D:
-    return Point2D(x_mm=round(pt.x_mm + dx_mm, 2), y_mm=round(pt.y_mm, 2))
-
-
 def ingest_multi_floor_dxf(
     floor_files: list[tuple[str, Path]],
     *,
@@ -536,20 +525,10 @@ def ingest_multi_floor_dxf(
     if not floor_files:
         raise ValueError("Provide at least one (floor_label, dxf_path) entry.")
 
+    from cyelec.ingest.floor_combiner import combine_floor_models
+
     std = standards or load_standards()
-    combined_rooms: list[Room] = []
-    combined_walls: list[WallSegment] = []
-    combined_doors: list[DoorOpening] = []
-    combined_windows: list[WindowOpening] = []
-    combined_underlay_lines: list[tuple[Point2D, Point2D]] = []
-    sub_boards: list[SubBoardSpec] = []
-    floor_underlays: list[FloorUnderlayRef] = []
-    combined_flags: list[ReviewFlag] = []
-    hasher = hashlib.sha256()
-
-    cursor_x = 0.0
-    mdb_location: Point2D | None = None
-
+    floor_entries: list[tuple[str, BuildingModel, list[ReviewFlag], Path | None]] = []
     for idx, (raw_floor, dxf_path) in enumerate(floor_files):
         floor = raw_floor.strip().upper() or f"F{idx}"
         f_model, f_flags = ingest_dxf(
@@ -561,161 +540,18 @@ def ingest_multi_floor_dxf(
             layer_mapping=layer_mapping,
             auto_split_multi_plan=False,
         )
-        hasher.update(f"{floor}:{f_model.source_sha256 or ''}".encode())
-        combined_flags.extend(f_flags)
+        floor_entries.append((floor, f_model, f_flags, dxf_path))
 
-        all_x = [p.x_mm for r in f_model.rooms for p in r.polygon_mm]
-        min_x = min(all_x) if all_x else 0.0
-        max_x = max(all_x) if all_x else 10_000.0
-        dx = cursor_x - min_x
-        floor_underlays.append(
-            FloorUnderlayRef(
-                floor=floor,
-                source_file=str(dxf_path),
-                dx_mm=round(dx, 2),
-                unit_scale_to_mm=f_model.source_unit_scale_to_mm,
-            )
-        )
-
-        for r in f_model.rooms:
-            new_rid = f"{floor}-{r.id}"
-            shifted_fixts = [
-                PlumbingFixture(
-                    id=f"{floor}-{fx.id}",
-                    room_id=new_rid,
-                    fixture_type=fx.fixture_type,
-                    polygon_mm=[_shift_point(p, dx) for p in fx.polygon_mm],
-                )
-                for fx in r.fixtures
-            ]
-            shifted_furn = [
-                FurnitureItem(
-                    id=f"{floor}-{fn.id}",
-                    room_id=new_rid,
-                    furniture_type=fn.furniture_type,
-                    polygon_mm=[_shift_point(p, dx) for p in fn.polygon_mm],
-                    centroid_mm=_shift_point(fn.centroid_mm, dx),
-                )
-                for fn in r.furniture
-            ]
-            combined_rooms.append(
-                r.model_copy(
-                    update={
-                        "id": new_rid,
-                        "floor": floor,
-                        "raw_label": f"{r.raw_label} ({floor})",
-                        "polygon_mm": [_shift_point(p, dx) for p in r.polygon_mm],
-                        "fixtures": shifted_fixts,
-                        "furniture": shifted_furn,
-                    }
-                )
-            )
-
-        for w in f_model.walls:
-            combined_walls.append(
-                w.model_copy(
-                    update={
-                        "id": f"{floor}-{w.id}",
-                        "start": _shift_point(w.start, dx),
-                        "end": _shift_point(w.end, dx),
-                    }
-                )
-            )
-        for d in f_model.doors:
-            combined_doors.append(
-                d.model_copy(
-                    update={
-                        "id": f"{floor}-{d.id}",
-                        "room_id": f"{floor}-{d.room_id}",
-                        "hinge": _shift_point(d.hinge, dx),
-                    }
-                )
-            )
-        for win in f_model.windows:
-            combined_windows.append(
-                win.model_copy(
-                    update={
-                        "id": f"{floor}-{win.id}",
-                        "room_id": f"{floor}-{win.room_id}",
-                        "start": _shift_point(win.start, dx),
-                        "end": _shift_point(win.end, dx),
-                    }
-                )
-            )
-        for u0, u1 in f_model.arch_underlay_lines:
-            combined_underlay_lines.append((_shift_point(u0, dx), _shift_point(u1, dx)))
-
-        shifted_db = _shift_point(f_model.db_anchor.location_mm, dx)
-        if mdb_location is None:
-            mdb_location = Point2D(x_mm=max(0.0, shifted_db.x_mm - 500.0), y_mm=shifted_db.y_mm)
-
-        default_len = 6.0 + 10.0 * idx
-        sm_len = (
-            submain_lengths_m.get(floor, default_len)
-            if submain_lengths_m is not None
-            else default_len
-        )
-        sub_boards.append(
-            SubBoardSpec(
-                board_id=f"DB-{floor}",
-                floor=floor,
-                parent_board_id="MDB",
-                location_mm=shifted_db,
-                submain_length_m=sm_len,
-                is_three_phase=True,
-            )
-        )
-        cursor_x = (max_x + dx) + floor_gap_mm
-
-    inferred_mf = _infer_building_type(combined_rooms)
-    resolved_type = building_type or (
-        inferred_mf
-        if inferred_mf
-        in (
-            BuildingType.APARTMENT_BLOCK,
-            BuildingType.OFFICE,
-            BuildingType.SHOP,
-            BuildingType.WORKSHOP,
-            BuildingType.INDUSTRIAL,
-        )
-        else BuildingType.INDEPENDENT_HOUSE
-    )
-    total_area = round(sum(r.area_m2 for r in combined_rooms), 4)
-    floor_list = ", ".join(sb.floor for sb in sub_boards)
-
-    combined_flags.append(
-        ReviewFlag(
-            code="MULTIFLOOR_DXF_COMBINED",
-            severity=ReviewSeverity.INFO,
-            category="geometry",
-            message=(
-                f"Combined {len(sub_boards)} architectural floor DXF file(s) ({floor_list}) "
-                f"into unified MDB -> {', '.join(sb.board_id for sb in sub_boards)} hierarchy "
-                f"({total_area:.1f} m² total)."
-            ),
-        )
-    )
-
-    if mdb_location is None:
-        raise RuntimeError("Multi-floor ingestion completed without resolving an MDB location.")
-    model = BuildingModel(
-        project_name=project_name or f"Multi-Floor Building ({floor_list})",
-        building_type=resolved_type,
-        units="mm",
-        total_floor_area_m2=total_area,
-        rooms=combined_rooms,
-        walls=combined_walls,
-        doors=combined_doors,
-        windows=combined_windows,
-        db_anchor=DistributionBoardAnchor(id="MDB", location_mm=mdb_location),
-        sub_boards=sub_boards if len(sub_boards) >= 2 else [],
+    return combine_floor_models(
+        floor_entries,
+        submain_lengths_m=submain_lengths_m,
+        project_name=project_name,
+        building_type=building_type,
         pv_capacity_kva=pv_capacity_kva,
-        source_file=",".join(str(p) for _, p in floor_files),
-        source_sha256=hasher.hexdigest(),
-        floor_underlays=floor_underlays,
-        arch_underlay_lines=combined_underlay_lines,
+        floor_gap_mm=floor_gap_mm,
+        flag_code="MULTIFLOOR_DXF_COMBINED",
+        source_kind_label="DXF",
     )
-    return model, combined_flags
 
 
 __all__ = ["ingest_dxf", "ingest_multi_floor_dxf", "inspect_dxf_layers", "_infer_building_type"]
