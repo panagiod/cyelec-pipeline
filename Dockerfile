@@ -9,7 +9,7 @@ RUN npm run build
 
 # Stage 2: Build standalone zero-dep GNU LibreDWG `dwg2dxf` CLI binary (isolated subprocess only,
 # zero Python library linking, SHA-256 verified upstream release tarball).
-FROM python:3.12-slim AS dwg-builder
+FROM python:3.12-slim-bookworm AS dwg-builder
 
 ARG LIBREDWG_VER=0.13.3
 ARG LIBREDWG_SHA256=83f1f6e78a744777a481ff4520e4cef3f8ac4b2c1c25671077ca12fe81e8816e
