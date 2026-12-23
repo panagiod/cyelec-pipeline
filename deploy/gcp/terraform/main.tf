@@ -10,6 +10,11 @@ locals {
   admin_secret_id         = "cyelec-prod-admin-key"
   effective_max_instances = var.max_instances != null ? var.max_instances : (local.is_prod ? 4 : 2)
   effective_rate_limit    = var.rate_limit_rpm != null ? var.rate_limit_rpm : (local.is_prod ? 120 : 60)
+  canonical_app_base_url  = var.custom_domain != "" ? "https://${var.custom_domain}" : trimsuffix(var.app_base_url, "/")
+  gcs_cors_origins = distinct(compact([
+    var.custom_domain != "" ? "https://${var.custom_domain}" : "",
+    trimsuffix(var.app_base_url, "/"),
+  ]))
 }
 
 # ----------------------------------------------------------------------
@@ -43,9 +48,9 @@ resource "google_storage_bucket" "revision_blobs" {
   }
 
   cors {
-    origin          = ["*"]
+    origin          = length(local.gcs_cors_origins) > 0 ? local.gcs_cors_origins : ["*"]
     method          = ["PUT", "OPTIONS"]
-    response_header = ["Content-Type", "ETag", "x-goog-resumable"]
+    response_header = ["Content-Type", "ETag", "x-goog-resumable", "x-goog-content-length-range"]
     max_age_seconds = 3600
   }
 
@@ -56,6 +61,19 @@ resource "google_storage_bucket" "revision_blobs" {
     }
     action {
       type = "Delete"
+    }
+  }
+
+  dynamic "lifecycle_rule" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      condition {
+        days_since_noncurrent_time = 1
+        matches_prefix             = ["uploads/"]
+      }
+      action {
+        type = "Delete"
+      }
     }
   }
 
@@ -157,6 +175,7 @@ locals {
   ) : {}
 
   optional_plain_envs = merge(
+    local.canonical_app_base_url != "" ? { "CYELEC_APP_BASE_URL" = local.canonical_app_base_url } : {},
     var.google_client_id != "" ? { "CYELEC_GOOGLE_CLIENT_ID" = var.google_client_id } : {},
     var.stripe_price_pilot != "" ? { "STRIPE_PRICE_PILOT" = var.stripe_price_pilot } : {},
     var.stripe_price_pro != "" ? { "STRIPE_PRICE_PRO" = var.stripe_price_pro } : {},
@@ -247,6 +266,10 @@ resource "google_cloud_run_v2_service" "api" {
       env {
         name  = "CYELEC_AGENT_INGEST"
         value = var.enable_agent_ingest ? var.agent_ingest_mode : "off"
+      }
+      env {
+        name  = "CYELEC_AGENT_REQUIRE_AUTH"
+        value = "1"
       }
       env {
         name  = "CYELEC_VERTEX_LOCATION"

@@ -145,7 +145,13 @@ def build_billing_router(ctx: AppContext) -> APIRouter:
                 status_code=503,
                 detail="Stripe webhooks disabled (STRIPE_WEBHOOK_SECRET not set).",
             )
+        max_webhook_bytes = 256 * 1024
+        content_len = request.headers.get("content-length", "").strip()
+        if content_len.isdigit() and int(content_len) > max_webhook_bytes:
+            raise HTTPException(status_code=413, detail="Stripe webhook payload too large.")
         raw_body = await request.body()
+        if len(raw_body) > max_webhook_bytes:
+            raise HTTPException(status_code=413, detail="Stripe webhook payload too large.")
         sig_hdr = request.headers.get("Stripe-Signature", "").strip()
         if not verify_stripe_signature(raw_body, sig_hdr, webhook_secret):
             raise HTTPException(status_code=400, detail="Invalid Stripe-Signature header.")

@@ -196,6 +196,51 @@ class LocalStagedUploadStore:
         safe_uid = validate_upload_id(upload_id)
         return self._root / safe_tid / safe_uid
 
+    def _prune_expired_and_enforce_tenant_quota(self, safe_tid: str, next_bytes: int) -> None:
+        tenant_dir = self._root / safe_tid
+        if not tenant_dir.is_dir():
+            return
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
+        active_bytes = 0
+        active_entries: list[tuple[float, Path, int]] = []
+        for entry in tenant_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            meta_p = entry / "meta.json"
+            expired = False
+            entry_ts = entry.stat().st_mtime
+            if meta_p.is_file():
+                try:
+                    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                    created = datetime.fromisoformat(str(meta.get("created_at", "")))
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=UTC)
+                    if created < cutoff:
+                        expired = True
+                    else:
+                        entry_ts = created.timestamp()
+                except (OSError, ValueError):
+                    expired = (datetime.now(UTC).timestamp() - entry_ts) > 86_400
+            elif (datetime.now(UTC).timestamp() - entry_ts) > 86_400:
+                expired = True
+            if expired:
+                shutil.rmtree(entry, ignore_errors=True)
+                continue
+            sz = sum(f.stat().st_size for f in entry.iterdir() if f.is_file())
+            active_bytes += sz
+            active_entries.append((entry_ts, entry, sz))
+
+        max_tenant_bytes = 512 * 1024 * 1024  # 512 MiB per tenant local staging cap
+        max_tenant_entries = 25
+        active_entries.sort(key=lambda item: item[0])
+        while active_entries and (
+            len(active_entries) >= max_tenant_entries
+            or (active_bytes + next_bytes) > max_tenant_bytes
+        ):
+            _ts, oldest_dir, oldest_sz = active_entries.pop(0)
+            shutil.rmtree(oldest_dir, ignore_errors=True)
+            active_bytes = max(0, active_bytes - oldest_sz)
+
     def init_upload(
         self,
         tenant_id: str,
@@ -206,6 +251,7 @@ class LocalStagedUploadStore:
         safe_tid = validate_safe_id(tenant_id, "X-Tenant-ID")
         safe_name, suffix = sanitize_upload_filename(filename)
         ct = sanitize_content_type(content_type)
+        self._prune_expired_and_enforce_tenant_quota(safe_tid, int(size_bytes))
         upload_id = uuid.uuid4().hex
         entry_dir = self._root / safe_tid / upload_id
         entry_dir.mkdir(parents=True, exist_ok=True)
@@ -344,8 +390,15 @@ class GcsStagedUploadStore:
         safe_uid = validate_upload_id(upload_id)
         return f"uploads/{safe_tid}/{safe_uid}"
 
-    def _mint_v4_signed_put_url(self, blob: Any, *, content_type: str) -> str:
-        """Mint a 15-minute V4 Signed PUT URL using private key if present else IAM signBlob."""
+    def _mint_v4_signed_put_url(
+        self,
+        blob: Any,
+        *,
+        content_type: str,
+        max_bytes: int,
+    ) -> tuple[str, dict[str, str]]:
+        """Mint a 15-minute V4 Signed PUT URL enforcing x-goog-content-length-range."""
+        creds: Any
         if self._credentials_provider is not None:
             creds, refresh_req = self._credentials_provider()
         else:
@@ -360,31 +413,37 @@ class GcsStagedUploadStore:
         if not getattr(creds, "valid", False) or not getattr(creds, "token", None):
             creds.refresh(refresh_req)
 
+        capped_max = max(1, min(int(max_bytes), MAX_STAGED_UPLOAD_BYTES))
+        signed_headers = {"x-goog-content-length-range": f"1,{capped_max}"}
         ttl = timedelta(minutes=SIGNED_URL_TTL_MINUTES)
         if getattr(creds, "signer", None) is not None:
-            return str(
+            url = str(
                 blob.generate_signed_url(
                     version="v4",
                     expiration=ttl,
                     method="PUT",
                     content_type=content_type,
+                    headers=signed_headers,
                     credentials=creds,
                 )
             )
+            return url, {"Content-Type": content_type, **signed_headers}
         sa_email = getattr(creds, "service_account_email", None)
         if not sa_email or sa_email == "default":
             creds.refresh(refresh_req)
             sa_email = getattr(creds, "service_account_email", None)
-        return str(
+        url = str(
             blob.generate_signed_url(
                 version="v4",
                 expiration=ttl,
                 method="PUT",
                 content_type=content_type,
+                headers=signed_headers,
                 service_account_email=sa_email,
                 access_token=creds.token,
             )
         )
+        return url, {"Content-Type": content_type, **signed_headers}
 
     def init_upload(
         self,
@@ -398,6 +457,7 @@ class GcsStagedUploadStore:
         ct = sanitize_content_type(content_type)
         upload_id = uuid.uuid4().hex
         prefix = f"uploads/{safe_tid}/{upload_id}"
+        capped_bytes = max(1, min(int(size_bytes), MAX_STAGED_UPLOAD_BYTES))
 
         meta = {
             "upload_id": upload_id,
@@ -405,7 +465,7 @@ class GcsStagedUploadStore:
             "filename": safe_name,
             "suffix": suffix,
             "content_type": ct,
-            "expected_bytes": int(size_bytes),
+            "expected_bytes": capped_bytes,
             "created_at": datetime.now(UTC).isoformat(),
         }
         self._bucket.blob(f"{prefix}/meta.json").upload_from_string(
@@ -413,16 +473,18 @@ class GcsStagedUploadStore:
             content_type="application/json",
         )
         payload_blob = self._bucket.blob(f"{prefix}/payload{suffix}")
-        signed_url = self._mint_v4_signed_put_url(payload_blob, content_type=ct)
+        signed_url, req_headers = self._mint_v4_signed_put_url(
+            payload_blob, content_type=ct, max_bytes=capped_bytes
+        )
         return StagedUploadInitResponse(
             upload_id=upload_id,
             tenant_id=safe_tid,
             filename=safe_name,
             mode="gcs_signed_put",
             upload_url=signed_url,
-            headers={"Content-Type": ct},
+            headers=req_headers,
             chunk_size_bytes=None,
-            max_bytes=MAX_STAGED_UPLOAD_BYTES,
+            max_bytes=capped_bytes,
         )
 
     def append_chunk(

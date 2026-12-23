@@ -51,12 +51,12 @@ jobs:
           echo "Target SHA: ${TARGET_SHA}"
 
       - name: Checkout exact CI-verified commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.meta.outputs.target_sha }}
 
       - name: Authenticate to Google Cloud via Keyless OIDC (WIF)
-        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
@@ -65,7 +65,7 @@ jobs:
         run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |
             image=mirror.gcr.io/moby/buildkit:buildx-stable-1
@@ -74,26 +74,13 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Build and push immutable SHA-pinned container image (reusing GHA cache)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.image_uri }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-      - name: Prune older Artifact Registry images (keep newest 2 for €0.00/mo free tier)
-        run: |
-          REPO_PATH="${GCP_REGION}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${AR_REPO}/${IMAGE_NAME}"
-          OLD_DIGESTS="$(gcloud artifacts docker images list "${REPO_PATH}" \
-            --include-tags \
-            --sort-by="~UPDATE_TIME" \
-            --format="value(version)" | tail -n +3 || true)"
-          for digest in ${OLD_DIGESTS}; do
-            echo "Pruning old image digest: ${digest}"
-            gcloud artifacts docker images delete "${REPO_PATH}@${digest}" \
-              --delete-tags --quiet || true
-          done
 
   deploy-staging:
     name: Deploy EU Staging + Live E2E, Tier-3 Perf & UI Gate
@@ -107,18 +94,18 @@ jobs:
       service_url: ${{ steps.tf.outputs.service_url }}
     steps:
       - name: Checkout exact CI-verified commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build-image.outputs.target_sha }}
 
       - name: Authenticate to Google Cloud via Keyless OIDC (WIF)
-        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: "1.9.8"
           terraform_wrapper: false
@@ -137,6 +124,7 @@ jobs:
             -var="region=${GCP_REGION}" \
             -var="environment=staging" \
             -var="image_uri=${{ needs.build-image.outputs.image_uri }}" \
+            -var="app_base_url=${{ vars.CYELEC_STAGING_URL || 'https://cyelec-staging-hym54lfrsq-ew.a.run.app' }}" \
             -var="prod_min_instances=${{ vars.CYELEC_PROD_MIN_INSTANCES || '0' }}" \
             -var="budget_gate_mode=${{ vars.CYELEC_BUDGET_GATE_MODE || 'pause_ingress' }}" \
             -var="alert_email=${{ vars.CYELEC_ALERT_EMAIL || '' }}" \
@@ -152,7 +140,7 @@ jobs:
           echo "service_url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.12 & Playwright for Live Staging Gates
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: "pip"
@@ -178,7 +166,7 @@ jobs:
 
       - name: Upload Live Staging Verification Artifacts
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-staging-e2e-artifacts
           path: |
@@ -202,12 +190,12 @@ jobs:
     environment: prod
     steps:
       - name: Checkout exact CI-verified commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.build-image.outputs.target_sha }}
 
       - name: Authenticate to Google Cloud via Keyless OIDC (WIF)
-        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
@@ -222,7 +210,7 @@ jobs:
           echo "Recorded previous live Production revision: ${PREV_REV:-<none>}"
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: "1.9.8"
           terraform_wrapper: false
@@ -241,6 +229,7 @@ jobs:
             -var="region=${GCP_REGION}" \
             -var="environment=prod" \
             -var="image_uri=${{ needs.build-image.outputs.image_uri }}" \
+            -var="app_base_url=${{ vars.CYELEC_PROD_URL || 'https://cyelec-prod-hym54lfrsq-ew.a.run.app' }}" \
             -var="prod_min_instances=${{ vars.CYELEC_PROD_MIN_INSTANCES || '0' }}" \
             -var="budget_gate_mode=${{ vars.CYELEC_BUDGET_GATE_MODE || 'pause_ingress' }}" \
             -var="alert_email=${{ vars.CYELEC_ALERT_EMAIL || '' }}" \
@@ -257,7 +246,7 @@ jobs:
           echo "service_url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.12 for Live Production Verification
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: "pip"
@@ -276,6 +265,19 @@ jobs:
             --url "${{ steps.tf.outputs.service_url }}" \
             --report prod_e2e_report.json
 
+      - name: Prune older Artifact Registry images (post-prod success; keep newest 3 for rollback safety)
+        run: |
+          REPO_PATH="${GCP_REGION}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${AR_REPO}/${IMAGE_NAME}"
+          OLD_DIGESTS="$(gcloud artifacts docker images list "${REPO_PATH}" \
+            --include-tags \
+            --sort-by="~UPDATE_TIME" \
+            --format="value(version)" | tail -n +4 || true)"
+          for digest in ${OLD_DIGESTS}; do
+            echo "Pruning old image digest: ${digest}"
+            gcloud artifacts docker images delete "${REPO_PATH}@${digest}" \
+              --delete-tags --quiet || true
+          done
+
       - name: Automatic Instant Cloud Run Rollback to Previous Good Revision
         if: failure() && steps.prev.outputs.prev_rev != ''
         run: |
@@ -289,7 +291,7 @@ jobs:
 
       - name: Upload Live Production Verification Report
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-prod-e2e-report
           path: prod_e2e_report.json

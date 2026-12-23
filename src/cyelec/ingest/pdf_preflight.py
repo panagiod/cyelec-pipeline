@@ -14,6 +14,7 @@ from shapely.geometry import Point as ShapelyPoint
 from shapely.geometry import Polygon
 
 from cyelec.ingest.pdf_pdfium_extract import (
+    PDFIUM_LOCK,
     inspect_pdfium_page,
     render_pdfium_page_jpeg_data_url,
 )
@@ -287,53 +288,58 @@ def inspect_pdf_document(
     explicit_floor_vec_pages: list[int] = []
     fallback_unknown_vec_pages: list[int] = []
 
-    doc = pdfium.PdfDocument(str(pdf_path))
-    try:
-        total_pages = len(doc)
-        if total_pages == 0:
-            raise ValueError("Uploaded PDF contains zero pages.")
-        limit = min(total_pages, max_pages)
-        for idx in range(limit):
-            pno = idx + 1
-            pg = doc[idx]
-            try:
-                stats = inspect_pdfium_page(pg)
-                words = stats.text_words
-                title_hint, role, floor_lbl = _classify_page_role(words, pno)
-                is_raster_wrapped = stats.max_image_coverage >= 0.40 and stats.segment_count < 250
-                is_marketing_text = (
-                    stats.segment_count < 120 and role == "unknown" and len(words) >= 80
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            total_pages = len(doc)
+            if total_pages == 0:
+                raise ValueError("Uploaded PDF contains zero pages.")
+            limit = min(total_pages, max_pages)
+            for idx in range(limit):
+                pno = idx + 1
+                pg = doc[idx]
+                try:
+                    stats = inspect_pdfium_page(pg)
+                    words = stats.text_words
+                    title_hint, role, floor_lbl = _classify_page_role(words, pno)
+                    is_raster_wrapped = (
+                        stats.max_image_coverage >= 0.40 and stats.segment_count < 250
+                    )
+                    is_marketing_text = (
+                        stats.segment_count < 120 and role == "unknown" and len(words) >= 80
+                    )
+                    is_vec = (
+                        stats.segment_count >= 25
+                        and not is_raster_wrapped
+                        and not is_marketing_text
+                    )
+                    scale_n, scale_found = _detect_pdf_scale(words) if words else (100, False)
+                    if is_vec and role == "floor_plan":
+                        explicit_floor_vec_pages.append(pno)
+                    elif is_vec and role == "unknown":
+                        fallback_unknown_vec_pages.append(pno)
+                    thumb_url, _, _ = render_pdfium_page_jpeg_data_url(
+                        pg, max_width_px=thumb_width_px, quality=68
+                    )
+                finally:
+                    pg.close()
+                pages_out.append(
+                    PdfPagePreflight(
+                        page_no=pno,
+                        width_pt=round(stats.width_pt, 1),
+                        height_pt=round(stats.height_pt, 1),
+                        vector_segments=stats.segment_count,
+                        text_words=len(words),
+                        is_vector=is_vec,
+                        detected_scale=scale_n if scale_found else None,
+                        title_hint=title_hint,
+                        suggested_role=role,
+                        suggested_floor=floor_lbl,
+                        thumbnail_data_url=thumb_url,
+                    )
                 )
-                is_vec = (
-                    stats.segment_count >= 25 and not is_raster_wrapped and not is_marketing_text
-                )
-                scale_n, scale_found = _detect_pdf_scale(words) if words else (100, False)
-                if is_vec and role == "floor_plan":
-                    explicit_floor_vec_pages.append(pno)
-                elif is_vec and role == "unknown":
-                    fallback_unknown_vec_pages.append(pno)
-                thumb_url, _, _ = render_pdfium_page_jpeg_data_url(
-                    pg, max_width_px=thumb_width_px, quality=68
-                )
-            finally:
-                pg.close()
-            pages_out.append(
-                PdfPagePreflight(
-                    page_no=pno,
-                    width_pt=round(stats.width_pt, 1),
-                    height_pt=round(stats.height_pt, 1),
-                    vector_segments=stats.segment_count,
-                    text_words=len(words),
-                    is_vector=is_vec,
-                    detected_scale=scale_n if scale_found else None,
-                    title_hint=title_hint,
-                    suggested_role=role,
-                    suggested_floor=floor_lbl,
-                    thumbnail_data_url=thumb_url,
-                )
-            )
-    finally:
-        doc.close()
+        finally:
+            doc.close()
 
     has_raster_pages = any(not p.is_vector for p in pages_out)
     has_raster_floor_pages = any(
@@ -431,17 +437,18 @@ def render_pdf_page_image(
     max_width_px: int = 1800,
 ) -> tuple[str, int, int]:
     """Render one specific 1-indexed PDF page at high resolution via C++ PDFium."""
-    doc = pdfium.PdfDocument(str(pdf_path))
-    try:
-        if page_no < 1 or page_no > len(doc):
-            raise ValueError(f"Requested page {page_no} out of range (1..{len(doc)}).")
-        pg = doc[page_no - 1]
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(pdf_path))
         try:
-            return render_pdfium_page_jpeg_data_url(pg, max_width_px=max_width_px, quality=82)
+            if page_no < 1 or page_no > len(doc):
+                raise ValueError(f"Requested page {page_no} out of range (1..{len(doc)}).")
+            pg = doc[page_no - 1]
+            try:
+                return render_pdfium_page_jpeg_data_url(pg, max_width_px=max_width_px, quality=82)
+            finally:
+                pg.close()
         finally:
-            pg.close()
-    finally:
-        doc.close()
+            doc.close()
 
 
 def _model_to_dxf_text(model: BuildingModel) -> str:

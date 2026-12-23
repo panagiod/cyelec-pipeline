@@ -53,6 +53,11 @@ class AuthPrincipal(BaseModel):
     user_id: str | None = None
     email: str | None = None
     auth_method: Literal["jwt", "api_key", "global_key", "demo"] = "demo"
+    jwt_iat_ms: int | None = None
+
+
+_DUMMY_PBKDF2_SALT = "00112233445566778899aabbccddeeff"
+_DUMMY_PBKDF2_HASH = "0" * 64
 
 
 # ----------------------------------------------------------------------
@@ -128,6 +133,11 @@ def verify_password(password: str, stored_hash: str, salt: str) -> bool:
     return hmac.compare_digest(digest, stored_hash)
 
 
+def dummy_verify_password(password: str) -> None:
+    """Execute one constant-cost PBKDF2 pass on unknown-email login to prevent timing leaks."""
+    verify_password(password[:128] or "dummy-password", _DUMMY_PBKDF2_HASH, _DUMMY_PBKDF2_SALT)
+
+
 def hash_password_reset_token(raw_token: str) -> str:
     """Compute a domain-separated HMAC-SHA256 digest of a plaintext password reset token."""
     return hmac.new(
@@ -186,7 +196,8 @@ def create_access_token(
     secret: bytes | None = None,
 ) -> str:
     """Issue a signed HS256 JWT session token bound to user_id, tenant_id, email, and RBAC role."""
-    now = int(time.time())
+    now_ms = time.time_ns() // 1_000_000
+    now = now_ms // 1000
     header = {"alg": "HS256", "typ": "JWT"}
     payload = {
         "iss": _JWT_ISSUER,
@@ -195,6 +206,7 @@ def create_access_token(
         "email": email,
         "role": role.value,
         "iat": now,
+        "iat_ms": now_ms,
         "exp": now + max(60, ttl_seconds),
     }
     h_seg = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
@@ -244,12 +256,20 @@ def verify_access_token(
         role = Role(str(payload.get("role", "viewer")))
         if not sub or not tid:
             return None
+        raw_iat_ms = payload.get("iat_ms")
+        if raw_iat_ms is not None:
+            iat_ms = int(raw_iat_ms)
+        elif payload.get("iat") is not None:
+            iat_ms = int(payload["iat"]) * 1000
+        else:
+            iat_ms = None
         return AuthPrincipal(
             tenant_id=tid,
             role=role,
             user_id=sub,
             email=email or None,
             auth_method="jwt",
+            jwt_iat_ms=iat_ms,
         )
     except Exception:
         return None

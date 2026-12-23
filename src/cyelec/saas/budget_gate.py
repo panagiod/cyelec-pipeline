@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import logging
 import os
 import re
 from collections.abc import Callable
@@ -24,6 +25,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 _GCP_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
+_logger = logging.getLogger(__name__)
 
 
 class BudgetNotification(BaseModel):
@@ -91,6 +93,7 @@ def pause_cloud_run_service(
     safe_region = _validate_gcp_identifier(region, "region")
     safe_service = _validate_gcp_identifier(service_name, "service_name")
 
+    creds: Any
     creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
     auth_req = google.auth.transport.requests.Request()
     creds.refresh(auth_req)
@@ -161,12 +164,28 @@ def evaluate_budget_notification(
         )
 
     paused: list[str] = []
-    for svc in target_services:
-        svc_clean = svc.strip()
-        if not svc_clean:
-            continue
-        pause_fn(project_id, region, svc_clean)
-        paused.append(svc_clean)
+    errors: list[tuple[str, Exception]] = []
+    clean_targets = [svc.strip() for svc in target_services if svc.strip()]
+    for svc_clean in clean_targets:
+        try:
+            pause_fn(project_id, region, svc_clean)
+            paused.append(svc_clean)
+        except Exception as exc:
+            _logger.exception(
+                "Budget gate failed to pause Cloud Run service '%s' in %s/%s: %s",
+                svc_clean,
+                project_id,
+                region,
+                exc,
+            )
+            errors.append((svc_clean, exc))
+
+    if errors and not paused:
+        svc_failed, first_exc = errors[0]
+        raise RuntimeError(
+            f"Budget gate failed to pause all target services (first failure on '{svc_failed}'): "
+            f"{first_exc}"
+        ) from first_exc
 
     return BudgetGateResult(
         action="paused_cloud_run_ingress",

@@ -57,6 +57,7 @@ from cyelec.ingest.pdf_arch_recovery import (
 )
 from cyelec.ingest.pdf_openings import extract_pdf_doors_and_windows
 from cyelec.ingest.pdf_pdfium_extract import (
+    PDFIUM_LOCK,
     extract_pdfium_page_segments_and_images,
     extract_pdfium_words,
     inspect_pdfium_page,
@@ -1578,40 +1579,41 @@ def ingest_vector_pdf(
     flags: list[ReviewFlag] = []
 
     try:
-        doc = pdfium.PdfDocument(str(pdf_path))
-        try:
-            n_pages = len(doc)
-            if page_index is not None:
-                if page_index < 0 or page_index >= n_pages:
-                    raise ValueError(
-                        f"Requested PDF page {page_index + 1} out of range (1..{n_pages})."
-                    )
-                page_idx = page_index
-                pg = doc[page_idx]
-                try:
-                    w_pt, h_pt = pg.get_size()
-                    page_h_pt = float(h_pt)
-                    words = extract_pdfium_words(pg)
-                    raw_segs_pt = _extract_page_segments_pt(pg)
-                    words = _maybe_rescue_outlined_words(
-                        pg, float(w_pt), page_h_pt, words, raw_segs_pt, flags
-                    )
-                finally:
-                    pg.close()
-            else:
-                page_idx, words, _ = _select_best_floorplan_page(doc)
-                pg = doc[page_idx]
-                try:
-                    w_pt, h_pt = pg.get_size()
-                    page_h_pt = float(h_pt)
-                    raw_segs_pt = _extract_page_segments_pt(pg)
-                    words = _maybe_rescue_outlined_words(
-                        pg, float(w_pt), page_h_pt, words, raw_segs_pt, flags
-                    )
-                finally:
-                    pg.close()
-        finally:
-            doc.close()
+        with PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(pdf_path))
+            try:
+                n_pages = len(doc)
+                if page_index is not None:
+                    if page_index < 0 or page_index >= n_pages:
+                        raise ValueError(
+                            f"Requested PDF page {page_index + 1} out of range (1..{n_pages})."
+                        )
+                    page_idx = page_index
+                    pg = doc[page_idx]
+                    try:
+                        w_pt, h_pt = pg.get_size()
+                        page_h_pt = float(h_pt)
+                        words = extract_pdfium_words(pg)
+                        raw_segs_pt = _extract_page_segments_pt(pg)
+                        words = _maybe_rescue_outlined_words(
+                            pg, float(w_pt), page_h_pt, words, raw_segs_pt, flags
+                        )
+                    finally:
+                        pg.close()
+                else:
+                    page_idx, words, _ = _select_best_floorplan_page(doc)
+                    pg = doc[page_idx]
+                    try:
+                        w_pt, h_pt = pg.get_size()
+                        page_h_pt = float(h_pt)
+                        raw_segs_pt = _extract_page_segments_pt(pg)
+                        words = _maybe_rescue_outlined_words(
+                            pg, float(w_pt), page_h_pt, words, raw_segs_pt, flags
+                        )
+                    finally:
+                        pg.close()
+            finally:
+                doc.close()
     except ValueError:
         raise
     except Exception as exc:

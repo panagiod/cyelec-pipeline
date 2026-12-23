@@ -47,6 +47,7 @@ SUPPORTED_AGENT_SUFFIXES: tuple[str, ...] = (
 )
 
 _PATCH_LIST_ADAPTER: TypeAdapter[list[CriticPatchOp]] = TypeAdapter(list[CriticPatchOp])
+_AGENT_STREAM_SEM = threading.BoundedSemaphore(4)
 
 
 def _parse_page_indices(raw: str | None) -> list[int] | None:
@@ -66,7 +67,7 @@ def _parse_page_indices(raw: str | None) -> list[int] | None:
     return list(parsed)
 
 
-async def _check_agent_ready(ctx: AppContext) -> None:
+async def _check_agent_ready(ctx: AppContext, *, tenant_id: str | None = None) -> None:
     if ctx.agent_provider is not None:
         return
     if not is_agent_ingest_available():
@@ -79,7 +80,9 @@ async def _check_agent_ready(ctx: AppContext) -> None:
         )
     cfg = load_agent_config_from_env()
     try:
-        await anyio.to_thread.run_sync(DEFAULT_BUDGET_TRACKER.check_budget, cfg.daily_cap_usd)
+        await anyio.to_thread.run_sync(
+            lambda: DEFAULT_BUDGET_TRACKER.check_budget(cfg.daily_cap_usd, tenant_id=tenant_id)
+        )
     except DailyBudgetExceededError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
@@ -92,6 +95,7 @@ def _reconstruct_bytes_sync(
     building_type: BuildingType | None,
     page_indices: list[int] | None,
     provider: PlanVisionProvider | None,
+    tenant_id: str | None = None,
 ) -> AgentIngestResult:
     cfg = load_agent_config_from_env()
     if provider is not None and cfg.mode == "off":
@@ -107,6 +111,7 @@ def _reconstruct_bytes_sync(
             config=cfg,
             provider=provider,
             page_indices=page_indices,
+            tenant_id=tenant_id,
         )
         return sanitize_model_utf8(res)
 
@@ -152,8 +157,8 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
         building_type: Annotated[BuildingType | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> AgentIngestResult:
-        await _check_agent_ready(ctx)
         tid = ctx.effective_tenant(request, x_tenant_id)
+        await _check_agent_ready(ctx, tenant_id=tid)
         t0 = time.perf_counter()
         data, filename, suffix = await resolve_uploaded_cad_payload(
             file=file,
@@ -178,6 +183,7 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
                 building_type,
                 page_indices,
                 ctx.agent_provider,
+                tid,
             )
         except DailyBudgetExceededError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
@@ -204,8 +210,8 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
         building_type: Annotated[BuildingType | None, Form()] = None,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> StreamingResponse:
-        await _check_agent_ready(ctx)
         tid = ctx.effective_tenant(request, x_tenant_id)
+        await _check_agent_ready(ctx, tenant_id=tid)
         t0 = time.perf_counter()
         data, filename, suffix = await resolve_uploaded_cad_payload(
             file=file,
@@ -223,15 +229,31 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
 
         async def _event_stream() -> AsyncIterator[bytes]:
             ev_q: queue.Queue[tuple[str, str] | None] = queue.Queue()
+            cancel_event = threading.Event()
+
+            class _ClientDisconnectedError(RuntimeError):
+                pass
 
             def _on_progress(_stage: str, payload: dict[str, object]) -> None:
+                if cancel_event.is_set():
+                    raise _ClientDisconnectedError("Client disconnected from SSE stream.")
                 ev_q.put(("progress", json.dumps(payload, ensure_ascii=False)))
 
             def _worker() -> None:
                 cfg = load_agent_config_from_env()
                 if ctx.agent_provider is not None and cfg.mode == "off":
                     cfg = cfg.model_copy(update={"mode": "opt_in"})
+                acquired = _AGENT_STREAM_SEM.acquire(timeout=30.0)
+                if not acquired:
+                    err_body = json.dumps(
+                        {"detail": "AI reconstruction concurrency limit reached. Retry shortly."}
+                    )
+                    ev_q.put(("error", err_body))
+                    ev_q.put(None)
+                    return
                 try:
+                    if cancel_event.is_set():
+                        return
                     with tempfile.TemporaryDirectory(prefix="cyelec_api_asst_") as tmp_str:
                         src_path = Path(tmp_str) / f"upload{suffix}"
                         src_path.write_bytes(data)
@@ -245,8 +267,11 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
                                 provider=ctx.agent_provider,
                                 page_indices=page_indices,
                                 on_progress=_on_progress,
+                                tenant_id=tid,
                             )
                         )
+                    if cancel_event.is_set():
+                        return
                     ctx.store.record_usage(
                         tid,
                         "agent_reconstruct_stream",
@@ -254,6 +279,8 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
                         len(data),
                     )
                     ev_q.put(("complete", res.model_dump_json()))
+                except _ClientDisconnectedError:
+                    return
                 except (DailyBudgetExceededError, AgentIngestUnavailableError, ValueError) as exc:
                     err_body = json.dumps({"detail": sanitize_client_error(exc)})
                     ev_q.put(("error", err_body))
@@ -261,20 +288,27 @@ def build_agent_ingest_router(ctx: AppContext) -> APIRouter:
                     err_body = json.dumps({"detail": sanitize_client_error(exc)})
                     ev_q.put(("error", err_body))
                 finally:
+                    _AGENT_STREAM_SEM.release()
                     ev_q.put(None)
 
             thread = threading.Thread(target=_worker, daemon=True)
             thread.start()
-            while True:
-                try:
-                    item = ev_q.get_nowait()
-                except queue.Empty:
-                    await asyncio.sleep(0.025)
-                    continue
-                if item is None:
-                    break
-                ev_name, ev_data = item
-                yield _sse_frame(ev_name, ev_data)
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        cancel_event.set()
+                        break
+                    try:
+                        item = ev_q.get_nowait()
+                    except queue.Empty:
+                        await asyncio.sleep(0.025)
+                        continue
+                    if item is None:
+                        break
+                    ev_name, ev_data = item
+                    yield _sse_frame(ev_name, ev_data)
+            finally:
+                cancel_event.set()
 
         return StreamingResponse(
             _event_stream(),

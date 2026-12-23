@@ -134,6 +134,7 @@ interface TopMenuBarProps {
   onOpenHowToUse: () => void
   onOpenAuth: () => void
   onLogout: () => void
+  onSwitchUiLang?: (lang: 'en' | 'el') => void
 }
 
 interface RibbonTileProps {
@@ -257,6 +258,7 @@ function TopMenuBarImpl({
   onOpenHowToUse,
   onOpenAuth,
   onLogout,
+  onSwitchUiLang,
 }: TopMenuBarProps) {
   const isEl = config.uiLang === 'el'
   const [internalTab, setInternalTab] = useState<RibbonTabKey>('tools')
@@ -552,10 +554,46 @@ function TopMenuBarImpl({
           </RichTooltip>
 
           <div id="langSwitch" className="lang-switch" role="group" aria-label="Language">
-            <a href="/" className={config.uiLang === 'en' ? 'active' : ''} title="English">
+            <a
+              href="/"
+              className={config.uiLang === 'en' ? 'active' : ''}
+              title="English"
+              onClick={(e) => {
+                if (
+                  !onSwitchUiLang ||
+                  e.metaKey ||
+                  e.ctrlKey ||
+                  e.shiftKey ||
+                  e.altKey ||
+                  e.button !== 0
+                ) {
+                  return
+                }
+                e.preventDefault()
+                onSwitchUiLang('en')
+              }}
+            >
               EN
             </a>
-            <a href="/el" className={config.uiLang === 'el' ? 'active' : ''} title="Ελληνικά">
+            <a
+              href="/el"
+              className={config.uiLang === 'el' ? 'active' : ''}
+              title="Ελληνικά"
+              onClick={(e) => {
+                if (
+                  !onSwitchUiLang ||
+                  e.metaKey ||
+                  e.ctrlKey ||
+                  e.shiftKey ||
+                  e.altKey ||
+                  e.button !== 0
+                ) {
+                  return
+                }
+                e.preventDefault()
+                onSwitchUiLang('el')
+              }}
+            >
               ΕΛ
             </a>
           </div>

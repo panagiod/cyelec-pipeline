@@ -40,8 +40,18 @@ def _is_privileged_tenant_mutation(method: str, path: str) -> bool:
     return (
         (method == "POST" and path == "/v1/tenants/me/api-key")
         or (method == "DELETE" and path == "/v1/tenants/me")
+        or (method == "PUT" and path == "/v1/tenants/me")
         or (path.startswith("/v1/team/members") and method in ("POST", "PATCH", "DELETE"))
         or (method == "POST" and path in ("/v1/billing/checkout", "/v1/billing/portal"))
+    )
+
+
+def _is_owner_only_read(method: str, path: str) -> bool:
+    """Return True for owner-only sensitive tenant reads (GDPR Art. 20 dump, team, billing)."""
+    return method == "GET" and path in (
+        "/v1/tenants/me/export",
+        "/v1/team/members",
+        "/v1/billing/subscription",
     )
 
 
@@ -91,11 +101,17 @@ async def _resolve_principal(
                 jwt_principal.user_id,
             )
             if live_user is not None:
-                principal = jwt_principal.model_copy(
-                    update={"role": live_user.role, "email": live_user.email}
+                pw_revoked = (
+                    live_user.password_updated_at_ms is not None
+                    and jwt_principal.jwt_iat_ms is not None
+                    and jwt_principal.jwt_iat_ms < live_user.password_updated_at_ms
                 )
-                request.state.auth_tenant_id = principal.tenant_id
-                request.state.principal = principal
+                if not pw_revoked:
+                    principal = jwt_principal.model_copy(
+                        update={"role": live_user.role, "email": live_user.email}
+                    )
+                    request.state.auth_tenant_id = principal.tenant_id
+                    request.state.principal = principal
 
     supplied = request.headers.get("X-API-Key", "").strip()
     auth_tenant: str | None = principal.tenant_id if principal is not None else None
@@ -181,7 +197,10 @@ def _check_access_control(
                 req_id,
                 is_https=is_https,
             )
-        if principal.role != Role.OWNER and _is_privileged_tenant_mutation(request.method, path):
+        if principal.role != Role.OWNER and (
+            _is_privileged_tenant_mutation(request.method, path)
+            or _is_owner_only_read(request.method, path)
+        ):
             return _error_response(
                 403,
                 "Insufficient role: 'owner' privileges required.",
@@ -301,6 +320,9 @@ def _check_agent_hourly_rate_limit(
     return None
 
 
+_BLOCKED_SUBSCRIPTION_STATUSES = frozenset({"past_due", "unpaid", "canceled", "incomplete_expired"})
+
+
 async def _check_solve_quota(
     ctx: AppContext,
     request: Request,
@@ -310,7 +332,7 @@ async def _check_solve_quota(
     *,
     is_https: bool,
 ) -> tuple[bool, str | None, dict[str, str], JSONResponse | None]:
-    """Check per-tenant monthly solve quota before dispatch; returns headers & optional 429."""
+    """Check per-tenant subscription status & monthly solve quota before dispatch."""
     is_solve_route = (
         request.method == "POST" and (path.startswith("/v1/solve/") or "/revisions" in path)
     ) or _is_agent_ai_route(request.method, path)
@@ -322,6 +344,22 @@ async def _check_solve_quota(
     if not (SAFE_ID_RE.match(cand_tid) and ".." not in cand_tid):
         return True, None, {}, None
 
+    enforce = env_flag("CYELEC_ENFORCE_QUOTAS", default=True)
+    tenant = await anyio.to_thread.run_sync(ctx.store.get_or_create_tenant, cand_tid)
+    sub_status = (tenant.subscription_status or "active").strip().lower()
+    if enforce and tenant.plan != "free" and sub_status in _BLOCKED_SUBSCRIPTION_STATUSES:
+        err = _error_response(
+            402,
+            (
+                f"Subscription status is '{sub_status}' on plan '{tenant.plan}'. "
+                "Update your billing payment method or plan to continue solving."
+            ),
+            req_id,
+            is_https=is_https,
+            extra={"X-Plan-Tier": tenant.plan, "X-Subscription-Status": sub_status},
+        )
+        return True, cand_tid, {}, err
+
     q_status = await anyio.to_thread.run_sync(ctx.store.get_quota_status, cand_tid)
     quota_hdrs = {
         "X-Plan-Tier": q_status.plan_id,
@@ -329,7 +367,7 @@ async def _check_solve_quota(
         "X-Quota-Used": str(q_status.solves_used),
         "X-Quota-Remaining": str(q_status.solves_remaining),
     }
-    if env_flag("CYELEC_ENFORCE_QUOTAS", default=True) and q_status.exceeded:
+    if enforce and q_status.exceeded:
         err = _error_response(
             429,
             (

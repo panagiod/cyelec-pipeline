@@ -8,7 +8,6 @@ Architectural boundary:
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
@@ -204,9 +203,10 @@ def render_qet_via_subprocess(
             ),
         )
 
+    from cyelec.subprocess_sandbox import make_rlimit_preexec, sanitized_subprocess_env
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env["QT_QPA_PLATFORM"] = "offscreen"
+    env = sanitized_subprocess_env({"QT_QPA_PLATFORM": "offscreen"})
 
     cmd = [
         binary,
@@ -216,7 +216,20 @@ def render_qet_via_subprocess(
         str(out_dir),
         str(qet_path),
     ]
-    subprocess.run(cmd, check=True, timeout=timeout_s, env=env, capture_output=True, text=True)
+    subprocess.run(  # nosec B603
+        cmd,
+        check=True,
+        timeout=timeout_s,
+        env=env,
+        preexec_fn=make_rlimit_preexec(
+            max_as_mb=768,
+            max_cpu_s=int(timeout_s) + 5,
+            max_fsize_mb=100,
+            max_nofile=128,
+        ),
+        capture_output=True,
+        text=True,
+    )
 
     rendered = out_dir / f"{qet_path.stem}.{fmt}"
     return QetRenderStatus(

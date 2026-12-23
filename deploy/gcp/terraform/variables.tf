@@ -174,22 +174,28 @@ variable "agent_ingest_mode" {
   }
 }
 
+variable "app_base_url" {
+  description = "Canonical public HTTPS base URL for this environment (sets CYELEC_APP_BASE_URL and locks GCS CORS origin)."
+  type        = string
+  default     = ""
+}
+
 variable "agent_vertex_location" {
-  description = "EU Vertex AI endpoint location for Gemini 3.5+ / 3.8 models ('eu' multi-region provides GDPR EU data residency and ML processing)."
+  description = "EU Vertex AI endpoint location for Gemini models ('eu' multi-region provides GDPR EU data residency and ML processing)."
   type        = string
   default     = "eu"
 }
 
 variable "agent_model" {
-  description = "Primary EU Vertex AI Gemini model for Stage 1-3 plan reconstruction."
+  description = "Primary EU Vertex AI Gemini model for Stage 1-3 plan reconstruction (verified EU GA)."
   type        = string
-  default     = "gemini-3.5-flash-lite"
+  default     = "gemini-2.5-flash-lite"
 }
 
 variable "agent_escalation_model" {
-  description = "Escalation EU Vertex AI Gemini model used once if wall ink alignment < 85%."
+  description = "Escalation EU Vertex AI Gemini model used once if wall ink alignment < 85% (verified EU GA)."
   type        = string
-  default     = "gemini-3.8-flash"
+  default     = "gemini-2.5-flash"
 }
 
 variable "agent_daily_cap_usd" {

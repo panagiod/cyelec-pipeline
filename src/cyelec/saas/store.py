@@ -22,6 +22,7 @@ from cyelec.models.electrical import (
 from cyelec.models.spatial import Phase2DesignResult
 from cyelec.saas.auth import (
     Role,
+    dummy_verify_password,
     extract_key_prefix,
     generate_api_key,
     hash_api_key,
@@ -64,6 +65,7 @@ class UserRecord(BaseModel):
     display_name: str
     role: Role
     auth_provider: str = "password"
+    password_updated_at_ms: int | None = None
     created_at: str
     updated_at: str
 
@@ -399,6 +401,11 @@ class WorkspaceStore:
                 self._conn.execute("ALTER TABLE tenants ADD COLUMN stripe_subscription_id TEXT")
             if "monthly_quota_override" not in cols:
                 self._conn.execute("ALTER TABLE tenants ADD COLUMN monthly_quota_override INTEGER")
+            user_cols = {
+                str(r["name"]) for r in self._conn.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "password_updated_at_ms" not in user_cols:
+                self._conn.execute("ALTER TABLE users ADD COLUMN password_updated_at_ms INTEGER")
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tenants_key_prefix ON tenants(api_key_prefix)"
             )
@@ -414,6 +421,13 @@ class WorkspaceStore:
     # ------------------------------------------------------------------
     # Tenant Profile, Branding & API Keys
     # ------------------------------------------------------------------
+    def tenant_exists(self, tenant_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM tenants WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()
+        return row is not None
+
     def get_or_create_tenant(self, tenant_id: str) -> TenantProfile:
         now = _utc_now()
         with self._lock:
@@ -471,6 +485,8 @@ class WorkspaceStore:
 
     @staticmethod
     def _row_to_user(row: sqlite3.Row) -> UserRecord:
+        row_keys = set(row.keys())
+        raw_pw_ms = row["password_updated_at_ms"] if "password_updated_at_ms" in row_keys else None
         return UserRecord(
             user_id=str(row["user_id"]),
             tenant_id=str(row["tenant_id"]),
@@ -478,6 +494,7 @@ class WorkspaceStore:
             display_name=str(row["display_name"]),
             role=Role(str(row["role"])),
             auth_provider=str(row["auth_provider"] or "password"),
+            password_updated_at_ms=int(raw_pw_ms) if raw_pw_ms is not None else None,
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )
@@ -646,6 +663,7 @@ class WorkspaceStore:
                 "SELECT * FROM users WHERE email = ?", (norm_email,)
             ).fetchone()
         if row is None or not row["password_hash"] or not row["password_salt"]:
+            dummy_verify_password(password)
             return None
         if not verify_password(password, str(row["password_hash"]), str(row["password_salt"])):
             return None
@@ -707,6 +725,7 @@ class WorkspaceStore:
         self, tenant_id: str, user_id: str, new_password: str
     ) -> UserRecord | None:
         pw_hash, pw_salt = hash_password(new_password)
+        pw_ms = time.time_ns() // 1_000_000
         with self._lock:
             cur = self._conn.execute(
                 "SELECT * FROM users WHERE user_id = ? AND tenant_id = ?",
@@ -717,10 +736,11 @@ class WorkspaceStore:
             self._conn.execute(
                 """
                 UPDATE users
-                SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ?
+                SET password_hash = ?, password_salt = ?, auth_provider = 'password',
+                    password_updated_at_ms = ?, updated_at = ?
                 WHERE user_id = ? AND tenant_id = ?
                 """,
-                (pw_hash, pw_salt, _utc_now(), user_id, tenant_id),
+                (pw_hash, pw_salt, pw_ms, _utc_now(), user_id, tenant_id),
             )
             self._conn.commit()
             updated = self._conn.execute(
@@ -762,6 +782,7 @@ class WorkspaceStore:
         pw_hash, pw_salt = hash_password(new_password)
         now_s = time.time()
         now_iso = _utc_now()
+        pw_ms = time.time_ns() // 1_000_000
         with self._lock:
             row = self._conn.execute(
                 """
@@ -793,10 +814,18 @@ class WorkspaceStore:
             self._conn.execute(
                 """
                 UPDATE users
-                SET password_hash = ?, password_salt = ?, auth_provider = 'password', updated_at = ?
+                SET password_hash = ?, password_salt = ?, auth_provider = 'password',
+                    password_updated_at_ms = ?, updated_at = ?
                 WHERE user_id = ? AND tenant_id = ?
                 """,
-                (pw_hash, pw_salt, now_iso, str(user_row["user_id"]), str(user_row["tenant_id"])),
+                (
+                    pw_hash,
+                    pw_salt,
+                    pw_ms,
+                    now_iso,
+                    str(user_row["user_id"]),
+                    str(user_row["tenant_id"]),
+                ),
             )
             self._conn.commit()
             updated = self._conn.execute(
@@ -1282,6 +1311,15 @@ class WorkspaceStore:
                 "SELECT tenant_id FROM tenants WHERE tenant_id = ?",
                 (tenant_id,),
             ).fetchone()
+            user_rows = self._conn.execute(
+                "SELECT lower(email) AS em FROM users WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchall()
+            for ur in user_rows:
+                self._conn.execute(
+                    "DELETE FROM password_reset_tokens WHERE email_norm = ?",
+                    (str(ur["em"]),),
+                )
             self._conn.execute("DELETE FROM usage_events WHERE tenant_id = ?", (tenant_id,))
             self._conn.execute(
                 "DELETE FROM tenant_monthly_quotas WHERE tenant_id = ?", (tenant_id,)

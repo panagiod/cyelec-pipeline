@@ -76,9 +76,21 @@ def build_auth_team_router(ctx: AppContext) -> APIRouter:
         if len(firm) < 2:
             raise HTTPException(status_code=422, detail="firm_name must be at least 2 characters.")
 
+        norm_email = payload.email.strip().lower()
+        if not norm_email or "@" not in norm_email:
+            raise HTTPException(status_code=400, detail="A valid email address is required.")
+        try:
+            from cyelec.saas.auth import hash_password as _validate_password_policy
+
+            _validate_password_policy(payload.password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         tid = slugify_tenant(payload.tenant_id or firm)
 
         def _do_register() -> tuple[TenantProfile, UserRecord, QuotaStatus]:
+            if ctx.store.get_user_by_email(norm_email) is not None:
+                raise ValueError("An account with this email already exists.")
             ctx.store.get_or_create_tenant(tid)
             tenant = ctx.store.update_tenant_profile(tid, display_name=firm)
             tenant = ctx.store.update_tenant_billing(
@@ -86,7 +98,7 @@ def build_auth_team_router(ctx: AppContext) -> APIRouter:
             )
             user = ctx.store.create_user(
                 tid,
-                payload.email,
+                norm_email,
                 payload.display_name.strip() or firm,
                 role=Role.OWNER,
                 password=payload.password,

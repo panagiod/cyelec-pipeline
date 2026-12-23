@@ -230,6 +230,9 @@ fn compile_pages(pages: &[PdfPageSpec], font_dirs: &[String]) -> Result<Vec<u8>,
         font_family: "DejaVu Sans".to_string(),
         ..Default::default()
     };
+    // Security parity with WeasyPrint SSRF guard: block local filesystem / external href reads
+    // from untrusted SVG <image href="..."> while preserving safe inline data: URIs (logos).
+    usvg_opts.image_href_resolver.resolve_string = Box::new(|_, _| None);
     usvg_opts.fontdb = fontdb;
 
     let conv_opts = ConversionOptions {

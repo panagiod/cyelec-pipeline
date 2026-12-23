@@ -123,6 +123,8 @@ interface ResultsWorkspaceProps {
   onPlanSheetChange: (sheet: PlanSheet) => void
   activeFloor?: string
   onActiveFloorChange?: (floor: string) => void
+  selectedSldBoard?: string
+  onSelectSldBoard?: (boardId: string) => void
   focusedRoomId?: string | null
   roomContextMode?: 'dim' | 'hide'
   reviewedRoomIds?: string[]
@@ -352,6 +354,8 @@ export function ResultsWorkspace({
   onPlanSheetChange,
   activeFloor = 'ALL',
   onActiveFloorChange,
+  selectedSldBoard: controlledSldBoard,
+  onSelectSldBoard,
   focusedRoomId = null,
   roomContextMode = 'dim',
   reviewedRoomIds = EMPTY_STRING_ARRAY,
@@ -460,7 +464,9 @@ export function ResultsWorkspace({
   onStatus,
 }: ResultsWorkspaceProps) {
   const [ctxMenuTarget, setCtxMenuTarget] = useState<CadContextMenuTarget | null>(null)
-  const [selectedSldBoard, setSelectedSldBoard] = useState<string>('ALL')
+  const [internalSldBoard, setInternalSldBoard] = useState<string>('ALL')
+  const selectedSldBoard = controlledSldBoard ?? internalSldBoard
+  const setSelectedSldBoard = onSelectSldBoard ?? setInternalSldBoard
   const [photometricsOpen, setPhotometricsOpen] = useState<boolean>(false)
   const [circuitsScrollTop, setCircuitsScrollTop] = useState<number>(0)
   const [boqScrollTop, setBoqScrollTop] = useState<number>(0)

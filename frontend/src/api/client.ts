@@ -996,7 +996,7 @@ export async function agentReconstructApi(
   signal?: AbortSignal,
 ): Promise<AgentIngestResult> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   if (opts?.pageIndices && opts.pageIndices.length > 0) {
     fd.append('page_indices_json', JSON.stringify(opts.pageIndices))
   }
@@ -1019,7 +1019,7 @@ export async function agentReconstructStreamApi(
   signal?: AbortSignal,
 ): Promise<AgentIngestResult> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   if (opts?.pageIndices && opts.pageIndices.length > 0) {
     fd.append('page_indices_json', JSON.stringify(opts.pageIndices))
   }
@@ -1099,7 +1099,7 @@ export async function agentPatchApi(
   signal?: AbortSignal,
 ): Promise<AgentIngestResult> {
   const fd = new FormData()
-  fd.append('file', file)
+  await appendFileOrStagedUpload(fd, file, session, signal)
   fd.append('semantic_spec_json', JSON.stringify(semanticSpec))
   fd.append('patches_json', JSON.stringify(patches))
   const { data } = await requestJson<AgentIngestResult>('/v1/ingest/agent/patch', {

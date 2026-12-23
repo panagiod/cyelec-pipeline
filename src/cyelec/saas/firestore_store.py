@@ -18,6 +18,7 @@ import functools
 import gzip
 import hashlib
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -32,6 +33,7 @@ from cyelec.models.electrical import (
 from cyelec.models.spatial import Phase2DesignResult
 from cyelec.saas.auth import (
     Role,
+    dummy_verify_password,
     extract_key_prefix,
     generate_api_key,
     hash_api_key,
@@ -88,6 +90,22 @@ def _not_found_errors() -> tuple[type[BaseException], ...]:
     return (NotFound, KeyError)
 
 
+_MAX_DECOMPRESSED_BLOB_BYTES = 64 * 1024 * 1024  # 64 MiB gzip bomb ceiling
+
+
+def _decompress_gzip_bounded(raw: bytes, max_bytes: int = _MAX_DECOMPRESSED_BLOB_BYTES) -> bytes:
+    import zlib
+
+    decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = decomp.decompress(raw, max_bytes + 1)
+    if len(out) > max_bytes or decomp.unconsumed_tail:
+        raise ValueError(f"Gzipped blob exceeds {max_bytes // (1024 * 1024)} MiB safety ceiling.")
+    tail = decomp.flush()
+    if len(out) + len(tail) > max_bytes:
+        raise ValueError(f"Gzipped blob exceeds {max_bytes // (1024 * 1024)} MiB safety ceiling.")
+    return out + tail
+
+
 class GcsBlobStore:
     """Google Cloud Storage implementation of BlobStoreProtocol (Apache-2.0 SDK)."""
 
@@ -116,18 +134,36 @@ class GcsBlobStore:
             return None
         # GCS may transparently decompress gzip if content_encoding=gzip; handle both safely
         if raw[:2] == b"\x1f\x8b":
-            return gzip.decompress(raw).decode("utf-8")
+            return _decompress_gzip_bounded(raw).decode("utf-8")
+        if len(raw) > _MAX_DECOMPRESSED_BLOB_BYTES:
+            raise ValueError("Revision JSON blob exceeds 64 MiB safety ceiling.")
         return raw.decode("utf-8")
 
-    def delete_blob(self, path: str) -> None:
+    def _list_all_versions(self, prefix: str) -> list[Any]:
         try:
-            self._bucket.blob(path).delete()
-        except self._missing:
-            return
+            return list(self._client.list_blobs(self._bucket, prefix=prefix, versions=True))
+        except TypeError:
+            return list(self._client.list_blobs(self._bucket, prefix=prefix))
+
+    def delete_blob(self, path: str) -> None:
+        deleted_any = False
+        for blob in self._list_all_versions(path):
+            if getattr(blob, "name", path) != path:
+                continue
+            try:
+                blob.delete()
+                deleted_any = True
+            except self._missing:
+                continue
+        if not deleted_any:
+            try:
+                self._bucket.blob(path).delete()
+            except self._missing:
+                return
 
     def delete_prefix(self, prefix: str) -> int:
         deleted = 0
-        for blob in self._client.list_blobs(self._bucket, prefix=prefix):
+        for blob in self._list_all_versions(prefix):
             try:
                 blob.delete()
             except self._missing:
@@ -177,12 +213,16 @@ class FirestoreWorkspaceStore:
             self._blobs = GcsBlobStore(gcs_bucket, project_id=project_id)
 
         self.database = database
+        self._lock = threading.RLock()
         # P2-R7: short-TTL TenantProfile cache (invalidated on every tenant mutation/delete).
         self._tenant_cache: dict[str, tuple[float, TenantProfile]] = {}
         self._tenant_cache_ttl_s = _tenant_cache_ttl_s()
 
     def _invalidate_tenant(self, tenant_id: str) -> None:
         self._tenant_cache.pop(tenant_id, None)
+
+    def tenant_exists(self, tenant_id: str) -> bool:
+        return bool(self._tenant_ref(tenant_id).get().exists)
 
     def close(self) -> None:
         close_fn = getattr(self._db, "close", None)
@@ -266,6 +306,7 @@ class FirestoreWorkspaceStore:
 
     @staticmethod
     def _doc_to_user(data: dict[str, Any]) -> UserRecord:
+        raw_pw_ms = data.get("password_updated_at_ms")
         return UserRecord(
             user_id=str(data["user_id"]),
             tenant_id=str(data["tenant_id"]),
@@ -273,6 +314,7 @@ class FirestoreWorkspaceStore:
             display_name=str(data["display_name"]),
             role=Role(str(data.get("role", "engineer"))),
             auth_provider=str(data.get("auth_provider", "password")),
+            password_updated_at_ms=int(raw_pw_ms) if raw_pw_ms is not None else None,
             created_at=str(data["created_at"]),
             updated_at=str(data["updated_at"]),
         )
@@ -867,19 +909,23 @@ class FirestoreWorkspaceStore:
             return None
         idx_snap = self._email_index_ref(norm_email).get()
         if not idx_snap.exists:
+            dummy_verify_password(password)
             return None
         idx = idx_snap.to_dict() or {}
         tid = str(idx.get("tenant_id", "")).strip()
         uid = str(idx.get("user_id", "")).strip()
         if not tid or not uid:
+            dummy_verify_password(password)
             return None
         u_snap = self._users_col(tid).document(uid).get()
         if not u_snap.exists:
+            dummy_verify_password(password)
             return None
         data = u_snap.to_dict() or {}
         pw_hash = str(data.get("password_hash") or "")
         pw_salt = str(data.get("password_salt") or "")
         if not pw_hash or not pw_salt:
+            dummy_verify_password(password)
             return None
         if not verify_password(password, pw_hash, pw_salt):
             return None
@@ -929,6 +975,7 @@ class FirestoreWorkspaceStore:
         self, tenant_id: str, user_id: str, new_password: str
     ) -> UserRecord | None:
         pw_hash, pw_salt = hash_password(new_password)
+        pw_ms = time.time_ns() // 1_000_000
         ref = self._users_col(tenant_id).document(self._safe_id(user_id, "user_id"))
         snap = ref.get()
         if not snap.exists:
@@ -938,6 +985,7 @@ class FirestoreWorkspaceStore:
                 "password_hash": pw_hash,
                 "password_salt": pw_salt,
                 "auth_provider": "password",
+                "password_updated_at_ms": pw_ms,
                 "updated_at": _utc_now(),
             },
             merge=True,
@@ -949,14 +997,21 @@ class FirestoreWorkspaceStore:
     ) -> float:
         email_norm = email.strip().lower()
         expires_epoch = time.time() + max(1, ttl_minutes) * 60.0
-        ref = self._db.collection("password_reset_tokens").document(token_hash)
+        now_iso = _utc_now()
+        col = self._db.collection("password_reset_tokens")
+        # Invalidate any previously issued unused tokens for this email (parity with SQLite)
+        for prev in col.where("email_norm", "==", email_norm).stream():
+            prev_data = prev.to_dict() or {}
+            if prev_data.get("used_at") is None:
+                prev.reference.set({"used_at": now_iso}, merge=True)
+        ref = col.document(token_hash)
         ref.set(
             {
                 "token_hash": token_hash,
                 "email_norm": email_norm,
                 "expires_epoch": expires_epoch,
                 "used_at": None,
-                "created_at": _utc_now(),
+                "created_at": now_iso,
             }
         )
         return expires_epoch
@@ -964,24 +1019,60 @@ class FirestoreWorkspaceStore:
     def consume_password_reset_token(self, token_hash: str, new_password: str) -> UserRecord | None:
         pw_hash, pw_salt = hash_password(new_password)
         ref = self._db.collection("password_reset_tokens").document(token_hash)
-        snap = ref.get()
-        if not snap.exists:
+        now_iso = _utc_now()
+        pw_ms = time.time_ns() // 1_000_000
+
+        def _claim_token_atomic() -> str | None:
+            if hasattr(self._db, "transaction"):
+                try:
+                    from google.cloud import firestore
+
+                    tx = self._db.transaction()
+
+                    def _run_tx(transaction: Any) -> str | None:
+                        snap = ref.get(transaction=transaction)
+                        if not snap.exists:
+                            return None
+                        data = snap.to_dict() or {}
+                        if (
+                            data.get("used_at") is not None
+                            or float(data.get("expires_epoch", 0.0)) <= time.time()
+                        ):
+                            return None
+                        transaction.set(ref, {"used_at": now_iso}, merge=True)
+                        return str(data.get("email_norm", "")).strip().lower() or None
+
+                    tx_fn: Any = firestore.transactional(_run_tx)
+                    claimed = tx_fn(tx)
+                    return str(claimed) if claimed else None
+                except ImportError:
+                    pass
+            with self._lock:
+                snap = ref.get()
+                if not snap.exists:
+                    return None
+                data = snap.to_dict() or {}
+                if (
+                    data.get("used_at") is not None
+                    or float(data.get("expires_epoch", 0.0)) <= time.time()
+                ):
+                    return None
+                ref.set({"used_at": now_iso}, merge=True)
+                return str(data.get("email_norm", "")).strip().lower() or None
+
+        email_norm = _claim_token_atomic()
+        if not email_norm:
             return None
-        data = snap.to_dict() or {}
-        if data.get("used_at") is not None or float(data.get("expires_epoch", 0.0)) <= time.time():
-            return None
-        email_norm = str(data.get("email_norm", "")).strip().lower()
         user = self.get_user_by_email(email_norm)
         if user is None:
             return None
-        now_iso = _utc_now()
-        ref.set({"used_at": now_iso}, merge=True)
         u_ref = self._users_col(user.tenant_id).document(self._safe_id(user.user_id, "user_id"))
         u_ref.set(
             {
                 "password_hash": pw_hash,
                 "password_salt": pw_salt,
                 "auth_provider": "password",
+                "password_updated_at_ms": pw_ms,
                 "updated_at": now_iso,
             },
             merge=True,
@@ -1078,7 +1169,7 @@ class FirestoreWorkspaceStore:
         )
 
     def delete_tenant_cascade(self, tenant_id: str) -> bool:
-        """GDPR Article 17 right to erasure: batch-delete Firestore docs + GCS blobs for tenant."""
+        """GDPR Article 17 right to erasure: erase all Firestore docs, tokens & GCS versions."""
         self._invalidate_tenant(tenant_id)
         t_ref = self._tenant_ref(tenant_id)
         existed = bool(t_ref.get().exists)
@@ -1086,17 +1177,23 @@ class FirestoreWorkspaceStore:
         for proj in self.list_projects(tenant_id):
             self.delete_project(tenant_id, proj.project_id)
 
-        # Belt-and-suspenders sweep of any remaining GCS blobs under this tenant's prefix
+        # Erase all object versions under both tenants/{tid}/ and staged uploads/{tid}/
         self._blobs.delete_prefix(f"tenants/{tenant_id}/")
+        self._blobs.delete_prefix(f"uploads/{tenant_id}/")
 
         user_refs: list[Any] = []
+        reset_token_refs: list[Any] = []
+        pw_reset_col = self._db.collection("password_reset_tokens")
         for u_snap in self._users_col(tenant_id).stream():
             u_data = u_snap.to_dict() or {}
             email = str(u_data.get("email", "")).strip().lower()
             if email:
                 user_refs.append(self._email_index_ref(email))
+                for tok_snap in pw_reset_col.where("email_norm", "==", email).stream():
+                    reset_token_refs.append(tok_snap.reference)
             user_refs.append(u_snap.reference)
         self._batch_delete_refs(user_refs)
+        self._batch_delete_refs(reset_token_refs)
 
         meta_refs = [m_snap.reference for m_snap in t_ref.collection("meta").stream()]
         self._batch_delete_refs(meta_refs)

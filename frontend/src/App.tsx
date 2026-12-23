@@ -258,16 +258,38 @@ function triggerFileDownload(blob: Blob, filename: string) {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/**
+ * Resolve a physical Latin key shortcut regardless of active OS keyboard layout (e.g., Greek EL),
+ * falling back to `e.key.toLowerCase()` when `e.code` is empty (synthetic tests / mobile).
+ */
+export function resolveShortcutKey(e: Pick<KeyboardEvent, 'code' | 'key'>): string {
+  const code = e.code
+  if (code) {
+    if (code.startsWith('Key') && code.length === 4) {
+      return code[3].toLowerCase()
+    }
+    if (code === 'BracketLeft') return '['
+    if (code === 'BracketRight') return ']'
+  }
+  return e.key.toLowerCase()
 }
 
 export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }) {
-  const [config] = useState<CyElecBootstrapConfig>(() => initialConfig ?? defaultConfig())
+  const [config, setConfig] = useState<CyElecBootstrapConfig>(() => initialConfig ?? defaultConfig())
   const [dict, setDict] = useState<I18nDict>(() => getDict(config.uiLang))
   const isEl = config.uiLang === 'el'
 
   useEffect(() => {
-    if (isDictLoaded(config.uiLang)) return
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = config.uiLang
+    }
+    if (isDictLoaded(config.uiLang)) {
+      setDict(getDict(config.uiLang))
+      return
+    }
     let cancelled = false
     void loadDict(config.uiLang).then((loaded) => {
       if (!cancelled) setDict(loaded)
@@ -276,6 +298,26 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       cancelled = true
     }
   }, [config.uiLang])
+
+  const handleSwitchUiLang = useCallback(
+    (nextLang: 'en' | 'el') => {
+      if (config.uiLang === nextLang) return
+      const prevLang = config.uiLang
+      setConfig((prev) => (prev.uiLang === nextLang ? prev : { ...prev, uiLang: nextLang }))
+      setForm((f) => (f.reportLanguage === prevLang ? { ...f, reportLanguage: nextLang } : f))
+      if (typeof document !== 'undefined') {
+        document.documentElement.lang = nextLang
+      }
+      if (typeof window !== 'undefined') {
+        const p = window.location.pathname
+        if (p === '/' || p === '/el' || p === '/el/') {
+          const nextUrl = `${nextLang === 'el' ? '/el' : '/'}${window.location.search}${window.location.hash}`
+          window.history.replaceState(null, '', nextUrl)
+        }
+      }
+    },
+    [config.uiLang],
+  )
 
   const [benchmark, setBenchmark] = useState<BenchmarkId>('apartment_3bed')
   const [stage, setStage] = useState<InputStage>({ kind: 'benchmark', template: 'apartment_3bed' })
@@ -287,6 +329,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
   const [activeTab, setActiveTab] = useState<WorkbenchTabId>('drawings')
   const [planSheet, setPlanSheet] = useState<PlanSheet>('combined')
   const [activeFloor, setActiveFloor] = useState<string>('ALL')
+  const [selectedSldBoard, setSelectedSldBoard] = useState<string>('ALL')
   const [focusedRoomId, setFocusedRoomId] = useState<string | null>(null)
   const [roomContextMode, setRoomContextMode] = useState<'dim' | 'hide'>('dim')
   const [reviewedRoomIds, setReviewedRoomIds] = useState<string[]>([])
@@ -893,6 +936,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       if (e.key === 'Escape') {
         setFsModal({ title: '', svg: null })
         setBlueprintModalOpen(false)
+        setAgentModalOpen(false)
         setAuthModalOpen(false)
         setHowToUseOpen(false)
         setLayerManagerOpen(false)
@@ -904,7 +948,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       }
       const tag = (e.target as HTMLElement | null)?.tagName
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      const shortcutKey = resolveShortcutKey(e)
+      if ((e.ctrlKey || e.metaKey) && shortcutKey === 'z') {
         if (!isTyping) {
           e.preventDefault()
           if (e.shiftKey) cad.redo()
@@ -912,7 +957,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
         }
         return
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      if ((e.ctrlKey || e.metaKey) && shortcutKey === 'y') {
         if (!isTyping) {
           e.preventDefault()
           cad.redo()
@@ -1045,15 +1090,15 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
       }
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (activeTool === 'array' && e.key === '[') {
+        if (activeTool === 'array' && shortcutKey === '[') {
           setArrayCount((n) => Math.max(2, n - 1))
           return
         }
-        if (activeTool === 'array' && e.key === ']') {
+        if (activeTool === 'array' && shortcutKey === ']') {
           setArrayCount((n) => Math.min(12, n + 1))
           return
         }
-        const k = e.key.toLowerCase()
+        const k = shortcutKey
         if (k === 'v') {
           setRelocateMode(false)
           setActiveTool('select')
@@ -1806,7 +1851,21 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
     (hasSolvedUpload &&
       (stage.kind === 'cad_ready' ||
         stage.kind === 'traced_cad_ready' ||
-        stage.kind === 'pdf_vector_single'))
+        stage.kind === 'pdf_vector_single' ||
+        stage.kind === 'agent_review'))
+
+  const hasUnsavedWork =
+    stage.kind !== 'benchmark' || hasUnappliedOverrides || cad.pendingCount > 0 || isDirty
+
+  useEffect(() => {
+    if (!hasUnsavedWork || typeof window === 'undefined') return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasUnsavedWork])
 
   // Automatic live recalculation for all CAD edits (add, move, drag, rotate, erase, circuit, switch, undo/redo)
   useEffect(() => {
@@ -2902,6 +2961,7 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           safeStorageRemove('cyelec_jwt')
           setSession((s) => ({ ...s, token: null, tenantId: 'anonymous', user: null }))
         }}
+        onSwitchUiLang={handleSwitchUiLang}
       />
 
       {/* Row 3: Razor-Thin 24px Live Engineering Telemetry Strip */}
@@ -3046,6 +3106,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
           onPlanSheetChange={handlePlanSheetChange}
           activeFloor={activeFloor}
           onActiveFloorChange={handleActiveFloorChange}
+          selectedSldBoard={selectedSldBoard}
+          onSelectSldBoard={setSelectedSldBoard}
           focusedRoomId={focusedRoomId}
           roomContextMode={roomContextMode}
           reviewedRoomIds={reviewedRoomIds}
@@ -3385,7 +3447,10 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                   onDeleteSubBoard={cad.deleteSubBoard}
                   onAddCustomCircuit={cad.addCustomCircuit}
                   onRelocateBoard={handleStartRelocateBoard}
-                  onOpenBoardSld={() => setActiveTab('sld')}
+                  onOpenBoardSld={(boardId) => {
+                    setSelectedSldBoard(boardId)
+                    setActiveTab('sld')
+                  }}
                   onDeleteCircuit={cad.deleteCircuit}
                   onReassignDeviceCircuit={cad.reassignDeviceCircuit}
                   onSetDeviceLabel={cad.setDeviceLabel}
@@ -3699,6 +3764,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
                 title={fsModal.title}
                 svgMarkup={fsModal.svg}
                 uiLang={config.uiLang}
+                layerState={layerState}
+                deviceLayerOverrides={cad.overrides.deviceLayerOverrides}
                 onClose={() => setFsModal({ title: '', svg: null })}
               />
             )
@@ -3709,6 +3776,8 @@ export function App({ initialConfig }: { initialConfig?: CyElecBootstrapConfig }
               title={fsModal.title}
               svgMarkup={fsModal.svg}
               uiLang={config.uiLang}
+              layerState={layerState}
+              deviceLayerOverrides={cad.overrides.deviceLayerOverrides}
               onClose={() => setFsModal({ title: '', svg: null })}
             />
           </Suspense>

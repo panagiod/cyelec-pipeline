@@ -307,7 +307,7 @@ export function WorkspacePanel({
         document.body.appendChild(a)
         a.click()
         a.remove()
-        URL.revokeObjectURL(url)
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
         onStatus(
           isEl
             ? `Ολοκληρώθηκε η λήψη του πακέτου ZIP για την έκδοση v${revNo}.`
@@ -346,7 +346,7 @@ export function WorkspacePanel({
         document.body.appendChild(a)
         a.click()
         a.remove()
-        URL.revokeObjectURL(url)
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
         onStatus(
           isEl ? 'Εξήχθη το αρχείο δεδομένων GDPR (Άρθρο 20).' : 'Exported tenant GDPR Art. 20 archive.',
           'ok',

@@ -201,7 +201,16 @@ def validate_safe_id(value: str, field_name: str) -> str:
 
 
 def safe_base_url(request: Request) -> str:
-    """Build a strictly validated origin URL for OG metadata without host-header injection."""
+    """Build a strictly validated origin URL without host-header poisoning.
+
+    Prefers explicit ``CYELEC_APP_BASE_URL`` when configured. Otherwise reads
+    ``X-Forwarded-Host`` / ``Host`` and validates against ``CYELEC_ALLOWED_HOSTS``
+    (if configured) as well as strict host syntax.
+    """
+    configured = os.environ.get("CYELEC_APP_BASE_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+
     raw_proto = (
         request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip().lower()
     )
@@ -213,6 +222,14 @@ def safe_base_url(request: Request) -> str:
     )
     if not raw_host or not _SAFE_HOST_RE.match(raw_host):
         return ""
+    allowed_raw = os.environ.get("CYELEC_ALLOWED_HOSTS", "").strip()
+    if allowed_raw:
+        allowed_hosts = {
+            h.strip().lower() for h in allowed_raw.split(",") if h.strip()
+        }
+        host_only = raw_host.split(":", 1)[0].lower()
+        if raw_host.lower() not in allowed_hosts and host_only not in allowed_hosts:
+            return ""
     return f"{proto}://{raw_host}"
 
 
@@ -224,15 +241,37 @@ def slugify_tenant(name: str) -> str:
 
 
 def safe_redirect_url(candidate: str, fallback: str) -> str:
-    """Validate checkout/portal redirect URLs to allow only https:// or http://localhost."""
+    """Validate checkout/portal redirect URLs via strict URL parsing and origin enforcement."""
+    from urllib.parse import urlsplit
+
     clean = candidate.strip()
     if not clean:
         return fallback
-    if clean.startswith(("https://", "http://localhost")):
-        return clean
-    raise HTTPException(
-        status_code=422, detail="Redirect URL must use https:// (or http://localhost)."
-    )
+    parsed = urlsplit(clean)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.username is not None or parsed.password is not None:
+        raise HTTPException(
+            status_code=422, detail="Redirect URL must use https:// (or http://localhost)."
+        )
+    is_local = host in ("localhost", "127.0.0.1")
+    if not (scheme == "https" or (scheme == "http" and is_local)):
+        raise HTTPException(
+            status_code=422, detail="Redirect URL must use https:// (or http://localhost)."
+        )
+
+    configured_base = os.environ.get("CYELEC_APP_BASE_URL", "").strip().rstrip("/")
+    if configured_base and not is_local:
+        base_parsed = urlsplit(configured_base)
+        base_host = (base_parsed.hostname or "").lower()
+        base_port = base_parsed.port or (443 if base_parsed.scheme.lower() == "https" else 80)
+        cand_port = parsed.port or (443 if scheme == "https" else 80)
+        if scheme != base_parsed.scheme.lower() or host != base_host or cand_port != base_port:
+            raise HTTPException(
+                status_code=422,
+                detail="Redirect URL must match the configured application origin.",
+            )
+    return clean
 
 
 def security_headers(

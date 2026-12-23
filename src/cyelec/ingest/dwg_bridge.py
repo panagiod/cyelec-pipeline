@@ -5,10 +5,15 @@ from __future__ import annotations
 import shutil
 import subprocess  # nosec B404
 import tempfile
+import time
 from pathlib import Path
 
 from cyelec.ingest.dxf_sanitize import has_dxf_entities_section, sanitize_dxf_text_file
 from cyelec.models.electrical import ReviewFlag, ReviewSeverity
+from cyelec.subprocess_sandbox import make_rlimit_preexec, sanitized_subprocess_env
+
+_MAX_DWG_TOTAL_BUDGET_S = 45.0
+_MAX_CONVERTED_DXF_BYTES = 100 * 1024 * 1024
 
 
 def find_dwg_converter() -> tuple[str, str] | None:
@@ -26,19 +31,27 @@ def is_dwg_converter_available() -> bool:
 
 
 def _run_converter_cmd(cmd: list[str], timeout_s: float) -> subprocess.CompletedProcess[bytes]:
+    bounded = max(1.0, float(timeout_s))
     try:
         return subprocess.run(  # nosec B603
             cmd,
             shell=False,
             capture_output=True,
             text=False,
-            timeout=timeout_s,
+            env=sanitized_subprocess_env(),
+            preexec_fn=make_rlimit_preexec(
+                max_as_mb=512,
+                max_cpu_s=int(bounded) + 5,
+                max_fsize_mb=100,
+                max_nofile=128,
+            ),
+            timeout=bounded,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
         tool_name = Path(cmd[0]).name if cmd else "dwg converter"
         raise ValueError(
-            f"DWG-to-DXF conversion via '{tool_name}' timed out after {int(timeout_s)}s. "
+            f"DWG-to-DXF conversion via '{tool_name}' timed out after {int(bounded)}s. "
             "Export the drawing as AutoCAD R2018 ASCII .dxf (or purge unused blocks/hatches) "
             "and retry."
         ) from exc
@@ -48,12 +61,13 @@ def convert_dwg_to_dxf(
     dwg_path: Path,
     out_dir: Path,
     *,
-    timeout_s: float = 60.0,
+    timeout_s: float = 45.0,
 ) -> tuple[Path, ReviewFlag]:
     """Convert a binary AutoCAD .dwg file to ASCII R2018 .dxf via an isolated subprocess.
 
     Supports ODAFileConverter (preferred) or LibreDWG's dwg2dxf CLI strictly over process
-    boundaries (zero GPLv3 library linking, shell=False, bounded timeout).
+    boundaries (zero GPLv3 library linking, shell=False, stripped env, POSIX rlimits, and
+    bounded <=45s total wall-clock budget).
     """
     if not dwg_path.is_file():
         raise ValueError(f"DWG file not found: '{dwg_path}'.")
@@ -69,6 +83,18 @@ def convert_dwg_to_dxf(
     tool, exe = found
     out_dir.mkdir(parents=True, exist_ok=True)
     target_dxf = out_dir / f"{dwg_path.stem}.dxf"
+    total_budget = min(max(1.0, float(timeout_s)), _MAX_DWG_TOTAL_BUDGET_S)
+    deadline = time.monotonic() + total_budget
+
+    def _remaining_s() -> float:
+        rem = deadline - time.monotonic()
+        if rem <= 0.5:
+            raise ValueError(
+                f"DWG-to-DXF conversion via '{tool}' exceeded total {int(total_budget)}s budget. "
+                "Export the drawing as AutoCAD R2018 ASCII .dxf (or purge unused blocks/hatches) "
+                "and retry."
+            )
+        return rem
 
     if tool == "ODAFileConverter":
         with tempfile.TemporaryDirectory(prefix="cyelec_oda_in_") as in_tmp:
@@ -85,10 +111,10 @@ def convert_dwg_to_dxf(
                 "1",
                 dwg_path.name,
             ]
-            proc = _run_converter_cmd(cmd, timeout_s)
+            proc = _run_converter_cmd(cmd, _remaining_s())
     else:
         cmd = [exe, "-y", "-o", str(target_dxf), str(dwg_path)]
-        proc = _run_converter_cmd(cmd, timeout_s)
+        proc = _run_converter_cmd(cmd, min(_remaining_s(), 20.0))
 
     converted_ver = "R2018"
     if tool == "dwg2dxf" and (
@@ -97,11 +123,17 @@ def convert_dwg_to_dxf(
         or not has_dxf_entities_section(target_dxf)
     ):
         for ver_tag in ("r2000", "r2013", "r2010"):
+            rem = deadline - time.monotonic()
+            if rem <= 1.0:
+                break
             fallback_dxf = out_dir / f"{dwg_path.stem}_{ver_tag}.dxf"
-            _run_converter_cmd(
-                [exe, "--as", ver_tag, "-y", "-o", str(fallback_dxf), str(dwg_path)],
-                timeout_s,
-            )
+            try:
+                _run_converter_cmd(
+                    [exe, "--as", ver_tag, "-y", "-o", str(fallback_dxf), str(dwg_path)],
+                    min(rem, 12.0),
+                )
+            except ValueError:
+                break
             if (
                 fallback_dxf.is_file()
                 and fallback_dxf.stat().st_size > 0
@@ -125,6 +157,18 @@ def convert_dwg_to_dxf(
                 + " If the drawing contains Revit/ArchiCAD AEC Proxy Objects or encrypted DWG "
                 "blocks, run EXPORTTOAUTOCAD in AutoCAD or export directly as IFC4 (.ifc)."
             )
+
+    if target_dxf.stat().st_size > _MAX_CONVERTED_DXF_BYTES:
+        raise ValueError(
+            "Converted DXF exceeds the 100 MB safety ceiling. Purge unused blocks/hatches "
+            "and export a clean floorplan DXF."
+        )
+
+    if not has_dxf_entities_section(target_dxf):
+        raise ValueError(
+            f"DWG-to-DXF conversion via '{tool}' produced a DXF without a valid ENTITIES "
+            "section. Export the drawing as AutoCAD R2018 ASCII .dxf or IFC4 (.ifc)."
+        )
 
     sanitize_dxf_text_file(target_dxf)
 

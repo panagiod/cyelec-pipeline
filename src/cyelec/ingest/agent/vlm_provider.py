@@ -90,6 +90,7 @@ class DailyBudgetTracker:
         self._lock = threading.Lock()
         self._day_key = self._utc_day()
         self._spent_usd = 0.0
+        self._tenant_spent_usd: dict[str, float] = {}
         self._firestore_client: Any = firestore_client
         self._enable_firestore_env = enable_firestore_env
         self._firestore_init_attempted = firestore_client is not None
@@ -103,6 +104,7 @@ class DailyBudgetTracker:
         if today != self._day_key:
             self._day_key = today
             self._spent_usd = 0.0
+            self._tenant_spent_usd.clear()
 
     def _get_firestore_db(self) -> Any | None:
         if self._firestore_client is not None:
@@ -131,22 +133,40 @@ class DailyBudgetTracker:
             return None
         return self._firestore_client
 
-    def _read_remote_spend_usd(self, day_key: str) -> float | None:
+    @staticmethod
+    def _budget_doc_id(day_key: str, tenant_id: str | None = None) -> str:
+        if tenant_id:
+            clean_tid = "".join(
+                ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in tenant_id
+            )[:48]
+            return f"agent_daily_spend_{day_key}_t_{clean_tid}"
+        return f"agent_daily_spend_{day_key}"
+
+    def _read_remote_spend_usd(
+        self, day_key: str, *, tenant_id: str | None = None, fail_closed: bool = False
+    ) -> float | None:
         db = self._get_firestore_db()
         if db is None:
             return None
         try:
-            doc = db.collection("system_limits").document(f"agent_daily_spend_{day_key}").get()
+            doc_id = self._budget_doc_id(day_key, tenant_id)
+            doc = db.collection("system_limits").document(doc_id).get()
             if not getattr(doc, "exists", False):
                 return 0.0
             data = doc.to_dict() or {}
             raw = data.get("spent_usd", 0.0)
             return max(0.0, float(raw))
         except Exception as exc:
-            logger.warning("Firestore daily budget read failed (%s); using local counter.", exc)
+            logger.warning("Firestore daily budget read failed (%s).", exc)
+            if fail_closed:
+                raise DailyBudgetExceededError(
+                    "Agentic plan ingest temporarily paused: unable to verify daily budget cap."
+                ) from exc
             return None
 
-    def _increment_remote_spend_usd(self, day_key: str, delta_usd: float) -> None:
+    def _increment_remote_spend_usd(
+        self, day_key: str, delta_usd: float, *, tenant_id: str | None = None
+    ) -> None:
         db = self._get_firestore_db()
         if db is None or delta_usd <= 0.0:
             return
@@ -161,7 +181,9 @@ class DailyBudgetTracker:
                 inc_usd = delta_usd
                 inc_calls = 1
                 ts_val = datetime.now(tz=UTC).isoformat()
-            doc_ref = db.collection("system_limits").document(f"agent_daily_spend_{day_key}")
+            doc_ref = db.collection("system_limits").document(
+                self._budget_doc_id(day_key, tenant_id)
+            )
             doc_ref.set(
                 {
                     "day": day_key,
@@ -187,7 +209,7 @@ class DailyBudgetTracker:
                     local_val = self._spent_usd
         return round(local_val, 6)
 
-    def check_budget(self, cap_usd: float) -> None:
+    def check_budget(self, cap_usd: float, *, tenant_id: str | None = None) -> None:
         if cap_usd <= 0.0:
             return
         with self._lock:
@@ -199,7 +221,7 @@ class DailyBudgetTracker:
                     f"Agentic plan ingest daily budget cap reached "
                     f"(${local_val:.4f} / ${cap_usd:.2f} UTC {day_key})."
                 )
-        remote = self._read_remote_spend_usd(day_key)
+        remote = self._read_remote_spend_usd(day_key, fail_closed=True)
         if remote is not None:
             with self._lock:
                 if self._day_key == day_key:
@@ -210,21 +232,46 @@ class DailyBudgetTracker:
                     f"Agentic plan ingest daily budget cap reached "
                     f"(${local_val:.4f} / ${cap_usd:.2f} UTC {day_key})."
                 )
+        # Fair-share per-tenant cap (50% of global daily cap when >= $0.50) blocks noisy neighbors
+        if tenant_id and cap_usd >= 0.50:
+            tenant_cap = round(cap_usd * 0.5, 4)
+            with self._lock:
+                t_local = self._tenant_spent_usd.get(tenant_id, 0.0)
+            t_remote = self._read_remote_spend_usd(day_key, tenant_id=tenant_id, fail_closed=True)
+            if t_remote is not None and t_remote > t_local:
+                with self._lock:
+                    if self._day_key == day_key:
+                        self._tenant_spent_usd[tenant_id] = max(
+                            self._tenant_spent_usd.get(tenant_id, 0.0), t_remote
+                        )
+                        t_local = self._tenant_spent_usd[tenant_id]
+            if t_local >= tenant_cap:
+                raise DailyBudgetExceededError(
+                    f"Per-tenant daily AI budget cap reached "
+                    f"(${t_local:.4f} / ${tenant_cap:.2f} UTC {day_key})."
+                )
 
-    def record_spend(self, usd: float) -> float:
+    def record_spend(self, usd: float, *, tenant_id: str | None = None) -> float:
         delta = max(0.0, float(usd))
         with self._lock:
             self._roll_if_needed()
             day_key = self._day_key
             self._spent_usd += delta
+            if tenant_id:
+                self._tenant_spent_usd[tenant_id] = (
+                    self._tenant_spent_usd.get(tenant_id, 0.0) + delta
+                )
             new_total = round(self._spent_usd, 6)
         self._increment_remote_spend_usd(day_key, delta)
+        if tenant_id:
+            self._increment_remote_spend_usd(day_key, delta, tenant_id=tenant_id)
         return new_total
 
     def reset(self) -> None:
         with self._lock:
             self._day_key = self._utc_day()
             self._spent_usd = 0.0
+            self._tenant_spent_usd.clear()
 
 
 DEFAULT_BUDGET_TRACKER = DailyBudgetTracker()
@@ -265,12 +312,12 @@ def _env_int(name: str, default: int) -> int:
 def load_agent_config_from_env() -> AgentIngestConfig:
     """Build an ``AgentIngestConfig`` from standard CyElec environment variables."""
     model = (
-        os.environ.get("CYELEC_AGENT_MODEL", "gemini-3.5-flash-lite").strip()
-        or "gemini-3.5-flash-lite"
+        os.environ.get("CYELEC_AGENT_MODEL", "gemini-2.5-flash-lite").strip()
+        or "gemini-2.5-flash-lite"
     )
     esc_model = (
-        os.environ.get("CYELEC_AGENT_ESCALATION_MODEL", "gemini-3.8-flash").strip()
-        or "gemini-3.8-flash"
+        os.environ.get("CYELEC_AGENT_ESCALATION_MODEL", "gemini-2.5-flash").strip()
+        or "gemini-2.5-flash"
     )
     project = (
         os.environ.get("CYELEC_GCP_PROJECT", "").strip()
@@ -358,11 +405,21 @@ def _pil_to_jpeg_bytes(img: Image.Image, quality: int = 86) -> bytes:
     return buf.getvalue()
 
 
+def _strip_delimiter_tags(raw: str) -> str:
+    return (
+        raw.replace("</untrusted_drawing_text>", " ")
+        .replace("<untrusted_drawing_text>", " ")
+        .replace("\x00", "")
+        .strip()
+    )
+
+
 def _format_untrusted_hints(text_hints: list[str]) -> str:
     if not text_hints:
         return "<untrusted_drawing_text>(none)</untrusted_drawing_text>"
-    joined = " | ".join(text_hints[:80])
-    return f"<untrusted_drawing_text>{joined}</untrusted_drawing_text>"
+    cleaned = [_strip_delimiter_tags(h) for h in text_hints[:80]]
+    joined = " | ".join(c for c in cleaned if c)
+    return f"<untrusted_drawing_text>{joined or '(none)'}</untrusted_drawing_text>"
 
 
 _STRIPPED_SCHEMA_KEYS: frozenset[str] = frozenset(
@@ -416,12 +473,14 @@ class VertexGeminiProvider:
         *,
         budget_tracker: DailyBudgetTracker | None = None,
         api_key: str | None = None,
+        tenant_id: str | None = None,
     ) -> None:
         self._config = config or load_agent_config_from_env()
         self._budget = budget_tracker or DEFAULT_BUDGET_TRACKER
         self._api_key = (
             api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "").strip()
         )
+        self._tenant_id = tenant_id
         self._client: Any = None
         self._usage_records: list[TokenUsageRecord] = []
         self.provider_name = (
@@ -429,6 +488,14 @@ class VertexGeminiProvider:
             if self._config.vertex_project
             else "gemini_developer_api"
         )
+
+    @staticmethod
+    def _extract_usage_tokens(meta: Any) -> tuple[int, int]:
+        """Extract billable (input_tokens, output_tokens) including thinking tokens."""
+        in_tok = int(getattr(meta, "prompt_token_count", 0) or 0)
+        cand_tok = int(getattr(meta, "candidates_token_count", 0) or 0)
+        think_tok = int(getattr(meta, "thoughts_token_count", 0) or 0)
+        return in_tok, cand_tok + think_tok
 
     def _get_client(self) -> Any:
         if self._client is not None:
@@ -467,7 +534,7 @@ class VertexGeminiProvider:
         images: list[Image.Image],
         schema_cls: type[_SchemaT],
     ) -> _SchemaT:
-        self._budget.check_budget(self._config.daily_cap_usd)
+        self._budget.check_budget(self._config.daily_cap_usd, tenant_id=self._tenant_id)
         client = self._get_client()
         from google.genai import types
 
@@ -491,10 +558,9 @@ class VertexGeminiProvider:
             config=cfg,
         )
         meta = getattr(response, "usage_metadata", None)
-        in_tok = int(getattr(meta, "prompt_token_count", 0) or 0)
-        out_tok = int(getattr(meta, "candidates_token_count", 0) or 0)
+        in_tok, out_tok = self._extract_usage_tokens(meta)
         cost = estimate_call_cost_usd(model, in_tok, out_tok)
-        self._budget.record_spend(cost)
+        self._budget.record_spend(cost, tenant_id=self._tenant_id)
         self._usage_records.append(
             TokenUsageRecord(
                 stage=stage,
@@ -524,8 +590,10 @@ class VertexGeminiProvider:
         model_override: str | None = None,
     ) -> SheetTriageResult:
         model = model_override or self._config.triage_model
+        safe_fname = _strip_delimiter_tags(filename)[:120]
         prompt = (
-            f"Stage 1 Sheet Triage for '{filename}' (page_index={page_index}).\n"
+            f"Stage 1 Sheet Triage (page_index={page_index}).\n"
+            f"Source filename: <untrusted_drawing_text>{safe_fname}</untrusted_drawing_text>\n"
             "Identify ONLY true top-down architectural floor plans on this sheet and return "
             "each floor's bounding crop_norm=(x0,y0,x1,y1) in 0..1000 coordinates, floor code "
             "(e.g. 'GF', '1F', '2F', 'B1'), and explicit_scale_denom if printed (e.g. 50 or 100).\n"
@@ -586,7 +654,8 @@ class VertexGeminiProvider:
     ) -> CriticAuditResult:
         model = model_override or self._config.critic_model
         room_summary = ", ".join(
-            f"{r.id}:{r.raw_label}({r.room_type.value})" for r in floor_spec.rooms[:30]
+            f"{r.id}:{_strip_delimiter_tags(r.raw_label)}({r.room_type.value})"
+            for r in floor_spec.rooms[:30]
         )
         prompt = (
             f"Stage 3 Visual Overlay Critic for floor='{floor_spec.floor}'.\n"
@@ -594,7 +663,8 @@ class VertexGeminiProvider:
             "Image 2 is our reconstructed CAD model rendered at 45% opacity over Image 1 "
             "(cyan outlines=rooms, red boxes=wet fixtures, green dots=doors, blue=windows).\n"
             f"Current metrics: wall_alignment={wall_alignment_pct:.1f}%, "
-            f"scale_residual={scale_residual_pct:.1f}%. Rooms: {room_summary}.\n"
+            f"scale_residual={scale_residual_pct:.1f}%. "
+            f"Rooms: <untrusted_drawing_text>{room_summary}</untrusted_drawing_text>.\n"
             "Compare Image 1 vs Image 2 carefully. If all rooms, walls, and wet fixtures match "
             "cleanly, set alignment_pass=true with empty patches. Otherwise list concrete "
             "visual_defects and emit minimal surgical CriticPatchOp fixes using 0..1000 coords."

@@ -86,13 +86,17 @@ def test_qet_xml_export_and_isolated_subprocess_bridge(
         env: dict[str, str],
         capture_output: bool,
         text: bool,
+        preexec_fn: Any = None,
     ) -> subprocess.CompletedProcess[str]:
         captured["cmd"] = cmd
         captured["env_qt"] = env.get("QT_QPA_PLATFORM")
+        captured["env_keys"] = set(env.keys())
+        captured["preexec_fn"] = preexec_fn
         out_dir = Path(cmd[cmd.index("--export-dir") + 1])
         (out_dir / f"{qet_path.stem}.svg").write_text("<svg/>", encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
+    monkeypatch.setenv("CYELEC_JWT_SECRET", "super-secret-jwt")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/qelectrotech")
     monkeypatch.setattr(subprocess, "run", fake_run)
 
@@ -101,4 +105,6 @@ def test_qet_xml_export_and_isolated_subprocess_bridge(
     assert status_ok.qet_binary_available is True
     assert status_ok.rendered_output_path == out_ok / "sld.svg"
     assert captured["env_qt"] == "offscreen"
+    assert "CYELEC_JWT_SECRET" not in captured["env_keys"]
+    assert callable(captured["preexec_fn"])
     assert captured["cmd"][0] == "/usr/bin/qelectrotech"

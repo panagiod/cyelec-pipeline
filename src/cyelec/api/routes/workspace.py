@@ -112,8 +112,24 @@ def build_workspace_router(ctx: AppContext) -> APIRouter:
         request: Request,
         x_tenant_id: Annotated[str, Header(alias="X-Tenant-ID")] = "anonymous",
     ) -> TenantDeletedResponse:
-        """EU GDPR Article 17 right to erasure: cascade-delete tenant and all owned records."""
+        """EU GDPR Article 17 right to erasure: cancel Stripe sub & cascade-delete tenant."""
+        import logging
+
+        from cyelec.saas.billing import cancel_stripe_subscription
+
         tid = ctx.effective_tenant(request, x_tenant_id)
+        try:
+            tenant_exists_fn = getattr(ctx.store, "tenant_exists", None)
+            if not callable(tenant_exists_fn) or tenant_exists_fn(tid):
+                t_prof = ctx.store.get_or_create_tenant(tid)
+                if t_prof.stripe_subscription_id:
+                    cancel_stripe_subscription(t_prof.stripe_subscription_id)
+        except Exception as exc:
+            logging.getLogger("cyelec.api").warning(
+                "Best-effort Stripe subscription cancellation failed during erasure of '%s': %s",
+                tid,
+                exc,
+            )
         deleted = ctx.store.delete_tenant_cascade(tid)
         ctx.evict_auth_cache(tid)
         return TenantDeletedResponse(deleted=deleted, tenant_id=tid)

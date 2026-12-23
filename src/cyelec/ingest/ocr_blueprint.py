@@ -36,10 +36,11 @@ from cyelec.ingest.blueprint_cv import (
     orthogonal_partition_chamber,
     segment_blueprint_walls_and_chambers,
 )
-from cyelec.ingest.pdf_pdfium_extract import bounded_pdfium_scale
+from cyelec.ingest.pdf_pdfium_extract import PDFIUM_LOCK, bounded_pdfium_scale
 from cyelec.ingest.room_classifier import classify_room_label
 from cyelec.models.building import RoomType
 from cyelec.standards_loader import load_standards, normalize_label
+from cyelec.subprocess_sandbox import make_rlimit_preexec, sanitized_subprocess_env
 from cyelec.text_clean import clean_utf8_text
 
 _SCALE_RE = re.compile(r"(?:scale|κλιμακα)?\s*1\s*[:/]\s*(50|75|100|150|200)\b", re.IGNORECASE)
@@ -171,13 +172,19 @@ def _run_tesseract(
     cmd = [exe, str(image_path), "stdout", "-l", langs, "--psm", psm]
     if tsv:
         cmd.append("tsv")
-    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    env = sanitized_subprocess_env({"OMP_THREAD_LIMIT": "1"})
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # nosec B603
             cmd,
             capture_output=True,
             text=True,
             env=env,
+            preexec_fn=make_rlimit_preexec(
+                max_as_mb=768,
+                max_cpu_s=25,
+                max_fsize_mb=50,
+                max_nofile=128,
+            ),
             timeout=22,
             check=False,
         )
@@ -203,13 +210,19 @@ def _run_tesseract_stdin(
     cmd = [exe, "stdin", "stdout", "-l", langs, "--psm", psm]
     if tsv:
         cmd.append("tsv")
-    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    env = sanitized_subprocess_env({"OMP_THREAD_LIMIT": "1"})
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # nosec B603
             cmd,
             input=img_bytes,
             capture_output=True,
             env=env,
+            preexec_fn=make_rlimit_preexec(
+                max_as_mb=768,
+                max_cpu_s=25,
+                max_fsize_mb=50,
+                max_nofile=128,
+            ),
             timeout=22,
             check=False,
         )
@@ -504,127 +517,129 @@ def ocr_classify_scanned_pages(
     ] = {}
     ocr_needed_indices: list[int] = []
 
-    doc = pdfium.PdfDocument(str(pdf_path))
-    try:
-        # Phase 1: Instant embedded text scan across up to 60 pages (<0.15s total)
-        for idx in range(limit):
-            pg = doc[idx]
+    with tempfile.TemporaryDirectory(prefix="cyelec_ocr_titles_") as td:
+        tasks: list[tuple[int, Path, Path, Path]] = []
+        with PDFIUM_LOCK:
+            doc = pdfium.PdfDocument(str(pdf_path))
             try:
-                tp = pg.get_textpage()
-                try:
-                    emb_txt = clean_utf8_text(tp.get_text_range())
-                finally:
-                    tp.close()
-            finally:
-                pg.close()
-            emb_res = _classify_embedded_page_text(emb_txt, idx + 1)
-            if emb_res is not None:
-                results[idx + 1] = emb_res
-            else:
-                ocr_needed_indices.append(idx)
-
-        # If embedded text already located >=1 real floor plan page, skip slow OCR on blank covers
-        has_emb_floors = any(role == "floor_plan" for _, role, _, _ in results.values())
-        if has_emb_floors or not ocr_needed_indices or not is_ocr_available():
-            return results
-
-        # Single-page raster PDF: avoid title-OCR latency and treat page 1 directly as floor plan
-        if page_count == 1:
-            results[1] = ("Page 1 (Floor Plan)", "floor_plan", "GF", 100)
-            return results
-
-        # Phase 2: Bounded Tesseract title-band OCR for pure raster / custom-SHX PDFs
-        ocr_subset = ocr_needed_indices[:16]
-        with tempfile.TemporaryDirectory(prefix="cyelec_ocr_titles_") as td:
-            tasks: list[tuple[int, Path, Path, Path]] = []
-            for idx in ocr_subset:
-                pg = doc[idx]
-                try:
-                    w_pt, h_pt = pg.get_size()
-                    scale = bounded_pdfium_scale(
-                        w_pt,
-                        h_pt,
-                        target_max_dim_px=2200.0,
-                        max_scale=1.6,
-                        min_scale=0.1,
-                    )
-                    bmp = pg.render(scale=scale)
+                # Phase 1: Instant embedded text scan across up to 60 pages (<0.15s total)
+                for idx in range(limit):
+                    pg = doc[idx]
                     try:
-                        img = bmp.to_pil().convert("L")
+                        tp = pg.get_textpage()
+                        try:
+                            emb_txt = clean_utf8_text(tp.get_text_range())
+                        finally:
+                            tp.close()
                     finally:
-                        bmp.close()
-                finally:
-                    pg.close()
-                w, h = img.size
-                raw_bot = img.crop((0, int(h * 0.78), int(w * 0.62), int(h * 0.98)))
-                raw_right = img.crop((int(w * 0.72), int(h * 0.45), w, h))
-                p_lo, p_hi = img.getextrema()
-                if (int(p_hi) - int(p_lo)) < 10:
-                    results[idx + 1] = (
-                        f"Page {idx + 1}",
-                        "unknown",
-                        "GF" if idx == 0 else f"F{idx + 1}",
-                        None,
-                    )
-                    continue
-                bot_band = ImageOps.autocontrast(raw_bot)
-                right_band = ImageOps.autocontrast(raw_right)
-                # Compact full-sheet thumbnail for 90°/270° rotated scan fallback
-                rot_scale = min(1.0, 1200.0 / max(float(w), float(h), 1.0))
-                small_full = (
-                    img.resize(
-                        (max(1, int(w * rot_scale)), max(1, int(h * rot_scale))),
-                        Image.Resampling.BICUBIC,
-                    )
-                    if rot_scale < 0.99
-                    else img
-                )
-                bp = Path(td) / f"title_{idx + 1}.png"
-                rp = Path(td) / f"title_r_{idx + 1}.png"
-                fp = Path(td) / f"full_{idx + 1}.png"
-                bot_band.save(bp)
-                right_band.save(rp)
-                ImageOps.autocontrast(small_full).save(fp)
-                tasks.append((idx + 1, bp, rp, fp))
+                        pg.close()
+                    emb_res = _classify_embedded_page_text(emb_txt, idx + 1)
+                    if emb_res is not None:
+                        results[idx + 1] = emb_res
+                    else:
+                        ocr_needed_indices.append(idx)
 
-            def _worker(
-                item: tuple[int, Path, Path, Path],
-            ) -> tuple[
-                int,
-                tuple[
-                    str,
-                    Literal["floor_plan", "site_plan", "elevation_section", "unknown"],
-                    str,
-                    int | None,
-                ],
-            ]:
-                pno, bot_p, right_p, full_p = item
-                txt = _run_tesseract(bot_p, psm="11", tsv=False)
-                res = classify_ocr_title_text(txt, pno)
-                if res[1] != "unknown":
-                    return pno, res
-                txt_r = _run_tesseract(right_p, psm="11", tsv=False)
-                res_r = classify_ocr_title_text(txt_r, pno)
-                if res_r[1] != "unknown":
-                    return pno, res_r
-                # Fallback for 90° CW / 90° CCW rotated scans (common in Cyprus A3 PDFs)
-                with Image.open(full_p) as f_im:
-                    for rot_deg in (90, 270):
-                        rot_txt = _run_tesseract_pil(
-                            f_im.rotate(rot_deg, expand=True), psm="11", tsv=False
+                # If embedded text already located >=1 real floor plan page, skip slow OCR on covers
+                has_emb_floors = any(role == "floor_plan" for _, role, _, _ in results.values())
+                if has_emb_floors or not ocr_needed_indices or not is_ocr_available():
+                    return results
+
+                # Single-page raster PDF: avoid title-OCR latency and treat page 1 directly
+                if page_count == 1:
+                    results[1] = ("Page 1 (Floor Plan)", "floor_plan", "GF", 100)
+                    return results
+
+                # Phase 2a: Render title bands under PDFIUM_LOCK, then release lock before OCR
+                ocr_subset = ocr_needed_indices[:16]
+                for idx in ocr_subset:
+                    pg = doc[idx]
+                    try:
+                        w_pt, h_pt = pg.get_size()
+                        scale = bounded_pdfium_scale(
+                            w_pt,
+                            h_pt,
+                            target_max_dim_px=2200.0,
+                            max_scale=1.6,
+                            min_scale=0.1,
                         )
-                        rot_res = classify_ocr_title_text(rot_txt, pno)
-                        if rot_res[1] != "unknown":
-                            return pno, rot_res
-                return pno, res
+                        bmp = pg.render(scale=scale)
+                        try:
+                            img = bmp.to_pil().convert("L")
+                        finally:
+                            bmp.close()
+                    finally:
+                        pg.close()
+                    w, h = img.size
+                    raw_bot = img.crop((0, int(h * 0.78), int(w * 0.62), int(h * 0.98)))
+                    raw_right = img.crop((int(w * 0.72), int(h * 0.45), w, h))
+                    p_lo, p_hi = img.getextrema()
+                    if (int(p_hi) - int(p_lo)) < 10:
+                        results[idx + 1] = (
+                            f"Page {idx + 1}",
+                            "unknown",
+                            "GF" if idx == 0 else f"F{idx + 1}",
+                            None,
+                        )
+                        continue
+                    bot_band = ImageOps.autocontrast(raw_bot)
+                    right_band = ImageOps.autocontrast(raw_right)
+                    # Compact full-sheet thumbnail for 90°/270° rotated scan fallback
+                    rot_scale = min(1.0, 1200.0 / max(float(w), float(h), 1.0))
+                    small_full = (
+                        img.resize(
+                            (max(1, int(w * rot_scale)), max(1, int(h * rot_scale))),
+                            Image.Resampling.BICUBIC,
+                        )
+                        if rot_scale < 0.99
+                        else img
+                    )
+                    bp = Path(td) / f"title_{idx + 1}.png"
+                    rp = Path(td) / f"title_r_{idx + 1}.png"
+                    fp = Path(td) / f"full_{idx + 1}.png"
+                    bot_band.save(bp)
+                    right_band.save(rp)
+                    ImageOps.autocontrast(small_full).save(fp)
+                    tasks.append((idx + 1, bp, rp, fp))
+            finally:
+                doc.close()
 
-            if tasks:
-                with ThreadPoolExecutor(
-                    max_workers=min(_ocr_workers(), max(1, len(tasks)))
-                ) as pool:
-                    results.update(pool.map(_worker, tasks))
-    finally:
-        doc.close()
+        # Phase 2b: Bounded Tesseract title-band OCR outside PDFIUM_LOCK
+        def _worker(
+            item: tuple[int, Path, Path, Path],
+        ) -> tuple[
+            int,
+            tuple[
+                str,
+                Literal["floor_plan", "site_plan", "elevation_section", "unknown"],
+                str,
+                int | None,
+            ],
+        ]:
+            pno, bot_p, right_p, full_p = item
+            txt = _run_tesseract(bot_p, psm="11", tsv=False)
+            res = classify_ocr_title_text(txt, pno)
+            if res[1] != "unknown":
+                return pno, res
+            txt_r = _run_tesseract(right_p, psm="11", tsv=False)
+            res_r = classify_ocr_title_text(txt_r, pno)
+            if res_r[1] != "unknown":
+                return pno, res_r
+            # Fallback for 90° CW / 90° CCW rotated scans (common in Cyprus A3 PDFs)
+            with Image.open(full_p) as f_im:
+                for rot_deg in (90, 270):
+                    rot_txt = _run_tesseract_pil(
+                        f_im.rotate(rot_deg, expand=True), psm="11", tsv=False
+                    )
+                    rot_res = classify_ocr_title_text(rot_txt, pno)
+                    if rot_res[1] != "unknown":
+                        return pno, rot_res
+            return pno, res
+
+        if tasks:
+            with ThreadPoolExecutor(
+                max_workers=min(_ocr_workers(), max(1, len(tasks)))
+            ) as pool:
+                results.update(pool.map(_worker, tasks))
     return results
 
 
@@ -1568,94 +1583,95 @@ def detect_floor_rooms_on_page(
     emb_raw_tokens: list[str] = []
     emb_features: set[str] = set()
 
-    doc = pdfium.PdfDocument(str(pdf_path))
-    try:
-        if page_no < 1 or page_no > len(doc):
-            raise ValueError(f"Requested page {page_no} out of range (1..{len(doc)}).")
-        pg = doc[page_no - 1]
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(pdf_path))
         try:
-            w_pt, h_pt = pg.get_size()
-            canvas_scale = bounded_pdfium_scale(
-                w_pt,
-                h_pt,
-                target_max_dim_px=float(canvas_max_width_px),
-                max_scale=2.5,
-                min_scale=0.1,
-            )
-            est_w = max(1, round(float(w_pt) * canvas_scale))
-            est_h = max(1, round(float(h_pt) * canvas_scale))
-
-            emb_labels, emb_raw_tokens, emb_features, emb_scale = _extract_embedded_page_labels(
-                pg,
-                w_pt=float(w_pt),
-                h_pt=float(h_pt),
-                canvas_w=est_w,
-                canvas_h=est_h,
-                rt_std=rt_std,
-            )
-            if emb_scale is not None:
-                detected_scale = emb_scale
-
-            if not is_ocr_available() and len(emb_labels) < 2:
-                paper_w_mm = (float(w_pt) / 72.0) * 25.4
-                mm_per_px = round((paper_w_mm * float(detected_scale)) / float(est_w), 3)
-                return AutoDetectedFloor(
-                    page_no=page_no,
-                    floor=floor_label,
-                    title_hint=title_hint or f"Page {page_no}",
-                    submain_m=submain_m,
-                    detected_scale=detected_scale,
-                    mm_per_px=mm_per_px,
-                    image_width_px=est_w,
-                    image_height_px=est_h,
-                    rooms=[],
-                )
-
-            # Render directly at native PDFium scale (no bicubic resize blur on 1px lines!)
-            canvas_bmp = pg.render(scale=canvas_scale)
+            if page_no < 1 or page_no > len(doc):
+                raise ValueError(f"Requested page {page_no} out of range (1..{len(doc)}).")
+            pg = doc[page_no - 1]
             try:
-                canvas_img = canvas_bmp.to_pil().convert("L")
-            finally:
-                canvas_bmp.close()
-            canvas_w, canvas_h = canvas_img.size
-            paper_w_mm = (float(w_pt) / 72.0) * 25.4
-            if paper_w_mm > 1300.0:
-                # Oversized pixel-as-point banner PDF (> ISO A0): normalize to ~18 m building span
-                mm_per_px = round(18000.0 / max(float(canvas_w), float(canvas_h), 1.0), 3)
-            else:
-                mm_per_px = round(
-                    (paper_w_mm * float(detected_scale)) / max(float(canvas_w), 1.0), 3
+                w_pt, h_pt = pg.get_size()
+                canvas_scale = bounded_pdfium_scale(
+                    w_pt,
+                    h_pt,
+                    target_max_dim_px=float(canvas_max_width_px),
+                    max_scale=2.5,
+                    min_scale=0.1,
                 )
+                est_w = max(1, round(float(w_pt) * canvas_scale))
+                est_h = max(1, round(float(h_pt) * canvas_scale))
 
-            # Recompute embedded label coordinates if rendered size differed by 1px from estimate
-            if emb_labels and (canvas_w != est_w or canvas_h != est_h):
-                emb_labels, emb_raw_tokens, emb_features, _ = _extract_embedded_page_labels(
+                emb_labels, emb_raw_tokens, emb_features, emb_scale = _extract_embedded_page_labels(
                     pg,
                     w_pt=float(w_pt),
                     h_pt=float(h_pt),
-                    canvas_w=canvas_w,
-                    canvas_h=canvas_h,
+                    canvas_w=est_w,
+                    canvas_h=est_h,
                     rt_std=rt_std,
                 )
+                if emb_scale is not None:
+                    detected_scale = emb_scale
 
-            hi_img: Image.Image | None = None
-            if len(emb_labels) < 2:
-                hi_scale = bounded_pdfium_scale(
-                    w_pt,
-                    h_pt,
-                    target_max_dim_px=3600.0,
-                    max_scale=3.4,
-                    min_scale=0.1,
-                )
-                hi_bmp = pg.render(scale=hi_scale)
+                if not is_ocr_available() and len(emb_labels) < 2:
+                    paper_w_mm = (float(w_pt) / 72.0) * 25.4
+                    mm_per_px = round((paper_w_mm * float(detected_scale)) / float(est_w), 3)
+                    return AutoDetectedFloor(
+                        page_no=page_no,
+                        floor=floor_label,
+                        title_hint=title_hint or f"Page {page_no}",
+                        submain_m=submain_m,
+                        detected_scale=detected_scale,
+                        mm_per_px=mm_per_px,
+                        image_width_px=est_w,
+                        image_height_px=est_h,
+                        rooms=[],
+                    )
+
+                # Render directly at native PDFium scale (no bicubic resize blur on 1px lines!)
+                canvas_bmp = pg.render(scale=canvas_scale)
                 try:
-                    hi_img = hi_bmp.to_pil().convert("L")
+                    canvas_img = canvas_bmp.to_pil().convert("L")
                 finally:
-                    hi_bmp.close()
+                    canvas_bmp.close()
+                canvas_w, canvas_h = canvas_img.size
+                paper_w_mm = (float(w_pt) / 72.0) * 25.4
+                if paper_w_mm > 1300.0:
+                    # Oversized pixel-as-point banner PDF (> ISO A0): normalize to ~18 m span
+                    mm_per_px = round(18000.0 / max(float(canvas_w), float(canvas_h), 1.0), 3)
+                else:
+                    mm_per_px = round(
+                        (paper_w_mm * float(detected_scale)) / max(float(canvas_w), 1.0), 3
+                    )
+
+                # Recompute embedded label coordinates if rendered size differed by 1px
+                if emb_labels and (canvas_w != est_w or canvas_h != est_h):
+                    emb_labels, emb_raw_tokens, emb_features, _ = _extract_embedded_page_labels(
+                        pg,
+                        w_pt=float(w_pt),
+                        h_pt=float(h_pt),
+                        canvas_w=canvas_w,
+                        canvas_h=canvas_h,
+                        rt_std=rt_std,
+                    )
+
+                hi_img: Image.Image | None = None
+                if len(emb_labels) < 2:
+                    hi_scale = bounded_pdfium_scale(
+                        w_pt,
+                        h_pt,
+                        target_max_dim_px=3600.0,
+                        max_scale=3.4,
+                        min_scale=0.1,
+                    )
+                    hi_bmp = pg.render(scale=hi_scale)
+                    try:
+                        hi_img = hi_bmp.to_pil().convert("L")
+                    finally:
+                        hi_bmp.close()
+            finally:
+                pg.close()
         finally:
-            pg.close()
-    finally:
-        doc.close()
+            doc.close()
 
     # 1. Wall-first architectural barrier, doorway & chamber segmentation (+ adaptive scale retry)
     seg, mm_per_px, is_blank_raster = _segment_with_scale_fallback(canvas_img, mm_per_px)
@@ -1795,11 +1811,12 @@ def auto_analyze_scanned_pdf(
     """Auto-classify scanned PDF pages, extract wall-aligned rooms & cross-check vs source plan."""
     import pypdfium2 as pdfium
 
-    doc = pdfium.PdfDocument(str(pdf_path))
-    try:
-        page_count = len(doc)
-    finally:
-        doc.close()
+    with PDFIUM_LOCK:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            page_count = len(doc)
+        finally:
+            doc.close()
     if page_count == 0:
         raise ValueError("Uploaded PDF contains zero pages.")
 

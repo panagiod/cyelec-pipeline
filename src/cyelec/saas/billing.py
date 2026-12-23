@@ -314,6 +314,50 @@ def create_stripe_checkout_session(
     }
 
 
+def _stripe_delete(
+    path: str,
+    *,
+    secret_key: str,
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    """Perform an authenticated HTTPS DELETE against the Stripe REST API (stdlib only)."""
+    basic = b64encode(f"{secret_key}:".encode()).decode("ascii")
+    conn = http.client.HTTPSConnection("api.stripe.com", timeout=timeout_s)
+    try:
+        conn.request(
+            "DELETE",
+            path,
+            headers={
+                "Authorization": f"Basic {basic}",
+                "Stripe-Version": "2024-06-20",
+            },
+        )
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8")
+        data = json.loads(raw) if raw else {}
+        if resp.status >= 400:
+            err_msg = (
+                data.get("error", {}).get("message")
+                if isinstance(data, dict) and isinstance(data.get("error"), dict)
+                else raw[:240]
+            )
+            raise RuntimeError(f"Stripe API error ({resp.status}): {err_msg}")
+        return data if isinstance(data, dict) else {}
+    finally:
+        conn.close()
+
+
+def cancel_stripe_subscription(stripe_subscription_id: str) -> bool:
+    """Best-effort Stripe subscription cancellation during GDPR Art. 17 tenant erasure."""
+    secret_key = os.environ.get("STRIPE_SECRET_KEY", "").strip()
+    sub_id = stripe_subscription_id.strip()
+    if not secret_key or not sub_id or not sub_id.startswith("sub_"):
+        return False
+    safe_sub = urllib.parse.quote(sub_id, safe="")
+    _stripe_delete(f"/v1/subscriptions/{safe_sub}", secret_key=secret_key)
+    return True
+
+
 def create_stripe_portal_session(
     *,
     stripe_customer_id: str,
@@ -329,6 +373,40 @@ def create_stripe_portal_session(
         secret_key=secret_key,
     )
     return {"portal_url": str(data.get("url", ""))}
+
+
+_PROCESSED_STRIPE_EVENT_IDS: dict[str, float] = {}
+_TENANT_LAST_EVENT_CREATED: dict[str, int] = {}
+_MAX_TRACKED_STRIPE_EVENTS = 2048
+
+
+def _is_duplicate_or_stale_event(event: dict[str, Any], tenant_id: str) -> str | None:
+    """Return ignore reason if Stripe event ID was already applied or is older than latest."""
+    ev_id = str(event.get("id") or "").strip()
+    if ev_id and ev_id in _PROCESSED_STRIPE_EVENT_IDS:
+        return "ignored_duplicate_event"
+    raw_created = event.get("created")
+    if isinstance(raw_created, (int, float)) and int(raw_created) > 0:
+        ev_created = int(raw_created)
+        prev_created = _TENANT_LAST_EVENT_CREATED.get(tenant_id, 0)
+        if prev_created > 0 and ev_created < prev_created:
+            return "ignored_stale_event"
+    return None
+
+
+def _record_processed_event(event: dict[str, Any], tenant_id: str) -> None:
+    ev_id = str(event.get("id") or "").strip()
+    if ev_id:
+        if len(_PROCESSED_STRIPE_EVENT_IDS) >= _MAX_TRACKED_STRIPE_EVENTS:
+            oldest = next(iter(_PROCESSED_STRIPE_EVENT_IDS))
+            _PROCESSED_STRIPE_EVENT_IDS.pop(oldest, None)
+        _PROCESSED_STRIPE_EVENT_IDS[ev_id] = time.monotonic()
+    raw_created = event.get("created")
+    if isinstance(raw_created, (int, float)) and int(raw_created) > 0:
+        ev_created = int(raw_created)
+        _TENANT_LAST_EVENT_CREATED[tenant_id] = max(
+            _TENANT_LAST_EVENT_CREATED.get(tenant_id, 0), ev_created
+        )
 
 
 def process_stripe_event(
@@ -353,7 +431,27 @@ def process_stripe_event(
     if not tenant_id:
         return StripeWebhookOutcome(event_type=event_type, action="ignored_unknown_tenant")
 
+    # Never resurrect an erased GDPR Art. 17 tenant via late-arriving Stripe webhooks
+    tenant_exists_fn = getattr(store, "tenant_exists", None)
+    if callable(tenant_exists_fn) and not tenant_exists_fn(tenant_id):
+        return StripeWebhookOutcome(
+            event_type=event_type,
+            tenant_id=tenant_id,
+            action="ignored_erased_tenant",
+        )
+
+    dup_reason = _is_duplicate_or_stale_event(event, tenant_id)
+    if dup_reason is not None:
+        return StripeWebhookOutcome(event_type=event_type, tenant_id=tenant_id, action=dup_reason)
+
     if event_type == "checkout.session.completed":
+        payment_status = str(obj.get("payment_status") or "").strip().lower()
+        if payment_status and payment_status not in ("paid", "no_payment_required"):
+            return StripeWebhookOutcome(
+                event_type=event_type,
+                tenant_id=tenant_id,
+                action=f"ignored_payment_status:{payment_status}",
+            )
         plan_id = str(metadata.get("plan_id") or "pro").strip().lower()
         if plan_id not in PLAN_CATALOG:
             plan_id = "pro"
@@ -365,6 +463,7 @@ def process_stripe_event(
             stripe_customer_id=customer_id,
             stripe_subscription_id=sub_id,
         )
+        _record_processed_event(event, tenant_id)
         return StripeWebhookOutcome(
             event_type=event_type,
             tenant_id=tenant_id,
@@ -374,16 +473,19 @@ def process_stripe_event(
     if event_type == "customer.subscription.updated":
         sub_status = str(obj.get("status") or "active").strip().lower()
         sub_id = str(obj.get("id") or "").strip() or None
-        plan_id_meta = str(metadata.get("plan_id") or "").strip().lower()
-        resolved_plan: str | None = plan_id_meta if plan_id_meta in PLAN_CATALOG else None
+        # Prefer authoritative active Stripe Price ID (changes in Stripe Billing Portal)
+        # before falling back to initial checkout metadata.plan_id.
+        resolved_plan: str | None = None
+        items_data = (
+            obj.get("items", {}).get("data", []) if isinstance(obj.get("items"), dict) else []
+        )
+        if items_data and isinstance(items_data[0], dict):
+            price_obj = items_data[0].get("price", {})
+            if isinstance(price_obj, dict):
+                resolved_plan = plan_id_from_stripe_price(str(price_obj.get("id", "")))
         if resolved_plan is None:
-            items_data = (
-                obj.get("items", {}).get("data", []) if isinstance(obj.get("items"), dict) else []
-            )
-            if items_data and isinstance(items_data[0], dict):
-                price_obj = items_data[0].get("price", {})
-                if isinstance(price_obj, dict):
-                    resolved_plan = plan_id_from_stripe_price(str(price_obj.get("id", "")))
+            plan_id_meta = str(metadata.get("plan_id") or "").strip().lower()
+            resolved_plan = plan_id_meta if plan_id_meta in PLAN_CATALOG else None
         store.update_tenant_billing(
             tenant_id,
             plan=resolved_plan,
@@ -391,6 +493,7 @@ def process_stripe_event(
             stripe_customer_id=customer_id,
             stripe_subscription_id=sub_id,
         )
+        _record_processed_event(event, tenant_id)
         return StripeWebhookOutcome(
             event_type=event_type,
             tenant_id=tenant_id,
@@ -404,6 +507,7 @@ def process_stripe_event(
             subscription_status="canceled",
             stripe_customer_id=customer_id,
         )
+        _record_processed_event(event, tenant_id)
         return StripeWebhookOutcome(
             event_type=event_type,
             tenant_id=tenant_id,
@@ -416,6 +520,7 @@ def process_stripe_event(
             subscription_status="past_due",
             stripe_customer_id=customer_id,
         )
+        _record_processed_event(event, tenant_id)
         return StripeWebhookOutcome(
             event_type=event_type,
             tenant_id=tenant_id,

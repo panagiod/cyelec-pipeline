@@ -318,6 +318,7 @@ def reconstruct_plan_agentic(
     provider: PlanVisionProvider | None = None,
     page_indices: list[int] | None = None,
     on_progress: ProgressCallback | None = None,
+    tenant_id: str | None = None,
 ) -> AgentIngestResult:
     """Run the full 3-stage Hybrid Neuro-Symbolic Plan-to-CAD reconstruction loop."""
     t0 = time.perf_counter()
@@ -327,7 +328,7 @@ def reconstruct_plan_agentic(
             raise AgentIngestUnavailableError(
                 "Agentic plan reconstruction is disabled (CYELEC_AGENT_INGEST=off)."
             )
-        active_provider: PlanVisionProvider = VertexGeminiProvider(cfg)
+        active_provider: PlanVisionProvider = VertexGeminiProvider(cfg, tenant_id=tenant_id)
     else:
         active_provider = provider
 

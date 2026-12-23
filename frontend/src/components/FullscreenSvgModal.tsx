@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { bakeCadLayersIntoSvg } from '../cad/svgExport'
+import type { CadLayerManagerState } from '../types/cyelec'
 import { sanitizeSvgMarkup } from '../utils/sanitize'
 import {
   applyZoomAnchor,
@@ -12,6 +14,8 @@ interface FullscreenSvgModalProps {
   uiLang?: 'en' | 'el'
   title: string
   svgMarkup: string | null
+  layerState?: CadLayerManagerState
+  deviceLayerOverrides?: Record<string, string>
   onClose: () => void
 }
 
@@ -22,6 +26,8 @@ export function FullscreenSvgModal({
   uiLang = 'en',
   title,
   svgMarkup,
+  layerState,
+  deviceLayerOverrides,
   onClose,
 }: FullscreenSvgModalProps) {
   const isEl = uiLang === 'el'
@@ -71,7 +77,10 @@ export function FullscreenSvgModal({
   }
 
   const saveSvg = () => {
-    const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
+    const exportSvg = layerState
+      ? bakeCadLayersIntoSvg(svgMarkup, layerState, deviceLayerOverrides)
+      : svgMarkup
+    const blob = new Blob([exportSvg], { type: 'image/svg+xml;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -79,7 +88,7 @@ export function FullscreenSvgModal({
     document.body.appendChild(a)
     a.click()
     a.remove()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
