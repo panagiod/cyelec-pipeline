@@ -32,3 +32,14 @@ output "custom_domain" {
   description = "Mapped custom domain for cyelec-prod (empty until var.custom_domain is set)."
   value       = local.is_prod ? var.custom_domain : ""
 }
+
+output "billing_budget_name" {
+  description = "Terraform-managed GCP Billing Budget resource name (empty until var.billing_account_id is set on prod)."
+  value       = local.is_prod && var.billing_account_id != "" ? google_billing_budget.project_budget[0].name : ""
+}
+
+output "firestore_dr_export_job" {
+  description = "Cloud Scheduler job ID triggering weekly Firestore DR exports to GCS (empty until var.enable_firestore_dr_export=true on prod)."
+  value       = local.is_prod && var.enable_firestore_dr_export ? google_cloud_scheduler_job.firestore_dr_export[0].id : ""
+}
+

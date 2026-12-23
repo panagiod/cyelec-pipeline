@@ -264,3 +264,42 @@ variable "smtp_pass_secret_id" {
   default     = ""
 }
 
+variable "billing_account_id" {
+  description = "Optional GCP Cloud Billing Account ID (e.g. 012345-6789AB-CDEF01). When non-empty on prod, Terraform declaratively manages google_billing_budget wired to the budget_gate Pub/Sub topic."
+  type        = string
+  default     = ""
+}
+
+variable "monthly_budget_eur" {
+  description = "Monthly project billing budget threshold in EUR for Terraform-managed google_billing_budget (default: 10 EUR)."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.monthly_budget_eur >= 1 && var.monthly_budget_eur <= 100000
+    error_message = "monthly_budget_eur must be between 1 and 100000."
+  }
+}
+
+variable "enable_firestore_dr_export" {
+  description = "Enable scheduled Cloud Scheduler weekly managed Firestore DR exports to the prod EU GCS bucket (off by default -> €0 idle)."
+  type        = bool
+  default     = false
+}
+
+variable "firestore_dr_export_schedule" {
+  description = "Cron schedule (UTC) for weekly Firestore DR export job (default: Sunday 03:00 UTC)."
+  type        = string
+  default     = "0 3 * * 0"
+}
+
+variable "firestore_dr_retention_days" {
+  description = "GCS lifecycle retention in days for firestore_dr_exports/ backups on prod (default: 30 days)."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.firestore_dr_retention_days >= 7 && var.firestore_dr_retention_days <= 365
+    error_message = "firestore_dr_retention_days must be between 7 and 365."
+  }
+}

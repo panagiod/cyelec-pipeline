@@ -90,6 +90,19 @@ resource "google_storage_bucket" "revision_blobs" {
     }
   }
 
+  dynamic "lifecycle_rule" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      condition {
+        age            = var.firestore_dr_retention_days
+        matches_prefix = ["firestore_dr_exports/"]
+      }
+      action {
+        type = "Delete"
+      }
+    }
+  }
+
   labels = {
     app         = "cyelec-pipeline"
     environment = var.environment
@@ -692,4 +705,122 @@ resource "google_monitoring_alert_policy" "prod_p95_latency" {
   }
 }
 
+# ----------------------------------------------------------------------
+# 8. Optional Declarative GCP Billing Budget (prod only, count=0 default)
+#    Set CYELEC_BILLING_ACCOUNT_ID repo var to manage budget declaratively
+#    via Terraform instead of deploy/gcp/create_budget_alert.sh.
+#    Requires billingbudgets.googleapis.com & roles/billing.admin on the
+#    billing account for cyelec-gh-prod-deployer.
+# ----------------------------------------------------------------------
+resource "google_billing_budget" "project_budget" {
+  count           = local.is_prod && var.billing_account_id != "" ? 1 : 0
+  billing_account = var.billing_account_id
+  display_name    = substr("CyElec ${var.project_id} Hard Gate (${var.monthly_budget_eur} EUR)", 0, 60)
 
+  budget_filter {
+    projects        = ["projects/${data.google_project.current.number}"]
+    calendar_period = "MONTH"
+  }
+
+  amount {
+    specified_amount {
+      currency_code = "EUR"
+      units         = tostring(var.monthly_budget_eur)
+    }
+  }
+
+  threshold_rules {
+    threshold_percent = 0.5
+  }
+  threshold_rules {
+    threshold_percent = 0.9
+  }
+  threshold_rules {
+    threshold_percent = 1.0
+  }
+
+  all_updates_rule {
+    pubsub_topic   = google_pubsub_topic.budget_gate[0].id
+    schema_version = "1.0"
+  }
+}
+
+# ----------------------------------------------------------------------
+# 9. Optional Scheduled Weekly Managed Firestore DR Export (prod only)
+#    Extends 7-day continuous Firestore PITR with 30-day offsite GCS
+#    exports under gs://<prod-blobs>/firestore_dr_exports/.
+#    Opt-in via CYELEC_ENABLE_FIRESTORE_DR_EXPORT=true (€0 idle when off).
+# ----------------------------------------------------------------------
+resource "google_project_service" "cloudscheduler" {
+  count              = local.is_prod && var.enable_firestore_dr_export ? 1 : 0
+  project            = var.project_id
+  service            = "cloudscheduler.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_service_account" "firestore_dr" {
+  count        = local.is_prod && var.enable_firestore_dr_export ? 1 : 0
+  project      = var.project_id
+  account_id   = "cyelec-firestore-dr-sa"
+  display_name = "cyelec-pipeline Weekly Firestore DR Export SA"
+}
+
+resource "google_project_iam_member" "firestore_dr_export_admin" {
+  count   = local.is_prod && var.enable_firestore_dr_export ? 1 : 0
+  project = var.project_id
+  role    = "roles/datastore.importExportAdmin"
+  member  = "serviceAccount:${google_service_account.firestore_dr[0].email}"
+}
+
+resource "google_storage_bucket_iam_member" "firestore_dr_gcs_admin" {
+  count  = local.is_prod && var.enable_firestore_dr_export ? 1 : 0
+  bucket = google_storage_bucket.revision_blobs.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.firestore_dr[0].email}"
+}
+
+# Grant Firestore's managed service agent write access to the DR export bucket
+resource "google_storage_bucket_iam_member" "firestore_agent_dr_gcs_admin" {
+  count  = local.is_prod && var.enable_firestore_dr_export ? 1 : 0
+  bucket = google_storage_bucket.revision_blobs.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-firestore.iam.gserviceaccount.com"
+}
+
+resource "google_cloud_scheduler_job" "firestore_dr_export" {
+  count            = local.is_prod && var.enable_firestore_dr_export ? 1 : 0
+  project          = var.project_id
+  region           = var.region
+  name             = "cyelec-prod-firestore-dr-export"
+  description      = "Weekly managed Firestore Native export to EU GCS for offsite DR beyond 7-day PITR."
+  schedule         = var.firestore_dr_export_schedule
+  time_zone        = "UTC"
+  attempt_deadline = "320s"
+
+  retry_config {
+    retry_count = 2
+  }
+
+  http_target {
+    http_method = "POST"
+    uri         = "https://firestore.googleapis.com/v1/projects/${var.project_id}/databases/${google_firestore_database.workspace.name}:exportDocuments"
+    headers = {
+      "Content-Type" = "application/json"
+    }
+    body = base64encode(jsonencode({
+      outputUriPrefix = "gs://${google_storage_bucket.revision_blobs.name}/firestore_dr_exports"
+    }))
+
+    oauth_token {
+      service_account_email = google_service_account.firestore_dr[0].email
+      scope                 = "https://www.googleapis.com/auth/datastore"
+    }
+  }
+
+  depends_on = [
+    google_project_service.cloudscheduler,
+    google_project_iam_member.firestore_dr_export_admin,
+    google_storage_bucket_iam_member.firestore_dr_gcs_admin,
+    google_storage_bucket_iam_member.firestore_agent_dr_gcs_admin,
+  ]
+}

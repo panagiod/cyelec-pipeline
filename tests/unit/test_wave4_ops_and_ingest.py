@@ -752,3 +752,108 @@ def test_render_building_to_dxf_canonical_location_and_reexport() -> None:
     assert "A-WALL" in doc.layers
     assert "A-ROOM" in doc.layers
     assert "A-DB" in doc.layers
+
+
+# ---------------------------------------------------------------------------
+# Track 3 (Post-Wave-4 Polish): Commercial GA DevOps & Terraform Hardening
+# ---------------------------------------------------------------------------
+
+
+def test_gcp_devops_split_wif_budget_and_firestore_dr_configs() -> None:
+    import re
+    import subprocess
+
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    wf_path = repo_root / ".github" / "workflows" / "deploy-gcp.yml"
+    bootstrap_path = repo_root / "deploy" / "gcp" / "bootstrap_wif.sh"
+    tf_dir = repo_root / "deploy" / "gcp" / "terraform"
+
+    # 1. deploy-gcp.yml parses cleanly and enforces split WIF SAs with zero-downtime fallback
+    wf_raw = wf_path.read_text(encoding="utf-8")
+    wf = yaml.safe_load(wf_raw)
+    assert isinstance(wf, dict) and "jobs" in wf
+    jobs = wf["jobs"]
+    assert set(jobs.keys()) >= {"build-image", "deploy-staging", "deploy-prod"}
+
+    def _auth_sa(job_name: str) -> str:
+        for step in jobs[job_name]["steps"]:
+            if str(step.get("uses", "")).startswith("google-github-actions/auth@"):
+                return str(step["with"]["service_account"])
+        raise AssertionError(f"Missing WIF auth step in {job_name}")
+
+    assert "GCP_BUILD_DEPLOYER_SA" in _auth_sa("build-image")
+    assert "GCP_DEPLOYER_SA" in _auth_sa("build-image")
+    assert "GCP_STAGING_DEPLOYER_SA" in _auth_sa("deploy-staging")
+    assert "GCP_DEPLOYER_SA" in _auth_sa("deploy-staging")
+    assert "GCP_PROD_DEPLOYER_SA" in _auth_sa("deploy-prod")
+    assert "GCP_DEPLOYER_SA" in _auth_sa("deploy-prod")
+    assert jobs["deploy-staging"]["environment"] == "staging"
+    assert jobs["deploy-prod"]["environment"] == "prod"
+
+    prod_tf_steps = [s for s in jobs["deploy-prod"]["steps"] if s.get("id") == "tf"]
+    assert len(prod_tf_steps) == 1
+    prod_tf_run = str(prod_tf_steps[0]["run"])
+    for flag in (
+        "-var=\"billing_account_id=${{ vars.CYELEC_BILLING_ACCOUNT_ID || '' }}\"",
+        "-var=\"monthly_budget_eur=${{ vars.CYELEC_MONTHLY_BUDGET_EUR || '10' }}\"",
+        (
+            '-var="enable_firestore_dr_export='
+            "${{ vars.CYELEC_ENABLE_FIRESTORE_DR_EXPORT || 'false' }}\""
+        ),
+        (
+            '-var="firestore_dr_export_schedule='
+            "${{ vars.CYELEC_FIRESTORE_DR_SCHEDULE || '0 3 * * 0' }}\""
+        ),
+        (
+            '-var="firestore_dr_retention_days='
+            "${{ vars.CYELEC_FIRESTORE_DR_RETENTION_DAYS || '30' }}\""
+        ),
+    ):
+        assert flag in prod_tf_run
+
+    # 2. bootstrap_wif.sh passes bash -n and binds environment-scoped SAs via attribute.repo_env
+    syntax = subprocess.run(
+        ["bash", "-n", str(bootstrap_path)], capture_output=True, text=True, check=False
+    )
+    assert syntax.returncode == 0, f"bootstrap_wif.sh syntax error: {syntax.stderr}"
+    boot_txt = bootstrap_path.read_text(encoding="utf-8")
+    for token in (
+        "cyelec-gh-build-deployer",
+        "cyelec-gh-staging-deployer",
+        "cyelec-gh-prod-deployer",
+        "has(assertion.environment)",
+        "attribute.repo_env/${GITHUB_REPO}/staging",
+        "attribute.repo_env/${GITHUB_REPO}/prod",
+    ):
+        assert token in boot_txt
+
+    # 3. Terraform HCL files have balanced braces and safe opt-in count=0 defaults
+    for tf_name in ("main.tf", "variables.tf", "outputs.tf", "versions.tf"):
+        text = (tf_dir / tf_name).read_text(encoding="utf-8")
+        # Strip full-line comments before brace balance check
+        code_only = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+        assert code_only.count("{") == code_only.count("}"), f"Unbalanced braces in {tf_name}"
+        assert code_only.count("[") == code_only.count("]"), f"Unbalanced brackets in {tf_name}"
+
+    main_tf = (tf_dir / "main.tf").read_text(encoding="utf-8")
+    vars_tf = (tf_dir / "variables.tf").read_text(encoding="utf-8")
+    outputs_tf = (tf_dir / "outputs.tf").read_text(encoding="utf-8")
+
+    assert 'resource "google_billing_budget" "project_budget"' in main_tf
+    assert 'resource "google_cloud_scheduler_job" "firestore_dr_export"' in main_tf
+    assert 'matches_prefix = ["firestore_dr_exports/"]' in main_tf
+    assert "@gcp-sa-firestore.iam.gserviceaccount.com" in main_tf
+    assert 'output "billing_budget_name"' in outputs_tf
+    assert 'output "firestore_dr_export_job"' in outputs_tf
+
+    # Verify €0-idle opt-in defaults on new Terraform variables
+    assert re.search(
+        r'variable\s+"billing_account_id"\s*\{[^}]*default\s*=\s*""', vars_tf, re.DOTALL
+    )
+    assert re.search(
+        r'variable\s+"enable_firestore_dr_export"\s*\{[^}]*default\s*=\s*false',
+        vars_tf,
+        re.DOTALL,
+    )

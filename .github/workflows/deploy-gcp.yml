@@ -59,7 +59,7 @@ jobs:
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+          service_account: ${{ vars.GCP_BUILD_DEPLOYER_SA || vars.GCP_DEPLOYER_SA }}
 
       - name: Configure Docker for EU Artifact Registry
         run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
@@ -102,7 +102,7 @@ jobs:
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+          service_account: ${{ vars.GCP_STAGING_DEPLOYER_SA || vars.GCP_DEPLOYER_SA }}
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -198,7 +198,7 @@ jobs:
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+          service_account: ${{ vars.GCP_PROD_DEPLOYER_SA || vars.GCP_DEPLOYER_SA }}
 
       - name: Capture current live Production revision (for automatic instant rollback)
         id: prev
@@ -248,7 +248,12 @@ jobs:
             -var="smtp_host=${{ vars.CYELEC_SMTP_HOST || '' }}" \
             -var="smtp_port=${{ vars.CYELEC_SMTP_PORT || '' }}" \
             -var="smtp_user=${{ vars.CYELEC_SMTP_USER || '' }}" \
-            -var="smtp_pass_secret_id=${{ vars.CYELEC_SMTP_PASS_SECRET_ID || '' }}"
+            -var="smtp_pass_secret_id=${{ vars.CYELEC_SMTP_PASS_SECRET_ID || '' }}" \
+            -var="billing_account_id=${{ vars.CYELEC_BILLING_ACCOUNT_ID || '' }}" \
+            -var="monthly_budget_eur=${{ vars.CYELEC_MONTHLY_BUDGET_EUR || '10' }}" \
+            -var="enable_firestore_dr_export=${{ vars.CYELEC_ENABLE_FIRESTORE_DR_EXPORT || 'false' }}" \
+            -var="firestore_dr_export_schedule=${{ vars.CYELEC_FIRESTORE_DR_SCHEDULE || '0 3 * * 0' }}" \
+            -var="firestore_dr_retention_days=${{ vars.CYELEC_FIRESTORE_DR_RETENTION_DAYS || '30' }}"
           SERVICE_URL="$(terraform output -raw service_url)"
           echo "service_url=${SERVICE_URL}" >> "$GITHUB_OUTPUT"
 
