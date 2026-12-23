@@ -159,9 +159,15 @@ def test_monolith_size_ratchets() -> None:
     app_loc = len((_SRC_ROOT / "api" / "app.py").read_text(encoding="utf-8").splitlines())
     ui_loc = len((_SRC_ROOT / "api" / "ui.py").read_text(encoding="utf-8").splitlines())
     docs_loc = len((_SRC_ROOT / "api" / "docs_ui.py").read_text(encoding="utf-8").splitlines())
+    pipe_loc = len((_SRC_ROOT / "pipeline.py").read_text(encoding="utf-8").splitlines())
+    cache_loc = len((_SRC_ROOT / "session_cache.py").read_text(encoding="utf-8").splitlines())
+    sld_loc = len((_SRC_ROOT / "render" / "sld.py").read_text(encoding="utf-8").splitlines())
     assert app_loc <= 250, f"api/app.py regrew to {app_loc} LOC"
     assert ui_loc <= 150, f"api/ui.py regrew to {ui_loc} LOC"
     assert docs_loc <= 100, f"api/docs_ui.py regrew to {docs_loc} LOC"
+    assert pipe_loc <= 1750, f"pipeline.py regrew to {pipe_loc} LOC (decomposed target <= 1750)"
+    assert cache_loc <= 700, f"session_cache.py regrew to {cache_loc} LOC (target <= 700)"
+    assert sld_loc <= 650, f"render/sld.py regrew to {sld_loc} LOC (target <= 650)"
 
     oversized: list[str] = []
     high_cc: list[str] = []
